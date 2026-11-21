@@ -29,6 +29,12 @@
   recommendation, and their answers come back through it (the owner,
   2026-11-21: "take all your questions for me to the BitPortal Orchestrator
   and ill answer through that session"). Don't stop work to ask them here.
+- A pull request in this repository that is ready is committed, pushed and
+  merged without asking (the owner, in this session, 2026-11-21: "dont wait
+  for me to approve a PR. If its ready commit, push and merge it."). Ready
+  means the local checks passed and the files hold nothing private. It does
+  not cover creating repositories, accepting anyone's licence, publishing a
+  release, or installing on a headset: those are asked each time.
 - This session is one of several working with the owner. How they work
   together is NSWP `docs/fleet.md`; read it. In short: checks run on this
   machine and nowhere paid (no hosted CI here); an agreement between projects
