@@ -163,13 +163,46 @@ Not built. The kit's side is NSWP `packages/sdk/src/index.ts`, `portal.go`.
 - Inside BitBrowser, BitPortal's `/shell/` steps aside. The NSWP session makes
   that change once a build can take a crossing and show a sign-in.
 
+## Where the crossing goes in the code
+
+Read from the source on 2026-11-21 (Chromium 150 at Wolvic's branch, Wolvic at
+5e1069d). Nothing here is written or tried yet.
+
+- **Wolvic's engine does not use Chromium's OpenXR device.** It has its own,
+  `WvrDevice` in `wolvic/browser/vr/`, which hands frames to the shell through
+  shared memory (`WvrApi`). So the upstream OpenXR deferral fix (CL 8678613)
+  may not apply as it stands; the same race has to be checked in `WvrDevice`.
+- **The shell already has a state for this.** `ExternalVR.cpp` treats a
+  `navigationTransitionActive` flag as still presenting and reports
+  `LinkTraversal`; `BrowserWorld::TickImmersive` then keeps the visitor in VR
+  and draws its interstitial. It is left from the Gecko backend. Nothing on
+  the Chromium side ever sets the flag, so today a navigation ends
+  presentation and the shell drops to its flat windows.
+- **The press is checked twice:** in Blink
+  (`xr_system.cc`, `CheckImmersiveSessionRequestAllowed`) and in the browser
+  (`vr_service_impl.cc`, `RequestSession`). A grant must pass both.
+- **The channel for the event exists:** `VRServiceClient` in
+  `vr_service.mojom` is how the browser already tells a page's `navigator.xr`
+  about a device change. `sessiongranted` is one more method on it, one more
+  event in `xr_system.idl`.
+- **So the patch is, in outline:** when a frame holding the immersive session
+  navigates, set `navigationTransitionActive` instead of exiting; remember a
+  one-shot grant for the arriving document; fire `sessiongranted` at it; let
+  its one request through both press checks; clear the flag when its first
+  frame arrives, or drop to the flat windows if it never asks.
+- **Windows a page opens** already become Wolvic windows that adopt the
+  WebContents Chromium made (`wolvic_web_contents_delegate.cc`,
+  `Session.onNewSession`), so the opener should survive. Not verified.
+- **Defaults** are set in `wolvic_content_main_delegate.cc` (features) and
+  `RuntimeImpl.java` (command line).
+
 ## Order of work
 
 | | Step | Done when |
 |---|---|---|
 | 0 | Build Wolvic Chromium unchanged; install on a Quest 3S | BitPortal's room and one crossing work as they do in Quest Browser |
 | 1 | Run NSWP's `/xr-test/` in Quest Browser (flag on) and in the Wolvic build | We know what each does at a cross-origin door |
-| 2 | Cherry-pick the deferral CL; implement `sessiongranted` across origins in the engine | The test page crosses A to B without leaving VR |
+| 2 | Implement `sessiongranted` across origins in the engine and keep the shell presenting through the navigation | The test page crosses A to B without leaving VR |
 | 3 | `window.nswp.navigate()` and the browser-drawn Airlock | A crossing between two NSWP worlds is one action, no flat panel |
 | 4 | Only now: the long-lived fork, default features, branding, update pipeline | A signed BitBrowser APK |
 | 5 | Other platforms, each validated separately | Per the table above |
