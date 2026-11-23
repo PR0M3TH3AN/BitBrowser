@@ -98,6 +98,13 @@ implementation.
   entitlement check, so our fork can drop it for sideloaded builds.
 - **The build lives outside this repo**, in `~/bitbrowser-build`
   (`depot_tools`, `chromium`, `wolvic`).
+- **Wolvic's build instructions leave out three required arguments.** Its
+  `CHROMIUM.md` gives the release `args.gn`, but its own
+  `wolvic/REBASE-AGENTS.md` says every release build since M128 also needs
+  `enable_jni_multiplexing = false`, `use_v8_context_snapshot = false` and
+  `include_both_v8_snapshots = false`. Without the first the native library
+  fails to link (`undefined symbol: kJniZeroHashWhole`); without the others
+  pages render blank. Any build script we write must set all three.
 
 ## What BitPortal and the worlds need from a build
 
