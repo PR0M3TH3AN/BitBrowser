@@ -1,0 +1,118 @@
+# Staying in VR through a door: the first version
+
+Pieces 3 and 4 of the [roadmap](roadmap.md), written 2026-11-24. **Not yet
+built to the end or run on a headset.** Everything below says what the code
+does, not what it has been seen to do. The patch is committed locally as
+`247f47828e` (engine) and `eecfd5c` (Wolvic) on branches named
+`bitbrowser`.
+
+## What it does
+
+When a page holding a VR session sends the visitor to another page (a door),
+BitBrowser:
+
+1. **keeps the visitor in its own VR view.** The old page's session ends as
+   it always does, but Wolvic's shell stays immersive and shows its waiting
+   screen instead of dropping to its flat windows;
+2. **gives the arriving page one VR session without a press.** That page
+   hears `sessiongranted` on `navigator.xr`, the event the WebXR navigation
+   proposal describes and the NSWP kit already listens for. Its first
+   `requestSession("immersive-vr")` goes through with no press;
+3. **gives up cleanly.** If the arriving page never asks (a flat page), the
+   shell's windows come back after 45 seconds. If it asks and its session
+   fails, after 15 more.
+
+The session is not handed from one site to the other: each page has its own,
+as the browser spec says (NSWP `browser/spec.md`, section 5).
+
+## When it applies
+
+- **Only the page's own top-level document being replaced,** while it holds
+  the session. Not a frame inside a page, and not a same-page jump.
+- **Only a navigation the visitor started themselves.** A door taken with the
+  trigger counts: Chromium treats a trigger press in VR as a user action. A
+  page sending the visitor elsewhere on its own does not get the carry. This
+  is the safety rule until the browser's own Airlock exists (piece 5): the
+  visitor's press at the door is the consent that their press at "Enter VR"
+  used to be.
+- **The grant belongs to the arriving page.** It lasts until that page asks
+  once or is replaced, however long a heavy world takes to load. It is never
+  moved to another page.
+- **A switch for testing**, set on the browser's command line:
+  `--bitbrowser-xr-carry=gesture` (the default, as above), `always` (also
+  carries navigations a page starts on its own), `off` (upstream's
+  behaviour: a press on every page).
+
+## Immersive features on by default
+
+Chromium's WebXR incubations are switched on (`WebXRIncubations`, as
+`chrome://flags/#webxr-incubations`): frame-rate control, pose motion data,
+image tracking and the spec-parity additions. Layers and plane detection are
+on upstream already.
+
+Not switched on, on purpose: the WebGPU binding, since Wolvic's XR device
+doesn't offer it and a page would see the API and have every request
+refused; and mesh detection, which has no source on this device.
+
+## A bug fixed on the way
+
+Wolvic's XR device replaced its session thread if a new session was asked for
+while the old one was still stopping, and the old stop then removed the new
+session. A carried door asks for the next session at exactly that moment.
+Now a request that arrives during a stop waits for the stop to finish. This
+is the same race upstream Chromium fixed for its OpenXR device (CL 8678613),
+in Wolvic's own device.
+
+## Where the code is
+
+On local branches named `bitbrowser`, in `~/bitbrowser-build/chromium/src`
+(on Wolvic's Chromium branch) and `~/bitbrowser-build/wolvic`. Nothing is
+pushed: the forks are created after a crossing works on the headset.
+
+| Part | Files |
+|---|---|
+| The message to the page | `device/vr/public/mojom/vr_service.mojom` (`VRServiceClient.OnSessionGranted`) |
+| The page's side | `third_party/blink/renderer/modules/xr/xr_system.{idl,h,cc}`, `core/events/event_type_names.json5` |
+| The grant | `content/browser/xr/service/xr_navigation_carry.{h,cc}` (new), `vr_service_impl.{h,cc}` |
+| The embedder's say | `content/public/browser/xr_integration_client.{h,cc}`: two new hooks, upstream behaviour by default |
+| The shell and the policy | `wolvic/browser/vr/wolvic_xr_integration_client.{h,cc}`, `wvr_api.{h,cc}` |
+| The race | `wolvic/browser/vr/wvr_device.{h,cc}` |
+| Features on | Wolvic `RuntimeImpl.java` |
+
+Every change is marked `BitBrowser:` in a comment, so a rebase finds them.
+
+## Trying it on the Quest
+
+The acceptance test is the guided `/xr-test/` run, compared with run 36NOPX
+on the stock Quest browser.
+
+1. Install the build, open `https://gallery.bitblocks.network/xr-test/` in
+   it, and start the guided run.
+2. **What would show it works:** the doors taken while staying in VR arrive
+   in VR with no press: step 2 (Gallery to Grove), step 3 (by the middle
+   page) and step 5 (the same site). The log says `sessiongranted` a few
+   milliseconds after the new page began. The stock browser carried only
+   step 5.
+3. **What it is not expected to do:**
+   - steps 1 and 4, where the page leaves VR before taking the door: the
+     session has to be running when the door is taken. The kit leaves it
+     running when the browser offers `window.nswp.navigate`, which comes with
+     piece 5;
+   - steps 6 and 7, inside BitPortal's frame: frames are not carried, on
+     purpose; `/shell/` steps aside in BitBrowser instead.
+4. **What to watch for:** a flash of the flat windows between pages; the
+   time from the new page starting to its first frame (the stock browser
+   took about 50 ms within one site); whether twenty doors in a row stay
+   stable; and anything odd in Wolvic's own interface afterwards.
+
+## Known rough edges
+
+- **45 seconds is a guess** for how long to wait for a page to ask. Long
+  enough for a heavy world over a slow connection, long for a flat page.
+  The headset will say.
+- **The shell's waiting screen is Wolvic's own** (a spinner and the
+  controllers), not an Airlock yet.
+- **Wolvic's flat interface may notice the page change** (it resets a page's
+  WebXR state as a new page starts). Whether that shows is for the headset
+  to say.
+- **Not built or run under Wolvic's tests,** and not tried on any device.
