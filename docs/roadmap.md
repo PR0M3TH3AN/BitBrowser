@@ -75,6 +75,8 @@ to four. *Unknown*: can't be sized until a build has run on the headset.
 
 ### 3. Immersive features on by default
 
+Written, not yet tried: [crossing.md](crossing.md).
+
 - **Done looks like:** the features BitPortal and other WebXR sites use are
   on without anyone opening a flags page: WebXR incubations, the WebGPU
   binding, mesh detection, frame-rate control, layers.
@@ -87,6 +89,8 @@ to four. *Unknown*: can't be sized until a build has run on the headset.
 - **Needs from you:** nothing.
 
 ### 4. Staying in VR through a door (the reason BitBrowser exists)
+
+First version written, not yet tried: [crossing.md](crossing.md).
 
 - **Done looks like:** the guided `/xr-test/` run carries VR through the
   cross-origin doors (Gallery to Grove), the next world drawing within a
