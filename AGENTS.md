@@ -15,6 +15,13 @@
   or signing call to `window.nswp`; never hold a key; never hardcode an origin
   with special powers. This is also what keeps an app-store review simple.
   Only the owner changes it.
+- Meta's Platform SDK (`libovrplatformloader.so`, the `OVRPlatformSDK`
+  headers) is under the Oculus SDK License, which forbids making it subject
+  to an open-source licence (its section 1.2.8). Never commit it to this
+  repository or the forks; a shipped APK names it in a NOTICE as separately
+  licensed. Wolvic needs it only for its Meta store build's entitlement
+  check, so a sideloaded build can leave it out. Never put "Meta" or "Quest"
+  in the app's name, and never present the app as Meta's browser.
 - Never let a page's request to enter VR skip a permission or the Airlock.
 - Do not vendor Chromium or Wolvic into this repo. Engine and shell changes
   live in forks; keep the patch set small and rebased.
