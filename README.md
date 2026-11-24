@@ -57,7 +57,14 @@ implementation.
 | Steam Frame (SteamOS, ARM64) | The Android APK, or a Linux ARM64 build | Valve documents APK support; browser behaviour unverified |
 | Windows / SteamVR | Chromium + OpenXR | Chromium's OpenXR works on Windows; untested by us |
 | Linux / SteamVR | Chromium + OpenXR | No upstream headset support on Linux; unofficial patches only |
-| Apple Vision Pro | Safari for worlds; a native app is research | Apple allows no third-party engine on visionOS |
+
+**Not targets** (the owner, 2026-11-24: "No apple. No Sony"): Apple Vision
+Pro, since Apple allows no other browser engine on visionOS and an app's web
+view doesn't appear to run WebXR; and Sony's PlayStation VR on a PS5, since
+the console runs only software Sony signs, under its own NDA tools. BitPortal
+stays reachable from Safari on a Vision Pro as an ordinary website, and PS VR2
+on a PC (through Sony's adapter, as a SteamVR headset) would be covered by the
+Windows build; neither needs anything from this project.
 
 ## What was checked (2026-11-21)
 
