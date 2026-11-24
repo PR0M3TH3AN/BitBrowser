@@ -1,7 +1,8 @@
 # Staying in VR through a door: the first version
 
-Pieces 3 and 4 of the [roadmap](roadmap.md), written 2026-11-24. **Not yet
-built to the end or run on a headset.** Everything below says what the code
+Pieces 3 and 4 of the [roadmap](roadmap.md), written 2026-11-24. **Built on
+2026-11-24 (`~/bitbrowser-build/apks/bitbrowser-crossing-v1-2026-11-24.apk`);
+not yet run on a headset.** Everything below says what the code
 does, not what it has been seen to do. The patch is committed locally as
 `247f47828e` (engine) and `eecfd5c` (Wolvic) on branches named
 `bitbrowser`.
