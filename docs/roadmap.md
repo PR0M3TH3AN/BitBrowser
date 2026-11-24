@@ -163,6 +163,8 @@ to four. *Unknown*: can't be sized until a build has run on the headset.
 
 ### 8. Getting it to people other than you
 
+What Meta's terms ask at each step: [meta-terms-checklist.md](meta-terms-checklist.md).
+
 - **Sideloading** (you, testers, SideQuest): no review, works as soon as
   piece 7 is done.
 - **Meta's Horizon Store:** needs a Meta developer organisation in your

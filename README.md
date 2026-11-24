@@ -7,7 +7,8 @@ are its foundational targets.
 
 **Status (2026-11-24):** a test build of unmodified Wolvic with our own
 Chromium exists and has not yet run on a headset. What stands between it and a
-browser you would use: [docs/roadmap.md](docs/roadmap.md).
+browser you would use: [docs/roadmap.md](docs/roadmap.md). What Meta's terms
+ask of the app: [docs/meta-terms-checklist.md](docs/meta-terms-checklist.md).
 
 ## What it adds to an ordinary headset browser
 
