@@ -29,6 +29,11 @@
   Chromium or Wolvic. Do not assume a flag exists: grep the engine source.
 - Nothing headset-related counts as working until it has run on a real
   headset. Say "emulated only" otherwise.
+- Nothing of ours lives only on this laptop (NSWP fleet rule 15). After
+  changing the engine or Wolvic on their `bitbrowser` branches, export the
+  patches again (`git format-patch` into `patches/`, the owner's email
+  replaced by the GitHub noreply address) and update `build/` from
+  `~/bitbrowser-build`. Commit and push at every stopping point.
 - Every build, and anything else that runs for minutes at full CPU, takes the
   machine's one heavy-run lock (NSWP `docs/fleet.md` rule 14): run it through
   `~/bitbrowser-build/heavy-build.sh`, which waits for the lock, sets
