@@ -1,0 +1,830 @@
+From 247f47828ea13a7728acfe83d7a97b15c368e83c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 24 Nov 2026 14:12:22 -0500
+Subject: [PATCH] BitBrowser: carry an immersive session through a door
+
+A navigation of the primary main frame that holds an immersive session,
+started by the visitor, gives the document it reaches one immersive-vr
+request without user activation, announced by a sessiongranted event on
+navigator.xr (immersive-web/navigation). Wolvic's shell stays in its
+link-traversal state between the two sessions. Also: Wolvic's XR device
+now waits for a stopping session before starting the next.
+
+Not yet run on a device.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/browser/BUILD.gn                      |  2 +
+ content/browser/xr/service/vr_service_impl.cc | 31 +++++-
+ content/browser/xr/service/vr_service_impl.h  |  3 +
+ .../browser/xr/service/xr_navigation_carry.cc | 94 +++++++++++++++++++
+ .../browser/xr/service/xr_navigation_carry.h  | 74 +++++++++++++++
+ .../public/browser/xr_integration_client.cc   |  9 ++
+ .../public/browser/xr_integration_client.h    | 27 ++++++
+ device/vr/public/mojom/vr_service.mojom       |  7 ++
+ device/vr/test/fake_vr_service_client.h       |  1 +
+ .../core/events/event_type_names.json5        |  1 +
+ .../blink/renderer/modules/xr/xr_system.cc    | 42 ++++++++-
+ .../blink/renderer/modules/xr/xr_system.h     | 10 ++
+ .../blink/renderer/modules/xr/xr_system.idl   |  2 +
+ .../vr/wolvic_xr_integration_client.cc        | 67 +++++++++++++
+ .../browser/vr/wolvic_xr_integration_client.h | 16 ++++
+ wolvic/browser/vr/wvr_api.cc                  | 28 ++++++
+ wolvic/browser/vr/wvr_api.h                   |  5 +
+ wolvic/browser/vr/wvr_device.cc               | 35 ++++++-
+ wolvic/browser/vr/wvr_device.h                | 10 ++
+ 19 files changed, 458 insertions(+), 6 deletions(-)
+ create mode 100644 content/browser/xr/service/xr_navigation_carry.cc
+ create mode 100644 content/browser/xr/service/xr_navigation_carry.h
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index d5d3ddea66..003fb38a5a 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -3773,6 +3773,8 @@ source_set("browser") {
+       "xr/service/xr_device_service.h",
+       "xr/service/xr_frame_sink_client_impl.cc",
+       "xr/service/xr_frame_sink_client_impl.h",
++      "xr/service/xr_navigation_carry.cc",
++      "xr/service/xr_navigation_carry.h",
+       "xr/service/xr_permission_results.cc",
+       "xr/service/xr_permission_results.h",
+       "xr/service/xr_runtime_manager_impl.cc",
+diff --git a/content/browser/xr/service/vr_service_impl.cc b/content/browser/xr/service/vr_service_impl.cc
+index 59361772b6..284574fd8b 100644
+--- a/content/browser/xr/service/vr_service_impl.cc
++++ b/content/browser/xr/service/vr_service_impl.cc
+@@ -23,7 +23,9 @@
+ #include "content/browser/web_contents/web_contents_impl.h"
+ #include "content/browser/xr/metrics/session_metrics_helper.h"
+ #include "content/browser/xr/service/browser_xr_runtime_impl.h"
++#include "content/browser/xr/service/xr_navigation_carry.h"
+ #include "content/browser/xr/service/xr_permission_results.h"
++#include "content/public/browser/navigation_handle.h"
+ #include "content/browser/xr/service/xr_runtime_manager_impl.h"
+ #include "content/browser/xr/webxr_internals/mojom/webxr_internals.mojom.h"
+ #include "content/browser/xr/webxr_internals/webxr_internals_handler_impl.h"
+@@ -279,6 +281,24 @@ void VRServiceImpl::SetClient(
+ 
+   DVLOG(2) << __func__;
+   service_client_.Bind(std::move(service_client));
++
++  // BitBrowser: tell a document that arrived by a carried navigation that it
++  // may start its session without a press.
++  if (XrNavigationCarry::HasGrant(render_frame_host_)) {
++    service_client_->OnSessionGranted();
++  }
++}
++
++void VRServiceImpl::DidStartNavigation(content::NavigationHandle* handle) {
++  // BitBrowser: only the primary main frame's own document being replaced,
++  // while it holds the immersive session.
++  if (!has_immersive_session_ || !handle->IsInPrimaryMainFrame() ||
++      handle->IsSameDocument() || !render_frame_host_->IsInPrimaryMainFrame() ||
++      handle->GetFrameTreeNodeId() !=
++          render_frame_host_->GetFrameTreeNodeId()) {
++    return;
++  }
++  XrNavigationCarry::OnNavigationStartedWhilePresenting(handle);
+ }
+ 
+ void VRServiceImpl::ResolvePendingRequests() {
+@@ -554,8 +574,15 @@ void VRServiceImpl::RequestSession(
+     return;
+   }
+ 
+-  const bool has_user_activation =
+-      render_frame_host_->HasTransientUserActivation();
++  bool has_user_activation = render_frame_host_->HasTransientUserActivation();
++  // BitBrowser: a document granted a session by a carried navigation may make
++  // one immersive-vr request without user activation. The grant is used here,
++  // whatever happens to the request after this.
++  if (!has_user_activation &&
++      options->mode == device::mojom::XRSessionMode::kImmersiveVr &&
++      XrNavigationCarry::ConsumeGrant(render_frame_host_)) {
++    has_user_activation = true;
++  }
+   if (!has_user_activation) {
+     // User activation is verified blink-side, so this should never fail
+     // (everything that happens up to this point should not take enough time for
+diff --git a/content/browser/xr/service/vr_service_impl.h b/content/browser/xr/service/vr_service_impl.h
+index 04a89e2816..04d2ff16ae 100644
+--- a/content/browser/xr/service/vr_service_impl.h
++++ b/content/browser/xr/service/vr_service_impl.h
+@@ -33,6 +33,7 @@ enum class PermissionType;
+ }
+ 
+ namespace content {
++class NavigationHandle;
+ class RenderFrameHost;
+ class WebContents;
+ }  // namespace content
+@@ -131,6 +132,8 @@ class CONTENT_EXPORT VRServiceImpl : public device::mojom::VRService,
+   void OnWebContentsFocused(content::RenderWidgetHost* host) override;
+   void OnWebContentsLostFocus(content::RenderWidgetHost* host) override;
+   void RenderFrameDeleted(content::RenderFrameHost* host) override;
++  // BitBrowser: a navigation of the frame holding an immersive session.
++  void DidStartNavigation(content::NavigationHandle* handle) override;
+ 
+   void OnWebContentsFocusChanged(content::RenderWidgetHost* host, bool focused);
+ 
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+new file mode 100644
+index 0000000000..89899d2509
+--- /dev/null
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -0,0 +1,94 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/browser/xr/service/xr_navigation_carry.h"
++
++#include "base/logging.h"
++#include "content/browser/xr/xr_utils.h"
++#include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/xr_integration_client.h"
++
++namespace content {
++
++namespace {
++
++void Notify(WebContents& contents, ImmersiveNavigationCarryPhase phase) {
++  if (auto* client = GetXrIntegrationClient()) {
++    client->OnImmersiveNavigationCarry(contents, phase);
++  }
++}
++
++}  // namespace
++
++XrNavigationCarry::XrNavigationCarry(WebContents* contents)
++    : WebContentsObserver(contents),
++      WebContentsUserData<XrNavigationCarry>(*contents) {}
++
++XrNavigationCarry::~XrNavigationCarry() = default;
++
++// static
++void XrNavigationCarry::OnNavigationStartedWhilePresenting(
++    NavigationHandle* handle) {
++  auto* client = GetXrIntegrationClient();
++  if (!client || !client->ShouldCarryImmersiveSessionAcrossNavigation(*handle)) {
++    return;
++  }
++  WebContents* contents = handle->GetWebContents();
++  XrNavigationCarry::CreateForWebContents(contents);
++  auto* carry = XrNavigationCarry::FromWebContents(contents);
++  // A later navigation replaces an earlier one that is still pending.
++  carry->pending_navigation_id_ = handle->GetNavigationId();
++  DVLOG(1) << "BitBrowser: carrying an immersive session across navigation "
++           << handle->GetNavigationId();
++  Notify(*contents, ImmersiveNavigationCarryPhase::kStarted);
++}
++
++void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
++  if (!pending_navigation_id_ ||
++      handle->GetNavigationId() != pending_navigation_id_) {
++    return;
++  }
++  pending_navigation_id_ = 0;
++
++  if (!handle->HasCommitted() || handle->IsErrorPage() ||
++      handle->IsSameDocument() || !handle->IsInPrimaryMainFrame()) {
++    DVLOG(1) << "BitBrowser: immersive carry cancelled";
++    Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCancelled);
++    return;
++  }
++
++  XrSessionGrant::CreateForCurrentDocument(handle->GetRenderFrameHost());
++  DVLOG(1) << "BitBrowser: immersive session granted to the new document";
++  Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCommitted);
++}
++
++// static
++bool XrNavigationCarry::HasGrant(RenderFrameHost* rfh) {
++  return rfh && XrSessionGrant::GetForCurrentDocument(rfh);
++}
++
++// static
++bool XrNavigationCarry::ConsumeGrant(RenderFrameHost* rfh) {
++  if (!HasGrant(rfh)) {
++    return false;
++  }
++  XrSessionGrant::DeleteForCurrentDocument(rfh);
++  if (auto* contents = WebContents::FromRenderFrameHost(rfh)) {
++    Notify(*contents, ImmersiveNavigationCarryPhase::kGrantUsed);
++  }
++  return true;
++}
++
++WEB_CONTENTS_USER_DATA_KEY_IMPL(XrNavigationCarry);
++
++XrSessionGrant::XrSessionGrant(RenderFrameHost* rfh)
++    : DocumentUserData<XrSessionGrant>(rfh) {}
++
++XrSessionGrant::~XrSessionGrant() = default;
++
++DOCUMENT_USER_DATA_KEY_IMPL(XrSessionGrant);
++
++}  // namespace content
+diff --git a/content/browser/xr/service/xr_navigation_carry.h b/content/browser/xr/service/xr_navigation_carry.h
+new file mode 100644
+index 0000000000..349a9d48ec
+--- /dev/null
++++ b/content/browser/xr/service/xr_navigation_carry.h
+@@ -0,0 +1,74 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CONTENT_BROWSER_XR_SERVICE_XR_NAVIGATION_CARRY_H_
++#define CONTENT_BROWSER_XR_SERVICE_XR_NAVIGATION_CARRY_H_
++
++#include <cstdint>
++
++#include "content/public/browser/document_user_data.h"
++#include "content/public/browser/web_contents_observer.h"
++#include "content/public/browser/web_contents_user_data.h"
++
++namespace content {
++
++class NavigationHandle;
++class RenderFrameHost;
++
++// BitBrowser: carries an immersive WebXR session across a navigation, as the
++// WebXR navigation proposal describes (immersive-web/navigation).
++//
++// When the primary main frame holds an immersive session and starts a
++// cross-document navigation, and the embedder agrees
++// (XrIntegrationClient::ShouldCarryImmersiveSessionAcrossNavigation), the
++// navigation is watched. If it commits, the new document is granted one
++// immersive-vr request without user activation. The grant belongs to that
++// document: it lasts until the document makes an immersive-vr request or is
++// replaced, and is never moved to another document.
++//
++// The session itself is not carried: the old document's session ends as it
++// always does. The embedder is told each step so that its shell can keep the
++// visitor in its own immersive view between the two sessions.
++class XrNavigationCarry : public WebContentsObserver,
++                          public WebContentsUserData<XrNavigationCarry> {
++ public:
++  ~XrNavigationCarry() override;
++
++  // Called by VRServiceImpl when the frame holding its immersive session
++  // starts a navigation that will replace its document.
++  static void OnNavigationStartedWhilePresenting(NavigationHandle* handle);
++
++  // Whether `rfh`'s current document holds an unused grant.
++  static bool HasGrant(RenderFrameHost* rfh);
++
++  // Uses `rfh`'s grant, if it holds one. Returns whether it did.
++  static bool ConsumeGrant(RenderFrameHost* rfh);
++
++ private:
++  friend WebContentsUserData<XrNavigationCarry>;
++  explicit XrNavigationCarry(WebContents* contents);
++
++  // WebContentsObserver
++  void DidFinishNavigation(NavigationHandle* handle) override;
++
++  int64_t pending_navigation_id_ = 0;
++
++  WEB_CONTENTS_USER_DATA_KEY_DECL();
++};
++
++// The grant itself, attached to the document that arrived.
++class XrSessionGrant : public DocumentUserData<XrSessionGrant> {
++ public:
++  ~XrSessionGrant() override;
++
++ private:
++  friend DocumentUserData<XrSessionGrant>;
++  explicit XrSessionGrant(RenderFrameHost* rfh);
++
++  DOCUMENT_USER_DATA_KEY_DECL();
++};
++
++}  // namespace content
++
++#endif  // CONTENT_BROWSER_XR_SERVICE_XR_NAVIGATION_CARRY_H_
+diff --git a/content/public/browser/xr_integration_client.cc b/content/public/browser/xr_integration_client.cc
+index 545827c16e..8cda0177af 100644
+--- a/content/public/browser/xr_integration_client.cc
++++ b/content/public/browser/xr_integration_client.cc
+@@ -33,4 +33,13 @@ std::unique_ptr<VrUiHost> XrIntegrationClient::CreateVrUiHost(
+   return nullptr;
+ }
+ 
++bool XrIntegrationClient::ShouldCarryImmersiveSessionAcrossNavigation(
++    NavigationHandle& handle) {
++  return false;
++}
++
++void XrIntegrationClient::OnImmersiveNavigationCarry(
++    WebContents& contents,
++    ImmersiveNavigationCarryPhase phase) {}
++
+ }  // namespace content
+diff --git a/content/public/browser/xr_integration_client.h b/content/public/browser/xr_integration_client.h
+index ba14b7cef9..eb23df52eb 100644
+--- a/content/public/browser/xr_integration_client.h
++++ b/content/public/browser/xr_integration_client.h
+@@ -19,8 +19,23 @@ class VRDeviceProvider;
+ }
+ 
+ namespace content {
++class NavigationHandle;
++class WebContents;
+ class XrInstallHelper;
+ 
++// BitBrowser: the steps of carrying an immersive session across a navigation.
++enum class ImmersiveNavigationCarryPhase {
++  // The frame holding the session started a navigation that will be carried.
++  // Its session is still running and will end as the old document goes.
++  kStarted,
++  // The navigation committed; the new document holds the grant.
++  kCommitted,
++  // The navigation did not commit, or committed to an error page. No grant.
++  kCancelled,
++  // The new document has used its grant to request a session.
++  kGrantUsed,
++};
++
+ using XRProviderList = std::vector<std::unique_ptr<device::VRDeviceProvider>>;
+ 
+ // This class is intended to provide implementers a means of accessing the
+@@ -70,6 +85,18 @@ class CONTENT_EXPORT XrIntegrationClient {
+       WebContents& contents,
+       const std::vector<device::mojom::XRViewPtr>& views,
+       mojo::PendingRemote<device::mojom::ImmersiveOverlay> overlay);
++
++  // BitBrowser: whether a navigation of the primary main frame that holds an
++  // immersive session should give the document it reaches one immersive-vr
++  // request without user activation. The default is no, which is upstream's
++  // behaviour.
++  virtual bool ShouldCarryImmersiveSessionAcrossNavigation(
++      NavigationHandle& handle);
++
++  // BitBrowser: told each step of a carried navigation, so that the embedder's
++  // shell can keep the visitor in its own immersive view between sessions.
++  virtual void OnImmersiveNavigationCarry(WebContents& contents,
++                                          ImmersiveNavigationCarryPhase phase);
+ };
+ 
+ }  // namespace content
+diff --git a/device/vr/public/mojom/vr_service.mojom b/device/vr/public/mojom/vr_service.mojom
+index ee92b0153f..ba51502af8 100644
+--- a/device/vr/public/mojom/vr_service.mojom
++++ b/device/vr/public/mojom/vr_service.mojom
+@@ -1066,6 +1066,13 @@ interface XRSessionMetricsRecorder {
+ interface VRServiceClient {
+   // Signals changes to the available physical device runtimes.
+   OnDeviceChanged();
++
++  // BitBrowser: the document this client belongs to may request one
++  // immersive-vr session without transient user activation, because the
++  // document before it held an immersive session when it navigated here (see
++  // the WebXR navigation proposal, immersive-web/navigation). Fires the
++  // `sessiongranted` event on navigator.xr.
++  OnSessionGranted();
+ };
+ 
+ enum EntityTypeForHitTest {
+diff --git a/device/vr/test/fake_vr_service_client.h b/device/vr/test/fake_vr_service_client.h
+index a2d31ab896..df41648476 100644
+--- a/device/vr/test/fake_vr_service_client.h
++++ b/device/vr/test/fake_vr_service_client.h
+@@ -24,6 +24,7 @@ class DEVICE_VR_EXPORT FakeVRServiceClient : public mojom::VRServiceClient {
+   ~FakeVRServiceClient() override;
+ 
+   void OnDeviceChanged() override {}
++  void OnSessionGranted() override {}
+   void SetLastDeviceId(mojom::XRDeviceId id);
+   bool CheckDeviceId(mojom::XRDeviceId id);
+ 
+diff --git a/third_party/blink/renderer/core/events/event_type_names.json5 b/third_party/blink/renderer/core/events/event_type_names.json5
+index 93208d25d4..83e1cc4133 100644
+--- a/third_party/blink/renderer/core/events/event_type_names.json5
++++ b/third_party/blink/renderer/core/events/event_type_names.json5
+@@ -300,6 +300,7 @@
+     "selectend",
+     "selectionchange",
+     "selectstart",
++    "sessiongranted",
+     "shippingaddresschange",
+     "shippingoptionchange",
+     "show",
+diff --git a/third_party/blink/renderer/modules/xr/xr_system.cc b/third_party/blink/renderer/modules/xr/xr_system.cc
+index 4ad2f0739d..9ac9efcb14 100644
+--- a/third_party/blink/renderer/modules/xr/xr_system.cc
++++ b/third_party/blink/renderer/modules/xr/xr_system.cc
+@@ -1056,9 +1056,19 @@ void XRSystem::RequestImmersiveSession(PendingRequestSessionQuery* query,
+     did_log_request_immersive_session_ = true;
+   }
+ 
+-  // Make sure the request is allowed
++  // Make sure the request is allowed.
++  // BitBrowser: a document granted a session after a navigation may make one
++  // immersive-vr request without user activation. Visibility is still checked.
++  const bool use_grant =
++      session_granted_ &&
++      query->mode() == device::mojom::blink::XRSessionMode::kImmersiveVr;
++  if (query->mode() == device::mojom::blink::XRSessionMode::kImmersiveVr) {
++    session_granted_ = false;
++  }
+   auto* immersive_session_request_error =
+-      CheckImmersiveSessionRequestAllowed(DomWindow());
++      use_grant ? (DomWindow()->document()->IsPageVisible() ? nullptr
++                                                           : kPageNotVisible)
++                : CheckImmersiveSessionRequestAllowed(DomWindow());
+   if (immersive_session_request_error) {
+     DVLOG(2) << __func__
+              << ": rejecting session - immersive session not allowed, reason: "
+@@ -1473,6 +1483,22 @@ void XRSystem::OnDeviceChanged() {
+   }
+ }
+ 
++// BitBrowser: the browser has granted this document one immersive-vr session
++// without user activation.
++void XRSystem::OnSessionGranted() {
++  session_granted_ = true;
++  DispatchSessionGranted();
++}
++
++void XRSystem::DispatchSessionGranted() {
++  ExecutionContext* context = GetExecutionContext();
++  if (session_granted_ && context &&
++      context->IsFeatureEnabled(
++          network::mojom::PermissionsPolicyFeature::kWebXr)) {
++    DispatchEvent(*blink::Event::Create(event_type_names::kSessiongranted));
++  }
++}
++
+ void XRSystem::OnSupportsSessionReturned(PendingSupportsSessionQuery* query,
+                                          bool supports_session) {
+   // The session query has returned and we're about to resolve or reject the
+@@ -1668,7 +1694,17 @@ void XRSystem::AddedEventListener(
+   if (!service_.is_bound())
+     return;
+ 
+-  if (event_type == event_type_names::kDevicechange) {
++  if (event_type == event_type_names::kDevicechange ||
++      event_type == event_type_names::kSessiongranted) {
++    // BitBrowser: a grant that arrived before this listener was added (because
++    // a devicechange listener bound the client first) is told again.
++    if (event_type == event_type_names::kSessiongranted && session_granted_) {
++      GetExecutionContext()
++          ->GetTaskRunner(TaskType::kMiscPlatformAPI)
++          ->PostTask(FROM_HERE,
++                     BindOnce(&XRSystem::DispatchSessionGranted,
++                              WrapWeakPersistent(this)));
++    }
+     // Register for notifications if we haven't already.
+     //
+     // See https://bit.ly/2S0zRAS for task types.
+diff --git a/third_party/blink/renderer/modules/xr/xr_system.h b/third_party/blink/renderer/modules/xr/xr_system.h
+index f3c6b42ee3..65a7f276d8 100644
+--- a/third_party/blink/renderer/modules/xr/xr_system.h
++++ b/third_party/blink/renderer/modules/xr/xr_system.h
+@@ -87,6 +87,7 @@ class XRSystem final : public EventTarget,
+   explicit XRSystem(Navigator&);
+ 
+   DEFINE_ATTRIBUTE_EVENT_LISTENER(devicechange, kDevicechange)
++  DEFINE_ATTRIBUTE_EVENT_LISTENER(sessiongranted, kSessiongranted)
+ 
+   ScriptPromise<IDLBoolean> isSessionSupported(ScriptState*,
+                                                const V8XRSessionMode&,
+@@ -105,6 +106,7 @@ class XRSystem final : public EventTarget,
+ 
+   // VRServiceClient overrides.
+   void OnDeviceChanged() override;
++  void OnSessionGranted() override;
+ 
+   // EventTarget overrides.
+   ExecutionContext* GetExecutionContext() const override;
+@@ -493,6 +495,14 @@ class XRSystem final : public EventTarget,
+   bool is_context_destroyed_ = false;
+   bool did_service_ever_disconnect_ = false;
+ 
++  // BitBrowser: the browser said this document may request one immersive-vr
++  // session without user activation (OnSessionGranted). Cleared by the first
++  // immersive-vr request, whatever its outcome. The browser checks and
++  // consumes its own record of the grant too; this is only so that the
++  // renderer's own activation check does not refuse the request first.
++  bool session_granted_ = false;
++  void DispatchSessionGranted();
++
+   HeapMojoRemote<device::mojom::blink::WebXrInternalsRendererListener>
+       webxr_internals_renderer_listener_;
+ };
+diff --git a/third_party/blink/renderer/modules/xr/xr_system.idl b/third_party/blink/renderer/modules/xr/xr_system.idl
+index 7fde5cae2d..91e25957f2 100644
+--- a/third_party/blink/renderer/modules/xr/xr_system.idl
++++ b/third_party/blink/renderer/modules/xr/xr_system.idl
+@@ -9,6 +9,8 @@
+     RuntimeEnabled=WebXR
+ ] interface XRSystem : EventTarget {
+   attribute EventHandler ondevicechange;
++  // BitBrowser: the WebXR navigation proposal (immersive-web/navigation).
++  attribute EventHandler onsessiongranted;
+   [CallWith=ScriptState, MeasureAs=XRIsSessionSupported, RaisesException] Promise<boolean> isSessionSupported(XRSessionMode mode);
+   [CallWith=ScriptState, MeasureAs=XRRequestSession, RaisesException] Promise<XRSession> requestSession(XRSessionMode mode, optional XRSessionInit options = {});
+ };
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.cc b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+index 697dbdb43d..ec35b43d0b 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.cc
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+@@ -4,7 +4,15 @@
+ 
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+ 
++#include <string>
++
++#include "base/command_line.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/time/time.h"
++#include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/xr_install_helper.h"
++#include "wolvic/browser/vr/wvr_api.h"
+ #include "wolvic/browser/vr/wvr_device_provider.h"
+ 
+ namespace wolvic {
+@@ -28,8 +36,67 @@ class WolvicInstallHelper : public content::XrInstallHelper {
+   }
+ };
+ 
++// BitBrowser: --bitbrowser-xr-carry=gesture|always|off. "gesture", the
++// default, carries a session only through a navigation the visitor started
++// themselves (a door taken with the trigger is one). "always" also carries
++// navigations a page starts on its own, for testing. "off" is upstream's
++// behaviour: every page asks for a press.
++constexpr char kCarrySwitch[] = "bitbrowser-xr-carry";
++
++constexpr base::TimeDelta kTransitionAfterCommit = base::Seconds(45);
++// Once the page has asked, how long its session may take to start before the
++// shell gives up on it (the request may have failed).
++constexpr base::TimeDelta kTransitionAfterRequest = base::Seconds(15);
++
+ }  // namespace
+ 
++bool WolvicXrIntegrationClient::ShouldCarryImmersiveSessionAcrossNavigation(
++    content::NavigationHandle& handle) {
++  const std::string mode =
++      base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++          kCarrySwitch);
++  if (mode == "off") {
++    return false;
++  }
++  if (mode == "always") {
++    return true;
++  }
++  return handle.HasUserGesture();
++}
++
++void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
++    content::WebContents& contents,
++    content::ImmersiveNavigationCarryPhase phase) {
++  switch (phase) {
++    case content::ImmersiveNavigationCarryPhase::kStarted:
++      transition_timer_.Stop();
++      WvrApi::SetNavigationTransition(true);
++      break;
++    case content::ImmersiveNavigationCarryPhase::kCommitted:
++      transition_timer_.Start(
++          FROM_HERE, kTransitionAfterCommit,
++          base::BindOnce(&WolvicXrIntegrationClient::EndNavigationTransition,
++                         base::Unretained(this)));
++      break;
++    case content::ImmersiveNavigationCarryPhase::kCancelled:
++      EndNavigationTransition();
++      break;
++    case content::ImmersiveNavigationCarryPhase::kGrantUsed:
++      // The session's own start ends the transition (WvrApi::StartWebXR).
++      // Should the request fail instead, this ends it.
++      transition_timer_.Start(
++          FROM_HERE, kTransitionAfterRequest,
++          base::BindOnce(&WolvicXrIntegrationClient::EndNavigationTransition,
++                         base::Unretained(this)));
++      break;
++  }
++}
++
++void WolvicXrIntegrationClient::EndNavigationTransition() {
++  transition_timer_.Stop();
++  WvrApi::SetNavigationTransition(false);
++}
++
+ std::unique_ptr<content::XrInstallHelper>
+ WolvicXrIntegrationClient::GetInstallHelper(
+     device::mojom::XRDeviceId device_id) {
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.h b/wolvic/browser/vr/wolvic_xr_integration_client.h
+index a1467088bc..aeea884209 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.h
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.h
+@@ -7,6 +7,7 @@
+ 
+ #include <memory>
+ 
++#include "base/timer/timer.h"
+ #include "base/types/pass_key.h"
+ #include "content/public/browser/browser_xr_runtime.h"
+ #include "content/public/browser/xr_integration_client.h"
+@@ -31,8 +32,23 @@ class WolvicXrIntegrationClient : public content::XrIntegrationClient {
+   std::unique_ptr<content::BrowserXRRuntime::Observer> CreateRuntimeObserver()
+       override;
+ 
++  // BitBrowser: carrying an immersive session through a door.
++  bool ShouldCarryImmersiveSessionAcrossNavigation(
++      content::NavigationHandle& handle) override;
++  void OnImmersiveNavigationCarry(
++      content::WebContents& contents,
++      content::ImmersiveNavigationCarryPhase phase) override;
++
+  private:
+   WolvicXrIntegrationClient() = default;
++
++  void EndNavigationTransition();
++
++  // How long the shell keeps the visitor in its own immersive view after a
++  // carried navigation commits, waiting for the new page to ask for its
++  // session. A page that never asks is a flat page, and the shell's windows
++  // come back when this runs out.
++  base::OneShotTimer transition_timer_;
+ };
+ 
+ }  // namespace wolvic
+diff --git a/wolvic/browser/vr/wvr_api.cc b/wolvic/browser/vr/wvr_api.cc
+index 7693638a1d..7e80063f8f 100644
+--- a/wolvic/browser/vr/wvr_api.cc
++++ b/wolvic/browser/vr/wvr_api.cc
+@@ -4,12 +4,37 @@
+ 
+ #include "wolvic/browser/vr/wvr_api.h"
+ 
++#include <atomic>
++
+ #include "base/android/jni_android.h"
+ #include "base/android/jni_string.h"
+ #include "wolvic/jni_headers/VRManager_jni.h"
+ 
+ namespace wolvic {
+ 
++namespace {
++// BitBrowser: whether a carried navigation is in progress. Read by every
++// WvrApi when it pushes its state, so that a session ending during the
++// navigation doesn't clear it.
++std::atomic<bool> g_navigation_transition{false};
++}  // namespace
++
++// static
++void WvrApi::SetNavigationTransition(bool active) {
++  g_navigation_transition.store(active);
++  JNIEnv* env = base::android::AttachCurrentThread();
++  auto* shmem = reinterpret_cast<mozilla::gfx::VRExternalShmem*>(
++      content::Java_VRManager_getExternalContext(env));
++  if (!shmem) {
++    return;
++  }
++  if (pthread_mutex_lock((pthread_mutex_t*)&(shmem->geckoMutex)) == 0) {
++    shmem->geckoState.navigationTransitionActive = active;
++    pthread_cond_signal((pthread_cond_t*)&(shmem->geckoCond));
++    pthread_mutex_unlock((pthread_mutex_t*)&(shmem->geckoMutex));
++  }
++}
++
+ WvrApi::WvrApi() {
+   JNIEnv* env = base::android::AttachCurrentThread();
+   shmem_ = reinterpret_cast<mozilla::gfx::VRExternalShmem*>(
+@@ -21,6 +46,7 @@ WvrApi::WvrApi() {
+ void WvrApi::PushState(NotifyCondition notify_cond) {
+   DCHECK(shmem_);
+ 
++  browser_state_.navigationTransitionActive = g_navigation_transition.load();
+   if (pthread_mutex_lock((pthread_mutex_t*)&(shmem_->geckoMutex)) == 0) {
+     shmem_->geckoState = browser_state_;
+     if (notify_cond == NotifyCondition::YES) {
+@@ -57,6 +83,8 @@ void WvrApi::PullState(const std::function<bool()>& wait_condition) {
+ }
+ 
+ void WvrApi::StartWebXR() {
++  // BitBrowser: a session starting ends any navigation transition.
++  g_navigation_transition.store(false);
+   // Indicate that we are ready to start immersive mode
+   browser_state_.presentationActive = true;
+   browser_state_.layerState[0].type =
+diff --git a/wolvic/browser/vr/wvr_api.h b/wolvic/browser/vr/wvr_api.h
+index 47626ab1ee..1e0f1aa981 100644
+--- a/wolvic/browser/vr/wvr_api.h
++++ b/wolvic/browser/vr/wvr_api.h
+@@ -25,6 +25,11 @@ class WvrApi {
+ 
+   void StartWebXR();
+   void ExitWebXR();
++
++  // BitBrowser: keeps the shell in its own immersive view between one page's
++  // session ending and the next page's starting (the shell's LinkTraversal
++  // state). Called on the browser's main thread, with or without a session.
++  static void SetNavigationTransition(bool active);
+   bool PresentingGenerationChanged();
+   bool SyncState(bool is_frame_submmitted,
+                  int32_t texture_handle,
+diff --git a/wolvic/browser/vr/wvr_device.cc b/wolvic/browser/vr/wvr_device.cc
+index 877b6e778c..f929ce729a 100644
+--- a/wolvic/browser/vr/wvr_device.cc
++++ b/wolvic/browser/vr/wvr_device.cc
+@@ -69,11 +69,20 @@ void WvrDevice::RequestSession(
+   DCHECK_EQ(options->mode, device::mojom::XRSessionMode::kImmersiveVr);
+ 
+   // We can only process one request at a time.
+-  if (pending_request_session_callback_) {
++  if (pending_request_session_callback_ || deferred_request_) {
+     std::move(callback).Run(nullptr);
+     return;
+   }
+ 
++  // BitBrowser: the previous page's session is still stopping (a carried
++  // navigation asks for the next session straight away). Wait for it.
++  if (stop_in_progress_) {
++    deferred_request_ =
++        base::BindOnce(&WvrDevice::RequestSession, GetWeakPtr(),
++                       std::move(options), std::move(callback));
++    return;
++  }
++
+   pending_request_session_callback_ = std::move(callback);
+ 
+   wvr_thread_ =
+@@ -164,6 +173,20 @@ void WvrDevice::OnPresentingControllerMojoConnectionError() {
+ void WvrDevice::StopPresenting(
+     device::mojom::XRRuntime::ShutdownSessionCallback on_completed) {
+   DCHECK(IsOnMainThread());
++  // BitBrowser: one stop at a time; a second asks to be told when it's done.
++  if (stop_in_progress_) {
++    if (on_completed) {
++      extra_stop_callbacks_.push_back(std::move(on_completed));
++    }
++    return;
++  }
++  if (!wvr_thread_) {
++    if (on_completed) {
++      std::move(on_completed).Run();
++    }
++    return;
++  }
++  stop_in_progress_ = true;
+   PostTaskToWvrThread(base::BindOnce(
+       &WvrManager::ExitWebXRPresentation,
+       wvr_thread_->GetWvrManager()->GetWeakPtr(),
+@@ -178,9 +201,19 @@ void WvrDevice::OnStopPresenting(
+   OnExitPresent();
+   exclusive_controller_receiver_.reset();
+   wvr_thread_ = nullptr;
++  stop_in_progress_ = false;
+ 
+   if (on_completed)
+     std::move(on_completed).Run();
++  for (auto& callback : extra_stop_callbacks_) {
++    std::move(callback).Run();
++  }
++  extra_stop_callbacks_.clear();
++
++  // BitBrowser: a request that waited for this stop.
++  if (deferred_request_) {
++    std::move(deferred_request_).Run();
++  }
+ }
+ 
+ }  // namespace wolvic
+diff --git a/wolvic/browser/vr/wvr_device.h b/wolvic/browser/vr/wvr_device.h
+index 6c757dc777..3d8d053b1a 100644
+--- a/wolvic/browser/vr/wvr_device.h
++++ b/wolvic/browser/vr/wvr_device.h
+@@ -6,6 +6,7 @@
+ #define WOLVIC_BROWSER_VR_WVR_DEVICE_H_
+ 
+ #include <memory>
++#include <vector>
+ 
+ #include "base/functional/callback.h"
+ #include "base/memory/scoped_refptr.h"
+@@ -65,6 +66,15 @@ class WvrDevice : public device::VRDeviceBase,
+   void SetFrameDataRestricted(bool restricted) override;
+ 
+   void OnPresentingControllerMojoConnectionError();
++  // BitBrowser: a session request that arrived while the previous session was
++  // still stopping, run once it has stopped. Without this, the new request
++  // replaced the session thread mid-shutdown and the old shutdown then
++  // removed the new one (the case upstream CL 8678613 fixes for OpenXR).
++  base::OnceClosure deferred_request_;
++  bool stop_in_progress_ = false;
++  std::vector<device::mojom::XRRuntime::ShutdownSessionCallback>
++      extra_stop_callbacks_;
++
+   void StopPresenting(
+       device::mojom::XRRuntime::ShutdownSessionCallback on_completed);
+   void OnStopPresenting(
+-- 
+2.43.0
+
