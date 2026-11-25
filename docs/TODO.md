@@ -22,6 +22,9 @@ web pages, honestly labelled, above the world.
 
 ## 1. A trusted panel over the world
 
+**Started 2026-11-25.** Milestone 1 (a page-opened window drawn as a panel
+over a running session) is built, not yet tried: [trusted-panel.md](trusted-panel.md).
+
 **What:** a window a page opens at the visitor's press (BitLogin's sign-in,
 its wallet, Files, Allow) is shown in VR as the browser's own panel, in front
 of the running world, with the address and lock drawn by the browser. The

@@ -1,0 +1,52 @@
+<!doctype html>
+<!-- BitBrowser test: does a window opened from inside VR appear as a panel over the
+     running session? Enter VR, pull the trigger: the page opens a window. In BitBrowser
+     it should appear in front of you while this room keeps drawing behind it. Press the
+     left Menu button, or the window's own Close, to close it. Needs https to run. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BitBrowser panel test</title>
+<body style="font: 16px system-ui; margin: 2em">
+<h1>Panel over a VR session</h1>
+<p><button id="enter">Enter VR</button></p>
+<pre id="log"></pre>
+<script>
+"use strict";
+const T0 = performance.now();
+const say = (s) => { document.getElementById("log").textContent += `+${Math.round(performance.now() - T0)}ms ${s}\n`; };
+// Chromium refuses to open data: addresses in a new window, so the window starts blank
+// and this page writes into it.
+const WINDOW_PAGE = (
+  '<!doctype html><meta name="viewport" content="width=device-width"><body style="font:20px system-ui;padding:1em;background:#fff">' +
+  '<h1>A window over the world</h1><p>If you can read this in VR, with the room still moving behind it, the panel works.</p>' +
+  '<p><input placeholder="Type here"></p><p><button onclick="window.close()">Close</button></p>');
+let session = null, frames = 0;
+document.getElementById("enter").onclick = async () => {
+  if (!navigator.xr) { say("no WebXR"); return; }
+  session = await navigator.xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor"] });
+  say("VR session started");
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2", { xrCompatible: true });
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  const space = await session.requestReferenceSpace("local");
+  session.addEventListener("end", () => say(`VR session ended after ${frames} frames`));
+  session.addEventListener("visibilitychange", () => say(`visibility: ${session.visibilityState}`));
+  session.addEventListener("select", () => {
+    const w = window.open("", "bitbrowser-panel-test", "popup,width=480,height=760");
+    if (!w) { say("window.open returned null (blocked?)"); return; }
+    w.document.open(); w.document.write(WINDOW_PAGE); w.document.close();
+    say("window opened");
+  });
+  const draw = (t, frame) => {
+    frames++;
+    // A colour that changes over time shows the room is still drawing behind the panel.
+    const c = (Math.sin(t / 700) + 1) / 2;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+    gl.clearColor(0.1, 0.2 + 0.5 * c, 0.6 - 0.4 * c, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    session.requestAnimationFrame(draw);
+  };
+  session.requestAnimationFrame(draw);
+};
+</script>
