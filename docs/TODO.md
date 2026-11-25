@@ -57,9 +57,20 @@ Two, together:
 - **a secret the visitor chooses once** (a picture or a word), shown only on
   the browser's own layer. A panel without it isn't the browser's;
 - **a button the page never receives.** Holding it always brings up the
-  browser's own layer. A real panel stays; a world's fake vanishes. Meta
-  reserves the Quest's menu button, so this has to be another one, chosen and
-  tried on the headset.
+  browser's own layer. A real panel stays; a world's fake vanishes.
+
+  **Which button, from the code (2026-11-25):** the left controller's **Menu
+  button (≡)**. Wolvic reads it itself and never passes it to a web page: it
+  has no WebXR button number (`OpenXRInputSource::GetImmersiveButton`
+  returns none for Menu and Back), so no world can see it pressed, let alone
+  fake its effect. With hand tracking, the left hand's palm-up pinch is the
+  same button (`isHandActionEnabled`, left hand only on Quest). Meta keeps the
+  right controller's Meta button and the right hand's pinch for the system,
+  and its SDK licence forbids changing what that button does; the left Menu
+  button is the one Meta leaves to the app. Today Wolvic uses it as Back, even
+  in VR (`BrowserWorld.cpp`, `wasGoBackButtonClicked`). **Proposed:** a short
+  press stays Back; holding it brings up the browser's own layer. How long a
+  hold, and whether it feels right, is for the headset.
 
 **Size:** weeks, roughly two to four. This is roadmap piece 6, and the piece
 most likely to hit a wall, since Wolvic hasn't done this before.
