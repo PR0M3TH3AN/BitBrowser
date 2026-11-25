@@ -120,3 +120,10 @@ A third one-off compiler crash happened during the patch build (a segfault in
 `color_chooser_popup_ui_controller.cc`, 2026-11-24 ~17:00), in a file unrelated
 to the patch; the retry finished the build. Three in about 7,700 steps, each in
 a different file: test this machine's memory before relying on its builds.
+
+## Trusted panel, milestone 1, 2026-11-25
+
+Wolvic commit `f622a10` on `bitbrowser`: a page-opened window shown as a
+panel over a running VR session (BitBrowser `docs/trusted-panel.md`). APK:
+`apks/bitbrowser-panel-m1-2026-11-25.apk`, which also has the crossing.
+Wolvic-only change, so a Gradle build of about a minute once the lock is free.

@@ -1,0 +1,593 @@
+From f622a10a536d27d78e083560a197b0e9c812ae23 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 25 Nov 2026 18:34:40 -0500
+Subject: [PATCH 2/2] BitBrowser: a page-opened window as a panel over a
+ running VR session
+
+While a page is in VR, a window it opens is shown as a panel in front of
+the running session instead of replacing the page in its window. The
+panel is drawn after the page's frame and before the controllers, takes
+the controllers' input while up, and closes on window.close() or the
+left Menu button, which no page receives. First milestone: no address
+bar, lock, secret or summon button yet. Not run on a device.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  40 ++++
+ .../ui/widgets/ImmersivePanelWidget.java      | 174 ++++++++++++++++++
+ .../ui/widgets/WidgetManagerDelegate.java     |   5 +
+ .../wolvic/ui/widgets/WindowWidget.java       |   6 +
+ app/src/main/cpp/BrowserWorld.cpp             | 114 +++++++++++-
+ app/src/main/cpp/BrowserWorld.h               |   3 +
+ app/src/main/cpp/VRBrowser.cpp                |  12 ++
+ app/src/main/cpp/VRBrowser.h                  |   1 +
+ 8 files changed, 349 insertions(+), 6 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 425228b..bc8217e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -83,6 +83,7 @@ import com.igalia.wolvic.ui.widgets.TrayWidget;
+ import com.igalia.wolvic.ui.widgets.UISurfaceTextureRenderer;
+ import com.igalia.wolvic.ui.widgets.UIWidget;
+ import com.igalia.wolvic.ui.widgets.VerticalTabsBar;
++import com.igalia.wolvic.ui.widgets.ImmersivePanelWidget;
+ import com.igalia.wolvic.ui.widgets.WebXRInterstitialWidget;
+ import com.igalia.wolvic.ui.widgets.Widget;
+ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+@@ -1138,6 +1139,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 }
+             } else if (widget instanceof OverlayContentWidget) {
+                 scale = 1.0f;
++            } else if (widget instanceof ImmersivePanelWidget) {
++                // BitBrowser: the panel shows a web page, like a window.
++                scale = 1.0f;
+             }
+             final float x = aX / scale;
+             final float y = aY / scale;
+@@ -1309,6 +1313,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+ 
+         runOnUiThread(() -> {
++            // BitBrowser: the panel belongs to the session that just ended.
++            if (mImmersivePanel != null) {
++                mImmersivePanel.close();
++            }
+             mWindows.exitImmersiveMode();
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onExitWebXR();
+@@ -1861,6 +1869,37 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         return mIsPresentingImmersive.getValue();
+     }
+ 
++    // BitBrowser: the panel over a running immersive session.
++    private ImmersivePanelWidget mImmersivePanel;
++
++    @Override
++    public boolean showImmersivePanel(@NonNull Session aSession) {
++        if (!isWebXRPresenting()) {
++            return false;
++        }
++        if (mImmersivePanel == null) {
++            mImmersivePanel = new ImmersivePanelWidget(this);
++        }
++        mImmersivePanel.open(aSession);
++        return true;
++    }
++
++    @Override
++    public void setImmersivePanel(int aHandle) {
++        queueRunnable(() -> setImmersivePanelNative(aHandle));
++    }
++
++    // Called from native when the visitor presses the Menu button while the panel is up.
++    @Keep
++    @SuppressWarnings("unused")
++    void handleImmersivePanelDismiss() {
++        runOnUiThread(() -> {
++            if (mImmersivePanel != null) {
++                mImmersivePanel.close();
++            }
++        });
++    }
++
+     @Override
+     public boolean isLaunchImmersive() {
+         // This method may be called before we have parsed the current Intent.
+@@ -2287,6 +2326,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void deleteCallbackNative(long aCallback);
+     private native void setCylinderDensityNative(float aDensity);
+     private native void setWebXRIntersitialStateNative(@WebXRInterstitialState int aState);
++    private native void setImmersivePanelNative(int aHandle);
+     private native void setIsServo(boolean aIsServo);
+     private native void setPointerModeNative(@PointerMode int aMode);
+     private native void setHandTrackingEnabledNative(boolean value);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+new file mode 100644
+index 0000000..9008d4d
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -0,0 +1,174 @@
++/* BitBrowser: a page-opened window shown as a panel in front of a running
++ * immersive WebXR session. This Source Code Form is subject to the terms of
++ * the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed
++ * with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.ui.widgets;
++
++import android.content.Context;
++import android.graphics.SurfaceTexture;
++import android.util.Log;
++import android.view.MotionEvent;
++import android.view.Surface;
++
++import androidx.annotation.NonNull;
++
++import com.igalia.wolvic.browser.api.WSession;
++import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.browser.engine.SessionStore;
++
++/**
++ * BitBrowser: while a page is in VR, a window it opens (a sign-in page, for
++ * example) is shown here instead of replacing that page in its window. The VR
++ * page keeps running underneath. The panel is drawn into the VR frame after
++ * the page and before the controllers, so the hands are always over it, and
++ * the controllers point at it instead of the page while it is up.
++ *
++ * It closes when its page calls window.close(), or when the visitor presses
++ * the left controller's Menu button, which no web page ever receives.
++ *
++ * First milestone only: no address bar or lock yet, no secret, no hold to
++ * summon the browser's own layer.
++ */
++public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDelegate {
++    private static final String LOGTAG = "BitBrowserPanel";
++
++    // A sign-in page is laid out for about 480 by 760 CSS pixels.
++    private static final int PANEL_WIDTH_DP = 480;
++    private static final int PANEL_HEIGHT_DP = 760;
++    private static final float PANEL_WIDTH_METERS = 0.6f;
++    private static final float PANEL_DISTANCE_METERS = 1.2f;
++
++    private Session mSession;
++    private Surface mSurface;
++    private int mSurfaceWidth;
++    private int mSurfaceHeight;
++
++    public ImmersivePanelWidget(Context aContext) {
++        super(aContext);
++    }
++
++    @Override
++    protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
++        // Drawn with the WebXR interstitial's scene, which is the one drawn
++        // during an immersive session.
++        aPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++        aPlacement.width = PANEL_WIDTH_DP;
++        aPlacement.height = PANEL_HEIGHT_DP;
++        aPlacement.worldWidth = WidgetPlacement.unitFromMeters(PANEL_WIDTH_METERS);
++        aPlacement.translationY = 0.0f;
++        aPlacement.translationZ = -WidgetPlacement.unitFromMeters(PANEL_DISTANCE_METERS);
++        aPlacement.anchorX = 0.5f;
++        aPlacement.anchorY = 0.5f;
++        aPlacement.cylinder = false;
++        aPlacement.visible = false;
++        // Drawn into the VR frame rather than as a separate OpenXR layer, so
++        // that the controllers can be drawn over it.
++        aPlacement.layer = false;
++    }
++
++    public boolean isOpen() {
++        return mSession != null;
++    }
++
++    /** Shows `aSession`, a window the VR page opened, as the panel. */
++    public void open(@NonNull Session aSession) {
++        if (mSession != null) {
++            close();
++        }
++        mSession = aSession;
++        mSession.addContentListener(this);
++        mSession.setActive(true);
++        mSession.updateLastUse();
++        show(REQUEST_FOCUS);
++        if (mWidgetManager != null) {
++            mWidgetManager.setImmersivePanel(getHandle());
++        }
++        Log.i(LOGTAG, "panel opened over the immersive session");
++    }
++
++    /** Closes the panel and the window it shows, as the window's own close would. */
++    public void close() {
++        if (mSession == null) {
++            return;
++        }
++        Session session = mSession;
++        mSession = null;
++        if (mWidgetManager != null) {
++            mWidgetManager.setImmersivePanel(0);
++        }
++        hide(REMOVE_WIDGET);
++        session.removeContentListener(this);
++        session.surfaceDestroyed();
++        mSurface = null;
++        SessionStore.get().destroySession(session);
++        Log.i(LOGTAG, "panel closed");
++    }
++
++    @Override
++    public void setSurfaceTexture(SurfaceTexture aTexture, final int aWidth, final int aHeight, Runnable aFirstDrawCallback) {
++        if (aTexture == null) {
++            setWillNotDraw(true);
++            return;
++        }
++        mSurfaceWidth = aWidth;
++        mSurfaceHeight = aHeight;
++        aTexture.setDefaultBufferSize(aWidth, aHeight);
++        mSurface = new Surface(aTexture);
++        callSurfaceChanged();
++        if (aFirstDrawCallback != null) {
++            aFirstDrawCallback.run();
++        }
++    }
++
++    @Override
++    public void setSurface(Surface aSurface, final int aWidth, final int aHeight, Runnable aFirstDrawCallback) {
++        mSurfaceWidth = aWidth;
++        mSurfaceHeight = aHeight;
++        mSurface = aSurface;
++        if (mSurface != null) {
++            callSurfaceChanged();
++        } else if (mSession != null) {
++            mSession.surfaceDestroyed();
++        }
++        if (aFirstDrawCallback != null) {
++            aFirstDrawCallback.run();
++        }
++    }
++
++    private void callSurfaceChanged() {
++        if (mSession != null && mSurface != null) {
++            mSession.surfaceChanged(mSurface, mBorderWidth, mBorderWidth,
++                    mSurfaceWidth - mBorderWidth * 2, mSurfaceHeight - mBorderWidth * 2);
++        }
++    }
++
++    @Override
++    public void handleTouchEvent(MotionEvent aEvent) {
++        WSession session = mSession != null ? mSession.getWSession() : null;
++        if (session == null) {
++            return;
++        }
++        if (aEvent.getActionMasked() == MotionEvent.ACTION_DOWN) {
++            requestFocus();
++            requestFocusFromTouch();
++        }
++        session.getPanZoomController().onTouchEvent(aEvent);
++    }
++
++    @Override
++    public void handleHoverEvent(MotionEvent aEvent) {
++        WSession session = mSession != null ? mSession.getWSession() : null;
++        if (session != null) {
++            session.getPanZoomController().onMotionEvent(aEvent);
++        }
++    }
++
++    // WSession.ContentDelegate
++    @Override
++    public void onCloseRequest(@NonNull WSession aSession) {
++        if (mSession != null && mSession.getWSession() == aSession) {
++            post(this::close);
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 91f70c8..858bc18 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -126,6 +126,11 @@ public interface WidgetManagerDelegate {
+     void setWebXRIntersitialState(@WebXRInterstitialState int aState);
+     boolean isWebXRIntersitialHidden();
+     boolean isWebXRPresenting();
++    // BitBrowser: a window opened by a page while it is in VR is shown as a
++    // panel in front of the running session. Returns false if it can't be.
++    boolean showImmersivePanel(@NonNull com.igalia.wolvic.browser.engine.Session aSession);
++    // BitBrowser: tells the native side which widget is the panel (0 for none).
++    void setImmersivePanel(int aHandle);
+     boolean isPermissionGranted(@NonNull String permission);
+     boolean isLaunchImmersive();
+     void requestPermission(String originator, @NonNull String permission, OriginatorType originatorType, WSession.PermissionDelegate.Callback aCallback);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index b8d5e55..81252f9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -1382,6 +1382,12 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+             Log.e(LOGTAG, "Attempting to stack same session.");
+             return;
+         }
++        // BitBrowser: while this window's page is in VR, a window it opens is
++        // shown as a panel in front of the running session instead of
++        // replacing the page here, which would hide it and end its session.
++        if (mWidgetManager.isWebXRPresenting() && mWidgetManager.showImmersivePanel(aSession)) {
++            return;
++        }
+         // e.g. tab opened via window.open()
+         aSession.updateLastUse();
+         Session current = mSession;
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 4a368b4..884c637 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -209,6 +209,8 @@ struct BrowserWorld::State {
+   WebXRInterstialState webXRInterstialState;
+   vrb::Matrix widgetsYaw;
+   bool wasWebXRRendering = false;
++  // BitBrowser: the panel over a running session (0 for none).
++  int32_t immersivePanelHandle = 0;
+   double lastBatteryLevelUpdate = -1.0;
+   bool reorientRequested = false;
+   LockMode lockMode = LockMode::NO_LOCK;
+@@ -263,6 +265,7 @@ struct BrowserWorld::State {
+   void UpdateTrackedKeyboard();
+   void SimulateBack();
+   void ClearWebXRControllerData();
++  void UpdateImmersivePanelInput();
+   void HandleControllerScroll(Controller& controller, int handle);
+   WidgetPtr GetWidget(int32_t aHandle) const;
+   WidgetPtr FindWidget(const std::function<bool(const WidgetPtr&)>& aCondition) const;
+@@ -733,6 +736,59 @@ BrowserWorld::State::HandleControllerScroll(Controller& controller, int handle)
+   }
+ }
+ 
++// BitBrowser: while the panel is up the controllers point at it, never at the
++// page. The left controller's Menu button, which no page receives, closes it.
++void
++BrowserWorld::State::UpdateImmersivePanelInput() {
++  WidgetPtr panel = GetWidget(immersivePanelHandle);
++  for (Controller& controller: controllers->GetControllers()) {
++    if (!controller.enabled || (controller.index < 0)) {
++      continue;
++    }
++    const bool menuPressed = !(controller.lastButtonState & ControllerDelegate::BUTTON_APP) &&
++                             (controller.buttonState & ControllerDelegate::BUTTON_APP);
++    const bool pressed = controller.buttonState & ControllerDelegate::BUTTON_TRIGGER ||
++                         controller.buttonState & ControllerDelegate::BUTTON_A ||
++                         controller.buttonState & ControllerDelegate::BUTTON_X;
++    const bool wasPressed = controller.lastButtonState & ControllerDelegate::BUTTON_TRIGGER ||
++                            controller.lastButtonState & ControllerDelegate::BUTTON_A ||
++                            controller.lastButtonState & ControllerDelegate::BUTTON_X;
++    controller.lastButtonState = controller.buttonState;
++    if (menuPressed) {
++      if (controller.widget) {
++        VRBrowser::HandleMotionEvent(controller.widget, controller.index, jboolean(true), jboolean(false),
++                                     controller.pointerX, controller.pointerY);
++        controller.widget = 0;
++      }
++      VRBrowser::HandleImmersivePanelDismiss();
++      continue;
++    }
++    if (!panel || !controller.hasAim) {
++      continue;
++    }
++    vrb::Vector hitPoint;
++    vrb::Vector hitNormal;
++    float distance = 0.0f;
++    bool isInWidget = false;
++    const bool dragging = pressed && wasPressed && controller.widget == immersivePanelHandle;
++    if (panel->TestControllerIntersection(controller.StartPoint(), controller.Direction(), hitPoint, hitNormal,
++                                          !dragging, isInWidget, distance) && (isInWidget || dragging)) {
++      float x = 0.0f, y = 0.0f;
++      panel->ConvertToWidgetCoordinates(hitPoint, x, y, !dragging);
++      if (x != controller.pointerX || y != controller.pointerY || pressed != wasPressed ||
++          controller.widget != immersivePanelHandle) {
++        controller.widget = immersivePanelHandle;
++        controller.pointerX = x;
++        controller.pointerY = y;
++        VRBrowser::HandleMotionEvent(immersivePanelHandle, controller.index, jboolean(true), jboolean(pressed), x, y);
++      }
++    } else if (controller.widget) {
++      VRBrowser::HandleMotionEvent(0, controller.index, jboolean(true), jboolean(pressed), 0.0f, 0.0f);
++      controller.widget = 0;
++    }
++  }
++}
++
+ void
+ BrowserWorld::State::ClearWebXRControllerData() {
+     for (Controller& controller: controllers->GetControllers()) {
+@@ -1255,7 +1311,12 @@ BrowserWorld::StartFrame() {
+   if (m.splashAnimation) {
+     TickSplashAnimation();
+   } else if (m.externalVR->IsPresenting()) {
+-    m.CheckBackButton();
++    if (m.immersivePanelHandle) {
++      // BitBrowser: the panel takes the controllers; Menu closes it instead of going Back.
++      m.UpdateImmersivePanelInput();
++    } else {
++      m.CheckBackButton();
++    }
+     createPassthroughLayerIfNeeded();
+     TickImmersive();
+   } else {
+@@ -1817,6 +1878,11 @@ BrowserWorld::SetWebXRInterstitalState(const WebXRInterstialState aState) {
+   m.webXRInterstialState = aState;
+ }
+ 
++void
++BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
++  m.immersivePanelHandle = aHandle;
++}
++
+ void
+ BrowserWorld::SetIsServo(const bool aIsServo) {
+   m.externalVR->SetSourceBrowser(aIsServo ? ExternalVR::VRBrowserType::Servo : ExternalVR::VRBrowserType::Gecko);
+@@ -1953,8 +2019,9 @@ BrowserWorld::TickImmersive() {
+       // Do not use one frame ahead prediction if not supported or we are rendering the spinner.
+       framePrediction = DeviceDelegate::FramePrediction::NO_FRAME_AHEAD;
+       m.device->StartFrame(framePrediction);
+-      if (m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+-          // Hide controller input until the interstitial is hidden.
++      if (m.webXRInterstialState != WebXRInterstialState::HIDDEN || m.immersivePanelHandle) {
++          // Hide controller input until the interstitial is hidden, or while
++          // BitBrowser's panel is up.
+           m.ClearWebXRControllerData();
+       }
+       m.externalVR->PushFramePoses(m.device->GetHeadTransform(), m.controllers->GetControllers(),
+@@ -1976,6 +2043,10 @@ BrowserWorld::TickImmersive() {
+           // can start the next XR RAF ASAP.
+           m.device->StartFrame(framePrediction);
+       }
++      if (m.immersivePanelHandle) {
++          // BitBrowser: the page gets no input while the panel is up.
++          m.ClearWebXRControllerData();
++      }
+       m.externalVR->PushFramePoses(m.device->GetHeadTransform(), m.controllers->GetControllers(),
+               m.context->GetTimestamp());
+   }
+@@ -1996,9 +2067,16 @@ BrowserWorld::TickImmersive() {
+           VRBrowser::OnWebXRRenderStateChange(true);
+           m.wasWebXRRendering = true;
+         }
+-        m.drawHandler = [=](device::Eye aEye) {
+-            DrawImmersive(aEye);
+-        };
++        if (m.immersivePanelHandle) {
++          m.rootWebXRInterstitial->SetTransform(m.device->GetReorientTransform());
++          m.drawHandler = [=](device::Eye aEye) {
++              DrawImmersiveWithPanel(aEye);
++          };
++        } else {
++          m.drawHandler = [=](device::Eye aEye) {
++              DrawImmersive(aEye);
++          };
++        }
+       }
+     }
+     m.frameEndHandler = [=]() {
+@@ -2020,6 +2098,25 @@ BrowserWorld::DrawImmersive(device::Eye aEye) {
+   m.blitter->Draw(aEye);
+ }
+ 
++// BitBrowser: the page's frame, then the panel, then the controllers, so the
++// hands are always over the panel. The immersive frame has no depth buffer, so
++// the order of drawing is the order of what is in front.
++void
++BrowserWorld::DrawImmersiveWithPanel(device::Eye aEye) {
++  ASSERT(m.device->ShouldRender());
++  const CameraPtr camera = aEye == device::Eye::Left ? m.leftCamera : m.rightCamera;
++  m.device->BindEye(aEye);
++  m.blitter->Draw(aEye);
++  VRB_GL_CHECK(glDepthMask(GL_FALSE));
++  m.drawList->Reset();
++  m.rootWebXRInterstitial->Cull(*m.cullVisitor, *m.drawList);
++  m.drawList->Draw(*camera);
++  m.drawList->Reset();
++  m.rootController->Cull(*m.cullVisitor, *m.drawList);
++  m.drawList->Draw(*camera);
++  VRB_GL_CHECK(glDepthMask(GL_TRUE));
++}
++
+ void
+ BrowserWorld::TickWebXRInterstitial() {
+   if (!m.device->ShouldRender())
+@@ -2316,6 +2413,11 @@ JNI_METHOD(void, setWebXRIntersitialStateNative)
+   crow::BrowserWorld::Instance().SetWebXRInterstitalState(value);
+ }
+ 
++JNI_METHOD(void, setImmersivePanelNative)
++(JNIEnv*, jobject, jint aHandle) {
++  crow::BrowserWorld::Instance().SetImmersivePanel(aHandle);
++}
++
+ JNI_METHOD(void, setIsServo)
+ (JNIEnv*, jobject, jboolean aIsServo) {
+   crow::BrowserWorld::Instance().SetIsServo(aIsServo);
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index 20f4364..bedd723 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -76,6 +76,8 @@ public:
+   void SetCylinderDensity(const float aDensity);
+   enum class WebXRInterstialState { FORCED, ALLOW_DISMISS, HIDDEN };
+   void SetWebXRInterstitalState(const WebXRInterstialState aState);
++  // BitBrowser: the widget shown as a panel over a running session, or 0.
++  void SetImmersivePanel(const int32_t aHandle);
+   void SetIsServo(const bool aIsServo);
+   void SetPointerMode(crow::DeviceDelegate::PointerMode);
+   void SetHandTrackingEnabled(bool);
+@@ -95,6 +97,7 @@ protected:
+   void TickWebXRInterstitial();
+   void DrawWorld(device::Eye aEye);
+   void DrawImmersive(device::Eye aEye);
++  void DrawImmersiveWithPanel(device::Eye aEye);
+   void DrawWebXRInterstitial(device::Eye aEye);
+   void DrawSplashAnimation(device::Eye aEye);
+   void CreateSkyBox(const std::string& aBasePath, const std::string& aExtension);
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index 7c092ef..1a856e0 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -36,6 +36,9 @@ const char* const kOnExitWebXRName = "onExitWebXR";
+ const char* const kOnExitWebXRSignature = "(J)V";
+ const char* const kOnDismissWebXRInterstitialName = "onDismissWebXRInterstitial";
+ const char* const kOnDismissWebXRInterstitialSignature = "()V";
++// BitBrowser: the Menu button pressed while the panel over the session is up.
++const char* const kHandleImmersivePanelDismissName = "handleImmersivePanelDismiss";
++const char* const kHandleImmersivePanelDismissSignature = "()V";
+ const char* const kOnWebXRRenderStateChangeName = "onWebXRRenderStateChange";
+ const char* const kOnWebXRRenderStateChangeSignature = "(Z)V";
+ const char* const kRenderPointerLayerName = "renderPointerLayer";
+@@ -95,6 +98,7 @@ jmethodID sRegisterExternalContext = nullptr;
+ jmethodID sOnEnterWebXR = nullptr;
+ jmethodID sOnExitWebXR = nullptr;
+ jmethodID sOnDismissWebXRInterstitial = nullptr;
++jmethodID sHandleImmersivePanelDismiss = nullptr;
+ jmethodID sOnWebXRRenderStateChange = nullptr;
+ jmethodID sRenderPointerLayer = nullptr;
+ jmethodID sGetStorageAbsolutePath = nullptr;
+@@ -149,6 +153,7 @@ VRBrowser::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+   sOnEnterWebXR = FindJNIMethodID(sEnv, sBrowserClass, kOnEnterWebXRName, kOnEnterWebXRSignature);
+   sOnExitWebXR = FindJNIMethodID(sEnv, sBrowserClass, kOnExitWebXRName, kOnExitWebXRSignature);
+   sOnDismissWebXRInterstitial = FindJNIMethodID(sEnv, sBrowserClass, kOnDismissWebXRInterstitialName, kOnDismissWebXRInterstitialSignature);
++  sHandleImmersivePanelDismiss = FindJNIMethodID(sEnv, sBrowserClass, kHandleImmersivePanelDismissName, kHandleImmersivePanelDismissSignature);
+   sOnWebXRRenderStateChange = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRRenderStateChangeName, kOnWebXRRenderStateChangeSignature);
+   sRenderPointerLayer = FindJNIMethodID(sEnv, sBrowserClass, kRenderPointerLayerName, kRenderPointerLayerSignature);
+   sGetStorageAbsolutePath = FindJNIMethodID(sEnv, sBrowserClass, kGetStorageAbsolutePathName, kGetStorageAbsolutePathSignature);
+@@ -203,6 +208,7 @@ VRBrowser::ShutdownJava() {
+   sOnEnterWebXR = nullptr;
+   sOnExitWebXR = nullptr;
+   sOnDismissWebXRInterstitial = nullptr;
++  sHandleImmersivePanelDismiss = nullptr;
+   sOnWebXRRenderStateChange = nullptr;
+   sRenderPointerLayer = nullptr;
+   sGetStorageAbsolutePath = nullptr;
+@@ -321,6 +327,12 @@ void VRBrowser::OnDismissWebXRInterstitial() {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::HandleImmersivePanelDismiss() {
++  if (!ValidateMethodID(sEnv, sActivity, sHandleImmersivePanelDismiss, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sHandleImmersivePanelDismiss);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void VRBrowser::OnWebXRRenderStateChange(const bool aRendering) {
+   if (!ValidateMethodID(sEnv, sActivity, sOnWebXRRenderStateChange, __FUNCTION__)) { return; }
+   sEnv->CallVoidMethod(sActivity, sOnWebXRRenderStateChange, (jboolean) aRendering);
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index e45cde4..303af53 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -32,6 +32,7 @@ void RegisterExternalContext(jlong aContext);
+ void OnEnterWebXR();
+ void OnExitWebXR(const std::function<void()>& aCallback);
+ void OnDismissWebXRInterstitial();
++void HandleImmersivePanelDismiss();
+ void OnWebXRRenderStateChange(const bool aRendering);
+ void RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback);
+ std::string GetStorageAbsolutePath(const std::string& aRelativePath);
+-- 
+2.43.0
+
