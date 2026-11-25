@@ -1,0 +1,26 @@
+# BitBrowser's patches
+
+A copy of every change BitBrowser makes to the engine and the app, kept here
+so that no work lives only on one laptop (NSWP fleet rule 15). Until the two
+forks exist, these files are the record; the working copies are on local
+branches named `bitbrowser` in `~/bitbrowser-build`.
+
+| Folder | Applies to | Base |
+|---|---|---|
+| `chromium/` | [Igalia/wolvic-chromium](https://github.com/Igalia/wolvic-chromium), branch `wolvic` | `2b07fb4280`, Chromium 150.0.7871.93 |
+| `wolvic/` | [Igalia/wolvic](https://github.com/Igalia/wolvic) | `5e1069d` |
+
+Apply with `git am` on a checkout of the base, for example:
+
+```bash
+cd ~/bitbrowser-build/chromium/src && git switch -c bitbrowser 2b07fb4280 && git am ~/Documents/GitHub/BitBrowser/patches/chromium/*.patch
+```
+
+What each patch does: [../docs/crossing.md](../docs/crossing.md).
+
+**Licences.** These patches change other projects' files, and the changes
+take those files' licences, not this repository's MIT: BSD-3-Clause for
+Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
+in them.
+
+**Not yet run on a device.**
