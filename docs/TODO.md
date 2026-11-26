@@ -78,6 +78,38 @@ Two, together:
 **Size:** weeks, roughly two to four. This is roadmap piece 6, and the piece
 most likely to hit a wall, since Wolvic hasn't done this before.
 
+## 1b. Picking a file inside VR
+
+Asked for by the NSWP session on 2026-11-25, from the kit's headset menu
+design: "Pick a file from the headset's own storage inside immersive VR."
+
+**What:** a page in VR asks for a file (the kit's file rows, BitLogin's
+Files), and the browser's own picker appears as a trusted panel over the
+running session. Today no browser can do this, so the kit's file rows step
+out of VR first (`outOfVr` "file").
+
+**From the code:**
+
+- When a page asks for a file, Wolvic's Chromium build hands it to Wolvic
+  (`WolvicWebContentsDelegate::RunFileChooser`), and Wolvic shows **its own
+  in-VR picker**, `FilePromptWidget`, not Android's flat system one
+  (`PromptDelegate.onFilePrompt`).
+- That picker is an ordinary Wolvic widget, so during a VR session it is
+  never drawn, for the same reason a window wasn't before milestone 1.
+- A page can ask for a file from inside VR: a trigger press counts as the
+  visitor's action (Chromium's XR select events give user activation), and
+  that is what `input.click()` on a file field needs.
+
+**The work:** let any of Wolvic's own prompts be the panel, not only a
+page-opened window. That means putting the picker in the scene drawn during a
+session, routing the controllers to it, and closing it with the Menu button
+as a cancel. The same change would bring Wolvic's other prompts into VR too:
+permission requests, `alert` and `confirm`, and sign-in boxes for a site.
+
+**Size:** days, once milestone 1 has worked on the headset. Unknown until
+then: whether Wolvic's picker reads well at that distance, and whether it can
+see the files the visitor expects (it lists what Android lets it see).
+
 ## 2. Trusted pairing
 
 **What:** pairing a headset with another device, with the code and number
