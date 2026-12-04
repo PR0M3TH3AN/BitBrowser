@@ -1,8 +1,12 @@
 # `window.nswp` and the browser's Airlock: milestone 1
 
-Started 2026-12-03 at the owner's word ("Yes, start it"). **Built into the
-code, not yet compiled into an APK nor run on a headset** until this file
-says otherwise. Everything below says what the code is meant to do.
+Started 2026-12-03 at the owner's word ("Yes, start it"). **Built on
+2026-12-03; not yet run on a headset.** Everything below says what the code
+is meant to do.
+
+APK: `~/bitbrowser-build/apks/bitbrowser-bridge-m1-2026-12-03.apk` (SHA-256
+begins `4e6c207183071d46`). It also carries the crossing, the trusted panel
+and WebXR incubations. Engine commit `bitbrowser` branch, Wolvic `c0a2962`.
 
 The contract is NSWP `browser/spec.md`, section 4. The kit's side is
 `portal.go()` in NSWP `packages/sdk/src/index.ts`: when `window.nswp.navigate`
