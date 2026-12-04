@@ -1,0 +1,44 @@
+<!doctype html>
+<!-- BitBrowser test: the other side of the door in index.html. It asks for VR the
+     moment the browser grants it (sessiongranted), with no press, the way the kit
+     does. In VR the room is orange. Pull a trigger to go back through the Airlock. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BitBrowser nswp test: arrived</title>
+<body style="font: 16px system-ui; margin: 2em">
+<h1>Arrived</h1>
+<p><button id="enter">Enter VR</button></p>
+<pre id="log"></pre>
+<script>
+"use strict";
+const T0 = performance.now();
+const say = (s) => { document.getElementById("log").textContent += `+${Math.round(performance.now() - T0)}ms ${s}\n`; };
+const BACK = new URL("index.html", location.href).href;
+let session = null, frames = 0;
+say(`window.nswp ${typeof window.nswp?.navigate === "function" ? "here" : "absent"}`);
+const start = async (why) => {
+  if (session) return;
+  try {
+    session = await navigator.xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor"] });
+  } catch (e) { say(`requestSession (${why}) failed: ${e.message}`); return; }
+  say(`VR session started (${why})`);
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2", { xrCompatible: true });
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  await session.requestReferenceSpace("local");
+  session.addEventListener("end", () => { say(`VR session ended after ${frames} frames`); session = null; });
+  session.addEventListener("select", () => window.nswp?.navigate({ url: BACK }, { immersive: true }));
+  const draw = (t) => {
+    if (frames++ === 0) say("first frame");
+    const c = (Math.sin(t / 700) + 1) / 2;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+    gl.clearColor(0.7 + 0.2 * c, 0.35, 0.05, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    session.requestAnimationFrame(draw);
+  };
+  session.requestAnimationFrame(draw);
+};
+navigator.xr?.addEventListener("sessiongranted", () => { say("sessiongranted"); start("granted"); });
+document.getElementById("enter").onclick = () => start("button");
+</script>

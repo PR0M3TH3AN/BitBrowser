@@ -144,7 +144,11 @@ start a new one.
 
 ## The bridge, as agreed with the NSWP session (2026-11-21)
 
-Not built. The kit's side is NSWP `packages/sdk/src/index.ts`, `portal.go`.
+Milestone 1 built 2026-12-03, not yet run: [docs/bridge.md](docs/bridge.md).
+`window.nswp` with `can`, `navigate` and `home`, and a first browser Airlock
+drawn over the running world. It makes a plain visit (no arrival context yet)
+and can't open Nostr-address doors. The kit's side is NSWP
+`packages/sdk/src/index.ts`, `portal.go`.
 
 - `nswp.navigate(dest, carried)`. `dest` is
   `{ naddr?, url?, entryPoint? }`. `carried` is what the visitor takes through

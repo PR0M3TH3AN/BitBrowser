@@ -1,0 +1,747 @@
+From 39dfb7610752a8e172549fdb4c25fc24702332fe Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:59:32 -0500
+Subject: [PATCH] BitBrowser: window.nswp, the bridge a page uses to ask for a
+ door
+
+Puts window.nswp (can, navigate, home) in the top-level frame of every
+secure page. navigate() and home() reach the browser over a new mojo
+interface, are ignored without the visitor's press, and have the
+destination checked as NSWP's Airlock checks it (https only, no
+credentials, registrable domain with private suffixes, warnings). The
+result goes to Wolvic's Java delegate, which draws the browser's own
+Airlock. The page's carried state is not sent.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                               |  15 ++
+ wolvic/bitbrowser/nswp.mojom                  |  16 ++
+ wolvic/bitbrowser/nswp_destination.cc         |  89 +++++++++++
+ wolvic/bitbrowser/nswp_destination.h          |  31 ++++
+ wolvic/bitbrowser/nswp_host.cc                | 117 +++++++++++++++
+ wolvic/bitbrowser/nswp_host.h                 |  42 ++++++
+ .../wolvic_browser_interface_binders.cc       |   5 +
+ .../browser/wolvic_web_contents_delegate.cc   |  39 +++++
+ wolvic/browser/wolvic_web_contents_delegate.h |  15 ++
+ .../wolvic/WolvicWebContentsDelegate.java     |  21 +++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     | 138 ++++++++++++++++++
+ wolvic/renderer/bitbrowser_nswp_bridge.h      |  32 ++++
+ .../wolvic_content_renderer_client.cc         |   3 +
+ 13 files changed, 563 insertions(+)
+ create mode 100644 wolvic/bitbrowser/nswp.mojom
+ create mode 100644 wolvic/bitbrowser/nswp_destination.cc
+ create mode 100644 wolvic/bitbrowser/nswp_destination.h
+ create mode 100644 wolvic/bitbrowser/nswp_host.cc
+ create mode 100644 wolvic/bitbrowser/nswp_host.h
+ create mode 100644 wolvic/renderer/bitbrowser_nswp_bridge.cc
+ create mode 100644 wolvic/renderer/bitbrowser_nswp_bridge.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index b0a24e63e1..a95a265ee7 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -6,6 +6,7 @@ import("//build/config/android/config.gni")
+ import("//build/config/android/rules.gni")
+ import("//device/vr/buildflags/buildflags.gni")
+ import("//third_party/jni_zero/jni_zero.gni")
++import("//mojo/public/tools/bindings/mojom.gni")
+ import("//tools/grit/repack.gni")
+ 
+ assert(enable_vr)
+@@ -16,6 +17,13 @@ assert(is_android)
+ group("empty_group") {
+ }
+ 
++# BitBrowser: window.nswp, the bridge a page uses to ask for a door.
++mojom("bitbrowser_mojom") {
++  sources = [ "bitbrowser/nswp.mojom" ]
++  generate_java = false
++  disable_variants = true
++}
++
+ shared_library("libcontent_native") {
+   sources = [
+     "../content/shell/browser/shell.cc",
+@@ -103,6 +111,12 @@ shared_library("libcontent_native") {
+     "browser/wolvic_web_contents_delegate.h",
+     "browser/service_tab_launcher.cc",
+     "browser/service_tab_launcher.h",
++    "bitbrowser/nswp_destination.cc",
++    "bitbrowser/nswp_destination.h",
++    "bitbrowser/nswp_host.cc",
++    "bitbrowser/nswp_host.h",
++    "renderer/bitbrowser_nswp_bridge.cc",
++    "renderer/bitbrowser_nswp_bridge.h",
+     "renderer/browser_exposed_renderer_interfaces.cc",
+     "renderer/browser_exposed_renderer_interfaces.h",
+     "renderer/wolvic_content_renderer_client.cc",
+@@ -124,6 +138,7 @@ shared_library("libcontent_native") {
+     "wolvic_permission_manager.h",
+   ]
+   deps = [
++    ":bitbrowser_mojom",
+     ":content_native_lib",
+     ":jni_headers",
+     "//components/os_crypt/async/browser",
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+new file mode 100644
+index 0000000000..65807b3db8
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -0,0 +1,16 @@
++// BitBrowser: the bridge a page uses to ask the browser for a door
++// (`window.nswp`, NSWP browser/spec.md section 4). The page's side lives in
++// the renderer (wolvic/renderer/bitbrowser_nswp_bridge.cc); the browser's in
++// nswp_host.cc. Nothing here carries anything about the visitor.
++
++module bitbrowser.mojom;
++
++interface NswpHost {
++  // The page's destination object (`{url}` or `{naddr}`), as JSON, at most
++  // 16 KiB. The browser checks it and draws its own Airlock; the page is told
++  // nothing back.
++  Navigate(string destination_json);
++
++  // Go to the visitor's home, through the same Airlock.
++  Home();
++};
+diff --git a/wolvic/bitbrowser/nswp_destination.cc b/wolvic/bitbrowser/nswp_destination.cc
+new file mode 100644
+index 0000000000..07953d64ef
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_destination.cc
+@@ -0,0 +1,89 @@
++#include "wolvic/bitbrowser/nswp_destination.h"
++
++#include <string_view>
++
++#include "base/strings/string_split.h"
++#include "base/strings/string_util.h"
++#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
++#include "url/gurl.h"
++#include "url/url_constants.h"
++
++namespace bitbrowser {
++
++namespace {
++
++// NSWP's LIMITS.maxUrlLength.
++constexpr size_t kMaxUrlLength = 2048;
++
++using net::registry_controlled_domains::GetCanonicalHostRegistryLength;
++using net::registry_controlled_domains::EXCLUDE_UNKNOWN_REGISTRIES;
++using net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES;
++using net::registry_controlled_domains::INCLUDE_UNKNOWN_REGISTRIES;
++
++}  // namespace
++
++NswpDestination CheckNswpDestination(const std::string& input) {
++  NswpDestination out;
++  std::string raw(base::TrimWhitespaceASCII(input, base::TRIM_ALL));
++  if (raw.empty()) {
++    out.error = "destination_missing";
++    return out;
++  }
++  if (raw.size() > kMaxUrlLength) {
++    out.error = "url_too_long";
++    return out;
++  }
++  GURL url(raw);
++  if (!url.is_valid()) {
++    out.error = "url_invalid";
++    return out;
++  }
++  // No local exception: the kit allows http://localhost only when asked to,
++  // for development, and an Airlock may be stricter but never looser.
++  if (!url.SchemeIs(url::kHttpsScheme)) {
++    out.error = "url_not_https";
++    return out;
++  }
++  if (url.has_username() || url.has_password()) {
++    out.error = "url_has_credentials";
++    return out;
++  }
++
++  out.url = url.spec();
++  out.hostname = url.host();
++  if (url.HostIsIPAddress()) {
++    out.warnings.push_back("ip_address_host");
++  } else {
++    // Private suffixes (vercel.app, github.io) count: every site under them
++    // belongs to someone different.
++    size_t known = GetCanonicalHostRegistryLength(
++        out.hostname, EXCLUDE_UNKNOWN_REGISTRIES, INCLUDE_PRIVATE_REGISTRIES);
++    size_t any = GetCanonicalHostRegistryLength(
++        out.hostname, INCLUDE_UNKNOWN_REGISTRIES, INCLUDE_PRIVATE_REGISTRIES);
++    if (known == 0 || known == std::string::npos) {
++      out.warnings.push_back("unknown_suffix");
++    }
++    if (any != 0 && any != std::string::npos && any < out.hostname.size()) {
++      // The label before the suffix, and the suffix.
++      std::string_view rest(out.hostname.data(),
++                            out.hostname.size() - any - 1);
++      size_t dot = rest.rfind('.');
++      size_t start = dot == std::string_view::npos ? 0 : dot + 1;
++      out.registrable_domain = out.hostname.substr(start);
++      out.host_prefix = out.hostname.substr(0, start);
++    }
++  }
++  for (const auto& label : base::SplitStringPiece(
++           out.hostname, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL)) {
++    if (base::StartsWith(label, "xn--")) {
++      out.warnings.push_back("punycode_hostname");
++      break;
++    }
++  }
++  if (url.has_port()) {
++    out.warnings.push_back("non_default_port");
++  }
++  return out;
++}
++
++}  // namespace bitbrowser
+diff --git a/wolvic/bitbrowser/nswp_destination.h b/wolvic/bitbrowser/nswp_destination.h
+new file mode 100644
+index 0000000000..8ae4e883a9
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_destination.h
+@@ -0,0 +1,31 @@
++// BitBrowser: the destination check an Airlock makes before anything else,
++// held to NSWP's own examples (vectors/destinations.json), with no code
++// shared with the kit.
++
++#ifndef WOLVIC_BITBROWSER_NSWP_DESTINATION_H_
++#define WOLVIC_BITBROWSER_NSWP_DESTINATION_H_
++
++#include <string>
++#include <vector>
++
++namespace bitbrowser {
++
++struct NswpDestination {
++  // Empty when the destination was refused.
++  std::string error;
++  std::string url;
++  std::string hostname;
++  // Empty for an IP address.
++  std::string registrable_domain;
++  // Everything left of the registrable domain, shown de-emphasised.
++  std::string host_prefix;
++  std::vector<std::string> warnings;
++
++  bool ok() const { return error.empty(); }
++};
++
++NswpDestination CheckNswpDestination(const std::string& input);
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_DESTINATION_H_
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+new file mode 100644
+index 0000000000..7a5043eedb
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -0,0 +1,117 @@
++#include "wolvic/bitbrowser/nswp_host.h"
++
++#include <optional>
++
++#include "base/json/json_reader.h"
++#include "base/logging.h"
++#include "base/strings/string_util.h"
++#include "base/values.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "wolvic/bitbrowser/nswp_destination.h"
++#include "wolvic/browser/wolvic_contents.h"
++#include "wolvic/browser/wolvic_web_contents_delegate.h"
++
++namespace bitbrowser {
++
++namespace {
++
++// The kit refuses an arrival longer than this; a destination is far smaller.
++constexpr size_t kMaxDestinationJson = 16 * 1024;
++
++wolvic::WolvicWebContentsDelegate* DelegateFor(
++    content::RenderFrameHost& render_frame_host) {
++  content::WebContents* web_contents =
++      content::WebContents::FromRenderFrameHost(&render_frame_host);
++  // Every tab Wolvic makes has its WolvicContents, which installs a
++  // WolvicWebContentsDelegate; anything else gets no Airlock.
++  if (!web_contents || !wolvic::WolvicContents::FromWebContents(web_contents) ||
++      !web_contents->GetDelegate()) {
++    return nullptr;
++  }
++  return static_cast<wolvic::WolvicWebContentsDelegate*>(
++      web_contents->GetDelegate());
++}
++
++}  // namespace
++
++// static
++void NswpHostImpl::Create(content::RenderFrameHost* render_frame_host,
++                          mojo::PendingReceiver<mojom::NswpHost> receiver) {
++  if (render_frame_host->GetParentOrOuterDocument()) {
++    return;
++  }
++  // Owned by the document: it goes when the page does.
++  new NswpHostImpl(*render_frame_host, std::move(receiver));
++}
++
++NswpHostImpl::NswpHostImpl(content::RenderFrameHost& render_frame_host,
++                           mojo::PendingReceiver<mojom::NswpHost> receiver)
++    : DocumentService(render_frame_host, std::move(receiver)) {}
++
++NswpHostImpl::~NswpHostImpl() = default;
++
++bool NswpHostImpl::MayAsk(const char* what) {
++  if (!render_frame_host().IsInPrimaryMainFrame()) {
++    LOG(WARNING) << "BitBrowser nswp." << what
++                 << ": not the page being shown; ignored";
++    return false;
++  }
++  // A door is the visitor's choice: a trigger press in VR counts, as it does
++  // for the crossing itself.
++  if (!render_frame_host().HasTransientUserActivation()) {
++    LOG(WARNING) << "BitBrowser nswp." << what
++                 << ": no press from the visitor; ignored";
++    return false;
++  }
++  return true;
++}
++
++void NswpHostImpl::Navigate(const std::string& destination_json) {
++  if (!MayAsk("navigate")) {
++    return;
++  }
++  NswpDestination checked;
++  std::string naddr;
++  std::optional<base::Value> value =
++      destination_json.size() > kMaxDestinationJson
++          ? std::nullopt
++          : base::JSONReader::Read(destination_json,
++                                   base::JSON_PARSE_RFC);
++  if (!value || !value->is_dict()) {
++    checked.error = "destination_missing";
++  } else if (const std::string* url = value->GetDict().FindString("url")) {
++    checked = CheckNswpDestination(*url);
++  } else if (const std::string* found = value->GetDict().FindString("naddr")) {
++    // Finding a Nostr address needs relays, which this browser doesn't talk
++    // to yet. The Airlock says so; the visitor stays where they are.
++    naddr = found->substr(0, 400);
++    checked.error = "naddr_not_supported";
++  } else {
++    checked.error = "destination_missing";
++  }
++  LOG(INFO) << "BitBrowser nswp.navigate: "
++            << (checked.ok() ? checked.url : checked.error);
++  if (wolvic::WolvicWebContentsDelegate* delegate =
++          DelegateFor(render_frame_host())) {
++    delegate->OnNswpNavigate(
++        content::WebContents::FromRenderFrameHost(&render_frame_host()),
++        checked.url, naddr, checked.hostname, checked.registrable_domain,
++        checked.host_prefix, base::JoinString(checked.warnings, ","),
++        checked.error, origin().Serialize());
++  }
++}
++
++void NswpHostImpl::Home() {
++  if (!MayAsk("home")) {
++    return;
++  }
++  if (wolvic::WolvicWebContentsDelegate* delegate =
++          DelegateFor(render_frame_host())) {
++    delegate->OnNswpHome(
++        content::WebContents::FromRenderFrameHost(&render_frame_host()),
++        origin().Serialize());
++  }
++}
++
++}  // namespace bitbrowser
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+new file mode 100644
+index 0000000000..f9d6bbeb10
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -0,0 +1,42 @@
++// BitBrowser: the browser's side of `window.nswp`. One per document, bound
++// only for a page's top-level frame.
++
++#ifndef WOLVIC_BITBROWSER_NSWP_HOST_H_
++#define WOLVIC_BITBROWSER_NSWP_HOST_H_
++
++#include <string>
++
++#include "content/public/browser/document_service.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "wolvic/bitbrowser/nswp.mojom.h"
++
++namespace content {
++class RenderFrameHost;
++}
++
++namespace bitbrowser {
++
++class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
++ public:
++  static void Create(content::RenderFrameHost* render_frame_host,
++                     mojo::PendingReceiver<mojom::NswpHost> receiver);
++
++  NswpHostImpl(const NswpHostImpl&) = delete;
++  NswpHostImpl& operator=(const NswpHostImpl&) = delete;
++
++  // mojom::NswpHost:
++  void Navigate(const std::string& destination_json) override;
++  void Home() override;
++
++ private:
++  NswpHostImpl(content::RenderFrameHost& render_frame_host,
++               mojo::PendingReceiver<mojom::NswpHost> receiver);
++  ~NswpHostImpl() override;
++
++  // Only the page the visitor is looking at, and only at their press.
++  bool MayAsk(const char* what);
++};
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_HOST_H_
+diff --git a/wolvic/browser/wolvic_browser_interface_binders.cc b/wolvic/browser/wolvic_browser_interface_binders.cc
+index bcaf533024..65a1049fb4 100644
+--- a/wolvic/browser/wolvic_browser_interface_binders.cc
++++ b/wolvic/browser/wolvic_browser_interface_binders.cc
+@@ -7,6 +7,8 @@
+ #include "services/service_manager/public/cpp/interface_provider.h"
+ #include "third_party/blink/public/mojom/installedapp/installed_app_provider.mojom.h"
+ #include "third_party/blink/public/mojom/payments/payment_request.mojom.h"
++#include "wolvic/bitbrowser/nswp.mojom.h"
++#include "wolvic/bitbrowser/nswp_host.h"
+ 
+ namespace wolvic::internal {
+ 
+@@ -23,6 +25,9 @@ void PopulateWolvicFrameBinders(
+       &ForwardToJavaFrame<payments::mojom::PaymentRequest>));
+   map->Add<blink::mojom::InstalledAppProvider>(base::BindRepeating(
+       &ForwardToJavaFrame<blink::mojom::InstalledAppProvider>));
++  // BitBrowser: window.nswp's browser side.
++  map->Add<bitbrowser::mojom::NswpHost>(
++      base::BindRepeating(&bitbrowser::NswpHostImpl::Create));
+ }
+ 
+ }  // namespace wolvic::internal
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index e02f4c9a75..5b98f040bb 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -47,6 +47,45 @@ void WolvicWebContentsDelegate::OnDidGetManifest(
+       base::android::ConvertUTF8ToJavaString(env, raw_manifest));
+ }
+ 
++void WolvicWebContentsDelegate::OnNswpNavigate(
++    content::WebContents* web_contents,
++    const std::string& url,
++    const std::string& naddr,
++    const std::string& hostname,
++    const std::string& registrable_domain,
++    const std::string& host_prefix,
++    const std::string& warnings,
++    const std::string& error,
++    const std::string& from_origin) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    return;
++  }
++  using base::android::ConvertUTF8ToJavaString;
++  Java_WolvicWebContentsDelegate_onNswpNavigate(
++      env, java_delegate, ConvertUTF8ToJavaString(env, url),
++      ConvertUTF8ToJavaString(env, naddr),
++      ConvertUTF8ToJavaString(env, hostname),
++      ConvertUTF8ToJavaString(env, registrable_domain),
++      ConvertUTF8ToJavaString(env, host_prefix),
++      ConvertUTF8ToJavaString(env, warnings),
++      ConvertUTF8ToJavaString(env, error),
++      ConvertUTF8ToJavaString(env, from_origin));
++}
++
++void WolvicWebContentsDelegate::OnNswpHome(content::WebContents* web_contents,
++                                           const std::string& from_origin) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    return;
++  }
++  Java_WolvicWebContentsDelegate_onNswpHome(
++      env, java_delegate,
++      base::android::ConvertUTF8ToJavaString(env, from_origin));
++}
++
+ // Called by web_contents_impl.cc whenever a navigation requires the creation
+ // of a new window (for example a link with target=_blank and window.open)
+ content::WebContents* WolvicWebContentsDelegate::AddNewContents(
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 60d3feca35..090930c939 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -25,6 +25,21 @@ class WolvicWebContentsDelegate
+   void OnDidGetManifest(content::WebContents* web_contents,
+                         const std::string& raw_manifest);
+ 
++  // BitBrowser: a page asked for a door through window.nswp, at the
++  // visitor's press. The browser draws its own Airlock. `error` is empty when
++  // the destination passed its checks; `warnings` is comma-separated.
++  void OnNswpNavigate(content::WebContents* web_contents,
++                      const std::string& url,
++                      const std::string& naddr,
++                      const std::string& hostname,
++                      const std::string& registrable_domain,
++                      const std::string& host_prefix,
++                      const std::string& warnings,
++                      const std::string& error,
++                      const std::string& from_origin);
++  void OnNswpHome(content::WebContents* web_contents,
++                  const std::string& from_origin);
++
+   // web_contents_delegate_android::WebContentsDelegateAndroid:
+   void LoadingStateChanged(content::WebContents* source,
+                            bool should_show_loading_ui) override;
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index 04539e0fa7..5b9e3cd08a 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -25,6 +25,27 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+     @CalledByNative
+     public abstract void onWebAppManifest(WebContents webContents, @NonNull String manifest);
+ 
++    /**
++     * BitBrowser: a page asked for a door through window.nswp, at the visitor's press. The
++     * browser draws its own Airlock and waits for them. {@code error} is empty when the
++     * destination passed its checks; {@code warnings} is comma-separated. Does nothing unless
++     * overridden.
++     */
++    @CalledByNative
++    protected void onNswpNavigate(
++            String url,
++            String naddr,
++            String hostname,
++            String registrableDomain,
++            String hostPrefix,
++            String warnings,
++            String error,
++            String fromOrigin) {}
++
++    /** BitBrowser: a page asked to take the visitor home, at their press. */
++    @CalledByNative
++    protected void onNswpHome(String fromOrigin) {}
++
+     // Find in page callback methods.
+     @CalledByNative
+     protected abstract void onFindResultAvailable(FindNotificationDetails result);
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+new file mode 100644
+index 0000000000..d6a3941f48
+--- /dev/null
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -0,0 +1,138 @@
++#include "wolvic/renderer/bitbrowser_nswp_bridge.h"
++
++#include <string>
++
++#include "content/public/renderer/render_frame.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
++#include "third_party/blink/public/platform/web_security_origin.h"
++#include "third_party/blink/public/web/web_local_frame.h"
++#include "v8/include/v8-context.h"
++#include "v8/include/v8-function.h"
++#include "v8/include/v8-function-callback.h"
++#include "v8/include/v8-isolate.h"
++#include "v8/include/v8-json.h"
++#include "v8/include/v8-object.h"
++#include "v8/include/v8-primitive.h"
++#include "wolvic/bitbrowser/nswp.mojom.h"
++
++namespace wolvic {
++
++namespace {
++
++// What this browser offers, by the names agreed in NSWP browser/spec.md
++// section 4. "windows" waits for the address drawn over the panel, "panels"
++// for later; anything else, payments above all, is no.
++bool Offers(const std::string& name) {
++  return name == "navigate" || name == "airlock";
++}
++
++constexpr int kMaxDestinationJson = 16 * 1024;
++
++content::RenderFrame* FrameFor(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  blink::WebLocalFrame* frame = blink::WebLocalFrame::FrameForContext(
++      info.GetIsolate()->GetCurrentContext());
++  return frame ? content::RenderFrame::FromWebFrame(frame) : nullptr;
++}
++
++mojo::Remote<bitbrowser::mojom::NswpHost> HostFor(
++    content::RenderFrame* render_frame) {
++  mojo::Remote<bitbrowser::mojom::NswpHost> host;
++  render_frame->GetBrowserInterfaceBroker().GetInterface(
++      host.BindNewPipeAndPassReceiver());
++  return host;
++}
++
++void Can(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  bool offered = false;
++  if (info.Length() > 0 && info[0]->IsString()) {
++    v8::String::Utf8Value name(isolate, info[0]);
++    offered = *name && Offers(std::string(*name, name.length()));
++  }
++  info.GetReturnValue().Set(offered);
++}
++
++// navigate(destination, carried): `carried` is not sent. This browser draws
++// its own Airlock and makes a plain visit, so what the visitor carries stays
++// in the page they leave. A later version puts it in the arrival.
++void Navigate(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  content::RenderFrame* render_frame = FrameFor(info);
++  if (!render_frame || info.Length() < 1 || !info[0]->IsObject()) {
++    return;
++  }
++  v8::Local<v8::Context> context = info.GetIsolate()->GetCurrentContext();
++  v8::Local<v8::String> json;
++  if (!v8::JSON::Stringify(context, info[0]).ToLocal(&json) ||
++      json->Length() > kMaxDestinationJson) {
++    return;
++  }
++  v8::String::Utf8Value utf8(info.GetIsolate(), json);
++  if (!*utf8) {
++    return;
++  }
++  HostFor(render_frame)->Navigate(std::string(*utf8, utf8.length()));
++}
++
++void Home(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  if (content::RenderFrame* render_frame = FrameFor(info)) {
++    HostFor(render_frame)->Home();
++  }
++}
++
++void AddMethod(v8::Local<v8::Context> context,
++               v8::Local<v8::Object> object,
++               const char* name,
++               v8::FunctionCallback callback) {
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::Local<v8::Function> function;
++  if (!v8::Function::New(context, callback).ToLocal(&function)) {
++    return;
++  }
++  object
++      ->Set(context,
++            v8::String::NewFromUtf8(isolate, name).ToLocalChecked(), function)
++      .Check();
++}
++
++}  // namespace
++
++BitBrowserNswpBridge::BitBrowserNswpBridge(content::RenderFrame* render_frame)
++    : content::RenderFrameObserver(render_frame) {}
++
++BitBrowserNswpBridge::~BitBrowserNswpBridge() = default;
++
++void BitBrowserNswpBridge::DidCreateScriptContext(
++    v8::Local<v8::Context> context,
++    int32_t world_id) {
++  // The page's own world, in its top-level frame, and only for a secure page.
++  if (world_id != 0 || !render_frame()->IsMainFrame() ||
++      render_frame()->IsInFencedFrameTree()) {
++    return;
++  }
++  blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
++  if (!frame) {
++    return;
++  }
++  blink::WebSecurityOrigin origin = frame->GetSecurityOrigin();
++  if (origin.IsOpaque() || !origin.IsPotentiallyTrustworthy()) {
++    return;
++  }
++
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  v8::HandleScope handle_scope(isolate);
++  v8::Context::Scope context_scope(context);
++  v8::Local<v8::Object> nswp = v8::Object::New(isolate);
++  AddMethod(context, nswp, "can", &Can);
++  AddMethod(context, nswp, "navigate", &Navigate);
++  AddMethod(context, nswp, "home", &Home);
++  context->Global()
++      ->Set(context, v8::String::NewFromUtf8Literal(isolate, "nswp"), nswp)
++      .Check();
++}
++
++void BitBrowserNswpBridge::OnDestruct() {
++  delete this;
++}
++
++}  // namespace wolvic
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.h b/wolvic/renderer/bitbrowser_nswp_bridge.h
+new file mode 100644
+index 0000000000..3e0b93e1e7
+--- /dev/null
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.h
+@@ -0,0 +1,32 @@
++// BitBrowser: puts `window.nswp` in a page's top-level frame, when the page is
++// a secure one. It is the bridge a page uses to ask the browser for a door
++// (NSWP browser/spec.md section 4): `can(name)`, `navigate(destination)`,
++// `home()`. It tells the page nothing about the visitor.
++
++#ifndef WOLVIC_RENDERER_BITBROWSER_NSWP_BRIDGE_H_
++#define WOLVIC_RENDERER_BITBROWSER_NSWP_BRIDGE_H_
++
++#include <stdint.h>
++
++#include "content/public/renderer/render_frame_observer.h"
++#include "v8/include/v8-forward.h"
++
++namespace wolvic {
++
++class BitBrowserNswpBridge : public content::RenderFrameObserver {
++ public:
++  explicit BitBrowserNswpBridge(content::RenderFrame* render_frame);
++  BitBrowserNswpBridge(const BitBrowserNswpBridge&) = delete;
++  BitBrowserNswpBridge& operator=(const BitBrowserNswpBridge&) = delete;
++  ~BitBrowserNswpBridge() override;
++
++ private:
++  // content::RenderFrameObserver:
++  void DidCreateScriptContext(v8::Local<v8::Context> context,
++                              int32_t world_id) override;
++  void OnDestruct() override;
++};
++
++}  // namespace wolvic
++
++#endif  // WOLVIC_RENDERER_BITBROWSER_NSWP_BRIDGE_H_
+diff --git a/wolvic/renderer/wolvic_content_renderer_client.cc b/wolvic/renderer/wolvic_content_renderer_client.cc
+index 2f93954cb3..2bedb35911 100644
+--- a/wolvic/renderer/wolvic_content_renderer_client.cc
++++ b/wolvic/renderer/wolvic_content_renderer_client.cc
+@@ -14,6 +14,7 @@
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "wolvic/renderer/browser_exposed_renderer_interfaces.h"
++#include "wolvic/renderer/bitbrowser_nswp_bridge.h"
+ #include "wolvic/renderer/wolvic_render_frame_observer.h"
+ 
+ namespace wolvic {
+@@ -45,6 +46,8 @@ void WolvicContentRendererClient::ExposeInterfacesToBrowser(mojo::BinderMap* bin
+ void WolvicContentRendererClient::RenderFrameCreated(
+     content::RenderFrame* render_frame) {
+   auto* render_frame_observer = new WolvicRenderFrameObserver(render_frame);
++  // BitBrowser: window.nswp. Owns itself, and goes with the frame.
++  new BitBrowserNswpBridge(render_frame);
+   blink::AssociatedInterfaceRegistry* associated_interfaces =
+       render_frame_observer->associated_interfaces();
+ 
+-- 
+2.43.0
+
