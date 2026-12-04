@@ -57,8 +57,8 @@ Not in frames, not in pages over plain http, not in fenced frames.
 - **No arrival context.** The next page gets a plain visit: nothing the
   visitor carries (headset, room, how they move, settings) is passed on.
   That is stricter than the spec, not looser. The VR itself still carries,
-  through `sessiongranted`. Putting `carried` into the arrival, for sites
-  with a manifest (NSWP-03), is milestone 2.
+  through `sessiongranted`. **Milestone 2 adds this, at the visitor's
+  choice: [arrival.md](arrival.md).**
 - **Nostr addresses (`naddr`) can't be opened.** Finding one needs relays,
   which the browser doesn't talk to. The Airlock says so and the visitor
   stays where they are. Kit worlds whose doors name only an `naddr` will
