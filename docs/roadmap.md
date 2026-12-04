@@ -122,7 +122,9 @@ First version written, not yet tried: [crossing.md](crossing.md).
 - **Sure of:** what it checks (the same examples the kit is tested against)
   and what the kit hands it (agreed and in the kit since 0.70.2).
 - **Not sure of:**
-  - how to put `window.nswp` into every page from Wolvic's engine;
+  - ~~how to put `window.nswp` into every page from Wolvic's engine~~:
+    answered and built as milestone 1 on 2026-12-03, with a first Airlock
+    in Wolvic's own dialog ([bridge.md](bridge.md)). Not yet run;
   - how the browser's own layer is made unmistakable, so a world can't draw
     a copy of it (still open in the browser spec);
   - **the hands.** Your rule for the menu is that hands are never under it.

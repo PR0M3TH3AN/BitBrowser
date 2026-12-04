@@ -1,0 +1,115 @@
+# `window.nswp` and the browser's Airlock: milestone 1
+
+Started 2026-12-03 at the owner's word ("Yes, start it"). **Built into the
+code, not yet compiled into an APK nor run on a headset** until this file
+says otherwise. Everything below says what the code is meant to do.
+
+The contract is NSWP `browser/spec.md`, section 4. The kit's side is
+`portal.go()` in NSWP `packages/sdk/src/index.ts`: when `window.nswp.navigate`
+exists, the kit calls it with the headset session still running and does
+nothing else. So this is the piece that lets a kit world's doors use the
+crossing.
+
+## What milestone 1 does
+
+**In every secure page's top-level frame,** the engine puts `window.nswp`:
+
+| Call | What it does here |
+|---|---|
+| `nswp.can(name)` | `true` for `"navigate"` and `"airlock"`; `false` for everything else, `"windows"` and `"panels"` included, and anything about payments |
+| `nswp.navigate(destination, carried)` | Sends `destination` (`{url}` or `{naddr}`) to the browser. **`carried` is not sent:** it stays in the page |
+| `nswp.home()` | Asks for the visitor's home page (Wolvic's homepage setting) |
+
+Not in frames, not in pages over plain http, not in fenced frames.
+
+**The browser takes it from there:**
+
+1. **Only at the visitor's press.** A call is ignored unless the page is the
+   one being shown and the visitor has just pressed something (a trigger
+   press in VR counts). A page can't throw an Airlock at someone.
+2. **The destination is checked** in the browser, with the same rules and
+   the same examples as NSWP's own Airlock (`vectors/destinations.json`):
+   https only, no name or password in the address, the registrable domain
+   found with the public suffix list including its private part (so
+   `someone.github.io` is its own site), and warnings for an unknown suffix,
+   a raw IP address, a raw non-Latin name, and an unusual port. No kit code
+   is used.
+3. **The browser's Airlock appears.** In VR, it is drawn by the browser over
+   the running world, in front of the visitor, the way the trusted panel is
+   ([trusted-panel.md](trusted-panel.md)): the world keeps drawing beneath
+   and the controllers point at the Airlock, not the world. It shows the
+   address, with whose site it is in bold, any warnings, and which page
+   asked. On a flat screen it is Wolvic's ordinary confirm box.
+4. **Continue** loads the address in the same tab, as the visitor's own
+   press. That is what the crossing needs to carry VR into the next page
+   ([crossing.md](crossing.md)): the next page gets `sessiongranted` and
+   starts in VR with no further press. **Stay here**, or the left Menu
+   button, closes the Airlock and the world goes on.
+5. A door the browser can't open (refused by the checks, or a Nostr
+   address) gets an Airlock that says why, with only Stay here.
+
+## Not in milestone 1
+
+- **No arrival context.** The next page gets a plain visit: nothing the
+  visitor carries (headset, room, how they move, settings) is passed on.
+  That is stricter than the spec, not looser. The VR itself still carries,
+  through `sessiongranted`. Putting `carried` into the arrival, for sites
+  with a manifest (NSWP-03), is milestone 2.
+- **Nostr addresses (`naddr`) can't be opened.** Finding one needs relays,
+  which the browser doesn't talk to. The Airlock says so and the visitor
+  stays where they are. Kit worlds whose doors name only an `naddr` will
+  stop at that Airlock in BitBrowser; doors with a `url` work.
+- **No check of a world's announcement or the site vouching for it**
+  (`world-events.json`, `manifests.json`). The Airlock shows the address,
+  not whether the site vouches for the world.
+- **No chamber, no designed look.** The Airlock is Wolvic's own dialog,
+  drawn over the world. How it should look is the owner's decision, from
+  pictures (roadmap piece 5).
+- **No countdown for a world approved before.** Every door is one press on
+  Continue.
+
+## Where the code is
+
+| Part | Where |
+|---|---|
+| The interface between page and browser | `wolvic/bitbrowser/nswp.mojom` (engine) |
+| `window.nswp` in the page | `wolvic/renderer/bitbrowser_nswp_bridge.{h,cc}` (engine) |
+| The press check and the hand-off | `wolvic/bitbrowser/nswp_host.{h,cc}` (engine) |
+| The destination check | `wolvic/bitbrowser/nswp_destination.{h,cc}` (engine) |
+| Engine to app | `OnNswpNavigate` in `wolvic_web_contents_delegate.{h,cc}` and `WolvicWebContentsDelegate.java` (engine) |
+| Loading as the visitor's press | `TabWebContentsDelegate.java` (app) |
+| The Airlock | `ui/widgets/AirlockWidget.java`, `NswpDoor.java`, strings (app) |
+| Routing | `WSession.java`, `Session.java`, `WindowWidget.java`, `WidgetManagerDelegate.java`, `VRBrowserActivity.java` (app) |
+
+Engine changes are in the engine patch, app changes in the Wolvic patches
+(`patches/`).
+
+## Trying it
+
+`tests/nswp/index.html` and `arrived.html`, served together over https:
+
+- the top of the page says what `nswp.can()` answers;
+- in VR, the **right trigger** asks for a door to `arrived.html`: the
+  Airlock should appear over the blue room. Continue, and `arrived.html`
+  should start in VR by itself (an orange room), with `sessiongranted` in
+  its log;
+- the **left trigger** asks for a plain-http door, which must be refused;
+- a **grip** asks for a Nostr-address door, which this version says it
+  can't open;
+- the left **Menu** button is Stay here.
+
+**What to note:** whether the Airlock is readable and placed well; whether
+the room keeps drawing behind it; whether the controllers point at it;
+how long from Continue to the orange room; anything Wolvic's flat interface
+does on the way.
+
+## Known unknowns
+
+- Whether a trigger press in VR counts as the visitor's press by the time
+  the browser sees the request. It should (Chromium's XR select events give
+  user activation, and the crossing relies on the same thing), but it is
+  the first thing to check if nothing appears.
+- Whether loading from the Airlock really carries VR: the crossing was
+  written for a page's own navigation, and this is the browser's, marked as
+  the visitor's press. It goes through the same check.
+- Placement and readability, as for the panel.

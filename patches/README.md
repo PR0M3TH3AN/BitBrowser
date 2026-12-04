@@ -16,7 +16,9 @@ Apply with `git am` on a checkout of the base, for example:
 cd ~/bitbrowser-build/chromium/src && git switch -c bitbrowser 2b07fb4280 && git am ~/Documents/GitHub/BitBrowser/patches/chromium/*.patch
 ```
 
-What each patch does: [../docs/crossing.md](../docs/crossing.md).
+What each patch does: [../docs/crossing.md](../docs/crossing.md) (the
+crossing), [../docs/trusted-panel.md](../docs/trusted-panel.md) (the panel),
+[../docs/bridge.md](../docs/bridge.md) (`window.nswp` and the Airlock).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

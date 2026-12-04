@@ -1,0 +1,69 @@
+<!doctype html>
+<!-- BitBrowser test: window.nswp and the browser's own Airlock.
+     The top of the page says what nswp.can() answers. Enter VR: the room is blue.
+     Pull the right trigger: the page calls nswp.navigate() to arrived.html, and the
+     browser's Airlock should appear over the room with this site's address in bold.
+     Continue: arrived.html should start in VR by itself (the room turns orange).
+     Pull the left trigger instead: a door the browser must refuse (plain http).
+     Squeeze a grip: a Nostr-address door, which this version says it can't open.
+     The left Menu button is Stay. Needs https to run. -->
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BitBrowser nswp test</title>
+<body style="font: 16px system-ui; margin: 2em">
+<h1>window.nswp and the Airlock</h1>
+<p id="can"></p>
+<p>
+  <button id="enter">Enter VR</button>
+  <button id="flat">Door, without VR</button>
+  <button id="home">nswp.home()</button>
+</p>
+<pre id="log"></pre>
+<script>
+"use strict";
+const T0 = performance.now();
+const say = (s) => { document.getElementById("log").textContent += `+${Math.round(performance.now() - T0)}ms ${s}\n`; };
+const NEXT = new URL("arrived.html", location.href).href;
+const has = typeof window.nswp?.navigate === "function";
+document.getElementById("can").textContent = has
+  ? "window.nswp is here. can(): " + ["navigate", "airlock", "windows", "panels", "pay"].map((n) => `${n} ${nswp.can(n)}`).join(", ")
+  : "No window.nswp: this browser has no bridge (or this page isn't https).";
+
+// In a world this is what portal.go() does: the session is left running, and how
+// it ends is the browser's to manage.
+const door = (dest) => {
+  if (!has) { say("no bridge to ask"); return; }
+  say(`nswp.navigate(${JSON.stringify(dest)})`);
+  nswp.navigate(dest, { immersive: true, form: "desk", settings: {} });
+};
+document.getElementById("flat").onclick = () => door({ url: NEXT });
+document.getElementById("home").onclick = () => { if (has) { say("nswp.home()"); nswp.home(); } };
+
+let session = null, frames = 0;
+document.getElementById("enter").onclick = async () => {
+  if (!navigator.xr) { say("no WebXR"); return; }
+  session = await navigator.xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor"] });
+  say("VR session started");
+  const canvas = document.createElement("canvas");
+  const gl = canvas.getContext("webgl2", { xrCompatible: true });
+  session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+  await session.requestReferenceSpace("local");
+  session.addEventListener("end", () => say(`VR session ended after ${frames} frames`));
+  session.addEventListener("visibilitychange", () => say(`visibility: ${session.visibilityState}`));
+  session.addEventListener("select", (e) => {
+    const hand = e.inputSource.handedness;
+    door(hand === "left" ? { url: "http://example.com/" } : { url: NEXT });
+  });
+  session.addEventListener("squeeze", () => door({ naddr: "naddr1example" }));
+  const draw = (t) => {
+    frames++;
+    const c = (Math.sin(t / 700) + 1) / 2;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer.framebuffer);
+    gl.clearColor(0.05, 0.15 + 0.2 * c, 0.5 + 0.3 * c, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    session.requestAnimationFrame(draw);
+  };
+  session.requestAnimationFrame(draw);
+};
+</script>

@@ -1,0 +1,530 @@
+From c0a296282fd75611144d4cff7c40485d0cf2445b Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 22:59:32 -0500
+Subject: [PATCH] BitBrowser: the browser's own Airlock for window.nswp doors
+
+A door a page asks for through window.nswp, already checked by the
+engine, is shown in the browser's own Airlock: drawn over the running
+VR session like the trusted panel, with the address (registrable domain
+in bold), warnings and the asking page. Continue loads it as the
+visitor's press so the crossing carries VR; Stay or the left Menu
+button closes it. On a flat screen it is an ordinary confirm prompt.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../api/impl/TabWebContentsDelegate.java      |  39 ++++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  29 ++-
+ .../igalia/wolvic/browser/api/NswpDoor.java   |  70 +++++++
+ .../igalia/wolvic/browser/api/WSession.java   |   8 +
+ .../igalia/wolvic/browser/engine/Session.java |  11 ++
+ .../wolvic/ui/widgets/AirlockWidget.java      | 179 ++++++++++++++++++
+ .../ui/widgets/WidgetManagerDelegate.java     |   3 +
+ .../wolvic/ui/widgets/WindowWidget.java       |  28 +++
+ app/src/main/res/values/strings.xml           |  15 ++
+ 9 files changed, 380 insertions(+), 2 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index ead2661..77bf0d0 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -5,6 +5,8 @@ import android.util.Log;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ 
++import com.igalia.wolvic.browser.SettingsStore;
++import com.igalia.wolvic.browser.api.NswpDoor;
+ import com.igalia.wolvic.browser.api.WAllowOrDeny;
+ import com.igalia.wolvic.browser.api.WResult;
+ import com.igalia.wolvic.browser.api.WSession;
+@@ -17,6 +19,7 @@ import org.chromium.blink.mojom.DisplayMode;
+ import org.chromium.components.find_in_page.FindMatchRectsDetails;
+ import org.chromium.components.find_in_page.FindNotificationDetails;
+ import org.chromium.content_public.browser.InvalidateTypes;
++import org.chromium.content_public.browser.LoadUrlParams;
+ import org.chromium.content_public.browser.RenderFrameHost;
+ import org.chromium.content_public.browser.WebContents;
+ import org.chromium.wolvic.WolvicWebContentsDelegate;
+@@ -136,6 +139,42 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         }, 0);
+     }
+ 
++    // BitBrowser: window.nswp. The engine has checked the destination; the browser's Airlock
++    // shows it, and only the visitor's Continue loads it, as their own press, so the crossing
++    // carries VR into the next page.
++    @Override
++    protected void onNswpNavigate(String url, String naddr, String hostname,
++                                  String registrableDomain, String hostPrefix, String warnings,
++                                  String error, String fromOrigin) {
++        showDoor(new NswpDoor(error, url, naddr, hostname, registrableDomain, hostPrefix,
++                warnings, fromOrigin, false, error.isEmpty() ? () -> loadAsVisitor(url) : null));
++    }
++
++    @Override
++    protected void onNswpHome(String fromOrigin) {
++        String home = SettingsStore.getInstance(mSession.mRuntime.getContext()).getHomepage();
++        if (home == null || home.isEmpty()) {
++            return;
++        }
++        showDoor(new NswpDoor("", home, "", "", "", "", "", fromOrigin, true,
++                () -> loadAsVisitor(home)));
++    }
++
++    private void showDoor(@NonNull NswpDoor door) {
++        WSession.ContentDelegate delegate = mSession.getContentDelegate();
++        if (delegate == null) {
++            return;
++        }
++        PostTask.postDelayedTask(TaskTraits.UI_DEFAULT,
++                () -> delegate.onNswpNavigate(mSession, door), 0);
++    }
++
++    private void loadAsVisitor(@NonNull String url) {
++        LoadUrlParams params = new LoadUrlParams(url);
++        params.setHasUserGesture(true);
++        mWebContents.getNavigationController().loadUrl(params);
++    }
++
+     @Override
+     public void closeContents() {
+         WSession.ContentDelegate delegate = mSession.getContentDelegate();
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index bc8217e..a4ce1e8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1313,10 +1313,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+ 
+         runOnUiThread(() -> {
+-            // BitBrowser: the panel belongs to the session that just ended.
++            // BitBrowser: the panel and the Airlock belong to the session that just ended.
+             if (mImmersivePanel != null) {
+                 mImmersivePanel.close();
+             }
++            if (mAirlock != null) {
++                mAirlock.close();
++            }
+             mWindows.exitImmersiveMode();
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onExitWebXR();
+@@ -1884,6 +1887,25 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         return true;
+     }
+ 
++    // BitBrowser: the browser's own Airlock, over a running session.
++    private com.igalia.wolvic.ui.widgets.AirlockWidget mAirlock;
++
++    @Override
++    public boolean showAirlock(@NonNull com.igalia.wolvic.browser.api.NswpDoor aDoor) {
++        if (!isWebXRPresenting()) {
++            return false;
++        }
++        // One surface over the world at a time: the door is what the visitor asked for last.
++        if (mImmersivePanel != null) {
++            mImmersivePanel.close();
++        }
++        if (mAirlock == null) {
++            mAirlock = new com.igalia.wolvic.ui.widgets.AirlockWidget(this);
++        }
++        mAirlock.open(aDoor);
++        return true;
++    }
++
+     @Override
+     public void setImmersivePanel(int aHandle) {
+         queueRunnable(() -> setImmersivePanelNative(aHandle));
+@@ -1894,7 +1916,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @SuppressWarnings("unused")
+     void handleImmersivePanelDismiss() {
+         runOnUiThread(() -> {
+-            if (mImmersivePanel != null) {
++            // The Menu button is Stay in the Airlock, and closes the panel.
++            if (mAirlock != null && mAirlock.isOpen()) {
++                mAirlock.stay();
++            } else if (mImmersivePanel != null) {
+                 mImmersivePanel.close();
+             }
+         });
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+new file mode 100644
+index 0000000..8d3181b
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+@@ -0,0 +1,70 @@
++/* BitBrowser: a door a page asked for through window.nswp. This Source Code
++ * Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy
++ * of the MPL was not distributed with this file, You can obtain one at
++ * http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.browser.api;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++
++/**
++ * BitBrowser: a door a page asked for through {@code window.nswp}, at the visitor's press,
++ * already checked by the engine (the same checks as NSWP's own Airlock). The browser shows it in
++ * its own Airlock; only the visitor's Continue calls {@link #proceed()}.
++ *
++ * Nothing here is about the visitor: the page's {@code carried} stays in the page.
++ */
++public class NswpDoor {
++    /** Empty when the destination passed its checks. */
++    public final @NonNull String error;
++    /** The checked address; empty when refused. */
++    public final @NonNull String url;
++    /** A Nostr address the page gave instead of a url; empty otherwise. */
++    public final @NonNull String naddr;
++    public final @NonNull String hostname;
++    /** Empty for an IP address. */
++    public final @NonNull String registrableDomain;
++    /** Everything left of the registrable domain. */
++    public final @NonNull String hostPrefix;
++    public final @NonNull List<String> warnings;
++    /** The page that asked. */
++    public final @NonNull String fromOrigin;
++    /** The visitor's own home, asked for by {@code nswp.home()}. */
++    public final boolean isHome;
++
++    private final @Nullable Runnable mProceed;
++
++    public NswpDoor(@NonNull String error, @NonNull String url, @NonNull String naddr,
++                    @NonNull String hostname, @NonNull String registrableDomain,
++                    @NonNull String hostPrefix, @NonNull String warnings,
++                    @NonNull String fromOrigin, boolean isHome, @Nullable Runnable proceed) {
++        this.error = error;
++        this.url = url;
++        this.naddr = naddr;
++        this.hostname = hostname;
++        this.registrableDomain = registrableDomain;
++        this.hostPrefix = hostPrefix;
++        this.warnings = warnings.isEmpty()
++                ? Collections.emptyList()
++                : Collections.unmodifiableList(Arrays.asList(warnings.split(",")));
++        this.fromOrigin = fromOrigin;
++        this.isHome = isHome;
++        mProceed = proceed;
++    }
++
++    public boolean isOpenable() {
++        return error.isEmpty() && !url.isEmpty() && mProceed != null;
++    }
++
++    /** The visitor chose Continue. */
++    public void proceed() {
++        if (isOpenable()) {
++            mProceed.run();
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 2aed6f0..4daab45 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -72,6 +72,14 @@ public interface WSession {
+     int LOAD_FLAGS_REPLACE_HISTORY = 1 << 6;
+ 
+     interface ContentDelegate {
++        /**
++         * BitBrowser: a page asked for a door through window.nswp, at the visitor's press. The
++         * browser shows its own Airlock and calls {@link NswpDoor#proceed()} only on Continue.
++         */
++        @UiThread
++        default void onNswpNavigate(@NonNull final WSession session, @NonNull final NswpDoor door) {
++        }
++
+         /**
+          * A page title was discovered in the content or updated after the content loaded.
+          *
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 70b4cd4..e607ced 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -1325,6 +1325,17 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         }
+     }
+ 
++    // BitBrowser
++    @Override
++    public void onNswpNavigate(@NonNull WSession aSession, @NonNull com.igalia.wolvic.browser.api.NswpDoor aDoor) {
++        if (mState.mSession != aSession) {
++            return;
++        }
++        for (WSession.ContentDelegate listener : mContentListeners) {
++            listener.onNswpNavigate(aSession, aDoor);
++        }
++    }
++
+     @Override
+     public void onCloseRequest(@NonNull WSession aSession) {
+         for (WSession.ContentDelegate listener : mContentListeners) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+new file mode 100644
+index 0000000..6c1b086
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -0,0 +1,179 @@
++/* BitBrowser: the browser's own Airlock, drawn over a running immersive
++ * session. This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this file, You
++ * can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.ui.widgets;
++
++import android.content.Context;
++import android.text.Html;
++import android.text.TextUtils;
++import android.util.Log;
++import android.view.LayoutInflater;
++import android.view.View;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.databinding.DataBindingUtil;
++
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.browser.api.NswpDoor;
++import com.igalia.wolvic.databinding.PromptDialogBinding;
++
++/**
++ * BitBrowser: a page in VR asked for a door ({@code window.nswp.navigate}); this is where the
++ * visitor decides. It is drawn by the browser over the running world, in the same place and the
++ * same way as the panel ({@link ImmersivePanelWidget}), so no page can draw over it, and the
++ * controllers point at it instead of the world while it is up.
++ *
++ * It shows the real address, with the part that says whose site it is in bold, and the same
++ * warnings as NSWP's own Airlock. Continue loads it as the visitor's own press, so the crossing
++ * carries VR into the next page. Stay, or the left Menu button, closes it and the world goes on.
++ *
++ * First version: no chamber round the visitor, no check of a world's announcement, and nothing
++ * the visitor carries is passed on (a plain visit).
++ */
++public class AirlockWidget extends UIWidget {
++    private static final String LOGTAG = "BitBrowserAirlock";
++
++    private static final float WIDTH_METERS = 0.7f;
++    private static final float DISTANCE_METERS = 1.2f;
++
++    private PromptDialogBinding mBinding;
++    private @Nullable NswpDoor mDoor;
++
++    public AirlockWidget(Context aContext) {
++        super(aContext);
++        mBinding = DataBindingUtil.inflate(LayoutInflater.from(aContext), R.layout.prompt_dialog,
++                this, true);
++        mBinding.leftButton.setOnClickListener(v -> stay());
++        mBinding.rightButton.setOnClickListener(v -> proceed());
++        mBinding.backButton.setVisibility(GONE);
++        mBinding.imageContainer.setVisibility(GONE);
++        mBinding.checkboxContainer.setVisibility(GONE);
++        mBinding.descriptionContainer.setVisibility(GONE);
++    }
++
++    @Override
++    protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
++        // The scene drawn during an immersive session, as for the panel.
++        aPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++        aPlacement.width = WidgetPlacement.dpDimension(getContext(), R.dimen.prompt_dialog_width);
++        aPlacement.height = WidgetPlacement.dpDimension(getContext(), R.dimen.prompt_dialog_height);
++        aPlacement.worldWidth = WidgetPlacement.unitFromMeters(WIDTH_METERS);
++        aPlacement.translationY = 0.0f;
++        aPlacement.translationZ = -WidgetPlacement.unitFromMeters(DISTANCE_METERS);
++        aPlacement.anchorX = 0.5f;
++        aPlacement.anchorY = 0.5f;
++        aPlacement.cylinder = false;
++        aPlacement.visible = false;
++        // Drawn into the VR frame, so the controllers can be drawn over it.
++        aPlacement.layer = false;
++    }
++
++    public boolean isOpen() {
++        return mDoor != null;
++    }
++
++    public void open(@NonNull NswpDoor aDoor) {
++        mDoor = aDoor;
++        mBinding.title.setText(titleFor(aDoor));
++        mBinding.body.setText(Html.fromHtml(bodyFor(aDoor), Html.FROM_HTML_MODE_LEGACY));
++        mBinding.leftButton.setText(R.string.bitbrowser_airlock_stay);
++        if (aDoor.isOpenable()) {
++            mBinding.rightButton.setVisibility(VISIBLE);
++            mBinding.rightButton.setText(R.string.bitbrowser_airlock_continue);
++        } else {
++            mBinding.rightButton.setVisibility(GONE);
++        }
++        show(REQUEST_FOCUS);
++        if (mWidgetManager != null) {
++            mWidgetManager.setImmersivePanel(getHandle());
++        }
++        Log.i(LOGTAG, "airlock open: " + (aDoor.isOpenable() ? aDoor.url : aDoor.error));
++    }
++
++    /** The visitor stays where they are. */
++    public void stay() {
++        close();
++    }
++
++    private void proceed() {
++        NswpDoor door = mDoor;
++        close();
++        if (door != null) {
++            Log.i(LOGTAG, "continue: " + door.url);
++            door.proceed();
++        }
++    }
++
++    public void close() {
++        if (mDoor == null) {
++            return;
++        }
++        mDoor = null;
++        if (mWidgetManager != null) {
++            mWidgetManager.setImmersivePanel(0);
++        }
++        hide(REMOVE_WIDGET);
++    }
++
++    private String titleFor(@NonNull NswpDoor aDoor) {
++        if (!aDoor.isOpenable()) {
++            return getContext().getString(R.string.bitbrowser_airlock_cannot_title);
++        }
++        return getContext().getString(aDoor.isHome
++                ? R.string.bitbrowser_airlock_home_title
++                : R.string.bitbrowser_airlock_title);
++    }
++
++    private String bodyFor(@NonNull NswpDoor aDoor) {
++        StringBuilder out = new StringBuilder();
++        if (!aDoor.isOpenable()) {
++            out.append(esc(getContext().getString(reasonFor(aDoor.error))));
++        } else if (aDoor.isHome) {
++            out.append("<big>").append(esc(aDoor.url)).append("</big>");
++        } else {
++            // Whose site it is, in bold; the rest of the name de-emphasised; then the full address.
++            out.append("<big>").append(esc(aDoor.hostPrefix));
++            String strong = aDoor.registrableDomain.isEmpty() ? aDoor.hostname : aDoor.registrableDomain;
++            out.append("<b>").append(esc(strong)).append("</b></big><br><small>")
++               .append(esc(aDoor.url)).append("</small>");
++            for (String warning : aDoor.warnings) {
++                int text = warningFor(warning);
++                if (text != 0) {
++                    out.append("<br><br>").append(esc(getContext().getString(text)));
++                }
++            }
++        }
++        if (!aDoor.fromOrigin.isEmpty()) {
++            out.append("<br><br><small>")
++               .append(esc(getContext().getString(R.string.bitbrowser_airlock_asked_by, aDoor.fromOrigin)))
++               .append("</small>");
++        }
++        return out.toString();
++    }
++
++    private static int warningFor(String code) {
++        switch (code) {
++            case "unknown_suffix": return R.string.bitbrowser_airlock_warn_unknown_suffix;
++            case "punycode_hostname": return R.string.bitbrowser_airlock_warn_punycode;
++            case "ip_address_host": return R.string.bitbrowser_airlock_warn_ip;
++            case "non_default_port": return R.string.bitbrowser_airlock_warn_port;
++            default: return 0;
++        }
++    }
++
++    private static int reasonFor(String error) {
++        switch (error) {
++            case "url_not_https": return R.string.bitbrowser_airlock_err_not_https;
++            case "naddr_not_supported": return R.string.bitbrowser_airlock_err_naddr;
++            case "url_has_credentials": return R.string.bitbrowser_airlock_err_credentials;
++            default: return R.string.bitbrowser_airlock_err_invalid;
++        }
++    }
++
++    private static String esc(String text) {
++        return TextUtils.htmlEncode(text);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 858bc18..459c0d6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -131,6 +131,9 @@ public interface WidgetManagerDelegate {
+     boolean showImmersivePanel(@NonNull com.igalia.wolvic.browser.engine.Session aSession);
+     // BitBrowser: tells the native side which widget is the panel (0 for none).
+     void setImmersivePanel(int aHandle);
++    // BitBrowser: a page asked for a door (window.nswp.navigate). Shows the
++    // browser's own Airlock over the running session; false if not in VR.
++    boolean showAirlock(@NonNull com.igalia.wolvic.browser.api.NswpDoor aDoor);
+     boolean isPermissionGranted(@NonNull String permission);
+     boolean isLaunchImmersive();
+     void requestPermission(String originator, @NonNull String permission, OriginatorType originatorType, WSession.PermissionDelegate.Callback aCallback);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 81252f9..e6f62c4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -1919,6 +1919,34 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         setIsFullScreen(aFullScreen);
+     }
+ 
++    // BitBrowser: a page asked for a door through window.nswp. In VR the browser's Airlock is
++    // drawn over the running world; on a flat screen it is an ordinary confirm prompt. Either
++    // way only the visitor's Continue opens it.
++    @Override
++    public void onNswpNavigate(@NonNull WSession aSession, @NonNull com.igalia.wolvic.browser.api.NswpDoor aDoor) {
++        if (mWidgetManager.showAirlock(aDoor)) {
++            return;
++        }
++        String where = aDoor.isOpenable() ? aDoor.url : aDoor.error;
++        if (!aDoor.isOpenable()) {
++            showAlert(getContext().getString(R.string.bitbrowser_airlock_cannot_title), where, null);
++            return;
++        }
++        showConfirmPrompt(getContext().getString(aDoor.isHome
++                        ? R.string.bitbrowser_airlock_home_title
++                        : R.string.bitbrowser_airlock_title),
++                where,
++                new String[] {
++                        getContext().getString(R.string.bitbrowser_airlock_stay),
++                        getContext().getString(R.string.bitbrowser_airlock_continue)
++                },
++                (index, isChecked) -> {
++                    if (index == PromptDialogWidget.POSITIVE) {
++                        aDoor.proceed();
++                    }
++                });
++    }
++
+     @Override
+     public void onCloseRequest(@NonNull WSession aSession) {
+         Session session = SessionStore.get().getSession(aSession);
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 12f7819..3a9231b 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2759,4 +2759,19 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <!-- Shown in the controller options view when disabling the hand tracking switch -->
+     <string name="disable_hand_tracking_dialog_body">Hand tracking is disabled temporarily. It will be automatically re-enabled on next launch. This option is not persistent on purpose to avoid issues when controllers are unavailable.</string>
+ 
++    <!-- BitBrowser: the browser's own Airlock, shown when a page in VR asks for a door. -->
++    <string name="bitbrowser_airlock_title" translatable="false">Going to another place</string>
++    <string name="bitbrowser_airlock_home_title" translatable="false">Going home</string>
++    <string name="bitbrowser_airlock_cannot_title" translatable="false">This door can\'t be opened</string>
++    <string name="bitbrowser_airlock_stay" translatable="false">Stay here</string>
++    <string name="bitbrowser_airlock_continue" translatable="false">Continue</string>
++    <string name="bitbrowser_airlock_asked_by" translatable="false">Asked for by %1$s</string>
++    <string name="bitbrowser_airlock_warn_unknown_suffix" translatable="false">This address doesn\'t end in a name the browser knows.</string>
++    <string name="bitbrowser_airlock_warn_punycode" translatable="false">The name uses letters from another alphabet, shown in raw form. Check it is the site you expect.</string>
++    <string name="bitbrowser_airlock_warn_ip" translatable="false">This address is a bare number, not a name.</string>
++    <string name="bitbrowser_airlock_warn_port" translatable="false">It uses an unusual port.</string>
++    <string name="bitbrowser_airlock_err_not_https" translatable="false">Only secure (https) addresses can be opened from a door.</string>
++    <string name="bitbrowser_airlock_err_naddr" translatable="false">This door is a Nostr address. BitBrowser can\'t look those up yet.</string>
++    <string name="bitbrowser_airlock_err_credentials" translatable="false">The address has a name and password in it, which a door never needs.</string>
++    <string name="bitbrowser_airlock_err_invalid" translatable="false">The address isn\'t valid.</string>
+ </resources>
+-- 
+2.43.0
+
