@@ -6,7 +6,7 @@ is meant to do.
 
 APK: `~/bitbrowser-build/apks/bitbrowser-bridge-m1-2026-12-03.apk` (SHA-256
 begins `4e6c207183071d46`). It also carries the crossing, the trusted panel
-and WebXR incubations. Engine commit `bitbrowser` branch, Wolvic `c0a2962`.
+and WebXR incubations. Engine commit `39dfb76107`, Wolvic `c0a2962`, both on the local `bitbrowser` branches.
 
 The contract is NSWP `browser/spec.md`, section 4. The kit's side is
 `portal.go()` in NSWP `packages/sdk/src/index.ts`: when `window.nswp.navigate`
