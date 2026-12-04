@@ -146,9 +146,14 @@ start a new one.
 
 Milestone 1 built 2026-12-03, not yet run: [docs/bridge.md](docs/bridge.md).
 `window.nswp` with `can`, `navigate` and `home`, and a first browser Airlock
-drawn over the running world. It makes a plain visit (no arrival context yet)
-and can't open Nostr-address doors. The kit's side is NSWP
-`packages/sdk/src/index.ts`, `portal.go`.
+drawn over the running world. It can't open Nostr-address doors. The kit's
+side is NSWP `packages/sdk/src/index.ts`, `portal.go`.
+
+Milestone 2 built 2026-12-04, not yet run: [docs/arrival.md](docs/arrival.md).
+The next page gets the arrival context (`#nswp=`) when the visitor chooses at
+the Airlock's tick box. A setting picks where the box starts: spatial web
+sites only (sites with a manifest, the default), every site (most seamless,
+looser than NSWP-03, only by the visitor's choice), or never.
 
 - `nswp.navigate(dest, carried)`. `dest` is
   `{ naddr?, url?, entryPoint? }`. `carried` is what the visitor takes through

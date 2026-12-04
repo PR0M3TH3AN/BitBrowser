@@ -1,0 +1,704 @@
+From 22495e687e013c0d0eb73bfd822ec1e7f53c1e07 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 4 Dec 2026 09:00:23 -0500
+Subject: [PATCH] BitBrowser: bring your settings through a door, at your
+ choice
+
+The browser's Airlock gets a tick box, "Bring my settings to this
+place", saying what it brings. Ticked, the next page gets an NSWP-03
+arrival (#nswp=) with what the page said the visitor carries (cleaned
+by the engine) and immersive:true from the browser itself. A new
+Privacy setting picks where the box starts: spatial web sites only
+(sites with /.well-known/nswp.json, the default), every site (most
+seamless), or never. The flat-screen prompt has the same box, unticked.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../api/impl/TabWebContentsDelegate.java      |   9 +-
+ .../igalia/wolvic/browser/SettingsStore.java  |  14 ++
+ .../wolvic/browser/api/NswpArrival.java       | 184 ++++++++++++++++++
+ .../igalia/wolvic/browser/api/NswpDoor.java   |  34 +++-
+ .../igalia/wolvic/browser/api/WSession.java   |   2 +-
+ .../wolvic/ui/widgets/AirlockWidget.java      |  97 ++++++++-
+ .../wolvic/ui/widgets/WindowWidget.java       |  29 ++-
+ .../widgets/settings/PrivacyOptionsView.java  |  22 +++
+ app/src/main/res/layout/options_privacy.xml   |  11 ++
+ app/src/main/res/values/non_L10n.xml          |   1 +
+ app/src/main/res/values/options_values.xml    |  19 ++
+ app/src/main/res/values/strings.xml           |  21 ++
+ 12 files changed, 416 insertions(+), 27 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/api/NswpArrival.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 77bf0d0..44c0332 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -145,9 +145,10 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+     @Override
+     protected void onNswpNavigate(String url, String naddr, String hostname,
+                                   String registrableDomain, String hostPrefix, String warnings,
+-                                  String error, String fromOrigin) {
++                                  String error, String fromOrigin, String carried) {
+         showDoor(new NswpDoor(error, url, naddr, hostname, registrableDomain, hostPrefix,
+-                warnings, fromOrigin, false, error.isEmpty() ? () -> loadAsVisitor(url) : null));
++                warnings, fromOrigin, false, carried,
++                error.isEmpty() ? this::loadAsVisitor : null));
+     }
+ 
+     @Override
+@@ -156,8 +157,8 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         if (home == null || home.isEmpty()) {
+             return;
+         }
+-        showDoor(new NswpDoor("", home, "", "", "", "", "", fromOrigin, true,
+-                () -> loadAsVisitor(home)));
++        showDoor(new NswpDoor("", home, "", "", "", "", "", fromOrigin, true, "",
++                this::loadAsVisitor));
+     }
+ 
+     private void showDoor(@NonNull NswpDoor door) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 654ba00..89384fa 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -104,6 +104,8 @@ public class SettingsStore {
+     public final static boolean PERFORMANCE_MONITOR_DEFAULT = true;
+     public final static boolean DRM_PLAYBACK_DEFAULT = false;
+     public final static int TRACKING_DEFAULT = WContentBlocking.EtpLevel.DEFAULT;
++    // BitBrowser: what a door passes on (NswpArrival.SHARE_*): spatial web sites only.
++    public final static int BITBROWSER_SHARE_DEFAULT = 1;
+     public final static boolean NOTIFICATIONS_DEFAULT = true;
+     public final static float WINDOW_DISTANCE_DEFAULT = BuildConfig.DEFAULT_WINDOW_DISTANCE;
+     public final static int UA_MODE_DEFAULT = WSessionSettings.USER_AGENT_MODE_VR;
+@@ -408,6 +410,18 @@ public class SettingsStore {
+                 mContext.getString(R.string.settings_key_tracking_protection_level), TRACKING_DEFAULT);
+     }
+ 
++    /** BitBrowser: which sites a door passes the visitor's settings on to (NswpArrival.SHARE_*). */
++    public int getBitBrowserShare() {
++        return mPrefs.getInt(
++                mContext.getString(R.string.settings_key_bitbrowser_share), BITBROWSER_SHARE_DEFAULT);
++    }
++
++    public void setBitBrowserShare(int share) {
++        SharedPreferences.Editor editor = mPrefs.edit();
++        editor.putInt(mContext.getString(R.string.settings_key_bitbrowser_share), share);
++        editor.apply();
++    }
++
+     public void setTrackingProtectionLevel(int level) {
+         SharedPreferences.Editor editor = mPrefs.edit();
+         editor.putInt(mContext.getString(R.string.settings_key_tracking_protection_level), level);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpArrival.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpArrival.java
+new file mode 100644
+index 0000000..6a67a51
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpArrival.java
+@@ -0,0 +1,184 @@
++/* BitBrowser: the arrival a door's next page gets (NSWP-03). This Source Code
++ * Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy
++ * of the MPL was not distributed with this file, You can obtain one at
++ * http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.browser.api;
++
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Base64;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URI;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Iterator;
++import java.util.List;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.function.Consumer;
++
++/**
++ * BitBrowser: what the next page is told about the visitor when they go through a door, and only
++ * when they chose it at the Airlock: the arrival context of NSWP-03, a {@code nswp=} part of the
++ * address's fragment holding base64url JSON. A fragment never reaches the site's server; only the
++ * page's own code reads it, and the kit scrubs it from the address at once.
++ *
++ * What goes in is what the page they leave said they carry ({@code carried}, already cleaned by
++ * the browser to the fields an arrival may hold) and whether they are in a headset, which the
++ * browser says itself.
++ *
++ * <p>Whether it goes at all is the visitor's: a setting gives the Airlock's starting choice, and
++ * the Airlock's tick box decides each trip.
++ * <ul>
++ *   <li>{@link #SHARE_NEVER}: every visit is plain.</li>
++ *   <li>{@link #SHARE_NETWORK}, the default: ticked only for a site with a manifest
++ *       ({@code /.well-known/nswp.json}), as NSWP-03 says ("Only a site with a manifest gets
++ *       one").</li>
++ *   <li>{@link #SHARE_EVERY_SITE}: ticked for every site, a manifest or not. Looser than NSWP-03,
++ *       and only ever the visitor's own choice: the most seamless, and any site they go to can
++ *       read what they carry.</li>
++ * </ul>
++ */
++public final class NswpArrival {
++    private static final String LOGTAG = "BitBrowserArrival";
++
++    public static final String VERSION = "nswp/arrival/0.3";
++
++    public static final int SHARE_NEVER = 0;
++    public static final int SHARE_NETWORK = 1;
++    public static final int SHARE_EVERY_SITE = 2;
++
++    /** A world refuses a longer arrival; past this, the visit is plain. */
++    private static final int MAX_ARRIVAL_CHARS = 16384;
++    private static final int MANIFEST_TIMEOUT_MS = 3000;
++    private static final int MANIFEST_MAX_BYTES = 64 * 1024;
++
++    private static final ExecutorService sManifestThread = Executors.newSingleThreadExecutor();
++
++    private NswpArrival() {}
++
++    /** Whether there is anything about the visitor to share on this trip. */
++    public static boolean hasAnything(@NonNull String carried, boolean immersive) {
++        return immersive || !carried.isEmpty();
++    }
++
++    /**
++     * The address to load. Any {@code nswp=} the page itself put in the fragment is removed: the
++     * arrival is the browser's to write. With {@code share}, the browser's arrival is added.
++     */
++    public static @NonNull String addressFor(@NonNull String url, @NonNull String carried,
++                                             boolean immersive, boolean share) {
++        int hash = url.indexOf('#');
++        String base = hash < 0 ? url : url.substring(0, hash);
++        List<String> parts = new ArrayList<>();
++        if (hash >= 0) {
++            for (String part : url.substring(hash + 1).split("&")) {
++                if (!part.isEmpty() && !part.startsWith("nswp=")) {
++                    parts.add(part);
++                }
++            }
++        }
++        if (share) {
++            String value = encode(carried, immersive);
++            if (value != null) {
++                parts.add("nswp=" + value);
++            }
++        }
++        return parts.isEmpty() ? base : base + "#" + String.join("&", parts);
++    }
++
++    private static String encode(@NonNull String carried, boolean immersive) {
++        try {
++            JSONObject arrival = new JSONObject();
++            arrival.put("v", VERSION);
++            if (immersive) {
++                arrival.put("immersive", true);
++            }
++            if (!carried.isEmpty()) {
++                JSONObject kept = new JSONObject(carried);
++                for (Iterator<String> keys = kept.keys(); keys.hasNext(); ) {
++                    String key = keys.next();
++                    // The browser's own fields are never the page's to say.
++                    if (!key.equals("v") && !key.equals("immersive")) {
++                        arrival.put(key, kept.get(key));
++                    }
++                }
++            }
++            if (arrival.length() == 1) {
++                return null;
++            }
++            String value = Base64.encodeToString(arrival.toString().getBytes(StandardCharsets.UTF_8),
++                    Base64.URL_SAFE | Base64.NO_PADDING | Base64.NO_WRAP);
++            return value.length() > MAX_ARRIVAL_CHARS ? null : value;
++        } catch (JSONException e) {
++            return null;
++        }
++    }
++
++    /**
++     * Whether the destination's site has a manifest: {@code https://<origin>/.well-known/nswp.json}
++     * answering with a JSON object whose {@code schema} names an NSWP manifest. No redirects are
++     * followed and no cookies are sent. The answer comes on the main thread; anything that goes
++     * wrong is "no".
++     */
++    public static void checkManifest(@NonNull String url, @NonNull Consumer<Boolean> callback) {
++        Handler main = new Handler(Looper.getMainLooper());
++        sManifestThread.execute(() -> {
++            boolean has = fetchManifest(url);
++            main.post(() -> callback.accept(has));
++        });
++    }
++
++    private static boolean fetchManifest(@NonNull String url) {
++        HttpURLConnection connection = null;
++        try {
++            URI uri = new URI(url);
++            if (!"https".equals(uri.getScheme()) || uri.getHost() == null) {
++                return false;
++            }
++            URL manifest = new URI("https", null, uri.getHost(), uri.getPort(),
++                    "/.well-known/nswp.json", null, null).toURL();
++            connection = (HttpURLConnection) manifest.openConnection();
++            connection.setInstanceFollowRedirects(false);
++            connection.setUseCaches(false);
++            connection.setConnectTimeout(MANIFEST_TIMEOUT_MS);
++            connection.setReadTimeout(MANIFEST_TIMEOUT_MS);
++            connection.setRequestProperty("Accept", "application/json");
++            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) {
++                return false;
++            }
++            ByteArrayOutputStream body = new ByteArrayOutputStream();
++            try (InputStream in = connection.getInputStream()) {
++                byte[] buffer = new byte[8192];
++                int read;
++                while ((read = in.read(buffer)) != -1) {
++                    body.write(buffer, 0, read);
++                    if (body.size() > MANIFEST_MAX_BYTES) {
++                        return false;
++                    }
++                }
++            }
++            JSONObject json = new JSONObject(body.toString(StandardCharsets.UTF_8.name()));
++            String schema = json.optString("schema", "");
++            return schema.startsWith("nswp/manifest/");
++        } catch (Exception e) {
++            Log.i(LOGTAG, "no manifest: " + e.getClass().getSimpleName());
++            return false;
++        } finally {
++            if (connection != null) {
++                connection.disconnect();
++            }
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+index 8d3181b..9bc18b7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+@@ -11,13 +11,16 @@ import androidx.annotation.Nullable;
+ import java.util.Arrays;
+ import java.util.Collections;
+ import java.util.List;
++import java.util.function.Consumer;
+ 
+ /**
+  * BitBrowser: a door a page asked for through {@code window.nswp}, at the visitor's press,
+  * already checked by the engine (the same checks as NSWP's own Airlock). The browser shows it in
+- * its own Airlock; only the visitor's Continue calls {@link #proceed()}.
++ * its own Airlock; only the visitor's Continue calls {@link #proceed(boolean, boolean)}.
+  *
+- * Nothing here is about the visitor: the page's {@code carried} stays in the page.
++ * {@link #carried} is what the page said the visitor takes with them, cleaned by the engine to the
++ * fields an arrival may hold. It goes on only if the visitor chooses so at the Airlock
++ * ({@link NswpArrival}).
+  */
+ public class NswpDoor {
+     /** Empty when the destination passed its checks. */
+@@ -36,13 +39,16 @@ public class NswpDoor {
+     public final @NonNull String fromOrigin;
+     /** The visitor's own home, asked for by {@code nswp.home()}. */
+     public final boolean isHome;
++    /** What the visitor carries, as JSON, cleaned by the engine; empty for nothing. */
++    public final @NonNull String carried;
+ 
+-    private final @Nullable Runnable mProceed;
++    private final @Nullable Consumer<String> mLoad;
+ 
+     public NswpDoor(@NonNull String error, @NonNull String url, @NonNull String naddr,
+                     @NonNull String hostname, @NonNull String registrableDomain,
+                     @NonNull String hostPrefix, @NonNull String warnings,
+-                    @NonNull String fromOrigin, boolean isHome, @Nullable Runnable proceed) {
++                    @NonNull String fromOrigin, boolean isHome, @NonNull String carried,
++                    @Nullable Consumer<String> load) {
+         this.error = error;
+         this.url = url;
+         this.naddr = naddr;
+@@ -54,17 +60,27 @@ public class NswpDoor {
+                 : Collections.unmodifiableList(Arrays.asList(warnings.split(",")));
+         this.fromOrigin = fromOrigin;
+         this.isHome = isHome;
+-        mProceed = proceed;
++        this.carried = carried;
++        mLoad = load;
+     }
+ 
+     public boolean isOpenable() {
+-        return error.isEmpty() && !url.isEmpty() && mProceed != null;
++        return error.isEmpty() && !url.isEmpty() && mLoad != null;
+     }
+ 
+-    /** The visitor chose Continue. */
+-    public void proceed() {
++    /** Whether there is anything about the visitor this trip could share. */
++    public boolean canShare(boolean immersive) {
++        return !isHome && NswpArrival.hasAnything(carried, immersive);
++    }
++
++    /**
++     * The visitor chose Continue. With {@code share}, the next page gets an arrival saying what
++     * they carry and whether they are in a headset; otherwise a plain visit.
++     */
++    public void proceed(boolean share, boolean immersive) {
+         if (isOpenable()) {
+-            mProceed.run();
++            mLoad.accept(isHome ? url
++                    : NswpArrival.addressFor(url, carried, immersive, share && canShare(immersive)));
+         }
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 4daab45..d354d2e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -74,7 +74,7 @@ public interface WSession {
+     interface ContentDelegate {
+         /**
+          * BitBrowser: a page asked for a door through window.nswp, at the visitor's press. The
+-         * browser shows its own Airlock and calls {@link NswpDoor#proceed()} only on Continue.
++         * browser shows its own Airlock and calls {@link NswpDoor#proceed(boolean, boolean)} only on Continue.
+          */
+         @UiThread
+         default void onNswpNavigate(@NonNull final WSession session, @NonNull final NswpDoor door) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index 6c1b086..8bc2817 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -17,9 +17,18 @@ import androidx.annotation.Nullable;
+ import androidx.databinding.DataBindingUtil;
+ 
+ import com.igalia.wolvic.R;
++import com.igalia.wolvic.browser.SettingsStore;
++import com.igalia.wolvic.browser.api.NswpArrival;
+ import com.igalia.wolvic.browser.api.NswpDoor;
+ import com.igalia.wolvic.databinding.PromptDialogBinding;
+ 
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.util.ArrayList;
++import java.util.List;
++
+ /**
+  * BitBrowser: a page in VR asked for a door ({@code window.nswp.navigate}); this is where the
+  * visitor decides. It is drawn by the browser over the running world, in the same place and the
+@@ -30,8 +39,12 @@ import com.igalia.wolvic.databinding.PromptDialogBinding;
+  * warnings as NSWP's own Airlock. Continue loads it as the visitor's own press, so the crossing
+  * carries VR into the next page. Stay, or the left Menu button, closes it and the world goes on.
+  *
+- * First version: no chamber round the visitor, no check of a world's announcement, and nothing
+- * the visitor carries is passed on (a plain visit).
++ * Under the address, a tick box says whether the visitor brings their settings: what the page
++ * they leave says they carry, and that they are in a headset ({@link NswpArrival}). It starts
++ * from their choice in Settings, Privacy (spatial web sites only, every site, or never), and the
++ * tick decides this trip.
++ *
++ * Not yet: no chamber round the visitor and no check of a world's announcement.
+  */
+ public class AirlockWidget extends UIWidget {
+     private static final String LOGTAG = "BitBrowserAirlock";
+@@ -41,6 +54,12 @@ public class AirlockWidget extends UIWidget {
+ 
+     private PromptDialogBinding mBinding;
+     private @Nullable NswpDoor mDoor;
++    /** Whether this door has anything to share, so the tick box is shown. */
++    private boolean mCanShare;
++    /** The visitor touched the tick box: nothing changes it for them after that. */
++    private boolean mShareTouched;
++    /** Which opening a manifest answer belongs to. */
++    private int mOpening;
+ 
+     public AirlockWidget(Context aContext) {
+         super(aContext);
+@@ -52,6 +71,7 @@ public class AirlockWidget extends UIWidget {
+         mBinding.imageContainer.setVisibility(GONE);
+         mBinding.checkboxContainer.setVisibility(GONE);
+         mBinding.descriptionContainer.setVisibility(GONE);
++        mBinding.checkbox.setText(R.string.bitbrowser_airlock_share);
+     }
+ 
+     @Override
+@@ -86,6 +106,7 @@ public class AirlockWidget extends UIWidget {
+         } else {
+             mBinding.rightButton.setVisibility(GONE);
+         }
++        setUpSharing(aDoor);
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(getHandle());
+@@ -100,11 +121,79 @@ public class AirlockWidget extends UIWidget {
+ 
+     private void proceed() {
+         NswpDoor door = mDoor;
++        boolean share = mCanShare && mBinding.checkbox.isChecked();
+         close();
+         if (door != null) {
+-            Log.i(LOGTAG, "continue: " + door.url);
+-            door.proceed();
++            Log.i(LOGTAG, "continue: " + door.url + (share ? " (sharing)" : " (plain)"));
++            // The Airlock is only drawn over a running headset session.
++            door.proceed(share, true);
++        }
++    }
++
++    private void setUpSharing(@NonNull NswpDoor aDoor) {
++        final int opening = ++mOpening;
++        mShareTouched = false;
++        mCanShare = aDoor.isOpenable() && aDoor.canShare(true);
++        mBinding.checkbox.setOnCheckedChangeListener(null);
++        if (!mCanShare) {
++            mBinding.checkbox.setChecked(false);
++            mBinding.checkboxContainer.setVisibility(GONE);
++            mBinding.descriptionContainer.setVisibility(GONE);
++            return;
++        }
++        mBinding.checkboxContainer.setVisibility(VISIBLE);
++        mBinding.descriptionContainer.setVisibility(VISIBLE);
++        String what = getContext().getString(R.string.bitbrowser_airlock_share_what,
++                TextUtils.join(", ", carriedWords(aDoor.carried)));
++        int choice = SettingsStore.getInstance(getContext()).getBitBrowserShare();
++        if (choice == NswpArrival.SHARE_EVERY_SITE) {
++            setShareBox(true, what, R.string.bitbrowser_airlock_share_everywhere);
++        } else if (choice == NswpArrival.SHARE_NEVER) {
++            setShareBox(false, what, R.string.bitbrowser_airlock_share_never);
++        } else {
++            // NSWP-03: only a site with a manifest gets an arrival. Unticked until it is known;
++            // Continue before then is a plain visit unless the visitor ticked it.
++            setShareBox(false, what, R.string.bitbrowser_airlock_share_checking);
++            NswpArrival.checkManifest(aDoor.url, hasManifest -> {
++                if (opening != mOpening || mDoor == null || mShareTouched) {
++                    return;
++                }
++                setShareBox(hasManifest, what, hasManifest
++                        ? R.string.bitbrowser_airlock_share_network
++                        : R.string.bitbrowser_airlock_share_not_network);
++            });
++        }
++    }
++
++    private void setShareBox(boolean checked, @NonNull String what, int note) {
++        mBinding.checkbox.setOnCheckedChangeListener(null);
++        mBinding.checkbox.setChecked(checked);
++        mBinding.checkbox.setOnCheckedChangeListener((button, isChecked) -> mShareTouched = true);
++        mBinding.description.setText(what + " " + getContext().getString(note));
++    }
++
++    /** Plain words for what the visitor would bring, from the engine's cleaned JSON. */
++    private List<String> carriedWords(@NonNull String carried) {
++        List<String> words = new ArrayList<>();
++        words.add(getContext().getString(R.string.bitbrowser_carry_immersive));
++        if (carried.isEmpty()) {
++            return words;
++        }
++        try {
++            JSONObject json = new JSONObject(carried);
++            if (json.has("settings")) words.add(getContext().getString(R.string.bitbrowser_carry_settings));
++            if (json.has("moving")) words.add(getContext().getString(R.string.bitbrowser_carry_moving));
++            if (json.has("form")) words.add(getContext().getString(R.string.bitbrowser_carry_form));
++            if (json.has("joined")) words.add(getContext().getString(R.string.bitbrowser_carry_joined));
++            if (json.has("mic")) words.add(getContext().getString(R.string.bitbrowser_carry_mic));
++            JSONArray blocked = json.optJSONArray("blocked");
++            if (blocked != null) {
++                words.add(getContext().getString(R.string.bitbrowser_carry_blocked, blocked.length()));
++            }
++        } catch (JSONException e) {
++            // The engine wrote it; nothing to add.
+         }
++        return words;
+     }
+ 
+     public void close() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index e6f62c4..fac8095 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -1932,17 +1932,28 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+             showAlert(getContext().getString(R.string.bitbrowser_airlock_cannot_title), where, null);
+             return;
+         }
+-        showConfirmPrompt(getContext().getString(aDoor.isHome
+-                        ? R.string.bitbrowser_airlock_home_title
+-                        : R.string.bitbrowser_airlock_title),
+-                where,
+-                new String[] {
+-                        getContext().getString(R.string.bitbrowser_airlock_stay),
+-                        getContext().getString(R.string.bitbrowser_airlock_continue)
+-                },
++        String title = getContext().getString(aDoor.isHome
++                ? R.string.bitbrowser_airlock_home_title
++                : R.string.bitbrowser_airlock_title);
++        String[] buttons = new String[] {
++                getContext().getString(R.string.bitbrowser_airlock_stay),
++                getContext().getString(R.string.bitbrowser_airlock_continue)
++        };
++        // On a flat screen the box starts unticked: sharing is the visitor's tick, each trip.
++        if (aDoor.canShare(false)) {
++            showConfirmPrompt(title, where, buttons,
++                    getContext().getString(R.string.bitbrowser_airlock_share),
++                    (index, isChecked) -> {
++                        if (index == PromptDialogWidget.POSITIVE) {
++                            aDoor.proceed(isChecked, false);
++                        }
++                    });
++            return;
++        }
++        showConfirmPrompt(title, where, buttons,
+                 (index, isChecked) -> {
+                     if (index == PromptDialogWidget.POSITIVE) {
+-                        aDoor.proceed();
++                        aDoor.proceed(false, false);
+                     }
+                 });
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+index 63ed729..aa55ec9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+@@ -147,6 +147,10 @@ class PrivacyOptionsView extends SettingsView {
+         setWebXR(SettingsStore.getInstance(getContext()).isWebXREnabled(), false);
+         mBinding.webxrExceptionsButton.setOnClickListener(v -> mDelegate.showView(SettingViewType.WEBXR_EXCEPTIONS));
+ 
++        int share = SettingsStore.getInstance(getContext()).getBitBrowserShare();
++        mBinding.nswpShareRadio.setOnCheckedChangeListener(mShareListener);
++        setShare(mBinding.nswpShareRadio.getIdForValue(share), false);
++
+         mBinding.trackingProtectionButton.setOnClickListener(v -> mDelegate.showView(SettingViewType.TRACKING_EXCEPTION));
+         mBinding.trackingProtectionButton.setDescription(getResources().getString(R.string.privacy_options_tracking, getResources().getString(R.string.sumo_etp_url)));
+         mBinding.trackingProtectionButton.setLinkClickListener((widget, url) -> {
+@@ -203,6 +207,10 @@ class PrivacyOptionsView extends SettingsView {
+         setTrackingProtection(checkedId, true);
+     };
+ 
++    private RadioGroupSetting.OnCheckedChangeListener mShareListener = (radioGroup, checkedId, doApply) -> {
++        setShare(checkedId, true);
++    };
++
+     private SwitchSetting.OnCheckedChangeListener mNotificationsListener = (compoundButton, value, doApply) -> {
+         setNotifications(value, doApply);
+     };
+@@ -275,6 +283,20 @@ class PrivacyOptionsView extends SettingsView {
+         if (mBinding.webxrSwitch.isChecked() != SettingsStore.WEBXR_ENABLED_DEFAULT) {
+             setWebXR(SettingsStore.WEBXR_ENABLED_DEFAULT, true);
+         }
++
++        if (!mBinding.nswpShareRadio.getValueForId(mBinding.nswpShareRadio.getCheckedRadioButtonId()).equals(SettingsStore.BITBROWSER_SHARE_DEFAULT)) {
++            setShare(mBinding.nswpShareRadio.getIdForValue(SettingsStore.BITBROWSER_SHARE_DEFAULT), true);
++        }
++    }
++
++    private void setShare(int checkedId, boolean doApply) {
++        mBinding.nswpShareRadio.setOnCheckedChangeListener(null);
++        mBinding.nswpShareRadio.setChecked(checkedId, false);
++        mBinding.nswpShareRadio.setOnCheckedChangeListener(mShareListener);
++
++        if (doApply) {
++            SettingsStore.getInstance(getContext()).setBitBrowserShare((Integer)mBinding.nswpShareRadio.getValueForId(checkedId));
++        }
+     }
+ 
+     private void setDrmContent(boolean value, boolean doApply) {
+diff --git a/app/src/main/res/layout/options_privacy.xml b/app/src/main/res/layout/options_privacy.xml
+index d7caf07..1c23545 100644
+--- a/app/src/main/res/layout/options_privacy.xml
++++ b/app/src/main/res/layout/options_privacy.xml
+@@ -129,6 +129,17 @@
+                     android:layout_height="wrap_content"
+                     app:buttonText="@string/security_options_webxr_settings" />
+ 
++                <!-- BitBrowser: what a door passes on to the next world (NSWP-03 arrival). -->
++                <com.igalia.wolvic.ui.views.settings.RadioGroupVSetting
++                    android:id="@+id/nswpShareRadio"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:layout="@layout/setting_radio_group_v"
++                    app:description="@string/bitbrowser_share_title"
++                    app:options="@array/bitbrowser_share"
++                    app:descriptions="@array/bitbrowser_share_description"
++                    app:values="@array/bitbrowser_share_values" />
++
+                 <com.igalia.wolvic.ui.views.settings.ButtonSetting
+                     android:id="@+id/trackingProtectionButton"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index 492dd17..dac677f 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -19,6 +19,7 @@
+     <string name="settings_key_servo" translatable="false">settings_environment_servo</string>
+     <string name="settings_key_drm_playback" translatable="false">settings_key_drm_playback</string>
+     <string name="settings_key_tracking_protection_level" translatable="false">settings_tracking_protection_level</string>
++    <string name="settings_key_bitbrowser_share" translatable="false">settings_bitbrowser_share</string>
+     <string name="settings_key_window_distance" translatable="false">settings_window_distance</string>
+     <string name="settings_key_window_width" translatable="false">settings_window_width</string>
+     <string name="settings_key_window_height" translatable="false">settings_window_height</string>
+diff --git a/app/src/main/res/values/options_values.xml b/app/src/main/res/values/options_values.xml
+index 505061f..bd835a5 100644
+--- a/app/src/main/res/values/options_values.xml
++++ b/app/src/main/res/values/options_values.xml
+@@ -127,6 +127,25 @@
+         <item>0</item>
+     </integer-array>
+ 
++    <!-- BitBrowser: what a door passes on to the next world -->
++    <string-array name="bitbrowser_share" translatable="false">
++        <item>@string/bitbrowser_share_network</item>
++        <item>@string/bitbrowser_share_every_site</item>
++        <item>@string/bitbrowser_share_never</item>
++    </string-array>
++
++    <string-array name="bitbrowser_share_description" translatable="false">
++        <item>@string/bitbrowser_share_network_description</item>
++        <item>@string/bitbrowser_share_every_site_description</item>
++        <item>@string/bitbrowser_share_never_description</item>
++    </string-array>
++
++    <integer-array name="bitbrowser_share_values" translatable="false">
++        <item>1</item>
++        <item>2</item>
++        <item>0</item>
++    </integer-array>
++
+     <!-- Clear Cache Options -->
+     <string-array name="clear_cache_options" translatable="false">
+         <item>@string/history_clear_range_today</item>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 3a9231b..3edf91d 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2774,4 +2774,25 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_airlock_err_naddr" translatable="false">This door is a Nostr address. BitBrowser can\'t look those up yet.</string>
+     <string name="bitbrowser_airlock_err_credentials" translatable="false">The address has a name and password in it, which a door never needs.</string>
+     <string name="bitbrowser_airlock_err_invalid" translatable="false">The address isn\'t valid.</string>
++    <string name="bitbrowser_airlock_share" translatable="false">Bring my settings to this place</string>
++    <string name="bitbrowser_airlock_share_what" translatable="false">Brings: %1$s.</string>
++    <string name="bitbrowser_airlock_share_checking" translatable="false">Checking whether this site is part of the spatial web…</string>
++    <string name="bitbrowser_airlock_share_network" translatable="false">This site is part of the spatial web.</string>
++    <string name="bitbrowser_airlock_share_not_network" translatable="false">This site isn\'t part of the spatial web, so nothing is shared unless you tick the box.</string>
++    <string name="bitbrowser_airlock_share_everywhere" translatable="false">You share with every site (Settings, Privacy).</string>
++    <string name="bitbrowser_airlock_share_never" translatable="false">You chose to share nothing (Settings, Privacy). Tick the box to share this once.</string>
++    <string name="bitbrowser_carry_immersive" translatable="false">that you\'re in a headset</string>
++    <string name="bitbrowser_carry_settings" translatable="false">your settings</string>
++    <string name="bitbrowser_carry_moving" translatable="false">how you move</string>
++    <string name="bitbrowser_carry_form" translatable="false">what screen you use</string>
++    <string name="bitbrowser_carry_joined" translatable="false">that you\'re with people</string>
++    <string name="bitbrowser_carry_mic" translatable="false">your microphone staying on</string>
++    <string name="bitbrowser_carry_blocked" translatable="false">who you\'ve blocked (%1$d)</string>
++    <string name="bitbrowser_share_title" translatable="false">Bring my settings from world to world</string>
++    <string name="bitbrowser_share_network" translatable="false">Spatial web sites only</string>
++    <string name="bitbrowser_share_network_description" translatable="false">A door passes on your settings, how you move and that you\'re in a headset only to sites that are part of the spatial web. You can change it at each door.</string>
++    <string name="bitbrowser_share_every_site" translatable="false">Every site (most seamless)</string>
++    <string name="bitbrowser_share_every_site_description" translatable="false">Every door passes them on, to any site. The smoothest way to travel, and any site you go to can read them.</string>
++    <string name="bitbrowser_share_never" translatable="false">Never</string>
++    <string name="bitbrowser_share_never_description" translatable="false">Every visit is plain. You can still choose to share at a door.</string>
+ </resources>
+-- 
+2.43.0
+
