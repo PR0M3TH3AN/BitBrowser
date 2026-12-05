@@ -149,6 +149,8 @@ Milestone 1 built 2026-12-03, not yet run: [docs/bridge.md](docs/bridge.md).
 drawn over the running world. It can't open Nostr-address doors. The kit's
 side is NSWP `packages/sdk/src/index.ts`, `portal.go`.
 
+BitBrowser's own name, icon, home page and cyberspace room: [docs/brand.md](docs/brand.md).
+
 Milestone 2 built 2026-12-04, not yet run: [docs/arrival.md](docs/arrival.md).
 The next page gets the arrival context (`#nswp=`) when the visitor chooses at
 the Airlock's tick box. A setting picks where the box starts: spatial web
