@@ -102,4 +102,5 @@ The owner sideloaded the first branded APK through wormhole.app.
 - **The launch logo was still Wolvic's.** Fixed in Wolvic patch 0006.
 - **"Enter Cyberspace" didn't lead into Cyberspace.** Now it opens BitPortal's.
 - **`portal.bitblocks.network/shell/` loaded without end.** It loads in a desktop
-  browser, so the cause is in BitBrowser. Not found yet.
+  browser, so the cause is in BitBrowser. Not found yet: the test build's log
+  ([debug-log.md](debug-log.md)) is there to catch it.
