@@ -151,6 +151,8 @@ side is NSWP `packages/sdk/src/index.ts`, `portal.go`.
 
 BitBrowser's own name, icon, home page and cyberspace room: [docs/brand.md](docs/brand.md).
 
+Test builds serve their log over Wi-Fi, for looking at a problem on the headset: [docs/debug-log.md](docs/debug-log.md).
+
 Milestone 2 built 2026-12-04, not yet run: [docs/arrival.md](docs/arrival.md).
 The next page gets the arrival context (`#nswp=`) when the visitor chooses at
 the Airlock's tick box. A setting picks where the box starts: spatial web

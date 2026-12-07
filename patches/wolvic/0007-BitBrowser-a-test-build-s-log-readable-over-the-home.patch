@@ -1,0 +1,355 @@
+From e89f64497cdce1c8edf09ed3f82a7bbc66b614ac Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 16:29:35 -0500
+Subject: [PATCH] BitBrowser: a test build's log, readable over the home
+ network
+
+Debug builds only: every frame's console messages, the page's navigations,
+renderer crashes and frames, kept in memory and served with the app's own
+logcat at http://<headset>:8899/. Nothing in any other build.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../api/impl/TabWebContentsDelegate.java      |   8 +
+ .../api/impl/TabWebContentsObserver.java      |  43 +++++
+ .../igalia/wolvic/VRBrowserApplication.java   |   1 +
+ .../wolvic/utils/BitBrowserDebugLog.java      | 173 ++++++++++++++++++
+ 4 files changed, 225 insertions(+)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 44c0332..066e030 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -11,6 +11,7 @@ import com.igalia.wolvic.browser.api.WAllowOrDeny;
+ import com.igalia.wolvic.browser.api.WResult;
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.ui.adapters.WebApp;
++import com.igalia.wolvic.utils.BitBrowserDebugLog;
+ import com.igalia.wolvic.utils.SystemUtils;
+ 
+ import org.chromium.base.task.PostTask;
+@@ -176,6 +177,13 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         mWebContents.getNavigationController().loadUrl(params);
+     }
+ 
++    // BitBrowser: test builds keep every frame's console messages (BitBrowserDebugLog).
++    @Override
++    public boolean addMessageToConsole(int level, String message, int lineNumber, String sourceId) {
++        BitBrowserDebugLog.record("console[" + level + "]", sourceId + ":" + lineNumber + " " + message);
++        return super.addMessageToConsole(level, message, lineNumber, sourceId);
++    }
++
+     @Override
+     public void closeContents() {
+         WSession.ContentDelegate delegate = mSession.getContentDelegate();
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index 8c7c59a..ec732bd 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -8,12 +8,14 @@ import androidx.annotation.Nullable;
+ import com.igalia.wolvic.browser.api.WDisplay;
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.api.WWebRequestError;
++import com.igalia.wolvic.utils.BitBrowserDebugLog;
+ 
+ import org.chromium.base.ContextUtils;
+ import org.chromium.base.TerminationStatus;
+ import org.chromium.base.task.PostTask;
+ import org.chromium.base.task.TaskTraits;
+ import org.chromium.components.embedder_support.view.ContentView;
++import org.chromium.content_public.browser.GlobalRenderFrameHostId;
+ import org.chromium.content_public.browser.LifecycleState;
+ import org.chromium.content_public.browser.LoadUrlParams;
+ import org.chromium.content_public.browser.MediaSession;
+@@ -45,6 +47,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+ 
+     @Override
+     public void didStartLoading(GURL url) {
++        BitBrowserDebugLog.record("load-start", url.getSpec());
+         @Nullable WSession.ProgressDelegate delegate = mSession.getProgressDelegate();
+         if (delegate != null) {
+             delegate.onPageStart(mSession, url.getSpec());
+@@ -54,6 +57,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+ 
+     @Override
+     public void primaryMainFrameRenderProcessGone(@TerminationStatus int terminationStatus) {
++        BitBrowserDebugLog.record("RENDERER-GONE", "termination status " + terminationStatus);
+         @Nullable WSession.ContentDelegate delegate = mSession.getContentDelegate();
+ 
+         if (delegate != null) {
+@@ -63,6 +67,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+ 
+     @Override
+     public void didRedirectNavigation(NavigationHandle navigationHandle) {
++        BitBrowserDebugLog.record("nav-redirect", describe(navigationHandle));
+         dispatchCanGoBackOrForward();
+     }
+ 
+@@ -74,6 +79,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+      */
+     @Override
+     public void didStartNavigationInPrimaryMainFrame(NavigationHandle navigationHandle) {
++        BitBrowserDebugLog.record("nav-start", describe(navigationHandle));
+         super.didStartNavigationInPrimaryMainFrame(navigationHandle);
+ 
+         // Rewrite mobile YouTube watch URLs to their desktop variant before the request
+@@ -141,6 +147,10 @@ public class TabWebContentsObserver extends WebContentsObserver {
+      */
+     @Override
+     public void didFinishNavigationInPrimaryMainFrame(NavigationHandle navigationHandle) {
++        BitBrowserDebugLog.record("nav-finish", describe(navigationHandle)
++                + " committed=" + navigationHandle.hasCommitted() + " error=" + navigationHandle.errorCode()
++                + " http=" + navigationHandle.httpStatusCode() + " errorPage=" + navigationHandle.isErrorPage()
++                + " download=" + navigationHandle.isDownload());
+         WSession.NavigationDelegate navigationDelegate = mSession.getNavigationDelegate();
+         if (navigationDelegate == null)
+             return;
+@@ -166,6 +176,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+ 
+     @Override
+     public void didStopLoading(GURL url, boolean isKnownValid) {
++        BitBrowserDebugLog.record("load-stop", url.getSpec());
+         @Nullable WSession.ProgressDelegate delegate = mSession.getProgressDelegate();
+         if (delegate != null) {
+             delegate.onPageStop(mSession, true);
+@@ -218,6 +229,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+ 
+     @Override
+     public void didFailLoad(boolean isInPrimaryMainFrame, int errorCode, GURL failingUrl, @LifecycleState int rfhLifecycleState) {
++        BitBrowserDebugLog.record("LOAD-FAILED", "mainFrame=" + isInPrimaryMainFrame + " error=" + errorCode + " " + failingUrl.getSpec());
+         @Nullable WSession.ProgressDelegate delegate = mSession.getProgressDelegate();
+         if (delegate != null && isInPrimaryMainFrame) {
+             delegate.onPageStop(mSession, false);
+@@ -281,6 +293,37 @@ public class TabWebContentsObserver extends WebContentsObserver {
+         mSession.getTab().onMediaFullscreen(isFullscreen);
+     }
+ 
++    // BitBrowser: test builds keep what the page did (BitBrowserDebugLog); nothing in others.
++    private static String describe(NavigationHandle h) {
++        if (!BitBrowserDebugLog.enabled()) {
++            return "";
++        }
++        return h.getUrl().getSpec() + " id=" + h.getNavigationId() + " renderer=" + h.isRendererInitiated()
++                + " gesture=" + h.hasUserGesture() + " reload=" + h.isReload() + " history=" + h.isHistory()
++                + " sameDoc=" + h.isSameDocument() + " redirect=" + h.isRedirect()
++                + " transition=0x" + Integer.toHexString(h.pageTransition());
++    }
++
++    @Override
++    public void renderFrameCreated(GlobalRenderFrameHostId id) {
++        BitBrowserDebugLog.record("frame-created", id.childId() + ":" + id.frameRoutingId());
++    }
++
++    @Override
++    public void renderFrameDeleted(GlobalRenderFrameHostId id) {
++        BitBrowserDebugLog.record("frame-deleted", id.childId() + ":" + id.frameRoutingId());
++    }
++
++    @Override
++    public void primaryPageChanged(org.chromium.content_public.browser.Page page) {
++        BitBrowserDebugLog.record("page-changed", "");
++    }
++
++    @Override
++    public void titleWasSet(String title) {
++        BitBrowserDebugLog.record("title", String.valueOf(title));
++    }
++
+     @Override
+     public void mediaSessionCreated(MediaSession mediaSession) {
+         mTab.createMediaSessionObserver(mediaSession);
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+index d99e60f..6affb76 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+@@ -114,6 +114,7 @@ public class VRBrowserApplication extends Application implements AppServicesProv
+         mPublicSuffixes.prefetch();
+         // BitBrowser: the built-in home page, copied where the engine can open it.
+         com.igalia.wolvic.browser.BitBrowserHome.install(this);
++        com.igalia.wolvic.utils.BitBrowserDebugLog.start();
+     }
+ 
+     public Services getServices() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+new file mode 100644
+index 0000000..a77f74b
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -0,0 +1,173 @@
++/* BitBrowser: a test build's log, readable over the home network. This Source
++ * Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a
++ * copy of the MPL was not distributed with this file, You can obtain one at
++ * http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.utils;
++
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++
++import com.igalia.wolvic.BuildConfig;
++
++import java.io.BufferedReader;
++import java.io.InputStream;
++import java.io.InputStreamReader;
++import java.io.OutputStream;
++import java.net.InetSocketAddress;
++import java.net.ServerSocket;
++import java.net.Socket;
++import java.nio.charset.StandardCharsets;
++import java.text.SimpleDateFormat;
++import java.util.ArrayDeque;
++import java.util.Date;
++import java.util.Locale;
++
++/**
++ * BitBrowser, <b>test (debug) builds only</b>: what the browser did, readable from another
++ * computer on the same network while the app runs, so a problem on the headset can be looked at
++ * without a cable.
++ *
++ * <p>Two things are kept:
++ * <ul>
++ *   <li><b>Events</b> ({@link #record}): every page's console messages, every frame's included;
++ *   navigations of the page; renderer crashes; frames made and removed. The newest
++ *   {@link #MAX_EVENTS}, in memory, gone when the app stops.</li>
++ *   <li><b>The app's system log</b> ({@code logcat}, this app's own lines only: Android shows an
++ *   app nothing else's), read when asked.</li>
++ * </ul>
++ *
++ * <p>Served at {@code http://<headset address>:8899/}: {@code /events}, {@code /logcat},
++ * {@code /clear}. Anyone on the same network can read it while the app is open, and it holds
++ * the addresses visited. That is why it exists only in a debug build: {@link #start} does
++ * nothing in any other.
++ */
++public final class BitBrowserDebugLog {
++    private static final String LOGTAG = "BitBrowserDebugLog";
++    public static final int PORT = 8899;
++    private static final int MAX_EVENTS = 5000;
++
++    private static final ArrayDeque<String> sEvents = new ArrayDeque<>();
++    private static final SimpleDateFormat sTime = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
++    private static volatile boolean sStarted;
++
++    private BitBrowserDebugLog() {}
++
++    /** Whether events are kept: a debug build only. */
++    public static boolean enabled() {
++        return BuildConfig.DEBUG;
++    }
++
++    /** Keeps one event (and writes it to the system log, tag BitBrowserDebugLog). */
++    public static void record(@NonNull String kind, @NonNull String text) {
++        if (!enabled()) {
++            return;
++        }
++        String line;
++        synchronized (sTime) {
++            line = sTime.format(new Date()) + " " + kind + " " + text;
++        }
++        synchronized (sEvents) {
++            sEvents.addLast(line);
++            while (sEvents.size() > MAX_EVENTS) {
++                sEvents.removeFirst();
++            }
++        }
++        Log.i(LOGTAG, line);
++    }
++
++    /** Starts the server, once; nothing in a build that isn't a debug build. */
++    public static synchronized void start() {
++        if (!enabled() || sStarted) {
++            return;
++        }
++        sStarted = true;
++        Thread thread = new Thread(BitBrowserDebugLog::serve, "BitBrowserDebugLog");
++        thread.setDaemon(true);
++        thread.start();
++    }
++
++    private static void serve() {
++        try (ServerSocket server = new ServerSocket()) {
++            server.setReuseAddress(true);
++            server.bind(new InetSocketAddress(PORT));
++            Log.i(LOGTAG, "serving on port " + PORT);
++            while (true) {
++                Socket socket = server.accept();
++                Thread t = new Thread(() -> answer(socket), "BitBrowserDebugLog-answer");
++                t.setDaemon(true);
++                t.start();
++            }
++        } catch (Exception e) {
++            Log.e(LOGTAG, "server stopped: " + e);
++            sStarted = false;
++        }
++    }
++
++    private static void answer(@NonNull Socket socket) {
++        try (Socket s = socket) {
++            s.setSoTimeout(10000);
++            BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
++            String request = in.readLine();
++            if (request == null) {
++                return;
++            }
++            String path = request.split(" ").length > 1 ? request.split(" ")[1] : "/";
++            OutputStream out = s.getOutputStream();
++            if (path.startsWith("/events")) {
++                StringBuilder body = new StringBuilder();
++                synchronized (sEvents) {
++                    for (String line : sEvents) {
++                        body.append(line).append('\n');
++                    }
++                }
++                reply(out, body.toString());
++            } else if (path.startsWith("/logcat")) {
++                reply(out, logcat());
++            } else if (path.startsWith("/clear")) {
++                synchronized (sEvents) {
++                    sEvents.clear();
++                }
++                try {
++                    Runtime.getRuntime().exec(new String[] {"logcat", "-c"}).waitFor();
++                } catch (Exception ignored) {
++                    // Only the events are cleared, then.
++                }
++                reply(out, "cleared\n");
++            } else {
++                reply(out, "BitBrowser test build log\n\n/events  console messages, navigations, crashes, frames\n"
++                        + "/logcat  this app's own system log\n/clear   start both afresh\n");
++            }
++        } catch (Exception e) {
++            Log.w(LOGTAG, "answer: " + e);
++        }
++    }
++
++    private static String logcat() {
++        try {
++            Process p = Runtime.getRuntime().exec(new String[] {"logcat", "-d", "-v", "threadtime", "-t", "20000"});
++            StringBuilder body = new StringBuilder();
++            try (InputStream in = p.getInputStream()) {
++                byte[] buffer = new byte[16384];
++                int n;
++                while ((n = in.read(buffer)) != -1) {
++                    body.append(new String(buffer, 0, n, StandardCharsets.UTF_8));
++                }
++            }
++            p.waitFor();
++            return body.toString();
++        } catch (Exception e) {
++            return "logcat failed: " + e + "\n";
++        }
++    }
++
++    private static void reply(@NonNull OutputStream out, @NonNull String body) throws java.io.IOException {
++        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
++        String head = "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: "
++                + bytes.length + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
++        out.write(head.getBytes(StandardCharsets.US_ASCII));
++        out.write(bytes);
++        out.flush();
++    }
++}
+-- 
+2.43.0
+
