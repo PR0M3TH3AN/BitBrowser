@@ -4,9 +4,9 @@ Built 2026-12-04 at the owner's word ("yes lets do all of those things next
 before i test anything"), from the mockups on the "BitBrowser Brand & Home"
 design canvas. **Not yet seen on a headset.**
 
-APK: `~/bitbrowser-build/apks/bitbrowser-brand-2026-12-04.apk` (SHA-256 begins
-`82f2d2c4e6a944a9`). It has everything so far: the crossing, the trusted panel,
-WebXR incubations, bridge milestones 1 and 2, and this. Wolvic `7a7a2dc`,
+APK: `~/bitbrowser-build/apks/bitbrowser-brand2-2026-12-07.apk` (SHA-256 begins
+`5ac0a8e6ead234bd`). It has everything so far: the crossing, the trusted panel,
+WebXR incubations, bridge milestones 1 and 2, and this. Wolvic patches 0005 and 0006,
 engine `8daf4ce7e2`.
 
 ## What changed in the app
@@ -33,12 +33,12 @@ It needs no network and loads no fonts or scripts from anywhere.
 
 - **Go**, or Enter: an address (`example.com`, `https://…`) opens it; anything
   else is a web search on DuckDuckGo.
-- **The door, or Search Cyberspace:** the door grows and flashes, and you are in
-  Cyberspace: a cyan grid above and below, "Worlds for “what you typed”", and
-  doors. **The doors are placeholders, marked "coming soon".** There is no
-  listing of worlds to search yet. Hooking up a real one (NSWP world
-  announcements from relays, or a BitPortal listing) is its own piece of work.
-- **Back to the room** goes back.
+- **The door, or Search Cyberspace:** the door grows and flashes, then BitBrowser
+  opens BitPortal's Cyberspace, `https://portal.bitblocks.network/walk/cyberspace/`,
+  where every announced world is a door and there is a search. What you typed
+  goes along as `#q=…` in the address. **BitPortal doesn't read it yet**, so you
+  type the search again there. (Changed 2026-12-07 at the owner's word; the
+  first version showed placeholder doors.)
 - The page scales the 1440×900 design to fit whatever size the window is.
 
 ## The cyberspace room
@@ -55,6 +55,12 @@ behind you or upside down, the fix is one line in the script.
 
 Other platforms (PICO and the rest) keep Wolvic's room by default until they
 get compressed versions of the faces.
+
+## The launch logo
+
+`brand/make_logo.py`: the neon door with "BitBrowser" under it, on a
+transparent 1024×670 image, replacing Wolvic's `assets/logo.png` (the logo
+shown while the app starts). Added 2026-12-07.
 
 ## The icon
 
@@ -86,3 +92,14 @@ Both scripts need Python 3 with numpy and Pillow.
   do Go and Search Cyberspace work.
 - The room: is the door ahead of you, the right way up, and do the seams
   between faces line up.
+
+## First run on the headset (2026-12-07)
+
+The owner sideloaded the first branded APK through wormhole.app.
+
+- **It installs and runs.** It shows under Unknown Sources, found by searching.
+- **No icon was shown** for it in the library.
+- **The launch logo was still Wolvic's.** Fixed in Wolvic patch 0006.
+- **"Enter Cyberspace" didn't lead into Cyberspace.** Now it opens BitPortal's.
+- **`portal.bitblocks.network/shell/` loaded without end.** It loads in a desktop
+  browser, so the cause is in BitBrowser. Not found yet.

@@ -21,7 +21,8 @@ crossing), [../docs/trusted-panel.md](../docs/trusted-panel.md) (the panel),
 [../docs/bridge.md](../docs/bridge.md) (`window.nswp` and the Airlock),
 [../docs/arrival.md](../docs/arrival.md) (bringing your settings through a
 door: chromium 0003, wolvic 0004), [../docs/brand.md](../docs/brand.md)
-(name, package, icon, home page and room: wolvic 0005).
+(name, package, icon, home page and room: wolvic 0005; launch logo and the
+home page's door to BitPortal's Cyberspace: wolvic 0006).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
