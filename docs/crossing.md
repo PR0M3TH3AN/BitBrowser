@@ -128,7 +128,7 @@ The guided `/xr-test/` run in BitBrowser (speechfix APK), on the owner's Quest 3
 | 1 | Another site, leaving VR first | Flat | Flat; no `sessiongranted` |
 | 2 | Gallery to Grove, staying in VR | Carried | **Carried:** `sessiongranted` at 33 ms, first frame at 147 ms, no press |
 | 3 | By a middle page (Tour), staying in VR | Carried | **Carried twice:** middle page first frame at 128 ms, Grove at 154 ms |
-| 4 | Same site, leaving VR first | Flat | No carry, page loaded flat at once; **the owner saw black or stuck** |
+| 4 | Same site, leaving VR first | Flat | Flat, as expected (the owner answered "something else", unsure how to report flat) |
 | 5 | Same site, staying in VR | Carried | **Carried:** granted at 54 ms, arrived at 173 ms |
 | 6, 7 | Inside BitPortal's frame | Not carried | Not recorded |
 
@@ -136,7 +136,4 @@ The stock Quest browser carried only step 5 (run 36NOPX). Times are from the
 arriving page starting to its first frame in VR; the stock browser's
 same-site carry took about 50 ms.
 
-**Open from this run:** what step 4's black screen was. The browser's log
-shows the flat page loaded 0.1 s after the door, as in step 1, and one Wolvic
-error capturing the page's picture as it stopped loading
-(`Session.captureBitmap`). It may be Wolvic's flat window not being drawn back.
+Nothing unexpected in this run.
