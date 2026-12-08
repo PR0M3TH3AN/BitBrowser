@@ -85,6 +85,8 @@ a payment, never learns what BitLogin is.
 ## 10. Making it BitBrowser, and getting it to people
 
 - [x] **Its own name, package, icon, home page and cyberspace room.** 2026-12-04 ([brand.md](brand.md)).
+- [x] **Cyberspace as the default search engine, changeable in Settings.** 2026-12-08, Wolvic patch 0009; the home page searches with the visitor's choice.
+- [ ] **Try the Cyberspace search on the headset.** Settings lists it, the home page and address bar use the chosen engine.
 - [ ] **On hold: signing with BitBrowser's own key.** Waits for the owner to decide where a key that must never be lost is kept.
 - [ ] **On hold: the two fork repositories in the owner's GitHub.** Waits for the owner's yes, agreed as "after a crossing works on the headset".
 - [ ] **A written way to take each Chromium and Wolvic release.** A standing cost: every security fix, for as long as people use it.
