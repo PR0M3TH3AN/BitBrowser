@@ -1,213 +1,93 @@
-# BitBrowser TODO: making it more seamless
+# BitBrowser TODO
 
-Asked for by the owner on 2026-11-25: "if there are anythings we can do to
-enable BitBrowser to make things even more seemless lets add that to
-BitBrowsers TODO list as well."
+One line per thing to do. `[x]` is done. **On hold** says what it waits for.
+Why each one matters, and what the code says, is in [seamless.md](seamless.md)
+(items 1 to 7) and [roadmap.md](roadmap.md). Rewritten 2026-12-08 at the
+BitPortal Orchestrator's request, so the owner's backlog page can show each
+item. Nothing below has been confirmed on a headset unless it says so.
 
-The background, from the NSWP session: in an immersive WebXR session no
-browser shows a page's own elements, so BitLogin's panel (sign-in, wallet,
-Files, Allow) can't appear in VR, and a world that draws those screens itself
-can't be told from a fake. BitLogin's phone pairing is paused for exactly that
-reason (NSWP `docs/backlog/bitlogin-from-a-headset.md`,
-`sign-in-inside-a-headset.md`). A browser of our own can do what a page can't.
-
-Sizes are as in the [roadmap](roadmap.md): days, weeks, or unknown. Nothing
-here is started. Items marked **from the code** are from reading Wolvic and
-Chromium at the versions we build; nothing has been tried on a headset.
-
-**The line still holds** ([meta-terms-checklist.md](meta-terms-checklist.md),
-`AGENTS.md`): every item below is generic browser work. The browser never
-learns what BitLogin is, never holds a key, never draws a payment. It shows
-web pages, honestly labelled, above the world.
+The line still holds ([meta-terms-checklist.md](meta-terms-checklist.md)):
+every item is generic browser work. The browser never holds a key, never draws
+a payment, never learns what BitLogin is.
 
 ## 1. A trusted panel over the world
 
-**Started 2026-11-25.** Milestone 1 (a page-opened window drawn as a panel
-over a running session) is built, not yet tried: [trusted-panel.md](trusted-panel.md).
-
-**What:** a window a page opens at the visitor's press (BitLogin's sign-in,
-its wallet, Files, Allow) is shown in VR as the browser's own panel, in front
-of the running world, with the address and lock drawn by the browser. The
-world keeps running underneath and can't draw over it.
-
-**From the code:**
-
-- Wolvic already turns a page-opened window into a Wolvic window around the
-  page Chromium made (`wolvic_web_contents_delegate.cc`, `Session.onNewSession`),
-  so the link back to its opener, which BitLogin's hand-off needs, should
-  survive.
-- Wolvic already renders every window as a texture it places in its scene,
-  and composites its windows as OpenXR layers (`OpenXRLayers.cpp`).
-- **But during a running WebXR session it draws nothing over the page:**
-  `BrowserWorld::DrawImmersive` only copies the page's frames. Its own widgets
-  appear only on its waiting screen (`TickWebXRInterstitial`), when the page
-  isn't drawing.
-
-**The work:**
-
-- draw that one window as an OpenXR quad layer above the page's layer while a
-  session runs (sharp text, and the headset's compositor does the work);
-- send the controllers to the panel, not the page, while it's up;
-- draw the controllers and hands over the panel (the owner's rule: hands are
-  never under a menu);
-- draw the address and lock from the window's real origin;
-- close it when the page calls `window.close()` or the visitor closes it.
-
-**What makes it trusted, which a panel alone doesn't:** a world can draw a
-look-alike, address bar and all. The browser needs a cue no world can make.
-Two, together:
-
-- **a secret the visitor chooses once** (a picture or a word), shown only on
-  the browser's own layer. A panel without it isn't the browser's;
-- **a button the page never receives.** Holding it always brings up the
-  browser's own layer. A real panel stays; a world's fake vanishes.
-
-  **Which button, from the code (2026-11-25):** the left controller's **Menu
-  button (≡)**. Wolvic reads it itself and never passes it to a web page: it
-  has no WebXR button number (`OpenXRInputSource::GetImmersiveButton`
-  returns none for Menu and Back), so no world can see it pressed, let alone
-  fake its effect. With hand tracking, the left hand's palm-up pinch is the
-  same button (`isHandActionEnabled`, left hand only on Quest). Meta keeps the
-  right controller's Meta button and the right hand's pinch for the system,
-  and its SDK licence forbids changing what that button does; the left Menu
-  button is the one Meta leaves to the app. Today Wolvic uses it as Back, even
-  in VR (`BrowserWorld.cpp`, `wasGoBackButtonClicked`). **Proposed:** a short
-  press stays Back; holding it brings up the browser's own layer. How long a
-  hold, and whether it feels right, is for the headset.
-
-**Size:** weeks, roughly two to four. This is roadmap piece 6, and the piece
-most likely to hit a wall, since Wolvic hasn't done this before.
+- [x] **Milestone 1: a page-opened window as a panel over a running world.** Built 2026-11-25; hands drawn over it, input to the panel, closes on `window.close()` or Menu ([trusted-panel.md](trusted-panel.md)).
+- [ ] **Try milestone 1 on the headset.** First question: is the text readable when drawn into the VR frame.
+- [ ] **Address and lock drawn by the browser above the panel.** From the window's real origin.
+- [ ] **The visitor's secret.** A picture or word chosen once, shown only on the browser's own layer.
+- [ ] **Hold left Menu for the browser's own layer.** A short press stays Back; how long a hold is for the headset to say.
+- [ ] **Sharper panel text, if needed.** A separate OpenXR layer is sharper but would sit over the hands; only if the headset shows the text is too soft.
 
 ## 1b. Picking a file inside VR
 
-Asked for by the NSWP session on 2026-11-25, from the kit's headset menu
-design: "Pick a file from the headset's own storage inside immersive VR."
-
-**What:** a page in VR asks for a file (the kit's file rows, BitLogin's
-Files), and the browser's own picker appears as a trusted panel over the
-running session. Today no browser can do this, so the kit's file rows step
-out of VR first (`outOfVr` "file").
-
-**From the code:**
-
-- When a page asks for a file, Wolvic's Chromium build hands it to Wolvic
-  (`WolvicWebContentsDelegate::RunFileChooser`), and Wolvic shows **its own
-  in-VR picker**, `FilePromptWidget`, not Android's flat system one
-  (`PromptDelegate.onFilePrompt`).
-- That picker is an ordinary Wolvic widget, so during a VR session it is
-  never drawn, for the same reason a window wasn't before milestone 1.
-- A page can ask for a file from inside VR: a trigger press counts as the
-  visitor's action (Chromium's XR select events give user activation), and
-  that is what `input.click()` on a file field needs.
-
-**The work:** let any of Wolvic's own prompts be the panel, not only a
-page-opened window. That means putting the picker in the scene drawn during a
-session, routing the controllers to it, and closing it with the Menu button
-as a cancel. The same change would bring Wolvic's other prompts into VR too:
-permission requests, `alert` and `confirm`, and sign-in boxes for a site.
-
-**Size:** days, once milestone 1 has worked on the headset. Unknown until
-then: whether Wolvic's picker reads well at that distance, and whether it can
-see the files the visitor expects (it lists what Android lets it see).
+- [ ] **Wolvic's file picker as the panel during VR.** Put `FilePromptWidget` in the scene drawn during a session, controllers to it, Menu cancels.
+- [ ] **Wolvic's other prompts in VR too.** Permission requests, `alert` and `confirm`, a site's sign-in box.
+- [ ] **Check the picker on the headset.** Readable at that distance, and does it see the files the visitor expects.
 
 ## 2. Trusted pairing
 
-**What:** pairing a headset with another device, with the code and number
-shown where no world can fake them.
-
-**From the plan, not code:** this follows from item 1 without anything new in
-the browser. BitLogin's own pairing page, shown in the trusted panel, draws
-the code and number itself, and the browser's address and secret say whose
-page it is. A browser API that draws pairing codes itself would put identity
-inside the browser, which the line rules out, and wouldn't be needed.
-
-**Size:** nothing beyond item 1 on BitBrowser's side. BitLogin's page has to
-read well at about 480 by 760 CSS pixels in a headset, which is BitLogin's
-work.
-
-**Unpauses:** BitLogin's phone pairing from a headset, once item 1 works and
-the NSWP session agrees.
+- [ ] **On hold: pairing through BitLogin's page in the trusted panel.** Nothing new in the browser; waits for item 1 working on the headset and the NSWP session's agreement, which unpauses BitLogin's phone pairing.
 
 ## 3. Keeping the visitor's place on the way out and back
 
-**What:** going to sign in, or through a door and back, returns the visitor
-to where they stood, without the world reloading.
-
-- **With item 1 they never leave.** The world keeps running under the panel,
-  so there's no way back to make.
-- **Through a door and back:** Chromium can keep a left page alive in its
-  back-forward cache and show it again at once on Back, but **from the code,
-  any page that asks for a VR session is kept out of that cache**
-  (`XRSystem::requestSession` calls `DisableBackForwardCache`; the
-  `kWebXrAttributeAllowsBackForwardCache` setting only covers pages that
-  merely touch `navigator.xr`). So a world is reloaded on Back today. Letting
-  a world that has ended its session into the cache, and then carrying VR
-  back into it with the crossing grant, is engine work Chromium chose not to
-  do, probably because a cached page's XR state is hard to restore safely.
-- The kit already carries the visitor's place in the arrival context ("facing
-  the door left through"), so a reload still puts them back near the door.
-
-**Size:** none for the sign-in case once item 1 exists. Weeks, and
-**unknown whether it can be made safe**, for an instant return through a door.
+- [ ] **Instant return through a door.** Let a world that ended its VR session into the back-forward cache and carry VR back into it. Weeks, and unknown whether it can be made safe.
 
 ## 4. Passkeys in VR
 
-**What:** BitLogin's passkey accounts working in a headset. They need WebAuthn
-with the PRF extension.
-
-**The risk, from the code and from knowing Android, not tried:** Chromium on
-Android hands passkeys to Google Play services or Android's Credential
-Manager. The Quest has no Play services, so Wolvic's Chromium may have no
-passkey provider to reach at all. The first install answers it (roadmap piece
-2: make a test passkey on a WebAuthn test site).
-
-**If it doesn't work, three ways, each bigger than the last:**
-
-1. **Android's Credential Manager with a provider on the headset,** if Horizon
-   OS offers the Credential Manager to apps and a provider app can be
-   installed. Unknown whether either is true. Days to find out.
-2. **The phone as the authenticator** ("hybrid"): the browser shows a QR code
-   in its trusted panel (item 1), the visitor scans it with their phone, and
-   the phone signs over Bluetooth. The passkey never leaves the phone.
-   Desktop Chromium has this client in its own code (`device/fido`); whether
-   it can run in an Android build, and whether the Quest lets an app use
-   Bluetooth this way, are both unknown. Weeks to months. **Could turn out not
-   possible.**
-3. **A passkey store in the browser,** backed by the headset's secure
-   hardware. This would put keys inside the browser, which the owner's line
-   rules out. Listed only to say no.
-
-**Size:** unknown until the first install. The QR in way 2 depends on item 1.
+- [ ] **Find out whether passkeys work on the Quest.** Make a test passkey on a WebAuthn test site in BitBrowser (needs PRF for BitLogin).
+- [ ] **If not: Android's Credential Manager with a provider on the headset.** Find out whether Horizon OS offers it and a provider can be installed.
+- [ ] **If not: the phone as the authenticator (hybrid).** QR in the trusted panel, phone signs over Bluetooth. Weeks to months; could prove impossible. Depends on item 1.
 
 ## 5. Arriving faster
 
-**What:** the next world is ready the moment the Airlock opens.
-
-**From the code:** Chromium can prerender a page in the background, and its
-WebXR code already holds a prerendered page's VR request until the page is
-shown (`xr_system.cc`, the prerender deferral). So while the visitor reads
-the Airlock, the browser could load the destination behind it. When they
-press Continue, the world appears with its scene already built and asks for
-VR at once.
-
-**Size:** weeks, after the Airlock (roadmap piece 5). Needs care: prerendering
-contacts the destination site, so it waits for the visitor's Continue or a
-world they've approved before, never just looking at a door (the privacy rule
-in NSWP `browser/spec.md`).
+- [ ] **Prerender the destination behind the Airlock.** Only after the visitor's Continue or a world approved before, never just looking at a door.
 
 ## 6. Typing in VR
 
-**What:** typing into the trusted panel (a password, a name, a search) with
-Wolvic's own VR keyboard, and the headset's system keyboard where the engine
-offers it (`kOpenXrAndroidSystemKeyboard`, on upstream).
-
-**Size:** days after item 1, if Wolvic's keyboard works over a running world.
-Unknown otherwise.
+- [ ] **Typing into the trusted panel.** Wolvic's VR keyboard over a running world, or the headset's system keyboard where the engine offers it.
 
 ## 7. Going back without leaving VR
 
-**What:** Back while in a world goes back through the browser's Airlock and
-stays in VR, instead of Wolvic's current behaviour of leaving immersive mode
-(`VRBrowserActivity.onBackPressed`).
+- [ ] **Back stays in VR, through the Airlock.** Instead of leaving immersive mode (`VRBrowserActivity.onBackPressed`). After the Airlock and item 3.
 
-**Size:** days, after the Airlock and item 3.
+## 8. On the headset: the first runs
+
+- [x] **Install and run the branded build.** Done 2026-12-07 by sideloading through wormhole.app; it runs.
+- [x] **BitBrowser's own launch logo.** Wolvic's was still showing; fixed and confirmed on the headset 2026-12-07.
+- [x] **The home page's door goes to BitPortal's Cyberspace.** Wolvic patch 0006.
+- [x] **A test build's log for headset problems.** Sent to a computer over Wi-Fi, since the Quest blocks connections in ([debug-log.md](debug-log.md)).
+- [x] **Find the `/shell/` endless reload.** A renderer killed over on-device speech recognition, then reloaded without end; fixed in chromium 0004, reloads capped in wolvic 0008.
+- [ ] **Confirm the `/shell/` fix on the headset.** APK `bitbrowser-speechfix-2026-12-08.apk`.
+- [ ] **Check the icon tile under Unknown Sources.** The first run showed no icon; sideloaded apps may only ever get a plain tile.
+- [ ] **Check the home page in the window.** Readable, the door animation runs, Go and Search Cyberspace work.
+- [ ] **Check the cyberspace room.** Door ahead and the right way up, seams lining up; which face is "ahead" was a guess.
+- [ ] **BitPortal checks in BitBrowser (roadmap piece 2).** The room and a door, the `/xr-test/` baseline, rooms with voice, the Foundry, text sharpness, a sign-in window finishing.
+- [ ] **Try immersive features on by default (piece 3).** Which actually work in Wolvic's XR device.
+- [ ] **Try the crossing through a door (piece 4).** `/xr-test/` cross-origin doors carry VR; compare with run 36NOPX.
+- [ ] **Try bridge milestones 1 and 2.** `window.nswp`, the Airlock, the arrival tick box, with `tests/nswp/`.
+- [ ] **Tune the crossing's 45-second wait.** A guess; the headset will say.
+- [ ] **A build without the test log for anyone else.** The debug build's log shows visited addresses to the home network.
+
+## 9. The Airlock and the bridge, later
+
+- [ ] **On hold: the Airlock's designed look and chamber.** Waits for the owner's decisions from pictures (roadmap piece 5).
+- [ ] **Make the browser's own layer unmistakable.** So a world can't draw a copy; still open in the browser spec.
+- [ ] **A countdown for a world approved before.** Today every door is one press on Continue.
+- [ ] **The vouching check.** `manifests.json` publishers and a world's announcement, shown in the Airlock.
+- [ ] **`naddr` doors.** Opening a Nostr-address door needs relays the browser doesn't talk to yet.
+- [ ] **Settings the browser keeps itself.** Comfort, turning, hand, seated or standing kept by the browser and sent itself, so a world can't change them on the way.
+- [ ] **Per-site memory for the share box.** Remember a visitor's choice for a site.
+- [ ] **An Airlock for the crossing's waiting screen.** It is Wolvic's spinner today.
+- [ ] **Try `CanvasDrawElement` as a second way for the kit's menu picture.** Not tried.
+
+## 10. Making it BitBrowser, and getting it to people
+
+- [x] **Its own name, package, icon, home page and cyberspace room.** 2026-12-04 ([brand.md](brand.md)).
+- [ ] **On hold: signing with BitBrowser's own key.** Waits for the owner to decide where a key that must never be lost is kept.
+- [ ] **On hold: the two fork repositories in the owner's GitHub.** Waits for the owner's yes, agreed as "after a crossing works on the headset".
+- [ ] **A written way to take each Chromium and Wolvic release.** A standing cost: every security fix, for as long as people use it.
+- [ ] **The cyberspace room on PICO and other platforms.** They need compressed versions of the faces.
+- [ ] **Builds for PICO, Android XR, Steam Frame and SteamVR.** After the Quest.
+- [ ] **Sideloading for testers.** SideQuest or similar, after signing.
+- [ ] **On hold: Meta's Horizon Store.** Waits for the owner's decision and a Meta developer organisation in their name.
