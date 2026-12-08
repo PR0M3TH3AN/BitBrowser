@@ -72,6 +72,9 @@ into VR":
   page, only your own press, only into Cyberspace. The shell's waiting screen
   shows while it loads.
 
+- **It starts on the home page** (wolvic 0011). The tabs from last time are
+  kept in the tab list; an open home page tab is reused.
+
 APK `~/bitbrowser-build/apks/bitbrowser-clean-launch-2026-12-08.apk` (SHA-256
 begins `e6e7cc9a2ab97d30`), with everything before it. **Not yet tried on the
 headset.**

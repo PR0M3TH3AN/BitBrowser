@@ -65,6 +65,10 @@ a payment, never learns what BitLogin is.
 - [ ] **BitPortal checks in BitBrowser (roadmap piece 2).** The room and a door, the `/xr-test/` baseline, rooms with voice, the Foundry, text sharpness, a sign-in window finishing.
 - [ ] **Try immersive features on by default (piece 3).** Which actually work in Wolvic's XR device.
 - [x] **Try the crossing through a door (piece 4).** Run 5EKYYG, 2026-12-08: cross-site doors carry VR with no press, first frame in about 150 ms ([crossing.md](crossing.md)).
+- [x] **Never drop VR between worlds.** 2026-12-08, chromium 0006: every navigation of the frame holding VR is carried, frames included, and a page that ends VR is held 2 s for a door ([crossing.md](crossing.md)).
+- [x] **Start on the home page.** 2026-12-08, wolvic 0011: last time's tabs are kept.
+- [ ] **Try never-drop VR on the headset.** Doors inside `/shell/`, the door test's steps 1, 4, 6 and 7, and a world's own Exit VR button (back to flat after 2 s).
+- [ ] **Stay in VR when a door fails or a world crashes.** Today the shell's windows come back.
 - [ ] **Twenty doors in a row.** Is the crossing stable over many doors, and does Wolvic's interface look right afterwards.
 - [ ] **Try bridge milestones 1 and 2.** `window.nswp`, the Airlock, the arrival tick box, with `tests/nswp/`.
 - [ ] **Tune the crossing's 45-second wait.** A guess; the headset will say.

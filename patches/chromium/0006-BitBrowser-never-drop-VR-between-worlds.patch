@@ -1,0 +1,244 @@
+From 869cbd3b8785d314a64c237b9b3e49bbd83f55de Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 16:54:54 -0500
+Subject: [PATCH] BitBrowser: never drop VR between worlds
+
+The owner's rule: only the visitor leaves VR. Every navigation of the frame
+holding the session is carried, pressed or not, and frames of the page in
+view count. A page that ends its own session is held in VR for 2 s, and a
+navigation of that frame starting within it is carried. The old gesture-only
+mode stays as --bitbrowser-xr-carry=gesture.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/browser/xr/service/vr_service_impl.cc | 18 +++++--
+ .../browser/xr/service/xr_navigation_carry.cc | 52 ++++++++++++++++++-
+ .../browser/xr/service/xr_navigation_carry.h  | 25 +++++++++
+ .../vr/wolvic_xr_integration_client.cc        | 20 ++++---
+ 4 files changed, 102 insertions(+), 13 deletions(-)
+
+diff --git a/content/browser/xr/service/vr_service_impl.cc b/content/browser/xr/service/vr_service_impl.cc
+index 284574fd8b..69746f740e 100644
+--- a/content/browser/xr/service/vr_service_impl.cc
++++ b/content/browser/xr/service/vr_service_impl.cc
+@@ -34,6 +34,7 @@
+ #include "content/public/browser/permission_controller.h"
+ #include "content/public/browser/permission_descriptor_util.h"
+ #include "content/public/browser/permission_request_description.h"
++#include "content/public/browser/page.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/render_widget_host.h"
+@@ -290,14 +291,19 @@ void VRServiceImpl::SetClient(
+ }
+ 
+ void VRServiceImpl::DidStartNavigation(content::NavigationHandle* handle) {
+-  // BitBrowser: only the primary main frame's own document being replaced,
+-  // while it holds the immersive session.
+-  if (!has_immersive_session_ || !handle->IsInPrimaryMainFrame() ||
+-      handle->IsSameDocument() || !render_frame_host_->IsInPrimaryMainFrame() ||
++  // BitBrowser: the document of the frame holding the immersive session being
++  // replaced (the page itself or a frame of the page in view), while it holds
++  // the session or just after the page ended it (XrNavigationCarry's grace).
++  if (handle->IsSameDocument() || !render_frame_host_ ||
++      !render_frame_host_->GetPage().IsPrimary() ||
+       handle->GetFrameTreeNodeId() !=
+           render_frame_host_->GetFrameTreeNodeId()) {
+     return;
+   }
++  if (!has_immersive_session_ &&
++      !XrNavigationCarry::WithinGrace(render_frame_host_)) {
++    return;
++  }
+   XrNavigationCarry::OnNavigationStartedWhilePresenting(handle);
+ }
+ 
+@@ -972,6 +978,10 @@ void VRServiceImpl::SupportsSession(
+ void VRServiceImpl::ExitPresent(ExitPresentCallback on_exited) {
+   BrowserXRRuntimeImpl* immersive_runtime =
+       runtime_manager_->GetCurrentlyPresentingImmersiveRuntime();
++  // BitBrowser: the page, not the visitor, is ending its session.
++  if (immersive_runtime && has_immersive_session_) {
++    XrNavigationCarry::OnPageEndedSession(render_frame_host_);
++  }
+   DVLOG(2) << __func__ << ": !!immersive_runtime=" << !!immersive_runtime;
+   if (immersive_runtime) {
+     on_exit_present_ = std::move(on_exited);
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+index 0120f4d9a7..ce6d88dabe 100644
+--- a/content/browser/xr/service/xr_navigation_carry.cc
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -7,6 +7,7 @@
+ #include "base/logging.h"
+ #include "content/browser/xr/xr_utils.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/page.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
+@@ -41,6 +42,9 @@ void XrNavigationCarry::OnNavigationStartedWhilePresenting(
+   auto* carry = XrNavigationCarry::FromWebContents(contents);
+   // A later navigation replaces an earlier one that is still pending.
+   carry->pending_navigation_id_ = handle->GetNavigationId();
++  carry->grace_timer_.Stop();
++  carry->grace_frame_ = FrameTreeNodeId();
++  carry->last_carry_started_ = base::TimeTicks::Now();
+   DVLOG(1) << "BitBrowser: carrying an immersive session across navigation "
+            << handle->GetNavigationId();
+   Notify(*contents, ImmersiveNavigationCarryPhase::kStarted);
+@@ -53,8 +57,10 @@ void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
+   }
+   pending_navigation_id_ = 0;
+ 
++  // BitBrowser: a frame of the page in view counts, not only the page itself.
+   if (!handle->HasCommitted() || handle->IsErrorPage() ||
+-      handle->IsSameDocument() || !handle->IsInPrimaryMainFrame()) {
++      handle->IsSameDocument() || !handle->GetRenderFrameHost() ||
++      !handle->GetRenderFrameHost()->GetPage().IsPrimary()) {
+     DVLOG(1) << "BitBrowser: immersive carry cancelled";
+     Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCancelled);
+     return;
+@@ -65,6 +71,50 @@ void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
+   Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCommitted);
+ }
+ 
++// static
++void XrNavigationCarry::OnPageEndedSession(RenderFrameHost* rfh) {
++  if (!rfh || !rfh->GetPage().IsPrimary()) {
++    return;
++  }
++  WebContents* contents = WebContents::FromRenderFrameHost(rfh);
++  if (!contents) {
++    return;
++  }
++  XrNavigationCarry::CreateForWebContents(contents);
++  auto* carry = XrNavigationCarry::FromWebContents(contents);
++  if (carry->pending_navigation_id_ ||
++      base::TimeTicks::Now() - carry->last_carry_started_ < kGrace) {
++    return;  // The old page going as a carry starts, not a page leaving VR.
++  }
++  carry->grace_frame_ = rfh->GetFrameTreeNodeId();
++  carry->grace_timer_.Start(
++      FROM_HERE, kGrace,
++      base::BindOnce(&XrNavigationCarry::OnGraceExpired,
++                     base::Unretained(carry)));
++  DVLOG(1) << "BitBrowser: a page ended its session; holding VR for a door";
++  Notify(*contents, ImmersiveNavigationCarryPhase::kStarted);
++}
++
++// static
++bool XrNavigationCarry::WithinGrace(RenderFrameHost* rfh) {
++  if (!rfh) {
++    return false;
++  }
++  WebContents* contents = WebContents::FromRenderFrameHost(rfh);
++  auto* carry = contents ? XrNavigationCarry::FromWebContents(contents) : nullptr;
++  return carry && carry->grace_timer_.IsRunning() &&
++         carry->grace_frame_ == rfh->GetFrameTreeNodeId();
++}
++
++void XrNavigationCarry::OnGraceExpired() {
++  grace_frame_ = FrameTreeNodeId();
++  if (pending_navigation_id_) {
++    return;
++  }
++  DVLOG(1) << "BitBrowser: no door followed; the page left VR";
++  Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCancelled);
++}
++
+ // static
+ bool XrNavigationCarry::HasGrant(RenderFrameHost* rfh) {
+   return rfh && XrSessionGrant::GetForCurrentDocument(rfh);
+diff --git a/content/browser/xr/service/xr_navigation_carry.h b/content/browser/xr/service/xr_navigation_carry.h
+index 349a9d48ec..fde0e49099 100644
+--- a/content/browser/xr/service/xr_navigation_carry.h
++++ b/content/browser/xr/service/xr_navigation_carry.h
+@@ -7,6 +7,10 @@
+ 
+ #include <cstdint>
+ 
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++#include "content/public/browser/frame_tree_node_id.h"
++
+ #include "content/public/browser/document_user_data.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
+@@ -39,6 +43,19 @@ class XrNavigationCarry : public WebContentsObserver,
+   // starts a navigation that will replace its document.
+   static void OnNavigationStartedWhilePresenting(NavigationHandle* handle);
+ 
++  // BitBrowser's rule: VR is never dropped between worlds; only the visitor
++  // leaves it. Called by VRServiceImpl when a page ends its own immersive
++  // session (not the visitor through the browser). The embedder holds the
++  // visitor in its immersive view for kGrace; a navigation of that frame
++  // starting within it is carried as if the session were still running.
++  static void OnPageEndedSession(RenderFrameHost* rfh);
++
++  // Whether `rfh`'s frame ended its session within the grace, with nothing
++  // carried since.
++  static bool WithinGrace(RenderFrameHost* rfh);
++
++  static constexpr base::TimeDelta kGrace = base::Seconds(2);
++
+   // Whether `rfh`'s current document holds an unused grant.
+   static bool HasGrant(RenderFrameHost* rfh);
+ 
+@@ -52,7 +69,15 @@ class XrNavigationCarry : public WebContentsObserver,
+   // WebContentsObserver
+   void DidFinishNavigation(NavigationHandle* handle) override;
+ 
++  void OnGraceExpired();
++
+   int64_t pending_navigation_id_ = 0;
++  // The frame whose page ended its session, while the grace runs.
++  FrameTreeNodeId grace_frame_;
++  base::OneShotTimer grace_timer_;
++  // When the last carry started; a page's session ending just after is the
++  // old page going, not a page leaving VR.
++  base::TimeTicks last_carry_started_;
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.cc b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+index ec35b43d0b..31c57da155 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.cc
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+@@ -36,11 +36,11 @@ class WolvicInstallHelper : public content::XrInstallHelper {
+   }
+ };
+ 
+-// BitBrowser: --bitbrowser-xr-carry=gesture|always|off. "gesture", the
+-// default, carries a session only through a navigation the visitor started
+-// themselves (a door taken with the trigger is one). "always" also carries
+-// navigations a page starts on its own, for testing. "off" is upstream's
+-// behaviour: every page asks for a press.
++// BitBrowser: --bitbrowser-xr-carry=always|gesture|off. "always", the
++// default, carries a session through every navigation of the frame holding it.
++// "gesture" carries only a navigation the visitor started themselves (a door
++// taken with the trigger is one); it was the default until 2026-12-08. "off"
++// is upstream's behaviour: every page asks for a press.
+ constexpr char kCarrySwitch[] = "bitbrowser-xr-carry";
+ 
+ constexpr base::TimeDelta kTransitionAfterCommit = base::Seconds(45);
+@@ -58,10 +58,14 @@ bool WolvicXrIntegrationClient::ShouldCarryImmersiveSessionAcrossNavigation(
+   if (mode == "off") {
+     return false;
+   }
+-  if (mode == "always") {
+-    return true;
++  if (mode == "gesture") {
++    return handle.HasUserGesture();
+   }
+-  return handle.HasUserGesture();
++  // BitBrowser's rule: VR is never dropped between worlds; only the visitor
++  // leaves it. Every navigation of the frame holding VR is carried, a press
++  // or not (the default since 2026-12-08, the owner: "Never drop VR until the
++  // user exits VR themselves").
++  return true;
+ }
+ 
+ void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
+-- 
+2.43.0
+

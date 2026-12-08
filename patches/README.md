@@ -26,7 +26,9 @@ home page's door to BitPortal's Cyberspace: wolvic 0006),
 [../docs/debug-log.md](../docs/debug-log.md) (the test build's log over
 Wi-Fi: wolvic 0007, 0008; the /shell/ reload loop: chromium 0004, wolvic 0008),
 Cyberspace as the default search engine (wolvic 0009), a clean launch with the
-home page's door straight into VR (chromium 0005, wolvic 0010): [../docs/brand.md](../docs/brand.md).
+home page's door straight into VR (chromium 0005, wolvic 0010), start on the home
+page (wolvic 0011): [../docs/brand.md](../docs/brand.md); VR never dropped between
+worlds (chromium 0006): [../docs/crossing.md](../docs/crossing.md).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
