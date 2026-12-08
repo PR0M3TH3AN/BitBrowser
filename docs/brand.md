@@ -16,7 +16,7 @@ engine `8daf4ce7e2`.
 | Name on the Quest | Wolvic Chromium (Dev) | **BitBrowser**, debug builds included |
 | Package | `com.igalia.wolvic` | **`network.bitblocks.bitbrowser`**, so it installs beside Wolvic, store copy or not, and keeps its own settings |
 | App icon | Wolvic's | The neon door on the blue grid: rounded square, circle and adaptive versions at every density |
-| Home page | `https://wolvic.com/start` | Built in: the dark room, the neon door, a search bar, **Go** and **Search Cyberspace** |
+| Home page | `https://wolvic.com/start` | Built in: the dark room, the neon door, one search bar |
 | Environment (Quest) | Wolvic 1.0 (cyberpunk city) | **Cyberspace**: the dark room with a fading blue grid and the door straight ahead. Listed first in Settings, Environment; the others are still there |
 
 The code's own package stays `com.igalia.wolvic`. Only the installed name
@@ -31,14 +31,26 @@ page address points there:
 `file:///data/user/0/network.bitblocks.bitbrowser/files/bitbrowser/home/index.html`.
 It needs no network and loads no fonts or scripts from anywhere.
 
-- **Go**, or Enter: an address (`example.com`, `https://…`) opens it; anything
-  else is a web search on DuckDuckGo.
-- **The door, or Search Cyberspace:** the door grows and flashes, then BitBrowser
-  opens BitPortal's Cyberspace, `https://portal.bitblocks.network/walk/cyberspace/`,
-  where every announced world is a door and there is a search. What you typed
-  goes along as `#q=…` in the address. **BitPortal doesn't read it yet**, so you
-  type the search again there. (Changed 2026-12-07 at the owner's word; the
-  first version showed placeholder doors.)
+- **One search bar.** An address (`example.com`, `https://…`) opens at once.
+  Anything else is searched with **the search engine chosen in Settings**,
+  through the door: it grows and flashes, then the results open.
+- **Cyberspace is the default search engine** (since 2026-12-08, at the owner's
+  word: "lets try to position cyberspace as a neutral search"). Cyberspace is
+  BitPortal's search of WebXR worlds,
+  `https://portal.bitblocks.network/walk/cyberspace/#q=…`. It is listed in
+  Settings, Privacy, Search engine beside DuckDuckGo, Google, Brave and the
+  rest, and the visitor can pick any of them, as in Chrome or Brave. The
+  address bar uses the same choice. The browser writes the choice to
+  `search.js` beside the home page (Wolvic patch 0009).
+- **The door with nothing typed** opens Cyberspace's front page when
+  Cyberspace is the engine; with another engine it waits for words.
+- **BitPortal doesn't read `#q=` yet** (NSWP backlog item 414), so a
+  Cyberspace search opens its front page without the words applied.
+- **Why this is neutral:** a browser maker's own search as the changeable
+  default is ordinary (Chrome and Google, Brave and Brave Search). What keeps
+  it so: the visitor can change it, Cyberspace lists other makers' worlds, and
+  anything bought is bought on the site itself, under its own address
+  ([meta-terms-checklist.md](meta-terms-checklist.md)).
 - The page scales the 1440×900 design to fit whatever size the window is.
 
 ## The cyberspace room

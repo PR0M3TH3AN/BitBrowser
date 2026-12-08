@@ -97,7 +97,8 @@ BitBrowser is built, to keep true.
   browser, and cross-app links may not be monetised (3.3.1). A browser that
   opens on BitPortal, or features it as a catalogue of worlds to buy, could
   be read as the app's own store. **The owner's decision when a store build
-  is made.**
+  is made.** Decided 2026-12-08: Cyberspace is the default search engine,
+  changeable in Settings like any browser's, not a shopfront ([brand.md](brand.md)).
 - [ ] **Never present other experiences as purchasable from inside the app**
   (App Policies 3.1.2).
 - [ ] **Links that leave the app use the default external browser** (App
