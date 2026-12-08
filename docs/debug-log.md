@@ -22,7 +22,31 @@ nothing unless `BuildConfig.DEBUG`. Never give a debug build to anyone else.
 Up to 5,000 events in memory, gone when the app closes. Also the app's own
 system log (logcat). Android shows an app only its own lines.
 
-## Reading it
+## Sending it out (the Quest blocks the server)
+
+The Quest refuses connections from other machines to an app's port, so the
+server above is readable only inside the headset (`http://localhost:8899/`).
+A debug build made with `-PbitbrowserLogTo=http://<computer>:8898` therefore
+also **sends** its events and live system log to that computer as they happen
+(Wolvic patch 0008). On the computer:
+
+```bash
+python3 tools/log-collector.py ~/bitbrowser-build/logs/headset.log 8898
+```
+
+```bash
+sudo ufw allow from 192.168.68.0/22 to any port 8898 proto tcp
+```
+
+Remove the rule when done:
+
+```bash
+sudo ufw delete allow from 192.168.68.0/22 to any port 8898 proto tcp
+```
+
+The computer's address is built into the APK: a new address means a new build.
+
+## Reading it inside the headset
 
 While BitBrowser is open on the headset, from a computer on the same network:
 
@@ -40,3 +64,23 @@ builds. Use it on a home network you trust.
 
 The Java side sees navigations of the page itself, not of its frames. Frames
 show up only as frames made and removed, and through their console messages.
+
+## What it found (2026-12-08): the /shell/ loop
+
+The page asked for `media.mojom.OnDeviceSpeechRecognition` (the Web Speech
+API's "can recognition run on this device?"). Wolvic's engine had no binder for
+it. Chromium treats that as a bad message and kills the renderer:
+
+    Terminating render process for bad Mojo message: Received bad user message:
+    No binder found for interface media.mojom.OnDeviceSpeechRecognition
+
+Wolvic then reloaded the page, which asked again: a renderer death and reload
+about every 0.8 s. Meta's browser has the binder, so the page worked there.
+
+- **Fix (chromium 0004):** BitBrowser answers that on-device recognition is
+  unavailable and can't be installed.
+- **Guard (wolvic 0008):** a page whose renderer stops 3 times in 15 s isn't
+  reloaded again. A short page says so.
+
+APK `~/bitbrowser-build/apks/bitbrowser-speechfix-2026-12-08.apk` (SHA-256 begins
+`81deff533fefc4ab`). **Not yet confirmed on the headset.**

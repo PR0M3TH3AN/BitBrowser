@@ -102,5 +102,6 @@ The owner sideloaded the first branded APK through wormhole.app.
 - **The launch logo was still Wolvic's.** Fixed in Wolvic patch 0006.
 - **"Enter Cyberspace" didn't lead into Cyberspace.** Now it opens BitPortal's.
 - **`portal.bitblocks.network/shell/` loaded without end.** It loads in a desktop
-  browser, so the cause is in BitBrowser. Not found yet: the test build's log
-  ([debug-log.md](debug-log.md)) is there to catch it.
+  browser, so the cause is in BitBrowser. Found 2026-12-08 with the test build's
+  log: a renderer killed over speech recognition, then reloaded without end.
+  See [debug-log.md](debug-log.md).
