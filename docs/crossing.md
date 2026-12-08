@@ -26,6 +26,29 @@ BitBrowser:
 The session is not handed from one site to the other: each page has its own,
 as the browser spec says (NSWP `browser/spec.md`, section 5).
 
+## The rule: VR is never dropped between worlds (2026-12-08)
+
+The owner: "I really never want a vr experience to be dropped between worlds.
+Thats the entire point of bitbrowser. Never drop VR until the user exits VR
+themselves." Since chromium patch 0006 this overrides the narrower rules
+below:
+
+- **Every navigation of the frame holding VR is carried,** whether the visitor
+  pressed or the page went on its own (a redirect, a timed jump). The old
+  press-only rule is kept as `--bitbrowser-xr-carry=gesture`.
+- **A frame counts,** not only the page itself: a world inside a frame (like
+  BitPortal's `/shell/`) carries VR to its next world.
+- **A page that ends its own session is held in VR for 2 seconds.** If a door
+  follows within that time, it is carried (steps 1 and 4 of the door test).
+  If none does, the page meant to leave VR (a world's own Exit VR button),
+  and the shell's windows come back.
+- **The visitor's own exit is immediate:** the left Menu button, or the
+  headset's own controls, end VR at once.
+
+What still ends VR without the visitor: an arriving page that never asks for
+VR (a flat page: after 45 s the shell's windows come back, since there is
+nothing to show in VR), a door that fails to load, and a page that crashes.
+
 ## When it applies
 
 - **Only the page's own top-level document being replaced,** while it holds
