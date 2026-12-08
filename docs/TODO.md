@@ -58,7 +58,7 @@ a payment, never learns what BitLogin is.
 - [x] **The home page's door goes to BitPortal's Cyberspace.** Wolvic patch 0006.
 - [x] **A test build's log for headset problems.** Sent to a computer over Wi-Fi, since the Quest blocks connections in ([debug-log.md](debug-log.md)).
 - [x] **Find the `/shell/` endless reload.** A renderer killed over on-device speech recognition, then reloaded without end; fixed in chromium 0004, reloads capped in wolvic 0008.
-- [ ] **Confirm the `/shell/` fix on the headset.** APK `bitbrowser-speechfix-2026-12-08.apk`.
+- [x] **Confirm the `/shell/` fix on the headset.** Confirmed 2026-12-08 with the log: it loads once, no renderer killed (APK `bitbrowser-speechfix-2026-12-08.apk`).
 - [ ] **Check the icon tile under Unknown Sources.** The first run showed no icon; sideloaded apps may only ever get a plain tile.
 - [ ] **Check the home page in the window.** Readable, the door animation runs, Go and Search Cyberspace work.
 - [ ] **Check the cyberspace room.** Door ahead and the right way up, seams lining up; which face is "ahead" was a guess.
