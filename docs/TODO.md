@@ -86,6 +86,8 @@ a payment, never learns what BitLogin is.
 
 - [x] **Its own name, package, icon, home page and cyberspace room.** 2026-12-04 ([brand.md](brand.md)).
 - [x] **Cyberspace as the default search engine, changeable in Settings.** 2026-12-08, Wolvic patch 0009; the home page searches with the visitor's choice.
+- [x] **A clean launch: curved panel, toolbar hidden, the door straight into VR.** 2026-12-08, chromium 0005, wolvic 0010 ([brand.md](brand.md)).
+- [ ] **Try the clean launch on the headset.** The door lands in Cyberspace in VR with no second press; ☰ has Settings and Show toolbar.
 - [ ] **Try the Cyberspace search on the headset.** Settings lists it, the home page and address bar use the chosen engine.
 - [ ] **On hold: signing with BitBrowser's own key.** Waits for the owner to decide where a key that must never be lost is kept.
 - [ ] **On hold: the two fork repositories in the owner's GitHub.** Waits for the owner's yes, agreed as "after a crossing works on the headset".
