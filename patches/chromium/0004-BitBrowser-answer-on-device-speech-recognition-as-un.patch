@@ -1,0 +1,78 @@
+From 9c659c84825d709bd9208fc70ddaea7826ef42a5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 13:50:47 -0500
+Subject: [PATCH] BitBrowser: answer on-device speech recognition as
+ unavailable
+
+A frame asking for media.mojom.OnDeviceSpeechRecognition had no binder, so the
+browser killed its renderer as a bad message and Wolvic reloaded the page
+without end (portal.bitblocks.network/shell/ on the Quest).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic_browser_interface_binders.cc       | 35 +++++++++++++++++++
+ 1 file changed, 35 insertions(+)
+
+diff --git a/wolvic/browser/wolvic_browser_interface_binders.cc b/wolvic/browser/wolvic_browser_interface_binders.cc
+index 65a1049fb4..1bcd024c44 100644
+--- a/wolvic/browser/wolvic_browser_interface_binders.cc
++++ b/wolvic/browser/wolvic_browser_interface_binders.cc
+@@ -2,6 +2,7 @@
+ 
+ #include "base/functional/bind.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "media/mojo/mojom/speech_recognizer.mojom.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+ #include "services/service_manager/public/cpp/interface_provider.h"
+@@ -12,6 +13,37 @@
+ 
+ namespace wolvic::internal {
+ 
++namespace {
++
++// BitBrowser: on-device speech recognition, which this browser doesn't have.
++// Pages ask for it through the Web Speech API (SpeechRecognition.available()),
++// and a frame interface with no binder is a "bad message": the browser kills
++// the page's renderer, Wolvic reloads it, and it asks again, endlessly. This
++// answers truthfully instead: unavailable, and it can't be installed.
++class NoOnDeviceSpeechRecognition : public media::mojom::OnDeviceSpeechRecognition {
++ public:
++  static void Create(
++      content::RenderFrameHost* render_frame_host,
++      mojo::PendingReceiver<media::mojom::OnDeviceSpeechRecognition> receiver) {
++    mojo::MakeSelfOwnedReceiver(std::make_unique<NoOnDeviceSpeechRecognition>(),
++                                std::move(receiver));
++  }
++
++  void Available(const std::vector<std::string>& languages,
++                 media::mojom::SpeechRecognitionQuality quality,
++                 AvailableCallback callback) override {
++    std::move(callback).Run(media::mojom::AvailabilityStatus::kUnavailable);
++  }
++
++  void Install(const std::vector<std::string>& languages,
++               media::mojom::SpeechRecognitionQuality quality,
++               InstallCallback callback) override {
++    std::move(callback).Run(false);
++  }
++};
++
++}  // namespace
++
+ template <typename Interface>
+ void ForwardToJavaFrame(content::RenderFrameHost* render_frame_host,
+                         mojo::PendingReceiver<Interface> receiver) {
+@@ -28,6 +60,9 @@ void PopulateWolvicFrameBinders(
+   // BitBrowser: window.nswp's browser side.
+   map->Add<bitbrowser::mojom::NswpHost>(
+       base::BindRepeating(&bitbrowser::NswpHostImpl::Create));
++  // BitBrowser: see NoOnDeviceSpeechRecognition.
++  map->Add<media::mojom::OnDeviceSpeechRecognition>(
++      base::BindRepeating(&NoOnDeviceSpeechRecognition::Create));
+ }
+ 
+ }  // namespace wolvic::internal
+-- 
+2.43.0
+

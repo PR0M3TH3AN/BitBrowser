@@ -1,0 +1,257 @@
+From eefc86d7f09177cc63b6886bbfaa2de4d332c294 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 13:50:48 -0500
+Subject: [PATCH] BitBrowser: send the test log out; stop reloading a page that
+ keeps crashing
+
+Debug builds made with -PbitbrowserLogTo=http://<computer>:<port> send their
+events and live logcat there, since the Quest won't let other machines connect
+to the app. A page whose renderer stops 3 times in 15 seconds is no longer
+reloaded: a short page says so instead.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              |   4 +
+ .../igalia/wolvic/browser/engine/Session.java |  22 ++++
+ .../wolvic/utils/BitBrowserDebugLog.java      | 113 +++++++++++++++++-
+ 3 files changed, 136 insertions(+), 3 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 73783f6..c1aea04 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -118,6 +118,9 @@ android {
+         buildConfigField "Boolean", "DISABLE_CRASH_RESTART", getCrashRestartDisabled()
+         buildConfigField "String", "AMO_COLLECTION", "\"fxr\""
+         buildConfigField "Boolean", "WEBVIEW_IN_PHONE_UI", "false"
++        // BitBrowser: where a debug build sends its log (BitBrowserDebugLog), e.g.
++        // -PbitbrowserLogTo=http://192.168.68.84:8898; empty sends nothing. Debug builds only.
++        buildConfigField "String", "BITBROWSER_LOG_TO", "\"\""
+         buildConfigField "Boolean", "CN_FIRST_RUN_IN_PHONE_UI", "false"
+         buildConfigField "Boolean", "FXA_USE_CHINA_SERVER", "false"
+         buildConfigField "String[]", "SPEECH_SERVICES", "{ com.igalia.wolvic.speech.SpeechServices.VOSK }"
+@@ -201,6 +204,7 @@ android {
+         }
+         debug {
+             applicationIdSuffix = getDevApplicationIdSuffix()
++            buildConfigField "String", "BITBROWSER_LOG_TO", "\"${project.findProperty('bitbrowserLogTo') ?: ''}\""
+             pseudoLocalesEnabled = true
+         }
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index e607ced..d66a2d2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -1379,9 +1379,31 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         handleContentProcessGone();
+     }
+ 
++    // BitBrowser: a page whose renderer keeps stopping would otherwise be reloaded forever.
++    private static final int RENDERER_GONE_LIMIT = 3;
++    private static final long RENDERER_GONE_WINDOW_MS = 15000;
++    private final java.util.ArrayDeque<Long> mRendererGone = new java.util.ArrayDeque<>();
++
+     private void handleContentProcessGone() {
++        long now = android.os.SystemClock.elapsedRealtime();
++        mRendererGone.addLast(now);
++        while (!mRendererGone.isEmpty() && now - mRendererGone.peekFirst() > RENDERER_GONE_WINDOW_MS) {
++            mRendererGone.removeFirst();
++        }
++        boolean tooOften = mRendererGone.size() >= RENDERER_GONE_LIMIT;
+         if (isActive()) {
++            String uri = getCurrentUri();
+             recreateSession();
++            if (tooOften) {
++                mRendererGone.clear();
++                com.igalia.wolvic.utils.BitBrowserDebugLog.record("renderer-gone-limit", String.valueOf(uri));
++                loadUri("data:text/html;charset=utf-8," + android.net.Uri.encode(
++                        "<!doctype html><meta name=viewport content='width=device-width'>"
++                        + "<body style='font:16px sans-serif;background:#04060b;color:#e6f1ff;padding:2em'>"
++                        + "<h1>This page keeps stopping</h1><p>BitBrowser stopped reloading it after it"
++                        + " stopped " + RENDERER_GONE_LIMIT + " times in a row.</p><p style='word-break:break-all;opacity:.7'>"
++                        + android.text.Html.escapeHtml(String.valueOf(uri)) + "</p></body>"));
++            }
+         } else {
+             suspend();
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+index a77f74b..6510312 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -15,6 +15,8 @@ import java.io.BufferedReader;
+ import java.io.InputStream;
+ import java.io.InputStreamReader;
+ import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
+ import java.net.InetSocketAddress;
+ import java.net.ServerSocket;
+ import java.net.Socket;
+@@ -22,6 +24,8 @@ import java.nio.charset.StandardCharsets;
+ import java.text.SimpleDateFormat;
+ import java.util.ArrayDeque;
+ import java.util.Date;
++import java.util.ArrayList;
++import java.util.List;
+ import java.util.Locale;
+ 
+ /**
+@@ -42,6 +46,10 @@ import java.util.Locale;
+  * {@code /clear}. Anyone on the same network can read it while the app is open, and it holds
+  * the addresses visited. That is why it exists only in a debug build: {@link #start} does
+  * nothing in any other.
++ *
++ * <p>A debug build made with {@code -PbitbrowserLogTo=http://<computer>:<port>} also sends
++ * everything, events and the live system log, to that address as it happens (plain text POSTs
++ * to {@code /push}), for a headset that won't let other machines connect to it.
+  */
+ public final class BitBrowserDebugLog {
+     private static final String LOGTAG = "BitBrowserDebugLog";
+@@ -51,6 +59,9 @@ public final class BitBrowserDebugLog {
+     private static final ArrayDeque<String> sEvents = new ArrayDeque<>();
+     private static final SimpleDateFormat sTime = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
+     private static volatile boolean sStarted;
++    /** Lines waiting to be sent to BuildConfig.BITBROWSER_LOG_TO; the newest MAX_PENDING. */
++    private static final ArrayDeque<String> sPending = new ArrayDeque<>();
++    private static final int MAX_PENDING = 20000;
+ 
+     private BitBrowserDebugLog() {}
+ 
+@@ -75,6 +86,20 @@ public final class BitBrowserDebugLog {
+             }
+         }
+         Log.i(LOGTAG, line);
++        queue("E " + line);
++    }
++
++    private static void queue(@NonNull String line) {
++        if (BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
++            return;
++        }
++        synchronized (sPending) {
++            sPending.addLast(line);
++            while (sPending.size() > MAX_PENDING) {
++                sPending.removeFirst();
++            }
++            sPending.notifyAll();
++        }
+     }
+ 
+     /** Starts the server, once; nothing in a build that isn't a debug build. */
+@@ -83,6 +108,16 @@ public final class BitBrowserDebugLog {
+             return;
+         }
+         sStarted = true;
++        if (!BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
++            Thread push = new Thread(BitBrowserDebugLog::push, "BitBrowserDebugLog-push");
++            push.setDaemon(true);
++            push.start();
++            Thread follow = new Thread(BitBrowserDebugLog::followLogcat, "BitBrowserDebugLog-logcat");
++            follow.setDaemon(true);
++            follow.start();
++        }
++        record("debuglog", "started, pid " + android.os.Process.myPid() + ", sending to '"
++                + BuildConfig.BITBROWSER_LOG_TO + "'");
+         Thread thread = new Thread(BitBrowserDebugLog::serve, "BitBrowserDebugLog");
+         thread.setDaemon(true);
+         thread.start();
+@@ -92,7 +127,7 @@ public final class BitBrowserDebugLog {
+         try (ServerSocket server = new ServerSocket()) {
+             server.setReuseAddress(true);
+             server.bind(new InetSocketAddress(PORT));
+-            Log.i(LOGTAG, "serving on port " + PORT);
++            record("debuglog", "serving on port " + PORT);
+             while (true) {
+                 Socket socket = server.accept();
+                 Thread t = new Thread(() -> answer(socket), "BitBrowserDebugLog-answer");
+@@ -100,8 +135,7 @@ public final class BitBrowserDebugLog {
+                 t.start();
+             }
+         } catch (Exception e) {
+-            Log.e(LOGTAG, "server stopped: " + e);
+-            sStarted = false;
++            record("debuglog", "SERVER FAILED: " + e);
+         }
+     }
+ 
+@@ -170,4 +204,77 @@ public final class BitBrowserDebugLog {
+         out.write(bytes);
+         out.flush();
+     }
++
++    /** Sends what's waiting, about once a second, to BuildConfig.BITBROWSER_LOG_TO + "/push". */
++    private static void push() {
++        String to = BuildConfig.BITBROWSER_LOG_TO + "/push";
++        while (true) {
++            List<String> batch = new ArrayList<>();
++            synchronized (sPending) {
++                while (sPending.isEmpty()) {
++                    try {
++                        sPending.wait();
++                    } catch (InterruptedException e) {
++                        return;
++                    }
++                }
++                while (!sPending.isEmpty() && batch.size() < 2000) {
++                    batch.add(sPending.removeFirst());
++                }
++            }
++            StringBuilder body = new StringBuilder();
++            for (String line : batch) {
++                body.append(line).append('\n');
++            }
++            boolean sent = false;
++            try {
++                HttpURLConnection c = (HttpURLConnection) new URL(to).openConnection();
++                c.setConnectTimeout(3000);
++                c.setReadTimeout(3000);
++                c.setDoOutput(true);
++                c.setRequestMethod("POST");
++                c.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
++                try (OutputStream out = c.getOutputStream()) {
++                    out.write(body.toString().getBytes(StandardCharsets.UTF_8));
++                }
++                sent = c.getResponseCode() == 200;
++                c.disconnect();
++            } catch (Exception e) {
++                Log.w(LOGTAG, "push: " + e);
++            }
++            if (!sent) {
++                // Put the batch back, oldest first, and wait before trying again.
++                synchronized (sPending) {
++                    for (int i = batch.size() - 1; i >= 0; i--) {
++                        sPending.addFirst(batch.get(i));
++                    }
++                    while (sPending.size() > MAX_PENDING) {
++                        sPending.removeLast();
++                    }
++                }
++            }
++            try {
++                Thread.sleep(sent ? 500 : 3000);
++            } catch (InterruptedException e) {
++                return;
++            }
++        }
++    }
++
++    /** Follows this app's live system log and queues every line to be sent. */
++    private static void followLogcat() {
++        try {
++            Process p = Runtime.getRuntime().exec(new String[] {"logcat", "-v", "threadtime", "-T", "1"});
++            try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
++                String line;
++                while ((line = in.readLine()) != null) {
++                    if (!line.contains(LOGTAG)) {
++                        queue("L " + line);
++                    }
++                }
++            }
++        } catch (Exception e) {
++            record("debuglog", "logcat follow failed: " + e);
++        }
++    }
+ }
+-- 
+2.43.0
+
