@@ -83,4 +83,4 @@ about every 0.8 s. Meta's browser has the binder, so the page worked there.
   reloaded again. A short page says so.
 
 APK `~/bitbrowser-build/apks/bitbrowser-speechfix-2026-12-08.apk` (SHA-256 begins
-`81deff533fefc4ab`). **Not yet confirmed on the headset.**
+`81deff533fefc4ab`). **Confirmed on the headset 2026-12-08:** `/shell/` loads once and no renderer is killed.
