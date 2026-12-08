@@ -53,6 +53,29 @@ It needs no network and loads no fonts or scripts from anywhere.
   ([meta-terms-checklist.md](meta-terms-checklist.md)).
 - The page scales the 1440×900 design to fit whatever size the window is.
 
+## A clean launch (2026-12-08)
+
+At the owner's word ("Can we make the launch environment simpler and cleaner?
+And easier to get into our cyberspace VR env?"), choosing "Clean home, door
+into VR":
+
+- **One curved panel.** The window is curved by default (Wolvic's own curve;
+  Settings, Display changes it).
+- **No toolbar strip.** The strip of buttons under the window (settings,
+  bookmarks, downloads, tabs, private mode, new window) is hidden. The **☰**
+  menu on the address bar has **Settings** and **Show toolbar** (remembered;
+  **Hide toolbar** puts it away again).
+- **The door goes straight into VR.** Pressing the home page's door (or
+  searching, with Cyberspace as the engine) opens Cyberspace **in VR, with no
+  second "Enter VR" press**. The press on the door counts as the press on Enter
+  VR, as at a door between worlds (chromium patch 0005). Only from the home
+  page, only your own press, only into Cyberspace. The shell's waiting screen
+  shows while it loads.
+
+APK `~/bitbrowser-build/apks/bitbrowser-clean-launch-2026-12-08.apk` (SHA-256
+begins `e6e7cc9a2ab97d30`), with everything before it. **Not yet tried on the
+headset.**
+
 ## The cyberspace room
 
 `brand/make_cyberspace.py` draws the six 1024 px cube faces Wolvic reads

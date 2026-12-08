@@ -1,0 +1,122 @@
+From ab23bd23bcff8f856ac1359a358d71636b13d17c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 15:55:07 -0500
+Subject: [PATCH] BitBrowser: the home page's door into Cyberspace carries the
+ visitor into VR
+
+A press on the built-in home page's door, into BitPortal's Cyberspace, grants
+the arriving page one immersive session without a second press, as at a door
+between two worlds. Only from the home page, only the visitor's own press.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../browser/xr/service/xr_navigation_carry.cc |  7 ++++
+ .../public/browser/xr_integration_client.h    |  9 +++++
+ wolvic/browser/wolvic_contents.cc             | 33 +++++++++++++++++++
+ wolvic/browser/wolvic_contents.h              |  1 +
+ 4 files changed, 50 insertions(+)
+
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+index 89899d2509..0120f4d9a7 100644
+--- a/content/browser/xr/service/xr_navigation_carry.cc
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -82,6 +82,13 @@ bool XrNavigationCarry::ConsumeGrant(RenderFrameHost* rfh) {
+   return true;
+ }
+ 
++void CarryImmersiveSessionIntoNavigation(NavigationHandle* handle) {
++  if (!handle || !handle->IsInPrimaryMainFrame() || handle->IsSameDocument()) {
++    return;
++  }
++  XrNavigationCarry::OnNavigationStartedWhilePresenting(handle);
++}
++
+ WEB_CONTENTS_USER_DATA_KEY_IMPL(XrNavigationCarry);
+ 
+ XrSessionGrant::XrSessionGrant(RenderFrameHost* rfh)
+diff --git a/content/public/browser/xr_integration_client.h b/content/public/browser/xr_integration_client.h
+index eb23df52eb..26bba82f59 100644
+--- a/content/public/browser/xr_integration_client.h
++++ b/content/public/browser/xr_integration_client.h
+@@ -99,6 +99,15 @@ class CONTENT_EXPORT XrIntegrationClient {
+                                           ImmersiveNavigationCarryPhase phase);
+ };
+ 
++// BitBrowser: carries the visitor into VR through `handle`, as if the page
++// starting it held an immersive session: the embedder is asked
++// (ShouldCarryImmersiveSessionAcrossNavigation) and told each step, and if the
++// navigation commits, the new document gets one immersive-vr request without
++// a press. For the embedder's own pages (BitBrowser's home page door), which
++// hold no session. Call from DidStartNavigation.
++CONTENT_EXPORT void CarryImmersiveSessionIntoNavigation(
++    NavigationHandle* handle);
++
+ }  // namespace content
+ 
+ #endif  // CONTENT_PUBLIC_BROWSER_XR_INTEGRATION_CLIENT_H_
+diff --git a/wolvic/browser/wolvic_contents.cc b/wolvic/browser/wolvic_contents.cc
+index 2c8d9c9682..2093f2b141 100644
+--- a/wolvic/browser/wolvic_contents.cc
++++ b/wolvic/browser/wolvic_contents.cc
+@@ -11,6 +11,9 @@
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/page.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/xr_integration_client.h"
++#include "url/gurl.h"
++#include "url/origin.h"
+ #include "third_party/blink/public/common/manifest/manifest_util.h"
+ #include "wolvic/browser/webapps/manifest_builder.h"
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+@@ -88,6 +91,36 @@ WolvicContents::DidFinishNavigation(content::NavigationHandle* navigation_handle
+   }
+ }
+ 
++namespace {
++
++// BitBrowser: the built-in home page (BitBrowserHome copies it here).
++constexpr char kHomePageSuffix[] = "/files/bitbrowser/home/index.html";
++// Its door into Cyberspace, BitPortal's search of WebXR worlds.
++constexpr char kCyberspace[] = "https://portal.bitblocks.network/walk/cyberspace/";
++
++}  // namespace
++
++// BitBrowser: the home page's door into Cyberspace takes the visitor straight
++// into VR, the press on the door standing for the press on "Enter VR", as at a
++// door between two worlds. Only from the home page, only the visitor's own
++// press, and only into Cyberspace; any other address opens as usual.
++void WolvicContents::DidStartNavigation(content::NavigationHandle* handle) {
++  if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument() ||
++      !handle->IsRendererInitiated() || !handle->HasUserGesture()) {
++    return;
++  }
++  const GURL& from = web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL();
++  if (!from.SchemeIsFile() || !from.path().ends_with(kHomePageSuffix)) {
++    return;
++  }
++  const GURL& to = handle->GetURL();
++  if (to.DeprecatedGetOriginAsURL() != GURL(kCyberspace).DeprecatedGetOriginAsURL() ||
++      !to.path().starts_with(GURL(kCyberspace).path())) {
++    return;
++  }
++  content::CarryImmersiveSessionIntoNavigation(handle);
++}
++
+ void WolvicContents::DidFinishLoad(content::RenderFrameHost* render_frame_host,
+                                    const GURL& url) {
+   if (render_frame_host->IsInPrimaryMainFrame()) {
+diff --git a/wolvic/browser/wolvic_contents.h b/wolvic/browser/wolvic_contents.h
+index c21d03c1e2..21254793b3 100644
+--- a/wolvic/browser/wolvic_contents.h
++++ b/wolvic/browser/wolvic_contents.h
+@@ -27,6 +27,7 @@ class WolvicContents : public content::WebContentsObserver {
+ 
+   ~WolvicContents() override;
+ 
++  void DidStartNavigation(content::NavigationHandle*) override;
+   void DidFinishNavigation(content::NavigationHandle*) override;
+   void DidFinishLoad(content::RenderFrameHost* render_frame_host,
+                      const GURL& url) override;
+-- 
+2.43.0
+

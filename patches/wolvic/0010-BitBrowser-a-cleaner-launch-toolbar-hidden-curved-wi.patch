@@ -1,0 +1,148 @@
+From 5b62d7af9c710b9b96cce3bce01ecac84ba44b9f Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 15:55:08 -0500
+Subject: [PATCH] BitBrowser: a cleaner launch: toolbar hidden, curved window
+
+The toolbar strip under the window is hidden unless the visitor shows it from
+the menu, which also gains Settings. The window is curved by default.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/browser/SettingsStore.java  | 12 +++++++-
+ .../wolvic/ui/viewmodel/TrayViewModel.java    | 18 +++++++++++-
+ .../ui/widgets/menus/HamburgerMenuWidget.java | 29 +++++++++++++++++++
+ app/src/main/res/values/strings.xml           |  3 ++
+ 4 files changed, 60 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index ae437bd..d21e6c7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -796,8 +796,18 @@ public class SettingsStore {
+         editor.apply();
+     }
+ 
++    // BitBrowser: the toolbar strip under the window, hidden unless the visitor shows it.
++    public boolean isBitBrowserToolbarShown() {
++        return mPrefs.getBoolean("settings_bitbrowser_toolbar_shown", false);
++    }
++
++    public void setBitBrowserToolbarShown(boolean shown) {
++        mPrefs.edit().putBoolean("settings_bitbrowser_toolbar_shown", shown).apply();
++    }
++
+     public float getCylinderDensity() {
+-        return mPrefs.getFloat(mContext.getString(R.string.settings_key_cylinder_density),  0);
++        // BitBrowser: curved by default.
++        return mPrefs.getFloat(mContext.getString(R.string.settings_key_cylinder_density), CYLINDER_DENSITY_ENABLED_DEFAULT);
+     }
+ 
+     public void setCylinderDensity(float aDensity) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+index 21f932e..32b7444 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+@@ -31,6 +31,8 @@ public class TrayViewModel extends AndroidViewModel {
+     private MutableLiveData<ObservableInt> rightControllerIcon;
+     private MutableLiveData<ObservableInt> rightControllerBatteryLevel;
+     private MutableLiveData<ObservableBoolean> settingsWidgetVisible;
++    // BitBrowser: the toolbar strip shows only when the visitor asks for it (the menu's "Show toolbar").
++    private MutableLiveData<ObservableBoolean> toolbarWanted;
+ 
+     public TrayViewModel(@NonNull Application application) {
+         super(application);
+@@ -39,7 +41,10 @@ public class TrayViewModel extends AndroidViewModel {
+         shouldBeVisible = new MutableLiveData<>(new ObservableBoolean(true));
+         isKeyboardVisible = new MutableLiveData<>(new ObservableBoolean(false));
+         downloadsNumber = new MutableLiveData<>(new ObservableInt(0));
++        toolbarWanted = new MutableLiveData<>(new ObservableBoolean(
++                com.igalia.wolvic.browser.SettingsStore.getInstance(application).isBitBrowserToolbarShown()));
+         isVisible = new MediatorLiveData<>();
++        isVisible.addSource(toolbarWanted, mIsVisibleObserver);
+         isVisible.addSource(shouldBeVisible, mIsVisibleObserver);
+         isVisible.addSource(isKeyboardVisible, mIsVisibleObserver);
+         isVisible.setValue(new ObservableBoolean(false));
+@@ -60,7 +65,8 @@ public class TrayViewModel extends AndroidViewModel {
+     Observer<ObservableBoolean> mIsVisibleObserver = new Observer<ObservableBoolean>() {
+         @Override
+         public void onChanged(ObservableBoolean observableBoolean) {
+-            boolean shouldShow = shouldBeVisible.getValue().get() && !isKeyboardVisible.getValue().get();
++            boolean shouldShow = shouldBeVisible.getValue().get() && !isKeyboardVisible.getValue().get()
++                    && toolbarWanted.getValue().get();
+             if (shouldShow != isVisible.getValue().get()) {
+                 isVisible.setValue(new ObservableBoolean(shouldShow));
+             }
+@@ -94,6 +100,16 @@ public class TrayViewModel extends AndroidViewModel {
+     }
+ 
+ 
++    /** BitBrowser: whether the visitor wants the toolbar strip shown; remembered. */
++    public void setToolbarWanted(boolean wanted) {
++        com.igalia.wolvic.browser.SettingsStore.getInstance(getApplication()).setBitBrowserToolbarShown(wanted);
++        this.toolbarWanted.setValue(new ObservableBoolean(wanted));
++    }
++
++    public boolean isToolbarWanted() {
++        return toolbarWanted.getValue().get();
++    }
++
+     public void setShouldBeVisible(boolean shouldBeVisible) {
+         this.shouldBeVisible.setValue(new ObservableBoolean(shouldBeVisible));
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
+index 8e6f5a9..91b658f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
+@@ -338,6 +338,35 @@ public class HamburgerMenuWidget extends UIWidget implements
+                     .build());
+         }
+ 
++        // BitBrowser: Settings and the toolbar strip, which is hidden unless asked for.
++        if (mWidgetManager != null && getContext() instanceof VRBrowserActivity) {
++            final com.igalia.wolvic.ui.viewmodel.TrayViewModel tray = new androidx.lifecycle.ViewModelProvider(
++                    (VRBrowserActivity) getContext(),
++                    androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(((VRBrowserActivity) getContext()).getApplication()))
++                    .get(com.igalia.wolvic.ui.viewmodel.TrayViewModel.class);
++            mItems.add(new HamburgerMenuAdapter.MenuItem.Builder(
++                    HamburgerMenuAdapter.MenuItem.TYPE_DEFAULT,
++                    (menuItem) -> {
++                        onDismiss();
++                        mWidgetManager.getTray().toggleSettingsDialog();
++                        return null;
++                    })
++                    .withTitle(getContext().getString(R.string.bitbrowser_menu_settings))
++                    .withIcon(R.drawable.ic_icon_tray_settings_v3)
++                    .build());
++            mItems.add(new HamburgerMenuAdapter.MenuItem.Builder(
++                    HamburgerMenuAdapter.MenuItem.TYPE_DEFAULT,
++                    (menuItem) -> {
++                        tray.setToolbarWanted(!tray.isToolbarWanted());
++                        onDismiss();
++                        return null;
++                    })
++                    .withTitle(getContext().getString(tray.isToolbarWanted()
++                            ? R.string.bitbrowser_menu_hide_toolbar : R.string.bitbrowser_menu_show_toolbar))
++                    .withIcon(R.drawable.ic_icon_tray_tabs)
++                    .build());
++        }
++
+         if (mDelegate != null) {
+             mItems.add(new HamburgerMenuAdapter.MenuItem.Builder(
+                     HamburgerMenuAdapter.MenuItem.TYPE_ZOOM, null)
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 3edf91d..3c809bc 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2760,6 +2760,9 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="disable_hand_tracking_dialog_body">Hand tracking is disabled temporarily. It will be automatically re-enabled on next launch. This option is not persistent on purpose to avoid issues when controllers are unavailable.</string>
+ 
+     <!-- BitBrowser: the browser's own Airlock, shown when a page in VR asks for a door. -->
++    <string name="bitbrowser_menu_settings" translatable="false">Settings</string>
++    <string name="bitbrowser_menu_show_toolbar" translatable="false">Show toolbar</string>
++    <string name="bitbrowser_menu_hide_toolbar" translatable="false">Hide toolbar</string>
+     <string name="bitbrowser_airlock_title" translatable="false">Going to another place</string>
+     <string name="bitbrowser_airlock_home_title" translatable="false">Going home</string>
+     <string name="bitbrowser_airlock_cannot_title" translatable="false">This door can\'t be opened</string>
+-- 
+2.43.0
+
