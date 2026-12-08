@@ -65,7 +65,6 @@ a payment, never learns what BitLogin is.
 - [ ] **BitPortal checks in BitBrowser (roadmap piece 2).** The room and a door, the `/xr-test/` baseline, rooms with voice, the Foundry, text sharpness, a sign-in window finishing.
 - [ ] **Try immersive features on by default (piece 3).** Which actually work in Wolvic's XR device.
 - [x] **Try the crossing through a door (piece 4).** Run 5EKYYG, 2026-12-08: cross-site doors carry VR with no press, first frame in about 150 ms ([crossing.md](crossing.md)).
-- [ ] **Step 4's black screen.** A same-site door after leaving VR loaded flat but the owner saw black or stuck; find out what Wolvic drew.
 - [ ] **Twenty doors in a row.** Is the crossing stable over many doors, and does Wolvic's interface look right afterwards.
 - [ ] **Try bridge milestones 1 and 2.** `window.nswp`, the Airlock, the arrival tick box, with `tests/nswp/`.
 - [ ] **Tune the crossing's 45-second wait.** A guess; the headset will say.
