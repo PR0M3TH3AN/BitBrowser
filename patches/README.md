@@ -46,7 +46,9 @@ false when a door won't open, and the world `visible-blurred` under the
 browser's panels (chromium 0012, wolvic 0018); a blurred world's
 controllers taken away rather than frozen (chromium 0013); doors straight
 through by default, the microphone carried, and the panel pointer along the
-aim pose (wolvic 0019).
+aim pose (wolvic 0019); each crossing's timings in the log (chromium 0014);
+settings in VR, the kit's hands, 72 Hz and the microphone asked at the start
+(wolvic 0020).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

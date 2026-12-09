@@ -18,8 +18,8 @@ a payment, never learns what BitLogin is.
 - [ ] **The visitor's secret.** A picture or word chosen once, shown only on the browser's own layer.
 - [ ] **Hold left Menu for the browser's own layer.** A short press stays Back; how long a hold is for the headset to say.
 - [x] **Never take a button a world uses.** Checked 2026-12-08: in a session the browser watches only the left Menu (☰); A, B, X, Y, triggers, squeeze and sticks all go to the world, as the kit's map needs (BitPortal Orchestrator, 2026-12-09).
-- [ ] **Your own pages in VR.** Settings, history, downloads and the prompts open as panels during a session, never by dropping to flat; the owner's rule, stay in the 3D world (BitPortal Orchestrator, 2026-12-09).
-- [ ] **The same hands.** Over the panel, prompts and the Airlock, draw the kit's hand models and the owner's pose (NSWP packages/sdk/assets/hands, MIT) (BitPortal Orchestrator, 2026-12-09).
+- [ ] **Your own pages in VR.** Settings done 2026-12-09 (wolvic 0020, from Where to?); history and downloads still open flat. Settings, history, downloads and the prompts open as panels during a session, never by dropping to flat; the owner's rule, stay in the 3D world (BitPortal Orchestrator, 2026-12-09).
+- [x] **The same hands.** 2026-12-09, wolvic 0020: the kit's hand at rest, baked by `tools/bake-hands.py` (solid: Wolvic's model reader has no transparency; fingers don't move). Over the panel, prompts and the Airlock, draw the kit's hand models and the owner's pose (NSWP packages/sdk/assets/hands, MIT) (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Sharper panel text, if needed.** A separate OpenXR layer is sharper but would sit over the hands; only if the headset shows the text is too soft.
 
 ## 1b. Picking a file inside VR
@@ -89,12 +89,12 @@ a payment, never learns what BitLogin is.
 - [x] **A quieter, single test log.** 2026-12-08, wolvic 0012: one process sends it (each line went twice), the headset's repeating noise left out.
 - [x] **No false manifest error.** 2026-12-08, wolvic 0013 (next build): Chromium's default manifest for a page without one (BitPortal, the home page) was logged as a parse error; the earlier note blaming BitPortal's manifest was wrong.
 - [ ] **Find the site refusing secure connections.** About one a second in the first never-drop run; the log now names the host (chromium 0008).
-- [ ] **Frame rate in worlds.** 20 to 40 Hz for up to 2 minutes in Cyberspace and the playground; measure again with the quieter log.
+- [ ] **Frame rate in worlds.** 72 Hz on the Quest 3/3S from wolvic 0020 (was 90: 41 to 54 in the Gallery); measure again. 20 to 40 Hz for up to 2 minutes in Cyberspace and the playground; measure again with the quieter log.
 - [ ] **Every one of our worlds, once per kit release.** Arcade, cathedral, foundry, gallery, grove, library, observatory, playground, portal, starter, tour, workshop: loads, Enter VR on the first press, hands show, a door out keeps VR; results to the Orchestrator (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Measure against the Quest's own browser.** The Cathedral (does the tab stay), Cyberspace's Feed, the Grove: frame time, memory, arrival time; then a design note only on caching the kit's shared files, its privacy and Meta's terms (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Twenty doors in a row.** Is the crossing stable over many doors, and does Wolvic's interface look right afterwards.
 - [ ] **Try bridge milestones 1 and 2.** `window.nswp`, the Airlock, the arrival tick box, with `tests/nswp/`.
-- [ ] **Tune the crossing's waits.** 45 s for a page still loading, 3 s after it loads; guesses, the headset will say.
+- [ ] **Tune the crossing's waits.** 45 s and 15 s are give-up limits; the log now times each crossing (chromium 0014): read them after the next test.
 - [x] **A build without the test log for anyone else.** 2026-12-09: the release build type, no test log, no collector address in it; signed with the debug key until the owner decides on BitBrowser's own ([debug-log.md](debug-log.md)).
 - [ ] **Try the release build on the headset once.** It's minified, which the test builds aren't; check a door, the panel and a failed door before giving it to anyone.
 
