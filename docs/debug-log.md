@@ -95,3 +95,22 @@ about every 0.8 s. Meta's browser has the binder, so the page worked there.
 
 APK `~/bitbrowser-build/apks/bitbrowser-speechfix-2026-12-08.apk` (SHA-256 begins
 `81deff533fefc4ab`). **Confirmed on the headset 2026-12-08:** `/shell/` loads once and no renderer is killed.
+
+## A build for other people (2026-12-09)
+
+The test log is in debug builds only. It keeps events, and with
+`-PbitbrowserLogTo` it sends them, with every address visited, to a computer
+on the home network. A build for anyone else is the **release** build type,
+where the log does nothing at all (`BitBrowserDebugLog.enabled()` is
+`BuildConfig.DEBUG`):
+
+    JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 sh heavy-build.sh \
+      ./gradlew assembleOculusvrArm64ChromiumGenericRelease -q
+
+Until the owner decides where BitBrowser's own signing key lives, it's signed
+with the debug key: `useDebugSigningOnRelease=true` in Wolvic's
+`user.properties` (git-ignored). It has the same package name
+(`network.bitblocks.bitbrowser`) and key as the test build, so it installs over
+it and keeps the visitor's data. Check it before giving it out: the APK must
+not contain the collector's address (checked for the first one, 2026-12-09:
+`apks/bitbrowser-stay-in-vr-release-2026-12-09.apk`, none found).
