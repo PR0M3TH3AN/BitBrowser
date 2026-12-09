@@ -133,3 +133,4 @@ a payment, never learns what BitLogin is.
 - [ ] **Sideloading for testers.** SideQuest or similar, after signing.
 - [ ] **On hold: Meta's Horizon Store.** Waits for the owner's decision and a Meta developer organisation in their name.
 - [x] **Doors straight through by default** (the owner, 2026-12-09: "total immersion, every world part of the same place"). Airlock once with a note, then only for doors that fail their checks; Settings › Privacy › Ask at each door. Mic carried. chromium 0013, wolvic 0019.
+- [ ] **Your computers over every world** ([your-computers.md](your-computers.md)): Where to? opens BitPortal's own Your computers page in a browser-owned panel; no signer in the browser. Planned 2026-12-09; build after BitPortal's menu lands.
