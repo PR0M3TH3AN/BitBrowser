@@ -120,7 +120,8 @@ a payment, never learns what BitLogin is.
 - [x] **BitBrowser in the user agent.** 2026-12-08, wolvic 0012: `BitBrowser/1.x Wolvic/1.x`; Wolvic's token kept for sites that look for it.
 - [ ] **Try the clean launch on the headset.** The door lands in Cyberspace in VR with no second press; ☰ has Settings and Show toolbar.
 - [ ] **Try the Cyberspace search on the headset.** Settings lists it, the home page and address bar use the chosen engine.
-- [ ] **On hold: signing with BitBrowser's own key.** Waits for the owner to decide where a key that must never be lost is kept.
+- [ ] **On hold: signing with BitBrowser's own key.** Waits for the owner to decide where a key that must never be lost is kept. **The most important decision before anyone else gets BitBrowser:** lose it and no one can ever be updated; leak it and someone else can update BitBrowser into theirs ([updates.md](updates.md#the-signing-key)).
+- [ ] **Updating from inside BitBrowser.** A notice when a new version is out, Install, the headset's own prompt. Design note: [updates.md](updates.md). Waits for the signing key, a release-signing key and published releases.
 - [ ] **On hold: the two fork repositories in the owner's GitHub.** Waits for the owner's yes, agreed as "after a crossing works on the headset".
 - [ ] **A written way to take each Chromium and Wolvic release.** A standing cost: every security fix, for as long as people use it.
 - [ ] **The cyberspace room on PICO and other platforms.** They need compressed versions of the faces.

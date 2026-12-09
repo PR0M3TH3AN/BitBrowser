@@ -1,0 +1,123 @@
+# Updating BitBrowser from inside BitBrowser: a design note (2026-12-09)
+
+Not built. It waits for two of the owner's decisions: **BitBrowser's own
+signing key** and **publishing releases**. The key matters most; see
+[The signing key](#the-signing-key) below.
+
+## What the visitor sees
+
+1. Now and then (at launch, at most once a day) BitBrowser checks one fixed
+   address for a newer version.
+2. If there is one, a notice says so: "A new BitBrowser is ready", with what
+   changed. In VR it is one of BitBrowser's own panels, never the page's, and
+   never while a world is mid-crossing.
+3. The visitor taps **Install**, or **Not now** (asked again next day), or
+   **Skip this version**.
+4. BitBrowser downloads the new version, checks it (below), and hands it to
+   the headset's own installer.
+5. The headset asks the visitor to confirm. Android requires that for every
+   install by an app; BitBrowser can't and shouldn't skip it.
+6. BitBrowser restarts as the new version, with the same tabs, settings and
+   site data.
+
+A setting turns the checking off. Test builds (the ones with the debug log)
+never check; they're installed from the test page.
+
+## Where it checks
+
+BitBrowser's GitHub Releases, through one fixed address built into the app
+(not one a page can change). Each release has:
+
+- the APK;
+- a small manifest: version number, the APK's SHA-256, its size, the release
+  notes, and the lowest Android/Horizon OS version it runs on;
+- a signature over the manifest from a separate **release-signing key** (an
+  `ssh-keygen -Y sign` or minisign key, not the APK key).
+
+BitBrowser holds the release key's public half. It installs nothing unless
+the manifest's signature checks out and the download matches the manifest's
+SHA-256 and size. So a hijacked GitHub account or a swapped file is refused
+before the visitor is asked anything.
+
+## What stops a bad update
+
+Three locks, each independent:
+
+1. **The manifest signature** (above): only someone holding the release key
+   can say "this is the next BitBrowser".
+2. **The download's fingerprint** matches the signed manifest.
+3. **Android's own rule:** an update installs over BitBrowser only if it's
+   signed with the same APK signing key. Even if 1 and 2 were fooled, a build
+   signed by anyone else is refused by the headset itself.
+
+Lock 3 is only as good as the signing key.
+
+## The signing key
+
+**This is the most important decision before BitBrowser goes to anyone.**
+Every BitBrowser ever installed is tied to the key it was signed with, for
+good:
+
+- **Lose it and no one can be updated, ever.** Android won't install an
+  update signed with a different key. Every user would have to uninstall
+  BitBrowser and install a new one, and uninstalling deletes everything the
+  app holds: tabs, settings, site sign-ins, storage-access grants, and saved
+  permissions. There is no recovery and no support desk to ask: Android has
+  no "forgot my key".
+- **Leak it and someone else can be BitBrowser.** Whoever holds it can make
+  an "update" that installs over BitBrowser with no warning beyond the usual
+  install prompt, and takes over everything it holds, including the visitor's
+  signed-in sessions on every site. For a browser that is the worst case
+  there is.
+- **It can't be changed after release** without the old key. APK Signature
+  Scheme v3 allows moving to a new key, but only by signing the move with the
+  old one. A lost key can't be rotated away.
+
+What that means in practice:
+
+- Made once, on a machine that is offline at the time, never on the build
+  machine's ordinary disk, and **never** in any repository (the same rule as
+  Meta's SDK).
+- Kept encrypted with a strong passphrase, in **at least two places** that
+  can't fail together (for example a hardware token or an encrypted USB drive
+  at home and another kept elsewhere), and the passphrase written down
+  separately from both.
+- Used only to sign a release, then put away. Test builds keep the debug key.
+- The release-signing key (the manifest one) is kept the same way but apart
+  from the APK key, so losing one doesn't lose both.
+- Worth considering: a v3 rotation to a second key made at the same time and
+  kept in a third place, so a single future loss is survivable.
+
+Today all builds, including the release build, are signed with the debug key
+in `~/bitbrowser-build`. That's fine for testing and must not ship to anyone.
+
+## Privacy
+
+The check tells GitHub that some BitBrowser is asking, from the visitor's IP
+address, about once a day. It sends nothing else: no ID, no list of sites, no
+version beyond what the address itself implies. The setting to turn it off is
+in Settings, Privacy.
+
+## Stores
+
+If BitBrowser is ever in Meta's Horizon Store (on hold), the store updates it
+and store rules don't allow an app to update itself. A store build turns this
+off. This is for sideloaded BitBrowser (the debug-key test builds don't count).
+
+## Building it
+
+- Android's `PackageInstaller` session API, with the
+  `REQUEST_INSTALL_PACKAGES` permission. The visitor allows "install unknown
+  apps" for BitBrowser once, in the headset's settings.
+- Download into the app's own storage, verify, then stream into the session.
+  Delete after.
+- The VR notice is a panel like the Menu's "Where to?".
+- Rough size: a week, after the key and the release process exist.
+
+## Before it can be built
+
+1. The owner decides where the signing key lives and makes it
+   ([TODO](TODO.md), section 10).
+2. The release-signing key, the same way.
+3. A written release process: build, sign, manifest, sign the manifest,
+   publish, each step the owner's yes.
