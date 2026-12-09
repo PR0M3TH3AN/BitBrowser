@@ -1,0 +1,469 @@
+From 8cb2b8c2b44a1f7bb00fe9d30701509fd438b7eb Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:29:16 -0500
+Subject: [PATCH] BitBrowser: nswp.navigate answers false when a door won't
+ open; visible-blurred under the browser's panels
+
+navigate returns a promise. The browser settles it false when the visitor
+stays at the Airlock, the destination is refused, or a door is ignored; it
+never says which and never settles when the visitor leaves. While one of the
+browser's own panels is up over a world in VR the session reports
+visible-blurred.
+---
+ wolvic/bitbrowser/nswp.mojom              |  8 ++-
+ wolvic/bitbrowser/nswp_host.cc            | 46 ++++++++++++-
+ wolvic/bitbrowser/nswp_host.h             | 14 +++-
+ wolvic/browser/tab_jni.cc                 | 15 +++++
+ wolvic/browser/vr/wvr_device.cc           | 20 ++++++
+ wolvic/browser/vr/wvr_device.h            |  5 ++
+ wolvic/java/org/chromium/wolvic/Tab.java  | 18 ++++++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc | 78 ++++++++++++++++++++---
+ wolvic/renderer/bitbrowser_nswp_bridge.h  |  8 +++
+ 9 files changed, 195 insertions(+), 17 deletions(-)
+
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index be36b98d8e..0ce779ea38 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -7,11 +7,13 @@ module bitbrowser.mojom;
+ 
+ interface NswpHost {
+   // The page's destination object (`{url}` or `{naddr}`), as JSON, at most
+-  // 16 KiB. The browser checks it and draws its own Airlock; the page is told
+-  // nothing back. `carried_json` is what the visitor takes with them (at most
++  // 16 KiB. The browser checks it and draws its own Airlock. The reply is
++  // false when the door won't open (the visitor stayed, the destination was
++  // refused, or a door with no press out of VR); it never says which. When
++  // the visitor does leave there is no reply: the page goes away. `carried_json` is what the visitor takes with them (at most
+   // 16 KiB, "" for nothing): the browser keeps only what an arrival may hold
+   // (NSWP-03) and passes it on only if the visitor chooses to at the Airlock.
+-  Navigate(string destination_json, string carried_json);
++  Navigate(string destination_json, string carried_json) => (bool opened);
+ 
+   // Go to the visitor's home, through the same Airlock.
+   Home();
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index df656ffa62..845bc13eb2 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -1,7 +1,10 @@
+ #include "wolvic/bitbrowser/nswp_host.h"
+ 
++#include <map>
+ #include <optional>
+ 
++#include "base/no_destructor.h"
++
+ #include "base/json/json_reader.h"
+ #include "base/logging.h"
+ #include "base/strings/string_util.h"
+@@ -17,6 +20,14 @@ namespace bitbrowser {
+ 
+ namespace {
+ 
++// Each live document's host, so the browser can answer a door by tab.
++std::map<content::GlobalRenderFrameHostId, NswpHostImpl*>& Hosts() {
++  static base::NoDestructor<
++      std::map<content::GlobalRenderFrameHostId, NswpHostImpl*>>
++      hosts;
++  return *hosts;
++}
++
+ // The kit refuses an arrival longer than this; a destination is far smaller.
+ constexpr size_t kMaxDestinationJson = 16 * 1024;
+ 
+@@ -48,9 +59,31 @@ void NswpHostImpl::Create(content::RenderFrameHost* render_frame_host,
+ 
+ NswpHostImpl::NswpHostImpl(content::RenderFrameHost& render_frame_host,
+                            mojo::PendingReceiver<mojom::NswpHost> receiver)
+-    : DocumentService(render_frame_host, std::move(receiver)) {}
++    : DocumentService(render_frame_host, std::move(receiver)),
++      id_(render_frame_host.GetGlobalId()) {
++  Hosts()[id_] = this;
++}
+ 
+-NswpHostImpl::~NswpHostImpl() = default;
++NswpHostImpl::~NswpHostImpl() {
++  Hosts().erase(id_);
++  // The document is gone (the visitor left, or the tab closed). Answered only
++  // so the reply isn't dropped; no script of that page runs any more.
++  if (pending_) {
++    std::move(pending_).Run(false);
++  }
++}
++
++// static
++void NswpHostImpl::Decline(content::WebContents* web_contents) {
++  if (!web_contents) {
++    return;
++  }
++  auto it = Hosts().find(web_contents->GetPrimaryMainFrame()->GetGlobalId());
++  if (it != Hosts().end() && it->second->pending_) {
++    LOG(INFO) << "BitBrowser nswp.navigate: the door didn't open";
++    std::move(it->second->pending_).Run(false);
++  }
++}
+ 
+ bool NswpHostImpl::MayAsk(const char* what, bool need_press) {
+   if (!render_frame_host().IsInPrimaryMainFrame()) {
+@@ -69,14 +102,21 @@ bool NswpHostImpl::MayAsk(const char* what, bool need_press) {
+ }
+ 
+ void NswpHostImpl::Navigate(const std::string& destination_json,
+-                            const std::string& carried_json) {
++                            const std::string& carried_json,
++                            NavigateCallback callback) {
++  // A new door replaces an unanswered one, which didn't open.
++  if (pending_) {
++    std::move(pending_).Run(false);
++  }
+   // A door walked into in VR comes from the page's frame loop, with no press.
+   // The browser lets it through only while the visitor is in VR (decided in
+   // Java, which knows), and never skips its own Airlock for it.
+   const bool pressed = render_frame_host().HasTransientUserActivation();
+   if (!MayAsk("navigate", /*need_press=*/false)) {
++    std::move(callback).Run(false);
+     return;
+   }
++  pending_ = std::move(callback);
+   NswpDestination checked;
+   std::string naddr;
+   std::optional<base::Value> value =
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 6b7d75d16b..4fb40feab6 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -6,12 +6,15 @@
+ 
+ #include <string>
+ 
++#include "content/public/browser/global_routing_id.h"
++
+ #include "content/public/browser/document_service.h"
+ #include "mojo/public/cpp/bindings/pending_receiver.h"
+ #include "wolvic/bitbrowser/nswp.mojom.h"
+ 
+ namespace content {
+ class RenderFrameHost;
++class WebContents;
+ }
+ 
+ namespace bitbrowser {
+@@ -26,9 +29,14 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+ 
+   // mojom::NswpHost:
+   void Navigate(const std::string& destination_json,
+-                const std::string& carried_json) override;
++                const std::string& carried_json,
++                NavigateCallback callback) override;
+   void Home() override;
+ 
++  // The browser says the door the shown page asked for won't open: the page's
++  // nswp.navigate settles false.
++  static void Decline(content::WebContents* web_contents);
++
+  private:
+   NswpHostImpl(content::RenderFrameHost& render_frame_host,
+                mojo::PendingReceiver<mojom::NswpHost> receiver);
+@@ -36,6 +44,10 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+ 
+   // Only the page the visitor is looking at, and only at their press.
+   bool MayAsk(const char* what, bool need_press = true);
++
++  // The last door asked for, until it is declined or the page goes.
++  NavigateCallback pending_;
++  content::GlobalRenderFrameHostId id_;
+ };
+ 
+ }  // namespace bitbrowser
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index d36c5963d6..778b171b91 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -13,9 +13,11 @@
+ #include "content/public/common/page_zoom.h"
+ #include "third_party/blink/public/common/page/page_zoom.h"
+ #include "url/gurl.h"
++#include "wolvic/bitbrowser/nswp_host.h"
+ #include "wolvic/browser/autocomplete/wolvic_autofill_client.h"
+ #include "wolvic/browser/autocomplete/wolvic_password_manager_client.h"
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
++#include "wolvic/browser/vr/wvr_device.h"
+ #include "wolvic/browser/wolvic_contents.h"
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+ #include "wolvic/wolvic_browser_context.h"
+@@ -58,6 +60,19 @@ void JNI_Tab_EndImmersiveHold(JNIEnv* env) {
+   WolvicXrIntegrationClient::EndFailureHold();
+ }
+ 
++// BitBrowser: the door this tab's page asked for won't open (the visitor
++// stayed at the Airlock, or it was refused): its nswp.navigate settles false.
++void JNI_Tab_NswpDoorDeclined(JNIEnv* env,
++                              const JavaRef<jobject>& jweb_contents) {
++  bitbrowser::NswpHostImpl::Decline(
++      WebContents::FromJavaWebContents(jweb_contents));
++}
++
++// BitBrowser: one of the browser's panels is up over a world in VR, or gone.
++void JNI_Tab_SetBrowserPanelUp(JNIEnv* env, jboolean up) {
++  WvrDevice::SetBrowserPanelUp(up);
++}
++
+ // BitBrowser: the visitor chose Go back on the browser's panel in VR.
+ void JNI_Tab_CarryNextNavigation(JNIEnv* env) {
+   WolvicXrIntegrationClient::CarryNextNavigation();
+diff --git a/wolvic/browser/vr/wvr_device.cc b/wolvic/browser/vr/wvr_device.cc
+index f929ce729a..5bdbcc109d 100644
+--- a/wolvic/browser/vr/wvr_device.cc
++++ b/wolvic/browser/vr/wvr_device.cc
+@@ -32,12 +32,29 @@ const std::vector<device::mojom::XRSessionFeature>& GetSupportedFeatures() {
+   return *kSupportedFeatures;
+ }
+ 
++WvrDevice* g_device = nullptr;
++bool g_panel_up = false;
++
+ }  // namespace
+ 
++// static
++void WvrDevice::SetBrowserPanelUp(bool up) {
++  if (g_panel_up == up) {
++    return;
++  }
++  g_panel_up = up;
++  if (g_device && g_device->HasExclusiveSession()) {
++    g_device->OnVisibilityStateChanged(
++        up ? device::mojom::XRVisibilityState::VISIBLE_BLURRED
++           : device::mojom::XRVisibilityState::VISIBLE);
++  }
++}
++
+ WvrDevice::WvrDevice()
+     : VRDeviceBase(device::mojom::XRDeviceId::WVR_DEVICE_ID),
+       main_thread_task_runner_(
+           base::SingleThreadTaskRunner::GetCurrentDefault()) {
++  g_device = this;
+ 
+   std::vector<device::mojom::XRSessionFeature> device_features(
+       GetSupportedFeatures());
+@@ -49,6 +66,9 @@ WvrDevice::WvrDevice()
+ }
+ 
+ WvrDevice::~WvrDevice() {
++  if (g_device == this) {
++    g_device = nullptr;
++  }
+   if (HasExclusiveSession()) {
+     // We potentially could be destroyed during a navigation before processing
+     // the exclusive session connection error handler.  In this case, the
+diff --git a/wolvic/browser/vr/wvr_device.h b/wolvic/browser/vr/wvr_device.h
+index 3d8d053b1a..e24d6fc897 100644
+--- a/wolvic/browser/vr/wvr_device.h
++++ b/wolvic/browser/vr/wvr_device.h
+@@ -28,6 +28,11 @@ class WvrDevice : public device::VRDeviceBase,
+   WvrDevice& operator=(const WvrDevice&) = delete;
+   ~WvrDevice() override;
+ 
++  // BitBrowser: one of the browser's own panels is up over the session (or
++  // has gone). The page sees "visible-blurred" meanwhile, as the WebXR spec
++  // means it: it is still drawn, but the visitor is looking at the browser.
++  static void SetBrowserPanelUp(bool up);
++
+   // VRDeviceBase
+   void RequestSession(
+       device::mojom::XRRuntimeSessionOptionsPtr options,
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index dfb50f35a2..dcb76fbb5e 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -216,8 +216,26 @@ public class Tab {
+         TabJni.get().carryNextNavigation();
+     }
+ 
++    /**
++     * BitBrowser: the door this tab's page asked for through nswp.navigate won't open; the page
++     * is told false (never why).
++     */
++    public static void nswpDoorDeclined(WebContents webContents) {
++        TabJni.get().nswpDoorDeclined(webContents);
++    }
++
++    /**
++     * BitBrowser: one of the browser's own panels is up over a world in VR (or gone). The page's
++     * XR session is "visible-blurred" meanwhile.
++     */
++    public static void setBrowserPanelUp(boolean up) {
++        TabJni.get().setBrowserPanelUp(up);
++    }
++
+     @NativeMethods
+     public interface Natives {
++        void setBrowserPanelUp(boolean up);
++        void nswpDoorDeclined(WebContents webContents);
+         void endImmersiveHold();
+         void carryNextNavigation();
+         void attachWebContents(WebContents webContents);
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 010df95f1f..538026d0f6 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -1,7 +1,13 @@
+ #include "wolvic/renderer/bitbrowser_nswp_bridge.h"
+ 
++#include <memory>
+ #include <string>
+ 
++#include "base/functional/bind.h"
++#include "v8/include/v8-external.h"
++#include "v8/include/v8-microtask-queue.h"
++#include "v8/include/v8-promise.h"
++
+ #include "content/public/renderer/render_frame.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+@@ -67,23 +73,61 @@ std::string ToJson(v8::Isolate* isolate,
+   return *utf8 ? std::string(*utf8, utf8.length()) : std::string();
+ }
+ 
++// Settles the page's promise with false: the door won't open.
++void SettleFalse(v8::Isolate* isolate,
++                 v8::Global<v8::Context> context_handle,
++                 v8::Global<v8::Promise::Resolver> resolver_handle) {
++  if (context_handle.IsEmpty() || resolver_handle.IsEmpty()) {
++    return;
++  }
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = context_handle.Get(isolate);
++  v8::Context::Scope context_scope(context);
++  v8::MicrotasksScope microtasks(context,
++                                 v8::MicrotasksScope::kRunMicrotasks);
++  resolver_handle.Get(isolate)
++      ->Resolve(context, v8::False(isolate))
++      .FromMaybe(false);
++}
++
+ // navigate(destination, carried): both go to the browser. What the visitor
+ // carries is cleaned there and passed on only if they choose to at the
+-// browser's Airlock; the page is told nothing back.
++// browser's Airlock. Returns a promise that settles false when the door won't
++// open (never saying why) and never settles when the visitor leaves.
+ void Navigate(const v8::FunctionCallbackInfo<v8::Value>& info) {
+-  content::RenderFrame* render_frame = FrameFor(info);
+-  if (!render_frame || info.Length() < 1 || !info[0]->IsObject()) {
+-    return;
+-  }
+   v8::Isolate* isolate = info.GetIsolate();
+   v8::Local<v8::Context> context = isolate->GetCurrentContext();
+-  std::string destination = ToJson(isolate, context, info[0]);
++  v8::Local<v8::Promise::Resolver> resolver;
++  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
++    return;
++  }
++  info.GetReturnValue().Set(resolver->GetPromise());
++  content::RenderFrame* render_frame = FrameFor(info);
++  std::string destination =
++      render_frame && info.Length() >= 1 && info[0]->IsObject()
++          ? ToJson(isolate, context, info[0])
++          : std::string();
+   if (destination.empty()) {
++    resolver->Resolve(context, v8::False(isolate)).FromMaybe(false);
+     return;
+   }
+   std::string carried =
+       info.Length() >= 2 ? ToJson(isolate, context, info[1]) : std::string();
+-  HostFor(render_frame)->Navigate(destination, carried);
++  // One pipe per frame, kept by the bridge: a reply comes back on it, or
++  // never, if the document goes.
++  BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
++      info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
++  bridge->Host()->Navigate(
++      destination, carried,
++      base::BindOnce(
++          [](v8::Isolate* isolate, v8::Global<v8::Context> context,
++             v8::Global<v8::Promise::Resolver> resolver, bool opened) {
++            if (!opened) {
++              SettleFalse(isolate, std::move(context), std::move(resolver));
++            }
++          },
++          isolate, v8::Global<v8::Context>(isolate, context),
++          v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
+ void Home(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -95,10 +139,15 @@ void Home(const v8::FunctionCallbackInfo<v8::Value>& info) {
+ void AddMethod(v8::Local<v8::Context> context,
+                v8::Local<v8::Object> object,
+                const char* name,
+-               v8::FunctionCallback callback) {
++               v8::FunctionCallback callback,
++               void* data = nullptr) {
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+   v8::Local<v8::Function> function;
+-  if (!v8::Function::New(context, callback).ToLocal(&function)) {
++  v8::Local<v8::Value> held;
++  if (data) {
++    held = v8::External::New(isolate, data, v8::kExternalPointerTypeTagDefault);
++  }
++  if (!v8::Function::New(context, callback, held).ToLocal(&function)) {
+     return;
+   }
+   object
+@@ -136,13 +185,22 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   v8::Context::Scope context_scope(context);
+   v8::Local<v8::Object> nswp = v8::Object::New(isolate);
+   AddMethod(context, nswp, "can", &Can);
+-  AddMethod(context, nswp, "navigate", &Navigate);
++  AddMethod(context, nswp, "navigate", &Navigate, this);
+   AddMethod(context, nswp, "home", &Home);
+   context->Global()
+       ->Set(context, v8::String::NewFromUtf8Literal(isolate, "nswp"), nswp)
+       .Check();
+ }
+ 
++bitbrowser::mojom::NswpHost* BitBrowserNswpBridge::Host() {
++  if (!host_.is_bound() || !host_.is_connected()) {
++    host_.reset();
++    render_frame()->GetBrowserInterfaceBroker().GetInterface(
++        host_.BindNewPipeAndPassReceiver());
++  }
++  return host_.get();
++}
++
+ void BitBrowserNswpBridge::OnDestruct() {
+   delete this;
+ }
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.h b/wolvic/renderer/bitbrowser_nswp_bridge.h
+index 3e0b93e1e7..17ac4efa78 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.h
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.h
+@@ -9,7 +9,9 @@
+ #include <stdint.h>
+ 
+ #include "content/public/renderer/render_frame_observer.h"
++#include "mojo/public/cpp/bindings/remote.h"
+ #include "v8/include/v8-forward.h"
++#include "wolvic/bitbrowser/nswp.mojom.h"
+ 
+ namespace wolvic {
+ 
+@@ -20,11 +22,17 @@ class BitBrowserNswpBridge : public content::RenderFrameObserver {
+   BitBrowserNswpBridge& operator=(const BitBrowserNswpBridge&) = delete;
+   ~BitBrowserNswpBridge() override;
+ 
++  // The browser's side, for this frame's current document (bound again after
++  // the document changes).
++  bitbrowser::mojom::NswpHost* Host();
++
+  private:
+   // content::RenderFrameObserver:
+   void DidCreateScriptContext(v8::Local<v8::Context> context,
+                               int32_t world_id) override;
+   void OnDestruct() override;
++
++  mojo::Remote<bitbrowser::mojom::NswpHost> host_;
+ };
+ 
+ }  // namespace wolvic
+-- 
+2.43.0
+

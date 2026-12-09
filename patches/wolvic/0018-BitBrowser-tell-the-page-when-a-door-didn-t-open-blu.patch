@@ -1,0 +1,231 @@
+From e9cf290723a253bbaa2db45313df7c5823912be5 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 13:29:16 -0500
+Subject: [PATCH] BitBrowser: tell the page when a door didn't open; blur the
+ world under a panel
+
+Every way the Airlock closes without Continue (Stay, Menu, a new door, a
+refused destination, the flat Airlock's Stay) declines the door once, and the
+engine settles the page's nswp.navigate false. Opening or closing a browser
+panel in VR sets the session visible-blurred or visible.
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  5 +++
+ .../api/impl/TabWebContentsDelegate.java      |  5 ++-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  5 +++
+ .../igalia/wolvic/browser/api/NswpDoor.java   | 33 +++++++++++++++++--
+ .../igalia/wolvic/browser/api/WSession.java   |  7 ++++
+ .../wolvic/ui/widgets/AirlockWidget.java      | 10 ++++++
+ .../wolvic/ui/widgets/WindowWidget.java       |  5 +++
+ 7 files changed, 66 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index ddb3a84..d3e5b67 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -173,6 +173,11 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         org.chromium.wolvic.Tab.carryNextNavigation();
+     }
+ 
++    @Override
++    public void setBrowserPanelUp(boolean up) {
++        org.chromium.wolvic.Tab.setBrowserPanelUp(up);
++    }
++
+     @Override
+     public void goBack(boolean userInteraction) {
+         if (isOpen())
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index a1b652e..7d6600d 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -161,6 +161,7 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         if (!pressed && !inVr) {
+             // Out of VR a door needs the visitor's press; a page can't send them on its own.
+             android.util.Log.w("BitBrowserNswp", "a door with no press, out of VR: ignored");
++            org.chromium.wolvic.Tab.nswpDoorDeclined(mWebContents);
+             return;
+         }
+         if (!naddr.isEmpty()) {
+@@ -174,7 +175,8 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         }
+         showDoor(new NswpDoor(error, url, naddr, hostname, registrableDomain, hostPrefix,
+                 warnings, fromOrigin, false, carried,
+-                error.isEmpty() ? this::loadAsVisitor : null));
++                error.isEmpty() ? this::loadAsVisitor : null)
++                .onDeclined(() -> org.chromium.wolvic.Tab.nswpDoorDeclined(mWebContents)));
+     }
+ 
+     // BitBrowser: the portal whose Airlock looks up Nostr-address doors.
+@@ -225,6 +227,7 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+     private void showDoor(@NonNull NswpDoor door) {
+         WSession.ContentDelegate delegate = mSession.getContentDelegate();
+         if (delegate == null) {
++            door.decline();
+             return;
+         }
+         PostTask.postDelayedTask(TaskTraits.UI_DEFAULT,
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 50cb18d..4e0cf0e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1976,6 +1976,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Override
+     public void setImmersivePanel(int aHandle) {
+         queueRunnable(() -> setImmersivePanelNative(aHandle));
++        // The world under the panel is told it is "visible-blurred" meanwhile.
++        if (mWindows != null && mWindows.getFocusedWindow() != null
++                && mWindows.getFocusedWindow().getSession() != null) {
++            mWindows.getFocusedWindow().getSession().getWSession().setBrowserPanelUp(aHandle != 0);
++        }
+     }
+ 
+     // Called from native when the visitor presses the Menu button while the panel is up.
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+index 9bc18b7..a01cb7b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+@@ -43,6 +43,8 @@ public class NswpDoor {
+     public final @NonNull String carried;
+ 
+     private final @Nullable Consumer<String> mLoad;
++    private @Nullable Runnable mDeclined;
++    private boolean mSettled;
+ 
+     public NswpDoor(@NonNull String error, @NonNull String url, @NonNull String naddr,
+                     @NonNull String hostname, @NonNull String registrableDomain,
+@@ -64,6 +66,28 @@ public class NswpDoor {
+         mLoad = load;
+     }
+ 
++    /** What to do if the door doesn't open: the page's nswp.navigate is told false. */
++    public @NonNull NswpDoor onDeclined(@Nullable Runnable aDeclined) {
++        mDeclined = aDeclined;
++        return this;
++    }
++
++    /** The door won't open (the visitor stayed, or it was refused). Once only. */
++    public void decline() {
++        if (mSettled) {
++            return;
++        }
++        mSettled = true;
++        if (mDeclined != null) {
++            mDeclined.run();
++        }
++    }
++
++    /** The visitor is going through: the door is never declined after this. */
++    public void going() {
++        mSettled = true;
++    }
++
+     public boolean isOpenable() {
+         return error.isEmpty() && !url.isEmpty() && mLoad != null;
+     }
+@@ -78,9 +102,12 @@ public class NswpDoor {
+      * they carry and whether they are in a headset; otherwise a plain visit.
+      */
+     public void proceed(boolean share, boolean immersive) {
+-        if (isOpenable()) {
+-            mLoad.accept(isHome ? url
+-                    : NswpArrival.addressFor(url, carried, immersive, share && canShare(immersive)));
++        if (!isOpenable()) {
++            decline();
++            return;
+         }
++        going();
++        mLoad.accept(isHome ? url
++                : NswpArrival.addressFor(url, carried, immersive, share && canShare(immersive)));
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index d89de44..aa59fc2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -2596,6 +2596,13 @@ public interface WSession {
+     default void carryVrIntoNextNavigation() {
+     }
+ 
++    /**
++     * BitBrowser: one of the browser's own panels is up over a world in VR (or gone); the page's
++     * XR session is "visible-blurred" meanwhile.
++     */
++    default void setBrowserPanelUp(boolean up) {
++    }
++
+     /**
+      * Go forward in history and assumes the call was based on a user interaction.
+      *
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index 3ef4113..ee127bb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -106,6 +106,10 @@ public class AirlockWidget extends UIWidget {
+     }
+ 
+     public void open(@NonNull NswpDoor aDoor) {
++        if (mDoor != null && mDoor != aDoor) {
++            // A new door replaces one still asked: that one didn't open.
++            mDoor.decline();
++        }
+         mDoor = aDoor;
+         mBinding.title.setText(titleFor(aDoor));
+         mBinding.body.setText(Html.fromHtml(bodyFor(aDoor), Html.FROM_HTML_MODE_LEGACY));
+@@ -188,6 +192,9 @@ public class AirlockWidget extends UIWidget {
+             }
+         }
+         boolean share = mCanShare && mBinding.checkbox.isChecked();
++        if (door != null) {
++            door.going();
++        }
+         close();
+         if (door != null) {
+             Log.i(LOGTAG, "continue: " + door.url + (share ? " (sharing)" : " (plain)"));
+@@ -272,11 +279,14 @@ public class AirlockWidget extends UIWidget {
+             return;
+         }
+         stopCountdown();
++        NswpDoor door = mDoor;
+         mDoor = null;
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(0);
+         }
+         hide(REMOVE_WIDGET);
++        // Closed without Continue: the door didn't open (no-op after Continue).
++        door.decline();
+     }
+ 
+     private String titleFor(@NonNull NswpDoor aDoor) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index ce59c31..16e2cbb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -1938,6 +1938,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         }
+         String where = aDoor.isOpenable() ? aDoor.url : aDoor.error;
+         if (!aDoor.isOpenable()) {
++            aDoor.decline();
+             showAlert(getContext().getString(R.string.bitbrowser_airlock_cannot_title), where, null);
+             return;
+         }
+@@ -1957,6 +1958,8 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+                             com.igalia.wolvic.browser.api.NswpArrival.setBodySettings(
+                                     SettingsStore.getInstance(getContext()).getBitBrowserBodySettings());
+                             aDoor.proceed(isChecked, false);
++                        } else {
++                            aDoor.decline();
+                         }
+                     });
+             return;
+@@ -1965,6 +1968,8 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+                 (index, isChecked) -> {
+                     if (index == PromptDialogWidget.POSITIVE) {
+                         aDoor.proceed(false, false);
++                    } else {
++                        aDoor.decline();
+                     }
+                 });
+     }
+-- 
+2.43.0
+
