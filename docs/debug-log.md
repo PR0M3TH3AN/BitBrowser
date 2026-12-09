@@ -44,6 +44,16 @@ Remove the rule when done:
 sudo ufw delete allow from 192.168.68.0/22 to any port 8898 proto tcp
 ```
 
+### Sending screenshots and notes from the headset
+
+The collector also serves a drop page at `http://<computer>:8898/`. Open it in
+any browser on the headset (BitBrowser or the Quest's own) to send a note, a
+link, or screenshots and videos (the Quest keeps them in Oculus / Screenshots).
+They are saved in `inbox/` next to the log, named by time, and each is noted in
+the log as `drop:`, so it lines up with what the browser was doing. Opening the
+page is noted too, which shows whether the headset can reach the computer at
+all. No build is needed. Files up to 64 MB; the inbox is never served back.
+
 The computer's address is built into the APK: a new address means a new build.
 
 ## Only the main process, and less noise (wolvic 0012, 2026-12-08)

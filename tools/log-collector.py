@@ -7,18 +7,120 @@
 Lines starting "E " are the browser's events (console, navigations, crashes);
 "L " lines are its live system log. The log holds the addresses visited:
 keep it on this computer.
+
+It also serves a drop page at http://<this computer>:<PORT>/ for sending
+screenshots, links and notes from the headset. They are saved in an "inbox"
+folder next to the log, and each one is noted in the log.
 """
+import os
+import re
 import sys
+import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "bitbrowser-headset.log"
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8898
 MAX_BODY = 8 * 1024 * 1024
+MAX_FILE = 64 * 1024 * 1024
+INBOX = os.path.join(os.path.dirname(os.path.abspath(OUT)), "inbox")
+
+PAGE = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Send to laptop</title>
+<style>
+body{font:22px system-ui,sans-serif;background:#10141c;color:#e8ecf2;margin:0;padding:28px;max-width:900px}
+h1{font-size:30px;margin:0 0 18px}
+textarea{width:100%;height:180px;font:22px system-ui;padding:12px;box-sizing:border-box;border-radius:10px;border:0}
+button,label.b{display:inline-block;font:24px system-ui;padding:18px 28px;margin:14px 12px 0 0;border:0;border-radius:12px;background:#f7931a;color:#111;cursor:pointer}
+input[type=file]{display:none}
+#log{margin-top:22px;white-space:pre-wrap;color:#9fd29f}
+p.h{color:#9aa4b2;font-size:18px}
+</style></head><body>
+<h1>Send to laptop</h1>
+<textarea id="t" placeholder="A note, a link, what happened..."></textarea><br>
+<button id="send">Send text</button>
+<label class="b">Send screenshots<input id="f" type="file" accept="image/*,video/*" multiple></label>
+<p class="h">Quest screenshots are in Oculus / Screenshots. They're saved on the laptop only.</p>
+<div id="log"></div>
+<script>
+const log = m => { document.getElementById('log').textContent = m + '\\n' + document.getElementById('log').textContent; };
+document.getElementById('send').onclick = async () => {
+  const t = document.getElementById('t');
+  if (!t.value.trim()) return;
+  const r = await fetch('/drop/text', {method: 'POST', body: t.value});
+  log(r.ok ? 'Sent the text.' : 'Text not sent (' + r.status + ')');
+  if (r.ok) t.value = '';
+};
+document.getElementById('f').onchange = async e => {
+  for (const file of e.target.files) {
+    log('Sending ' + file.name + '...');
+    const r = await fetch('/drop/file?name=' + encodeURIComponent(file.name), {method: 'POST', body: file});
+    log(r.ok ? 'Sent ' + file.name : file.name + ' not sent (' + r.status + ')');
+  }
+  e.target.value = '';
+};
+</script></body></html>
+"""
+
+
+def note(line):
+    with open(OUT, "a", encoding="utf-8") as f:
+        f.write("E " + time.strftime("%m-%d %H:%M:%S") + " drop: " + line + "\n")
+
+
+def safe_name(name):
+    name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(name or ""))[-80:].lstrip(".")
+    return name or "file"
 
 
 class Handler(BaseHTTPRequestHandler):
+    def reply(self, code, body=b"", kind="text/plain"):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path not in ("/", "/drop"):
+            return self.reply(404)
+        note("page opened from " + self.client_address[0])
+        self.reply(200, PAGE.encode(), "text/html; charset=utf-8")
+
+    def drop(self, n):
+        url = urllib.parse.urlsplit(self.path)
+        if n <= 0 or n > MAX_FILE:
+            return self.reply(413)
+        os.makedirs(INBOX, exist_ok=True)
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        if url.path == "/drop/text":
+            name = stamp + "-note.txt"
+        else:
+            given = urllib.parse.parse_qs(url.query).get("name", [""])[0]
+            name = stamp + "-" + safe_name(given)
+        path = os.path.join(INBOX, name)
+        k = 1
+        while os.path.exists(path):
+            k += 1
+            path = os.path.join(INBOX, f"{k}-{name}")
+        name = os.path.basename(path)
+        with open(path, "wb") as f:
+            left = n
+            while left > 0:
+                chunk = self.rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        note("saved inbox/" + name + " (" + str(n) + " bytes)")
+        print("drop: inbox/" + name, flush=True)
+        self.reply(200)
+
     def do_POST(self):
         n = int(self.headers.get("Content-Length") or 0)
+        if self.path.startswith("/drop/"):
+            return self.drop(n)
         if self.path != "/push" or n <= 0 or n > MAX_BODY:
             self.send_response(400)
             self.end_headers()
@@ -34,5 +136,5 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-print(f"BitBrowser log collector: port {PORT}, writing {OUT}", flush=True)
+print(f"BitBrowser log collector: port {PORT}, writing {OUT}, drop page at /, inbox {INBOX}", flush=True)
 ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
