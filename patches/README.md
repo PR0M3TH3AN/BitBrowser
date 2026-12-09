@@ -48,7 +48,8 @@ controllers taken away rather than frozen (chromium 0013); doors straight
 through by default, the microphone carried, and the panel pointer along the
 aim pose (wolvic 0019); each crossing's timings in the log (chromium 0014);
 settings in VR, the kit's hands, 72 Hz and the microphone asked at the start
-(wolvic 0020).
+(wolvic 0020); the headset's photos and videos in the file picker (wolvic
+0021).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
