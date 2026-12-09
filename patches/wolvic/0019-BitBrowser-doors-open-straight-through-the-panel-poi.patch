@@ -1,0 +1,330 @@
+From 6720eabdd414c052ed816207a289751baa66a593 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 14:21:09 -0500
+Subject: [PATCH] BitBrowser: doors open straight through; the panel pointer
+ along the aim pose
+
+The owner's choice (2026-12-09): one place, not many sites. In VR a door that
+checks out opens with no Airlock, carrying what the sharing setting allows; the
+first such door shows the Airlock once with a note, and Settings > Privacy >
+Ask at each door brings it back. A world walked into with the microphone on
+gets it without a question (this run, that origin). The panel's hit ray and
+drawn beam use grip x aim, not the grip's handle axis.
+---
+ .../wolvic/browser/PermissionDelegate.java    | 10 +++++
+ .../igalia/wolvic/browser/SettingsStore.java  | 20 +++++++++
+ .../wolvic/browser/api/NswpArrival.java       | 42 +++++++++++++++++++
+ .../wolvic/ui/widgets/AirlockWidget.java      | 42 ++++++++++++++++++-
+ .../widgets/settings/PrivacyOptionsView.java  | 19 +++++++++
+ app/src/main/cpp/BrowserWorld.cpp             | 14 +++++--
+ app/src/main/res/layout/options_privacy.xml   |  7 ++++
+ app/src/main/res/values/non_L10n.xml          |  2 +
+ app/src/main/res/values/strings.xml           |  2 +
+ 9 files changed, 153 insertions(+), 5 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index 85ad686..b6314fd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -335,6 +335,16 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+             return;
+         }
+ 
++        if (type == PermissionWidget.PermissionType.Microphone
++                && !SettingsStore.getInstance(mContext).isBitBrowserAskAtDoors()
++                && isPermissionGranted(android.Manifest.permission.RECORD_AUDIO)
++                && com.igalia.wolvic.browser.api.NswpArrival.micCarriedTo(aUri)) {
++            // BitBrowser: the visitor walked in here with their microphone on.
++            Log.i(LOGTAG, "microphone carried through the door: " + aUri);
++            aMediaCallback.grant(null, audio);
++            return;
++        }
++
+         WSession.PermissionDelegate.Callback callback = new WSession.PermissionDelegate.Callback() {
+             @Override
+             public void grant() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index ebd532b..3c01cb2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -106,6 +106,8 @@ public class SettingsStore {
+     public final static int TRACKING_DEFAULT = WContentBlocking.EtpLevel.DEFAULT;
+     // BitBrowser: what a door passes on (NswpArrival.SHARE_*): spatial web sites only.
+     public final static int BITBROWSER_SHARE_DEFAULT = 1;
++    // BitBrowser: doors in VR open straight through unless the visitor asks to be asked.
++    public final static boolean BITBROWSER_ASK_AT_DOORS_DEFAULT = false;
+     public final static boolean NOTIFICATIONS_DEFAULT = true;
+     public final static float WINDOW_DISTANCE_DEFAULT = BuildConfig.DEFAULT_WINDOW_DISTANCE;
+     public final static int UA_MODE_DEFAULT = WSessionSettings.USER_AGENT_MODE_VR;
+@@ -449,6 +451,24 @@ public class SettingsStore {
+         return out;
+     }
+ 
++    public boolean isBitBrowserAskAtDoors() {
++        return mPrefs.getBoolean(mContext.getString(R.string.settings_key_bitbrowser_ask_at_doors),
++                BITBROWSER_ASK_AT_DOORS_DEFAULT);
++    }
++
++    public void setBitBrowserAskAtDoors(boolean ask) {
++        mPrefs.edit().putBoolean(mContext.getString(R.string.settings_key_bitbrowser_ask_at_doors), ask).apply();
++    }
++
++    /** Whether the visitor has been told once that doors open straight through. */
++    public boolean isBitBrowserDoorNoteShown() {
++        return mPrefs.getBoolean(mContext.getString(R.string.settings_key_bitbrowser_door_note_shown), false);
++    }
++
++    public void setBitBrowserDoorNoteShown() {
++        mPrefs.edit().putBoolean(mContext.getString(R.string.settings_key_bitbrowser_door_note_shown), true).apply();
++    }
++
+     public void setBitBrowserShare(int share) {
+         SharedPreferences.Editor editor = mPrefs.edit();
+         editor.putInt(mContext.getString(R.string.settings_key_bitbrowser_share), share);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpArrival.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpArrival.java
+index 05a66ed..c1c6fcc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpArrival.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpArrival.java
+@@ -11,6 +11,7 @@ import android.util.Base64;
+ import android.util.Log;
+ 
+ import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
+ 
+ import org.json.JSONException;
+ import org.json.JSONObject;
+@@ -89,6 +90,9 @@ public final class NswpArrival {
+                 }
+             }
+         }
++        if (share && immersive && carriesMic(carried)) {
++            rememberMic(base);
++        }
+         if (share) {
+             String value = encode(carried, immersive);
+             if (value != null) {
+@@ -99,6 +103,44 @@ public final class NswpArrival {
+     }
+ 
+     /** BitBrowser: the settings the browser keeps itself ({@code SettingsStore}). */
++    // Origins the visitor walked into with their microphone on, this run only: the mic
++    // stays on there without a question, as it would in one place.
++    private static final java.util.Set<String> sMicOrigins =
++            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
++
++    private static @Nullable String originOf(@NonNull String url) {
++        try {
++            android.net.Uri u = android.net.Uri.parse(url);
++            if (!"https".equals(u.getScheme()) || u.getHost() == null) {
++                return null;
++            }
++            return "https://" + u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "");
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static boolean carriesMic(@NonNull String carried) {
++        try {
++            return !carried.isEmpty() && new JSONObject(carried).optBoolean("mic");
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    private static void rememberMic(@NonNull String url) {
++        String origin = originOf(url);
++        if (origin != null) {
++            sMicOrigins.add(origin);
++        }
++    }
++
++    /** Whether the visitor brought their microphone, on, through a door to this page's origin. */
++    public static boolean micCarriedTo(@NonNull String url) {
++        String origin = originOf(url);
++        return origin != null && sMicOrigins.contains(origin);
++    }
++
+     private static volatile JSONObject sBodySettings = new JSONObject();
+ 
+     public static void setBodySettings(@NonNull JSONObject aSettings) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index ee127bb..32e112a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -110,9 +110,25 @@ public class AirlockWidget extends UIWidget {
+             // A new door replaces one still asked: that one didn't open.
+             mDoor.decline();
+         }
++        SettingsStore settings = SettingsStore.getInstance(getContext());
++        boolean straight = aDoor.isOpenable() && aDoor.warnings.isEmpty()
++                && !settings.isBitBrowserAskAtDoors();
++        if (straight && settings.isBitBrowserDoorNoteShown()) {
++            if (mDoor != null) {
++                close();
++            }
++            goStraightThrough(aDoor);
++            return;
++        }
+         mDoor = aDoor;
+         mBinding.title.setText(titleFor(aDoor));
+-        mBinding.body.setText(Html.fromHtml(bodyFor(aDoor), Html.FROM_HTML_MODE_LEGACY));
++        String body = bodyFor(aDoor);
++        if (straight) {
++            // The first door: said once, then every door like it opens straight through.
++            settings.setBitBrowserDoorNoteShown();
++            body += "<br><br>" + TextUtils.htmlEncode(getContext().getString(R.string.bitbrowser_door_note));
++        }
++        mBinding.body.setText(Html.fromHtml(body, Html.FROM_HTML_MODE_LEGACY));
+         mBinding.leftButton.setText(R.string.bitbrowser_airlock_stay);
+         if (aDoor.isOpenable()) {
+             mBinding.rightButton.setVisibility(VISIBLE);
+@@ -129,6 +145,30 @@ public class AirlockWidget extends UIWidget {
+         Log.i(LOGTAG, "airlock open: " + (aDoor.isOpenable() ? aDoor.url : aDoor.error));
+     }
+ 
++    /**
++     * BitBrowser's default: one place, not many sites. A door that checks out opens with no
++     * panel, carrying what the visitor's sharing setting allows (a spatial web site's, by
++     * default). A door that doesn't check out still gets the Airlock.
++     */
++    private void goStraightThrough(@NonNull NswpDoor aDoor) {
++        Log.i(LOGTAG, "straight through: " + aDoor.url);
++        aDoor.going();
++        NswpArrival.setBodySettings(
++                SettingsStore.getInstance(getContext()).getBitBrowserBodySettings());
++        if (!aDoor.canShare(true)) {
++            aDoor.proceed(false, true);
++            return;
++        }
++        int choice = SettingsStore.getInstance(getContext()).getBitBrowserShare();
++        if (choice == NswpArrival.SHARE_NEVER) {
++            aDoor.proceed(false, true);
++        } else if (choice == NswpArrival.SHARE_EVERY_SITE) {
++            aDoor.proceed(true, true);
++        } else {
++            NswpArrival.checkManifest(aDoor.url, hasManifest -> aDoor.proceed(hasManifest, true));
++        }
++    }
++
+     /** The visitor stays where they are. */
+     public void stay() {
+         close();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+index aa55ec9..ee67746 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+@@ -147,6 +147,9 @@ class PrivacyOptionsView extends SettingsView {
+         setWebXR(SettingsStore.getInstance(getContext()).isWebXREnabled(), false);
+         mBinding.webxrExceptionsButton.setOnClickListener(v -> mDelegate.showView(SettingViewType.WEBXR_EXCEPTIONS));
+ 
++        mBinding.askAtDoorsSwitch.setOnCheckedChangeListener(mAskAtDoorsListener);
++        setAskAtDoors(SettingsStore.getInstance(getContext()).isBitBrowserAskAtDoors(), false);
++
+         int share = SettingsStore.getInstance(getContext()).getBitBrowserShare();
+         mBinding.nswpShareRadio.setOnCheckedChangeListener(mShareListener);
+         setShare(mBinding.nswpShareRadio.getIdForValue(share), false);
+@@ -243,7 +246,23 @@ class PrivacyOptionsView extends SettingsView {
+         setWebXR(value, doApply);
+     };
+ 
++    private SwitchSetting.OnCheckedChangeListener mAskAtDoorsListener = (compoundButton, value, doApply) -> {
++        setAskAtDoors(value, doApply);
++    };
++
++    private void setAskAtDoors(boolean value, boolean doApply) {
++        mBinding.askAtDoorsSwitch.setOnCheckedChangeListener(null);
++        mBinding.askAtDoorsSwitch.setValue(value, false);
++        mBinding.askAtDoorsSwitch.setOnCheckedChangeListener(mAskAtDoorsListener);
++        if (doApply) {
++            SettingsStore.getInstance(getContext()).setBitBrowserAskAtDoors(value);
++        }
++    }
++
+     private void resetOptions() {
++        if (mBinding.askAtDoorsSwitch.isChecked() != SettingsStore.BITBROWSER_ASK_AT_DOORS_DEFAULT) {
++            setAskAtDoors(SettingsStore.BITBROWSER_ASK_AT_DOORS_DEFAULT, true);
++        }
+         if (mBinding.drmContentPlaybackSwitch.isChecked() != SettingsStore.DRM_PLAYBACK_DEFAULT) {
+             setDrmContent(SettingsStore.DRM_PLAYBACK_DEFAULT, true);
+         }
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index cead893..8a7f6fa 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -775,10 +775,12 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+     float distance = 0.0f;
+     bool isInWidget = false;
+     const bool dragging = pressed && wasPressed && controller.widget == immersivePanelHandle;
+-    // The pointing pose: in a session the controller's own transform is left
+-    // at the origin.
+-    const vrb::Vector start = controller.immersiveBeamTransform.MultiplyPosition(vrb::Vector());
+-    const vrb::Vector direction = controller.immersiveBeamTransform.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f));
++    // The pointing pose: in a session immersiveBeamTransform is the grip pose
++    // and transformMatrix the aim pose relative to the grip (OpenXRInputSource).
++    // The grip's own -Z runs up the handle, well above where the hand points.
++    const vrb::Matrix aim = controller.immersiveBeamTransform.PostMultiply(controller.transformMatrix);
++    const vrb::Vector start = aim.MultiplyPosition(vrb::Vector());
++    const vrb::Vector direction = aim.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f));
+     if (panel->TestControllerIntersection(start, direction, hitPoint, hitNormal,
+                                           !dragging, isInWidget, distance) && (isInWidget || dragging)) {
+       float x = 0.0f, y = 0.0f;
+@@ -1924,7 +1926,11 @@ void
+ BrowserWorld::State::PlaceImmersiveControllers() {
+   for (Controller& controller: controllers->GetControllers()) {
+     if (controller.enabled && controller.transform) {
++      // The model at the grip; its beam along the aim, the same ray as the hit test.
+       controller.transform->SetTransform(controller.immersiveBeamTransform);
++      if (controller.beamParent) {
++        controller.beamParent->SetTransform(controller.transformMatrix);
++      }
+     }
+   }
+ }
+diff --git a/app/src/main/res/layout/options_privacy.xml b/app/src/main/res/layout/options_privacy.xml
+index 1c23545..3df3041 100644
+--- a/app/src/main/res/layout/options_privacy.xml
++++ b/app/src/main/res/layout/options_privacy.xml
+@@ -129,6 +129,13 @@
+                     android:layout_height="wrap_content"
+                     app:buttonText="@string/security_options_webxr_settings" />
+ 
++                <!-- BitBrowser: off (the default), doors in VR open straight through. -->
++                <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                    android:id="@+id/askAtDoorsSwitch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:description="@string/bitbrowser_ask_at_doors" />
++
+                 <!-- BitBrowser: what a door passes on to the next world (NSWP-03 arrival). -->
+                 <com.igalia.wolvic.ui.views.settings.RadioGroupVSetting
+                     android:id="@+id/nswpShareRadio"
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index 7bf8ccf..e3fa111 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -20,6 +20,8 @@
+     <string name="settings_key_drm_playback" translatable="false">settings_key_drm_playback</string>
+     <string name="settings_key_tracking_protection_level" translatable="false">settings_tracking_protection_level</string>
+     <string name="settings_key_bitbrowser_share" translatable="false">settings_bitbrowser_share</string>
++    <string name="settings_key_bitbrowser_ask_at_doors" translatable="false">settings_bitbrowser_ask_at_doors</string>
++    <string name="settings_key_bitbrowser_door_note_shown" translatable="false">settings_bitbrowser_door_note_shown</string>
+     <string name="settings_key_bitbrowser_body_turn" translatable="false">settings_bitbrowser_body_turn</string>
+     <string name="settings_key_bitbrowser_body_hand" translatable="false">settings_bitbrowser_body_hand</string>
+     <string name="settings_key_bitbrowser_body_narrow" translatable="false">settings_bitbrowser_body_narrow</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 8403ed5..912b281 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2799,6 +2799,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_airlock_share_not_network" translatable="false">This site isn\'t part of the spatial web, so nothing is shared unless you tick the box.</string>
+     <string name="bitbrowser_airlock_share_everywhere" translatable="false">You share with every site (Settings, Privacy).</string>
+     <string name="bitbrowser_airlock_share_never" translatable="false">You chose to share nothing (Settings, Privacy). Tick the box to share this once.</string>
++    <string name="bitbrowser_ask_at_doors" translatable="false">Ask at each door between worlds (otherwise BitBrowser takes you straight through, carrying your settings and microphone)</string>
++    <string name="bitbrowser_door_note" translatable="false">From now on BitBrowser takes you straight through doors between worlds, with your settings and your microphone as they are. To be asked at each door instead: Settings, Privacy, \"Ask at each door\".</string>
+     <string name="bitbrowser_carry_immersive" translatable="false">that you\'re in a headset</string>
+     <string name="bitbrowser_carry_settings" translatable="false">your settings</string>
+     <string name="bitbrowser_carry_moving" translatable="false">how you move</string>
+-- 
+2.43.0
+

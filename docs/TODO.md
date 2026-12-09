@@ -132,3 +132,4 @@ a payment, never learns what BitLogin is.
 - [ ] **Builds for PICO, Android XR, Steam Frame and SteamVR.** After the Quest.
 - [ ] **Sideloading for testers.** SideQuest or similar, after signing.
 - [ ] **On hold: Meta's Horizon Store.** Waits for the owner's decision and a Meta developer organisation in their name.
+- [x] **Doors straight through by default** (the owner, 2026-12-09: "total immersion, every world part of the same place"). Airlock once with a note, then only for doors that fail their checks; Settings › Privacy › Ask at each door. Mic carried. chromium 0013, wolvic 0019.
