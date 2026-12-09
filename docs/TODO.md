@@ -78,6 +78,10 @@ a payment, never learns what BitLogin is.
 - [x] **Stay in VR when a door fails or a world crashes.** 2026-12-09, chromium 0010, wolvic 0014 (next build): the browser's own panel in VR, Go back, Try again, Menu leaves ([crossing.md](crossing.md)).
 - [ ] **Try a failed door and a crash on the headset.** A door to an address that doesn't answer, and `chrome://crash` from a world (if the engine allows it there); the panel shows, both choices arrive in VR.
 - [x] **One sign-in across worlds: the browser's part.** 2026-12-09, chromium 0010 (next build): a frame's storage permission (`requestStorageAccess`) is remembered and carried through doors. BitLogin's part sent to the Orchestrator.
+- [x] **A door walked into in VR opens.** 2026-12-09, chromium 0011, wolvic 0017: found on the headset (the Grove door). A walked door has no press; in VR it now counts. Out of VR a press is still needed.
+- [x] **Nostr-address doors.** 2026-12-09, wolvic 0017: sent to `https://portal.bitblocks.network/go/#to=<naddr>` in VR, where BitPortal looks it up. BitBrowser still talks to no relays.
+- [ ] **Tell the page when a door didn't open.** `nswp.navigate` returns a Promise that settles `false` when the visitor stays, the door fails its checks, or it can't open; it never says which, and never settles when they leave. Agreed with the NSWP builder (kit steps them back out and says so in VR).
+- [ ] **"visible-blurred" while a BitBrowser panel is up.** The page's `XRSession.visibilityState`, as the spec means it. Tell the NSWP builder when it lands (its chamber limit drops to 10 s).
 - [ ] **Try BitLogin's sign-in through two worlds on the headset.** Once BitLogin asks for its storage; signed in once, still signed in after the door.
 - [x] **Facing after a door.** 2026-12-09: the world's to do (turn the spawn to the head on arrival); suggested to the kit through the Orchestrator.
 - [x] **Downloading the kit once: design note.** 2026-12-09, [kit-cache.md](kit-cache.md); waits for the headset numbers.

@@ -1,0 +1,162 @@
+From 3839d1e8ff0472b9faa9639bd464e35adab52745 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:52:24 -0500
+Subject: [PATCH] BitBrowser: a door walked into in VR opens
+
+A kit door walked into calls nswp.navigate from the XR frame loop, with no
+press, and was dropped. The engine now passes whether the visitor pressed,
+and the browser decides (in VR it counts). A Nostr-address door's carried
+state is kept so the browser can send it on.
+---
+ wolvic/bitbrowser/nswp_host.cc                  | 17 +++++++++++------
+ wolvic/bitbrowser/nswp_host.h                   |  2 +-
+ wolvic/browser/wolvic_web_contents_delegate.cc  |  5 +++--
+ wolvic/browser/wolvic_web_contents_delegate.h   | 11 +++++++----
+ .../wolvic/WolvicWebContentsDelegate.java       |  3 ++-
+ 5 files changed, 24 insertions(+), 14 deletions(-)
+
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 393355a3f9..df656ffa62 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -52,7 +52,7 @@ NswpHostImpl::NswpHostImpl(content::RenderFrameHost& render_frame_host,
+ 
+ NswpHostImpl::~NswpHostImpl() = default;
+ 
+-bool NswpHostImpl::MayAsk(const char* what) {
++bool NswpHostImpl::MayAsk(const char* what, bool need_press) {
+   if (!render_frame_host().IsInPrimaryMainFrame()) {
+     LOG(WARNING) << "BitBrowser nswp." << what
+                  << ": not the page being shown; ignored";
+@@ -60,7 +60,7 @@ bool NswpHostImpl::MayAsk(const char* what) {
+   }
+   // A door is the visitor's choice: a trigger press in VR counts, as it does
+   // for the crossing itself.
+-  if (!render_frame_host().HasTransientUserActivation()) {
++  if (need_press && !render_frame_host().HasTransientUserActivation()) {
+     LOG(WARNING) << "BitBrowser nswp." << what
+                  << ": no press from the visitor; ignored";
+     return false;
+@@ -70,7 +70,11 @@ bool NswpHostImpl::MayAsk(const char* what) {
+ 
+ void NswpHostImpl::Navigate(const std::string& destination_json,
+                             const std::string& carried_json) {
+-  if (!MayAsk("navigate")) {
++  // A door walked into in VR comes from the page's frame loop, with no press.
++  // The browser lets it through only while the visitor is in VR (decided in
++  // Java, which knows), and never skips its own Airlock for it.
++  const bool pressed = render_frame_host().HasTransientUserActivation();
++  if (!MayAsk("navigate", /*need_press=*/false)) {
+     return;
+   }
+   NswpDestination checked;
+@@ -86,7 +90,8 @@ void NswpHostImpl::Navigate(const std::string& destination_json,
+     checked = CheckNswpDestination(*url);
+   } else if (const std::string* found = value->GetDict().FindString("naddr")) {
+     // Finding a Nostr address needs relays, which this browser doesn't talk
+-    // to yet. The Airlock says so; the visitor stays where they are.
++    // to. The browser sends the visitor through their portal's Airlock, which
++    // looks it up (as the kit does in other browsers).
+     naddr = found->substr(0, 400);
+     checked.error = "naddr_not_supported";
+   } else {
+@@ -95,7 +100,7 @@ void NswpHostImpl::Navigate(const std::string& destination_json,
+   // What the visitor carries, cleaned here, in the browser. Kept only for a
+   // door that can be opened; nothing of it is logged.
+   std::string carried;
+-  if (checked.ok() && !carried_json.empty() &&
++  if ((checked.ok() || !naddr.empty()) && !carried_json.empty() &&
+       carried_json.size() <= kMaxDestinationJson) {
+     if (std::optional<base::Value> parsed =
+             base::JSONReader::Read(carried_json, base::JSON_PARSE_RFC)) {
+@@ -110,7 +115,7 @@ void NswpHostImpl::Navigate(const std::string& destination_json,
+         content::WebContents::FromRenderFrameHost(&render_frame_host()),
+         checked.url, naddr, checked.hostname, checked.registrable_domain,
+         checked.host_prefix, base::JoinString(checked.warnings, ","),
+-        checked.error, origin().Serialize(), carried);
++        checked.error, origin().Serialize(), carried, pressed);
+   }
+ }
+ 
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 874e5930b9..6b7d75d16b 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -35,7 +35,7 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   ~NswpHostImpl() override;
+ 
+   // Only the page the visitor is looking at, and only at their press.
+-  bool MayAsk(const char* what);
++  bool MayAsk(const char* what, bool need_press = true);
+ };
+ 
+ }  // namespace bitbrowser
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 5ee0677e8f..2d8bfdc455 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -57,7 +57,8 @@ void WolvicWebContentsDelegate::OnNswpNavigate(
+     const std::string& warnings,
+     const std::string& error,
+     const std::string& from_origin,
+-    const std::string& carried) {
++    const std::string& carried,
++    bool pressed) {
+   JNIEnv* env = base::android::AttachCurrentThread();
+   ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
+   if (java_delegate.is_null()) {
+@@ -73,7 +74,7 @@ void WolvicWebContentsDelegate::OnNswpNavigate(
+       ConvertUTF8ToJavaString(env, warnings),
+       ConvertUTF8ToJavaString(env, error),
+       ConvertUTF8ToJavaString(env, from_origin),
+-      ConvertUTF8ToJavaString(env, carried));
++      ConvertUTF8ToJavaString(env, carried), pressed);
+ }
+ 
+ void WolvicWebContentsDelegate::OnNswpHome(content::WebContents* web_contents,
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 50b654a638..82465616ef 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -25,9 +25,11 @@ class WolvicWebContentsDelegate
+   void OnDidGetManifest(content::WebContents* web_contents,
+                         const std::string& raw_manifest);
+ 
+-  // BitBrowser: a page asked for a door through window.nswp, at the
+-  // visitor's press. The browser draws its own Airlock. `error` is empty when
+-  // the destination passed its checks; `warnings` is comma-separated.
++  // BitBrowser: a page asked for a door through window.nswp. The browser
++  // draws its own Airlock. `error` is empty when the destination passed its
++  // checks; `warnings` is comma-separated. `pressed` is whether the visitor
++  // had just pressed something; a door walked into in VR has no press, and the
++  // browser decides whether that counts.
+   void OnNswpNavigate(content::WebContents* web_contents,
+                       const std::string& url,
+                       const std::string& naddr,
+@@ -37,7 +39,8 @@ class WolvicWebContentsDelegate
+                       const std::string& warnings,
+                       const std::string& error,
+                       const std::string& from_origin,
+-                      const std::string& carried);
++                      const std::string& carried,
++                      bool pressed);
+   void OnNswpHome(content::WebContents* web_contents,
+                   const std::string& from_origin);
+   // BitBrowser: a door taken in VR failed, or the world stopped. VR is held;
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index c6b37dec39..9110bf226b 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -42,7 +42,8 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+             String warnings,
+             String error,
+             String fromOrigin,
+-            String carried) {}
++            String carried,
++            boolean pressed) {}
+ 
+     /** BitBrowser: a page asked to take the visitor home, at their press. */
+     @CalledByNative
+-- 
+2.43.0
+
