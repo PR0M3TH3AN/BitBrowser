@@ -27,7 +27,7 @@ a payment, never learns what BitLogin is.
 - [x] **Wolvic's file picker as the panel during VR.** 2026-12-09, wolvic 0014 (next build): drawn over the world where the Airlock is, controllers to it, Menu cancels. Scrolling a long list may not work yet.
 - [x] **Wolvic's other prompts in VR too.** 2026-12-09, wolvic 0014 (next build): permission questions (microphone, camera, a frame's own storage), `alert` and `confirm` are asked on the browser's panel in VR, titled with the page's address; Menu is no. `prompt()` is answered as cancelled in VR (no typing there yet).
 - [ ] **A site's sign-in box (HTTP auth) in VR.** Needs typing; after "Typing into the trusted panel".
-- [ ] **Check the picker on the headset.** Readable at that distance, and does it see the files the visitor expects.
+- [ ] **Check the picker on the headset.** 2026-12-09: it now lists the headset's photos and videos (wolvic 0021); the owner's screenshots weren't there before. Readable at that distance, and does it see the files the visitor expects.
 
 ## 2. Trusted pairing
 

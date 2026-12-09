@@ -1,0 +1,140 @@
+From 75c69e6ffc35aa0803dd852c4ad0e088d730deda Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 15:39:53 -0500
+Subject: [PATCH] BitBrowser: the file picker lists the headset's photos and
+ videos
+
+Wolvic's picker listed only the browser's own downloads, so the headset's
+screenshots (Oculus/Screenshots) couldn't be sent from a page. It now lists the
+headset's photos and videos, newest first, then the downloads, asking for the
+headset's read permission the first time it opens.
+---
+ .../ui/widgets/prompts/FilePromptWidget.java  | 79 ++++++++++++++++++-
+ 1 file changed, 77 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index ddbbaba..aec2c81 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -22,6 +22,8 @@ import com.igalia.wolvic.ui.adapters.FileUploadItem;
+ import com.igalia.wolvic.ui.callbacks.FileUploadSelectionCallback;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+ 
++import java.io.File;
++import java.util.ArrayList;
+ import java.util.Collection;
+ import java.util.List;
+ import java.util.stream.Collectors;
+@@ -37,6 +39,10 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+     private PromptFileBinding mBinding;
+     private FileUploadAdapter mFileUploadAdapter;
+     private DownloadsManager mDownloadsManager;
++    // BitBrowser: asking for the headset's photos, once per picker.
++    private static final int MEDIA_PERMISSION_REQUEST = 7302;
++    private static final int MEDIA_LIMIT = 200;
++    private boolean mAskedForMedia;
+ 
+     public FilePromptWidget(Context aContext) {
+         super(aContext);
+@@ -128,6 +134,70 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+         super.show(aShowFlags);
+ 
+         onDownloadsUpdate(mDownloadsManager.getDownloads());
++        askForMediaOnce();
++    }
++
++    /**
++     * BitBrowser: Wolvic's picker listed only the browser's own downloads, so a headset's
++     * screenshots and recordings (Oculus/Screenshots, Oculus/VideoShots) could never be sent.
++     * It now lists the headset's photos and videos too, newest first, which needs the
++     * headset's permission to read them: asked the first time the picker opens.
++     */
++    private boolean canReadMedia() {
++        return getContext().checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
++                == android.content.pm.PackageManager.PERMISSION_GRANTED;
++    }
++
++    private final com.igalia.wolvic.ui.widgets.WidgetManagerDelegate.PermissionListener mMediaListener =
++            (requestCode, permissions, grantResults) -> {
++                if (requestCode == MEDIA_PERMISSION_REQUEST) {
++                    onDownloadsUpdate(mDownloadsManager.getDownloads());
++                }
++            };
++
++    private void askForMediaOnce() {
++        if (mAskedForMedia || canReadMedia() || mWidgetManager == null) {
++            return;
++        }
++        mAskedForMedia = true;
++        mWidgetManager.addPermissionListener(mMediaListener);
++        ((android.app.Activity) getContext()).requestPermissions(
++                new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}, MEDIA_PERMISSION_REQUEST);
++    }
++
++    private List<FileUploadItem> getFileItemsFromMedia() {
++        List<FileUploadItem> items = new ArrayList<>();
++        if (!canReadMedia()) {
++            return items;
++        }
++        Uri files = android.provider.MediaStore.Files.getContentUri("external");
++        String[] columns = {
++                android.provider.MediaStore.MediaColumns.DATA,
++                android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
++                android.provider.MediaStore.MediaColumns.MIME_TYPE,
++                android.provider.MediaStore.MediaColumns.SIZE,
++        };
++        String where = android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE + " IN ("
++                + android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + ","
++                + android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
++        try (android.database.Cursor c = getContext().getContentResolver().query(files, columns, where, null,
++                android.provider.MediaStore.MediaColumns.DATE_ADDED + " DESC")) {
++            if (c == null) {
++                return items;
++            }
++            while (c.moveToNext() && items.size() < MEDIA_LIMIT) {
++                String path = c.getString(0);
++                if (path == null || !new File(path).canRead()) {
++                    continue;
++                }
++                String name = c.getString(1) != null ? c.getString(1) : new File(path).getName();
++                String mime = c.getString(2) != null ? c.getString(2) : "application/octet-stream";
++                items.add(new FileUploadItem(name, Uri.fromFile(new File(path)), mime, c.getLong(3)));
++            }
++        } catch (Exception e) {
++            Log.w(LOGTAG, "the headset's photos couldn't be listed: " + e);
++        }
++        return items;
+     }
+ 
+     @Override
+@@ -135,6 +205,9 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+         super.hide(aHideFlags);
+ 
+         mDownloadsManager.removeListener(this);
++        if (mWidgetManager != null) {
++            mWidgetManager.removePermissionListener(mMediaListener);
++        }
+     }
+ 
+     @Override
+@@ -157,13 +230,15 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+     }
+ 
+     public void onDownloadsUpdate(@NonNull List<Download> downloads) {
+-        List<FileUploadItem> fileItems = getFileItemsFromDownloads(downloads);
++        List<FileUploadItem> fileItems = getFileItemsFromMedia();
++        fileItems.addAll(getFileItemsFromDownloads(downloads));
+         mFileUploadAdapter.setFilesList(fileItems);
+         mBinding.setIsEmpty(mFileUploadAdapter.getItemCount() == 0);
+     }
+ 
+     public void onDownloadCompleted(@NonNull Download download) {
+-        List<FileUploadItem> fileItems = getFileItemsFromDownloads(mDownloadsManager.getDownloads());
++        List<FileUploadItem> fileItems = getFileItemsFromMedia();
++        fileItems.addAll(getFileItemsFromDownloads(mDownloadsManager.getDownloads()));
+         mFileUploadAdapter.setFilesList(fileItems);
+         mBinding.setIsEmpty(mFileUploadAdapter.getItemCount() == 0);
+     }
+-- 
+2.43.0
+
