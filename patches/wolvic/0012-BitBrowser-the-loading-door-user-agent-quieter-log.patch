@@ -1,0 +1,597 @@
+From c5f6ae68b69ee62b5cfacb7e4d03944f145f35d2 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 23:12:10 -0500
+Subject: [PATCH] BitBrowser: the loading door, its name in the user agent, a
+ quieter test log
+
+The in-VR loading animation is BitBrowser's neon door in place of Wolvic's
+hexagons. The user agent says BitBrowser (Wolvic's token kept). The test log
+starts in the main process only and leaves out the headset's repeating noise.
+Thumbnails stop being tried once the engine says it can't take them.
+---
+ .../wolvic/browser/api/impl/RuntimeImpl.java  |   5 +-
+ .../igalia/wolvic/VRBrowserApplication.java   |   2 +-
+ .../igalia/wolvic/browser/engine/Session.java |  13 +-
+ .../wolvic/utils/BitBrowserDebugLog.java      |  32 +-
+ app/src/main/res/drawable/webxr_spinner.xml   | 419 ++++++------------
+ 5 files changed, 179 insertions(+), 292 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index 251297a..dcaa22f 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -212,8 +212,11 @@ public class RuntimeImpl implements WRuntime {
+ 
+         // Every user agent Wolvic builds carries this token, including the ones
+         // built natively for requests that do not belong to a session.
++        // BitBrowser: says its own name first; Wolvic's token stays for the sites
++        // that look for it to know a headset browser is visiting.
+         CommandLine.getInstance().appendSwitchWithValue(
+-                "wolvic-product", "Wolvic/" + BuildConfig.VERSION_NAME);
++                "wolvic-product", "BitBrowser/" + BuildConfig.VERSION_NAME
++                        + " Wolvic/" + BuildConfig.VERSION_NAME);
+ 
+         setupWebGLMSAA();
+         DeviceUtils.updateDeviceSpecificUserAgentSwitch(context);
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+index 6affb76..d84e5b6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+@@ -114,7 +114,7 @@ public class VRBrowserApplication extends Application implements AppServicesProv
+         mPublicSuffixes.prefetch();
+         // BitBrowser: the built-in home page, copied where the engine can open it.
+         com.igalia.wolvic.browser.BitBrowserHome.install(this);
+-        com.igalia.wolvic.utils.BitBrowserDebugLog.start();
++        com.igalia.wolvic.utils.BitBrowserDebugLog.start(this);
+     }
+ 
+     public Services getServices() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index d66a2d2..ae6b063 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -643,8 +643,12 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         mSessionChangeListeners.forEach(listener -> listener.onSessionClosed(this));
+     }
+ 
++    // BitBrowser: the Chromium engine can't capture a page yet. Once it says so, stop asking:
++    // each try threw and logged a stack on every page load.
++    private static boolean sCaptureUnsupported = false;
++
+     public void captureBitmap() {
+-        if (mState.mDisplay == null || !mFirstContentfulPaint) {
++        if (mState.mDisplay == null || !mFirstContentfulPaint || sCaptureUnsupported) {
+             return;
+         }
+         try {
+@@ -657,10 +661,17 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+                 }
+                 return null;
+             }).exceptionally(throwable -> {
++                if (throwable instanceof UnsupportedOperationException
++                        || throwable.getCause() instanceof UnsupportedOperationException) {
++                    sCaptureUnsupported = true;
++                    return null;
++                }
+                 Log.e(LOGTAG, "Error capturing session bitmap");
+                 throwable.printStackTrace();
+                 return null;
+             });
++        } catch (UnsupportedOperationException ex) {
++            sCaptureUnsupported = true;
+         } catch (Exception ex) {
+             Log.e(LOGTAG, "Error capturing session bitmap");
+             ex.printStackTrace();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+index 6510312..3e0e517 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -102,11 +102,37 @@ public final class BitBrowserDebugLog {
+         }
+     }
+ 
+-    /** Starts the server, once; nothing in a build that isn't a debug build. */
+-    public static synchronized void start() {
++    /**
++     * Lines the headset repeats many times a second that say nothing about a test: the runtime's own
++     * telemetry, OpenXR's list of extensions it skips, and frame-timestamp refusals.
++     */
++    private static final String[] NOISE = {
++            "RuntimeTelemetryThread", "OpenXR_Properties", "OpenXR_DriverLoader", "OpenXR_ExtensionAccess",
++            "eglGetFrameTimestampsANDROID", "VrRuntimeClient: useHzInterstitial", "MemoryBrokerClient",
++            "Adreno-AppProfiles", "GkCacheQuerierClient",
++    };
++
++    private static boolean noise(String line) {
++        for (String n : NOISE) {
++            if (line.contains(n)) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * Starts the server, once, in the app's main process only: the engine's own processes run this
++     * Application too, and a second copy sent every logcat line twice.
++     */
++    public static synchronized void start(@NonNull android.content.Context context) {
+         if (!enabled() || sStarted) {
+             return;
+         }
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
++                && !context.getPackageName().equals(android.app.Application.getProcessName())) {
++            return;
++        }
+         sStarted = true;
+         if (!BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
+             Thread push = new Thread(BitBrowserDebugLog::push, "BitBrowserDebugLog-push");
+@@ -268,7 +294,7 @@ public final class BitBrowserDebugLog {
+             try (BufferedReader in = new BufferedReader(new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
+                 String line;
+                 while ((line = in.readLine()) != null) {
+-                    if (!line.contains(LOGTAG)) {
++                    if (!line.contains(LOGTAG) && !noise(line)) {
+                         queue("L " + line);
+                     }
+                 }
+diff --git a/app/src/main/res/drawable/webxr_spinner.xml b/app/src/main/res/drawable/webxr_spinner.xml
+index 9bf82bd..55e947d 100644
+--- a/app/src/main/res/drawable/webxr_spinner.xml
++++ b/app/src/main/res/drawable/webxr_spinner.xml
+@@ -1,319 +1,166 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- BitBrowser: shown in VR while a world loads. The neon door from the app icon and the home
++     page, its glow breathing, bright bits drifting up through it. It replaces Wolvic's hexagons. -->
+ <animated-vector
+     xmlns:android="http://schemas.android.com/apk/res/android"
+     xmlns:aapt="http://schemas.android.com/aapt">
+     <aapt:attr name="android:drawable">
+         <vector
+-            android:name="spinner"
+-            android:width="173dp"
+-            android:height="199dp"
+-            android:viewportWidth="173"
+-            android:viewportHeight="199">
+-            <group android:name="group">
+-                <group
+-                    android:name="group_1"
+-                    android:pivotX="91"
+-                    android:pivotY="30"
+-                    android:scaleX="0"
+-                    android:scaleY="0">
+-                    <path
+-                        android:name="path_7"
+-                        android:pathData="M 116.74 45.52 L 116.74 15.5 L 90.74 0.5 L 64.75 15.5 L 64.75 45.52 L 90.74 60.53 L 116.74 45.52 Z"
+-                        android:fillColor="#ba2a21"
+-                        android:strokeWidth="1"/>
+-                </group>
+-                <group
+-                    android:name="group_2"
+-                    android:pivotX="30"
+-                    android:pivotY="64"
+-                    android:scaleX="0"
+-                    android:scaleY="0">
+-                    <path
+-                        android:name="path_6"
+-                        android:pathData="M 49.14 73.38 L 49.14 50.53 L 29.35 39.1 L 9.55 50.53 L 9.55 73.38 L 29.35 84.81 L 49.14 73.38 Z"
+-                        android:fillColor="#e7480d"
+-                        android:strokeWidth="1"/>
+-                </group>
+-                <group
+-                    android:name="group_3"
+-                    android:pivotX="16"
+-                    android:pivotY="124"
+-                    android:scaleX="0"
+-                    android:scaleY="0">
+-                    <path
+-                        android:name="path_5"
+-                        android:pathData="M 31.61 131.69 L 31.61 113.46 L 15.82 104.35 L 0.04 113.46 L 0.04 131.69 L 15.82 140.8 L 31.61 131.69 Z"
+-                        android:fillColor="#f56400"
+-                        android:strokeWidth="1"/>
+-                </group>
+-                <group
+-                    android:name="group_4"
+-                    android:pivotX="42"
+-                    android:pivotY="166"
+-                    android:scaleX="0"
+-                    android:scaleY="0">
+-                    <path
+-                        android:name="path_4"
+-                        android:pathData="M 55.83 172.95 L 55.83 157.66 L 42.59 150.02 L 29.35 157.66 L 29.35 172.95 L 42.59 180.6 L 55.83 172.95 Z"
+-                        android:fillColor="#ff8407"
+-                        android:strokeWidth="1"/>
+-                </group>
+-                <group
+-                    android:name="group_5"
+-                    android:pivotX="90"
+-                    android:pivotY="182"
+-                    android:scaleX="0"
+-                    android:scaleY="0">
+-                    <path
+-                        android:name="path_3"
+-                        android:pathData="M 103.99 190.86 L 103.99 175.57 L 90.74 167.92 L 77.5 175.57 L 77.5 190.86 L 90.74 198.5 L 103.99 190.86 Z"
+-                        android:fillColor="#ffac06"
+-                        android:strokeWidth="1"/>
+-                </group>
+-                <group
+-                    android:name="group_6"
+-                    android:pivotX="136"
+-                    android:pivotY="168"
+-                    android:scaleX="0"
+-                    android:scaleY="0">
+-                    <path
+-                        android:name="path_2"
+-                        android:pathData="M 147 174.32 L 147 161.76 L 136.12 155.49 L 125.25 161.76 L 125.25 174.32 L 136.12 180.6 L 147 174.32 Z"
+-                        android:fillColor="#f7c700"
+-                        android:strokeWidth="1"/>
+-                </group>
+-                <group
+-                    android:name="group_7"
+-                    android:pivotX="160"
+-                    android:pivotY="139"
+-                    android:scaleX="0"
+-                    android:scaleY="0">
+-                    <path
+-                        android:name="path_1"
+-                        android:pathData="M 167.96 143.91 L 167.96 134.33 L 159.66 129.54 L 151.37 134.33 L 151.37 143.91 L 159.66 148.71 L 167.96 143.91 Z"
+-                        android:fillColor="#ffdf02"
+-                        android:strokeWidth="1"/>
+-                </group>
+-                <group
+-                    android:name="group_8"
+-                    android:pivotX="162"
+-                    android:pivotY="108"
+-                    android:scaleX="0"
+-                    android:scaleY="0">
+-                    <path
+-                        android:name="path"
+-                        android:pathData="M 172.96 111.7 L 172.96 104.92 L 167.09 101.54 L 161.23 104.92 L 161.23 111.7 L 167.09 115.08 L 172.96 111.7 Z"
+-                        android:fillColor="#ffdf02"
+-                        android:strokeWidth="1"/>
+-                </group>
++            android:name="door"
++            android:width="120dp"
++            android:height="200dp"
++            android:viewportWidth="120"
++            android:viewportHeight="200">
++            <!-- The door's light on the floor. -->
++            <path
++                android:name="floor"
++                android:pathData="M 33 128 L 87 128 L 114 198 L 6 198 Z"
++                android:fillAlpha="0.25">
++                <aapt:attr name="android:fillColor">
++                    <gradient
++                        android:type="linear"
++                        android:startX="60" android:startY="128"
++                        android:endX="60" android:endY="198"
++                        android:startColor="#FF37E6FF"
++                        android:endColor="#0037E6FF" />
++                </aapt:attr>
++            </path>
++            <!-- Inside the door: dark at the top, bright cyan at the bottom. -->
++            <path
++                android:name="inside"
++                android:pathData="M 35 28 H 85 Q 87 28 87 30 V 126 Q 87 128 85 128 H 35 Q 33 128 33 126 V 30 Q 33 28 35 28 Z">
++                <aapt:attr name="android:fillColor">
++                    <gradient
++                        android:type="linear"
++                        android:startX="60" android:startY="28"
++                        android:endX="60" android:endY="128"
++                        android:startColor="#FF071F30"
++                        android:centerColor="#FF0F6A86"
++                        android:endColor="#FF9FF7FF" />
++                </aapt:attr>
++            </path>
++            <!-- Bits drifting up. -->
++            <group android:name="bit_1">
++                <path android:name="bit_1_square" android:pathData="M 42 108 h 7 v 7 h -7 Z" android:fillColor="#EFFEFF" />
+             </group>
++            <group android:name="bit_2">
++                <path android:name="bit_2_square" android:pathData="M 63 114 h 5 v 5 h -5 Z" android:fillColor="#EFFEFF" />
++            </group>
++            <group android:name="bit_3">
++                <path android:name="bit_3_square" android:pathData="M 53 100 h 4 v 4 h -4 Z" android:fillColor="#EFFEFF" />
++            </group>
++            <group android:name="bit_4">
++                <path android:name="bit_4_square" android:pathData="M 72 106 h 6 v 6 h -6 Z" android:fillColor="#EFFEFF" />
++            </group>
++            <!-- The neon frame: a wide soft glow under a sharp line. -->
++            <path
++                android:name="glow"
++                android:pathData="M 35 28 H 85 Q 87 28 87 30 V 126 Q 87 128 85 128 H 35 Q 33 128 33 126 V 30 Q 33 28 35 28 Z"
++                android:strokeColor="#37E6FF"
++                android:strokeWidth="9"
++                android:strokeAlpha="0.25" />
++            <path
++                android:name="frame"
++                android:pathData="M 35 28 H 85 Q 87 28 87 30 V 126 Q 87 128 85 128 H 35 Q 33 128 33 126 V 30 Q 33 28 35 28 Z"
++                android:strokeColor="#37E6FF"
++                android:strokeWidth="3.5" />
++            <path
++                android:name="frame_core"
++                android:pathData="M 35 28 H 85 Q 87 28 87 30 V 126 Q 87 128 85 128 H 35 Q 33 128 33 126 V 30 Q 33 28 35 28 Z"
++                android:strokeColor="#EFFEFF"
++                android:strokeWidth="1.2" />
+         </vector>
+     </aapt:attr>
+-    <target android:name="group_1">
++
++    <target android:name="glow">
++        <aapt:attr name="android:animation">
++            <objectAnimator
++                android:propertyName="strokeAlpha"
++                android:valueFrom="0.2"
++                android:valueTo="0.7"
++                android:valueType="floatType"
++                android:duration="1100"
++                android:repeatCount="infinite"
++                android:repeatMode="reverse"
++                android:interpolator="@android:interpolator/fast_out_slow_in" />
++        </aapt:attr>
++    </target>
++    <target android:name="floor">
++        <aapt:attr name="android:animation">
++            <objectAnimator
++                android:propertyName="fillAlpha"
++                android:valueFrom="0.15"
++                android:valueTo="0.4"
++                android:valueType="floatType"
++                android:duration="1100"
++                android:repeatCount="infinite"
++                android:repeatMode="reverse"
++                android:interpolator="@android:interpolator/fast_out_slow_in" />
++        </aapt:attr>
++    </target>
++
++    <target android:name="bit_1">
+         <aapt:attr name="android:animation">
+-            <set>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleX"
+-                    android:startOffset="0"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleY"
+-                    android:startOffset="0"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-            </set>
++            <objectAnimator android:propertyName="translateY" android:valueFrom="0" android:valueTo="-72"
++                android:valueType="floatType" android:duration="1800" android:startOffset="0"
++                android:repeatCount="infinite" android:repeatMode="restart"
++                android:interpolator="@android:interpolator/linear" />
+         </aapt:attr>
+     </target>
+-    <target android:name="group_2">
++    <target android:name="bit_1_square">
+         <aapt:attr name="android:animation">
+-            <set>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleX"
+-                    android:startOffset="200"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleY"
+-                    android:startOffset="200"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-            </set>
++            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="1" android:valueTo="0"
++                android:valueType="floatType" android:duration="1800" android:startOffset="0"
++                android:repeatCount="infinite" android:repeatMode="restart"
++                android:interpolator="@android:interpolator/accelerate_quad" />
+         </aapt:attr>
+     </target>
+-    <target android:name="group_3">
++    <target android:name="bit_2">
+         <aapt:attr name="android:animation">
+-            <set>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleX"
+-                    android:startOffset="300"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleY"
+-                    android:startOffset="300"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-            </set>
++            <objectAnimator android:propertyName="translateY" android:valueFrom="0" android:valueTo="-80"
++                android:valueType="floatType" android:duration="1800" android:startOffset="450"
++                android:repeatCount="infinite" android:repeatMode="restart"
++                android:interpolator="@android:interpolator/linear" />
+         </aapt:attr>
+     </target>
+-    <target android:name="group_4">
++    <target android:name="bit_2_square">
+         <aapt:attr name="android:animation">
+-            <set>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleX"
+-                    android:startOffset="400"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleY"
+-                    android:startOffset="400"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-            </set>
++            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="1" android:valueTo="0"
++                android:valueType="floatType" android:duration="1800" android:startOffset="450"
++                android:repeatCount="infinite" android:repeatMode="restart"
++                android:interpolator="@android:interpolator/accelerate_quad" />
+         </aapt:attr>
+     </target>
+-    <target android:name="group_5">
++    <target android:name="bit_3">
+         <aapt:attr name="android:animation">
+-            <set>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleX"
+-                    android:startOffset="500"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleY"
+-                    android:startOffset="500"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-            </set>
++            <objectAnimator android:propertyName="translateY" android:valueFrom="0" android:valueTo="-64"
++                android:valueType="floatType" android:duration="1800" android:startOffset="900"
++                android:repeatCount="infinite" android:repeatMode="restart"
++                android:interpolator="@android:interpolator/linear" />
+         </aapt:attr>
+     </target>
+-    <target android:name="group_6">
++    <target android:name="bit_3_square">
+         <aapt:attr name="android:animation">
+-            <set>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleX"
+-                    android:startOffset="600"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleY"
+-                    android:startOffset="600"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-            </set>
++            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="1" android:valueTo="0"
++                android:valueType="floatType" android:duration="1800" android:startOffset="900"
++                android:repeatCount="infinite" android:repeatMode="restart"
++                android:interpolator="@android:interpolator/accelerate_quad" />
+         </aapt:attr>
+     </target>
+-    <target android:name="group_7">
++    <target android:name="bit_4">
+         <aapt:attr name="android:animation">
+-            <set>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleX"
+-                    android:startOffset="700"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleY"
+-                    android:startOffset="700"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-            </set>
++            <objectAnimator android:propertyName="translateY" android:valueFrom="0" android:valueTo="-76"
++                android:valueType="floatType" android:duration="1800" android:startOffset="1350"
++                android:repeatCount="infinite" android:repeatMode="restart"
++                android:interpolator="@android:interpolator/linear" />
+         </aapt:attr>
+     </target>
+-    <target android:name="group_8">
++    <target android:name="bit_4_square">
+         <aapt:attr name="android:animation">
+-            <set>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleX"
+-                    android:startOffset="800"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-                <objectAnimator
+-                    android:repeatMode="reverse"
+-                    android:repeatCount="infinite"
+-                    android:propertyName="scaleY"
+-                    android:startOffset="800"
+-                    android:duration="750"
+-                    android:valueFrom="0"
+-                    android:valueTo="1"
+-                    android:valueType="floatType"
+-                    android:interpolator="@android:anim/accelerate_decelerate_interpolator"/>
+-            </set>
++            <objectAnimator android:propertyName="fillAlpha" android:valueFrom="1" android:valueTo="0"
++                android:valueType="floatType" android:duration="1800" android:startOffset="1350"
++                android:repeatCount="infinite" android:repeatMode="restart"
++                android:interpolator="@android:interpolator/accelerate_quad" />
+         </aapt:attr>
+     </target>
+ </animated-vector>
+-- 
+2.43.0
+

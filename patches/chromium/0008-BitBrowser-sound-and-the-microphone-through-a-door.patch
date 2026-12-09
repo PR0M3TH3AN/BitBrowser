@@ -1,0 +1,321 @@
+From 2583920512b3d98d840f4f3c62e4347c8c4a20e2 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 22:52:54 -0500
+Subject: [PATCH] BitBrowser: sound and the microphone through a door; a
+ quieter engine
+
+A carried arrival may play sound (its door press counts). The microphone,
+allowed in the world left through a door, is allowed in the one arrived at,
+for this run only. EGL frame timestamps off (the Quest driver refuses them
+and ANGLE logged each refusal); a failed TLS handshake names its host.
+---
+ .../browser/xr/service/xr_navigation_carry.cc | 29 +++++++++++++
+ .../browser/xr/service/xr_navigation_carry.h  |  4 ++
+ .../public/browser/xr_integration_client.cc   |  4 ++
+ .../public/browser/xr_integration_client.h    |  8 ++++
+ net/socket/ssl_client_socket_impl.cc          |  6 ++-
+ ui/gl/gl_surface_egl.cc                       |  5 ++-
+ .../vr/wolvic_xr_integration_client.cc        | 12 ++++++
+ .../browser/vr/wolvic_xr_integration_client.h |  3 ++
+ wolvic/wolvic_permission_manager.cc           | 43 +++++++++++++++++++
+ wolvic/wolvic_permission_manager.h            |  9 ++++
+ 10 files changed, 120 insertions(+), 3 deletions(-)
+
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+index fd9598f4f4..182f600a67 100644
+--- a/content/browser/xr/service/xr_navigation_carry.cc
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -11,6 +11,9 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
++#include "mojo/public/cpp/bindings/associated_remote.h"
++#include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
++#include "third_party/blink/public/mojom/autoplay/autoplay.mojom.h"
+ 
+ namespace content {
+ 
+@@ -42,6 +45,10 @@ void XrNavigationCarry::OnNavigationStartedWhilePresenting(
+   auto* carry = XrNavigationCarry::FromWebContents(contents);
+   // A later navigation replaces an earlier one that is still pending.
+   carry->pending_navigation_id_ = handle->GetNavigationId();
++  RenderFrameHost* leaving = contents->UnsafeFindFrameByFrameTreeNodeId(
++      handle->GetFrameTreeNodeId());
++  carry->pending_from_ =
++      leaving ? leaving->GetLastCommittedOrigin() : url::Origin();
+   carry->grace_timer_.Stop();
+   carry->grace_frame_ = FrameTreeNodeId();
+   carry->settle_timer_.Stop();
+@@ -74,6 +81,22 @@ void XrNavigationCarry::DidStartNavigation(NavigationHandle* handle) {
+   OnNavigationStartedWhilePresenting(handle);
+ }
+ 
++void XrNavigationCarry::ReadyToCommitNavigation(NavigationHandle* handle) {
++  // BitBrowser: a world arriving in VR arrives with its sound on. The visitor's
++  // press at the door counts as the press Chrome waits for before a page may
++  // play sound; there is no press inside VR to give it otherwise.
++  if (!pending_navigation_id_ ||
++      handle->GetNavigationId() != pending_navigation_id_ ||
++      handle->IsSameDocument() || !handle->GetRenderFrameHost()) {
++    return;
++  }
++  mojo::AssociatedRemote<blink::mojom::AutoplayConfigurationClient> client;
++  handle->GetRenderFrameHost()->GetRemoteAssociatedInterfaces()->GetInterface(
++      &client);
++  client->AddAutoplayFlags(url::Origin::Create(handle->GetURL()),
++                           blink::mojom::kAutoplayFlagForceAllow);
++}
++
+ void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
+   if (!pending_navigation_id_ ||
+       handle->GetNavigationId() != pending_navigation_id_) {
+@@ -94,6 +117,12 @@ void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
+   granted_frame_ = handle->GetFrameTreeNodeId();
+   DVLOG(1) << "BitBrowser: immersive session granted to the new document";
+   Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCommitted);
++  if (auto* client = GetXrIntegrationClient()) {
++    client->OnImmersiveNavigationArrived(
++        *web_contents(), pending_from_,
++        handle->GetRenderFrameHost()->GetLastCommittedOrigin());
++  }
++  pending_from_ = url::Origin();
+ }
+ 
+ void XrNavigationCarry::DidFinishLoad(RenderFrameHost* rfh, const GURL& url) {
+diff --git a/content/browser/xr/service/xr_navigation_carry.h b/content/browser/xr/service/xr_navigation_carry.h
+index 065068745d..b86ef01118 100644
+--- a/content/browser/xr/service/xr_navigation_carry.h
++++ b/content/browser/xr/service/xr_navigation_carry.h
+@@ -15,6 +15,7 @@
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ namespace content {
+ 
+@@ -79,6 +80,7 @@ class XrNavigationCarry : public WebContentsObserver,
+ 
+   // WebContentsObserver
+   void DidStartNavigation(NavigationHandle* handle) override;
++  void ReadyToCommitNavigation(NavigationHandle* handle) override;
+   void DidFinishNavigation(NavigationHandle* handle) override;
+   void DidFinishLoad(RenderFrameHost* rfh, const GURL& url) override;
+ 
+@@ -86,6 +88,8 @@ class XrNavigationCarry : public WebContentsObserver,
+   void OnSettled();
+ 
+   int64_t pending_navigation_id_ = 0;
++  // The origin of the document the pending carry leaves.
++  url::Origin pending_from_;
+   // The frame whose page ended its session, while the grace runs.
+   FrameTreeNodeId grace_frame_;
+   base::OneShotTimer grace_timer_;
+diff --git a/content/public/browser/xr_integration_client.cc b/content/public/browser/xr_integration_client.cc
+index 8cda0177af..6385c16c4c 100644
+--- a/content/public/browser/xr_integration_client.cc
++++ b/content/public/browser/xr_integration_client.cc
+@@ -42,4 +42,8 @@ void XrIntegrationClient::OnImmersiveNavigationCarry(
+     WebContents& contents,
+     ImmersiveNavigationCarryPhase phase) {}
+ 
++void XrIntegrationClient::OnImmersiveNavigationArrived(WebContents& contents,
++                                                       const url::Origin& from,
++                                                       const url::Origin& to) {}
++
+ }  // namespace content
+diff --git a/content/public/browser/xr_integration_client.h b/content/public/browser/xr_integration_client.h
+index 26bba82f59..1877bcc99f 100644
+--- a/content/public/browser/xr_integration_client.h
++++ b/content/public/browser/xr_integration_client.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ 
+ #include "content/common/content_export.h"
++#include "url/origin.h"
+ #include "content/public/browser/browser_xr_runtime.h"
+ #include "device/vr/public/mojom/isolated_xr_service.mojom-forward.h"
+ #include "device/vr/public/mojom/vr_service.mojom-forward.h"
+@@ -97,6 +98,13 @@ class CONTENT_EXPORT XrIntegrationClient {
+   // shell can keep the visitor in its own immersive view between sessions.
+   virtual void OnImmersiveNavigationCarry(WebContents& contents,
+                                           ImmersiveNavigationCarryPhase phase);
++
++  // BitBrowser: a carried navigation committed in `contents`, from a document
++  // of `from` to one of `to`. Worlds joined by doors are one place: what the
++  // visitor allowed in one (the microphone) may go on to the next.
++  virtual void OnImmersiveNavigationArrived(WebContents& contents,
++                                            const url::Origin& from,
++                                            const url::Origin& to);
+ };
+ 
+ // BitBrowser: carries the visitor into VR through `handle`, as if the page
+diff --git a/net/socket/ssl_client_socket_impl.cc b/net/socket/ssl_client_socket_impl.cc
+index b3d4cb912f..108d40636c 100644
+--- a/net/socket/ssl_client_socket_impl.cc
++++ b/net/socket/ssl_client_socket_impl.cc
+@@ -960,8 +960,10 @@ int SSLClientSocketImpl::DoHandshake() {
+       return ERR_IO_PENDING;
+     }
+ 
+-    LOG(ERROR) << "handshake failed; returned " << rv << ", SSL error code "
+-               << ssl_error << ", net_error " << net_error;
++    // BitBrowser: which site, so a test log can say what keeps failing.
++    LOG(ERROR) << "handshake failed with " << host_and_port_.ToString()
++               << "; returned " << rv << ", SSL error code " << ssl_error
++               << ", net_error " << net_error;
+     NetLogOpenSSLError(net_log_, NetLogEventType::SSL_HANDSHAKE_ERROR,
+                        net_error, ssl_error, error_info);
+   }
+diff --git a/ui/gl/gl_surface_egl.cc b/ui/gl/gl_surface_egl.cc
+index 4324577756..04709e286b 100644
+--- a/ui/gl/gl_surface_egl.cc
++++ b/ui/gl/gl_surface_egl.cc
+@@ -463,7 +463,10 @@ bool NativeViewGLSurfaceEGL::Initialize(GLSurfaceFormat format) {
+ }
+ 
+ bool NativeViewGLSurfaceEGL::SupportsSwapTimestamps() const {
+-  return display_->ext->b_EGL_ANDROID_get_frame_timestamps;
++  // BitBrowser: on the Quest the driver refuses nearly every frame-timestamp
++  // query (EGL_BAD_ACCESS), and ANGLE logs each refusal, several times a
++  // second. Presentation times are estimated from vsync instead.
++  return false;
+ }
+ 
+ void NativeViewGLSurfaceEGL::SetEnableSwapTimestamps() {
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.cc b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+index 31c57da155..31fb67269c 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.cc
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+@@ -10,10 +10,13 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/time/time.h"
++#include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_handle.h"
++#include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_install_helper.h"
+ #include "wolvic/browser/vr/wvr_api.h"
+ #include "wolvic/browser/vr/wvr_device_provider.h"
++#include "wolvic/wolvic_permission_manager.h"
+ 
+ namespace wolvic {
+ 
+@@ -96,6 +99,15 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
+   }
+ }
+ 
++void WolvicXrIntegrationClient::OnImmersiveNavigationArrived(
++    content::WebContents& contents,
++    const url::Origin& from,
++    const url::Origin& to) {
++  WolvicPermissionManager::GetInstance(
++      contents.GetBrowserContext()->IsOffTheRecord())
++      ->CarryMicrophone(from, to);
++}
++
+ void WolvicXrIntegrationClient::EndNavigationTransition() {
+   transition_timer_.Stop();
+   WvrApi::SetNavigationTransition(false);
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.h b/wolvic/browser/vr/wolvic_xr_integration_client.h
+index aeea884209..125feae652 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.h
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.h
+@@ -38,6 +38,9 @@ class WolvicXrIntegrationClient : public content::XrIntegrationClient {
+   void OnImmersiveNavigationCarry(
+       content::WebContents& contents,
+       content::ImmersiveNavigationCarryPhase phase) override;
++  void OnImmersiveNavigationArrived(content::WebContents& contents,
++                                    const url::Origin& from,
++                                    const url::Origin& to) override;
+ 
+  private:
+   WolvicXrIntegrationClient() = default;
+diff --git a/wolvic/wolvic_permission_manager.cc b/wolvic/wolvic_permission_manager.cc
+index 7030c10766..21db2ca03e 100644
+--- a/wolvic/wolvic_permission_manager.cc
++++ b/wolvic/wolvic_permission_manager.cc
+@@ -438,10 +438,53 @@ WolvicPermissionManager::GetPermissionResultForEmbeddedRequester(
+ void WolvicPermissionManager::UnsubscribeFromPermissionResultChange(
+     content::PermissionController::SubscriptionId subscription_id) {}
+ 
++bool WolvicPermissionManager::MicrophoneAllowed(
++    const url::Origin& origin) const {
++  if (carried_microphone_.contains(origin)) {
++    return true;
++  }
++  auto it = allowed_media_permissions_cache_.find(origin.GetURL());
++  return it != allowed_media_permissions_cache_.end() &&
++         it->second.contains(
++             blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE);
++}
++
++void WolvicPermissionManager::CarryMicrophone(const url::Origin& from,
++                                              const url::Origin& to) {
++  if (from.opaque() || to.opaque() || from == to || !MicrophoneAllowed(from)) {
++    return;
++  }
++  LOG(INFO) << "BitBrowser: microphone carried through a door";
++  carried_microphone_.insert(to);
++}
++
+ void WolvicPermissionManager::RequestMediaAccessPermission(
+     content::WebContents* web_contents,
+     const content::MediaStreamRequest& request,
+     content::MediaResponseCallback callback) {
++  // BitBrowser: the microphone alone, for a world it was carried to.
++  if (request.audio_type ==
++          blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE &&
++      request.video_type == blink::mojom::MediaStreamType::NO_SERVICE &&
++      carried_microphone_.contains(url::Origin::Create(request.security_origin))) {
++    const blink::MediaStreamDevice* device = GetDeviceByIdOrFirstAvailable(
++        content::MediaCaptureDevices::GetInstance()->GetAudioCaptureDevices(),
++        request.requested_audio_device_ids.empty()
++            ? std::string()
++            : request.requested_audio_device_ids.front());
++    blink::mojom::StreamDevicesSet set;
++    auto result = blink::mojom::MediaStreamRequestResult::NO_HARDWARE;
++    if (device) {
++      set.stream_devices.emplace_back(blink::mojom::StreamDevices::New());
++      set.stream_devices.back()->audio_device = *device;
++      allowed_media_permissions_cache_[request.security_origin].insert(
++          request.audio_type);
++      result = blink::mojom::MediaStreamRequestResult::OK;
++    }
++    std::move(callback).Run(set, result,
++                            std::unique_ptr<content::MediaStreamUI>());
++    return;
++  }
+   std::vector<blink::PermissionType> permissions;
+   if (request.audio_type != blink::mojom::MediaStreamType::NO_SERVICE) {
+     permissions.push_back(
+diff --git a/wolvic/wolvic_permission_manager.h b/wolvic/wolvic_permission_manager.h
+index da5c98e6d5..322b9d4662 100644
+--- a/wolvic/wolvic_permission_manager.h
++++ b/wolvic/wolvic_permission_manager.h
+@@ -82,6 +82,11 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+                                   const GURL& security_origin,
+                                   blink::mojom::MediaStreamType type);
+ 
++  // BitBrowser: worlds joined by doors are one place. If the microphone was
++  // allowed in the world the visitor left through a door, the world they
++  // arrived at may use it without asking again. Kept for this run only.
++  void CarryMicrophone(const url::Origin& from, const url::Origin& to);
++
+   // Callbacks from Java.
+   void OnContentPermissionResult(
+       JNIEnv* env,
+@@ -119,6 +124,10 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+   base::flat_map<GURL, base::flat_set<blink::mojom::MediaStreamType>>
+       allowed_media_permissions_cache_;
+ 
++  bool MicrophoneAllowed(const url::Origin& origin) const;
++  // Origins that may use the microphone because it was carried to them.
++  base::flat_set<url::Origin> carried_microphone_;
++
+   base::WeakPtrFactory<WolvicPermissionManager> weak_ptr_factory_{this};
+ };
+ 
+-- 
+2.43.0
+

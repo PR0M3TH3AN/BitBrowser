@@ -28,7 +28,11 @@ Wi-Fi: wolvic 0007, 0008; the /shell/ reload loop: chromium 0004, wolvic 0008),
 Cyberspace as the default search engine (wolvic 0009), a clean launch with the
 home page's door straight into VR (chromium 0005, wolvic 0010), start on the home
 page (wolvic 0011): [../docs/brand.md](../docs/brand.md); VR never dropped between
-worlds (chromium 0006): [../docs/crossing.md](../docs/crossing.md).
+worlds (chromium 0006), and a page in between shown with VR carried on after it
+(chromium 0007), sound and the microphone through a door with a quieter engine
+(chromium 0008): [../docs/crossing.md](../docs/crossing.md); the loading door, the
+user agent, a single quieter test log and no thumbnail errors (wolvic 0012):
+[../docs/brand.md](../docs/brand.md), [../docs/debug-log.md](../docs/debug-log.md).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

@@ -46,6 +46,17 @@ sudo ufw delete allow from 192.168.68.0/22 to any port 8898 proto tcp
 
 The computer's address is built into the APK: a new address means a new build.
 
+## Only the main process, and less noise (wolvic 0012, 2026-12-08)
+
+The engine's own processes run the app's start-up code too, so the first
+pushing build started a second copy and every logcat line reached the
+computer twice (116 MB in an evening). Now only the app's main process starts
+it. Lines the headset repeats many times a second and that say nothing about a
+test are left out: the runtime's telemetry, OpenXR's list of skipped
+extensions and the driver refusing frame timestamps (which the engine no
+longer asks for, chromium 0008). A refused secure connection now names the
+site (`handshake failed with host:443`).
+
 ## Reading it inside the headset
 
 While BitBrowser is open on the headset, from a computer on the same network:

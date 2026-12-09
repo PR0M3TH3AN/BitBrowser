@@ -45,9 +45,34 @@ below:
 - **The visitor's own exit is immediate:** the left Menu button, or the
   headset's own controls, end VR at once.
 
-What still ends VR without the visitor: an arriving page that never asks for
-VR (a flat page: after 45 s the shell's windows come back, since there is
-nothing to show in VR), a door that fails to load, and a page that crashes.
+- **A page in between is shown, and VR goes on after it** (chromium 0007,
+  2026-12-08). The first headset try found BitPortal's airlock (`/go/`)
+  waiting behind the held VR view for its Continue press, which nobody could
+  see. Now an arriving page that has loaded and not asked for VR within
+  3 seconds is shown in the shell's window, where it can be read and
+  pressed. It keeps its grant: the next navigation it makes itself within
+  3 minutes (Continue, or an airlock going straight on) is carried, so the
+  world after it arrives in VR. Address-bar and bookmark navigations are the
+  visitor's own and are not carried this way.
+
+- **A world you arrive at has its sound on** (chromium 0008). Chrome lets a
+  page play sound only after a press on it, and inside VR there is none to
+  give. The press at the door counts, so a world's music and voices start.
+- **The microphone carries through a door** (chromium 0008). The owner:
+  "making sure if mic is turned on for one world, that the setting also
+  carries over into the next. Since BitPortals worlds are one place and share
+  permissions like that. regardless of domain". If the visitor allowed the
+  microphone in the world they leave through a door, the world they arrive at
+  gets it without asking, and so on down a chain of doors. Only the
+  permission carries: whether the microphone is on is the world's to decide
+  (BitPortal's "Keep my microphone on between worlds"). It lasts until the
+  browser closes, is never saved, and never comes from a page reached any way
+  but a carried door. The camera does not carry.
+
+What still ends VR without the visitor: a page in between that does not take
+VR is shown flat until it goes on (the airlock), a door that fails to load,
+and a page that crashes. The airlock shown in VR itself is BitPortal's to
+build.
 
 ## When it applies
 

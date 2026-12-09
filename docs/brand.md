@@ -79,6 +79,15 @@ APK `~/bitbrowser-build/apks/bitbrowser-clean-launch-2026-12-08.apk` (SHA-256
 begins `e6e7cc9a2ab97d30`), with everything before it. **Not yet tried on the
 headset.**
 
+## Loading a world, and the user agent (wolvic 0012, 2026-12-08)
+
+While a world loads in VR the browser shows the neon door of the icon and home
+page, its glow breathing and bright bits rising through it. It replaces
+Wolvic's orange hexagons (`res/drawable/webxr_spinner.xml`, an animated
+vector). Sites now see `BitBrowser/<version> Wolvic/<version>` in the user
+agent; Wolvic's token stays for the sites that look for it to know a headset
+browser is visiting.
+
 ## The cyberspace room
 
 `brand/make_cyberspace.py` draws the six 1024 px cube faces Wolvic reads

@@ -17,6 +17,9 @@ a payment, never learns what BitLogin is.
 - [ ] **Address and lock drawn by the browser above the panel.** From the window's real origin.
 - [ ] **The visitor's secret.** A picture or word chosen once, shown only on the browser's own layer.
 - [ ] **Hold left Menu for the browser's own layer.** A short press stays Back; how long a hold is for the headset to say.
+- [x] **Never take a button a world uses.** Checked 2026-12-08: in a session the browser watches only the left Menu (☰); A, B, X, Y, triggers, squeeze and sticks all go to the world, as the kit's map needs (BitPortal Orchestrator, 2026-12-09).
+- [ ] **Your own pages in VR.** Settings, history, downloads and the prompts open as panels during a session, never by dropping to flat; the owner's rule, stay in the 3D world (BitPortal Orchestrator, 2026-12-09).
+- [ ] **The same hands.** Over the panel, prompts and the Airlock, draw the kit's hand models and the owner's pose (NSWP packages/sdk/assets/hands, MIT) (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Sharper panel text, if needed.** A separate OpenXR layer is sharper but would sit over the hands; only if the headset shows the text is too soft.
 
 ## 1b. Picking a file inside VR
@@ -67,11 +70,19 @@ a payment, never learns what BitLogin is.
 - [x] **Try the crossing through a door (piece 4).** Run 5EKYYG, 2026-12-08: cross-site doors carry VR with no press, first frame in about 150 ms ([crossing.md](crossing.md)).
 - [x] **Never drop VR between worlds.** 2026-12-08, chromium 0006: every navigation of the frame holding VR is carried, frames included, and a page that ends VR is held 2 s for a door ([crossing.md](crossing.md)).
 - [x] **Start on the home page.** 2026-12-08, wolvic 0011: last time's tabs are kept.
+- [x] **Airlock no longer stuck behind VR.** 2026-12-08, chromium 0007: first headset try of never-drop VR held VR over BitPortal's airlock, which waited unseen for Continue. A page that doesn't take VR within 3 s of loading is now shown, and its own next navigation carries VR on ([crossing.md](crossing.md)).
+- [ ] **Ask BitPortal for an airlock in VR.** So the question at the door is asked inside VR, not on the flat window.
 - [ ] **Try never-drop VR on the headset.** Doors inside `/shell/`, the door test's steps 1, 4, 6 and 7, and a world's own Exit VR button (back to flat after 2 s).
 - [ ] **Stay in VR when a door fails or a world crashes.** Today the shell's windows come back.
+- [x] **Sound in a world you arrive at.** 2026-12-08, chromium 0008: arriving through a door counts as the press Chrome waits for before a page may play sound.
+- [x] **A quieter, single test log.** 2026-12-08, wolvic 0012: one process sends it (each line went twice), the headset's repeating noise left out.
+- [ ] **Find the site refusing secure connections.** About one a second in the first never-drop run; the log now names the host (chromium 0008).
+- [ ] **Frame rate in worlds.** 20 to 40 Hz for up to 2 minutes in Cyberspace and the playground; measure again with the quieter log.
+- [ ] **Every one of our worlds, once per kit release.** Arcade, cathedral, foundry, gallery, grove, library, observatory, playground, portal, starter, tour, workshop: loads, Enter VR on the first press, hands show, a door out keeps VR; results to the Orchestrator (BitPortal Orchestrator, 2026-12-09).
+- [ ] **Measure against the Quest's own browser.** The Cathedral (does the tab stay), Cyberspace's Feed, the Grove: frame time, memory, arrival time; then a design note only on caching the kit's shared files, its privacy and Meta's terms (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Twenty doors in a row.** Is the crossing stable over many doors, and does Wolvic's interface look right afterwards.
 - [ ] **Try bridge milestones 1 and 2.** `window.nswp`, the Airlock, the arrival tick box, with `tests/nswp/`.
-- [ ] **Tune the crossing's 45-second wait.** A guess; the headset will say.
+- [ ] **Tune the crossing's waits.** 45 s for a page still loading, 3 s after it loads; guesses, the headset will say.
 - [ ] **A build without the test log for anyone else.** The debug build's log shows visited addresses to the home network.
 
 ## 9. The Airlock and the bridge, later
@@ -82,8 +93,14 @@ a payment, never learns what BitLogin is.
 - [ ] **The vouching check.** `manifests.json` publishers and a world's announcement, shown in the Airlock.
 - [ ] **`naddr` doors.** Opening a Nostr-address door needs relays the browser doesn't talk to yet.
 - [ ] **Settings the browser keeps itself.** Comfort, turning, hand, seated or standing kept by the browser and sent itself, so a world can't change them on the way.
+- [x] **The microphone carries through a door.** 2026-12-08, chromium 0008: allowed in one world, the next world through a door isn't asked again; for this run only ([crossing.md](crossing.md)). Asked by the owner and (BitPortal Orchestrator, 2026-12-09).
+- [ ] **A visitor's choices carry across doors.** Comfort, turning, hand, seated or standing, joined to the permission prompts in 1b (BitPortal Orchestrator, 2026-12-09).
+- [ ] **The Airlock shows the world's details.** Title and logo, then pictures, video and words from its announcement (the `logo` and `media` tags, NSWP door-title-and-world-details.md §2–3), beside the vouching check (BitPortal Orchestrator, 2026-12-09).
+- [ ] **The operators' block lists at the Airlock.** The lists Cyberspace honours (BitGate's; BitPortal src/shared/blocked.ts): a blocked world stopped with plain words, like safe browsing (BitPortal Orchestrator, 2026-12-09).
+- [ ] **Worlds found only through doors.** A world tagged `["discovery", "doors"]` (NSWP-01, NSWP-08) is left out of tiles, suggestions and the search list; a door, history, saved places and its exact address still open it (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Per-site memory for the share box.** Remember a visitor's choice for a site.
-- [ ] **An Airlock for the crossing's waiting screen.** It is Wolvic's spinner today.
+- [x] **BitBrowser's own loading animation.** 2026-12-08, wolvic 0012: the neon door with bits rising through it, in place of Wolvic's hexagons.
+- [ ] **An Airlock for the crossing's waiting screen.** The door animation today.
 - [ ] **Try `CanvasDrawElement` as a second way for the kit's menu picture.** Not tried.
 
 ## 10. Making it BitBrowser, and getting it to people
@@ -91,6 +108,7 @@ a payment, never learns what BitLogin is.
 - [x] **Its own name, package, icon, home page and cyberspace room.** 2026-12-04 ([brand.md](brand.md)).
 - [x] **Cyberspace as the default search engine, changeable in Settings.** 2026-12-08, Wolvic patch 0009; the home page searches with the visitor's choice.
 - [x] **A clean launch: curved panel, toolbar hidden, the door straight into VR.** 2026-12-08, chromium 0005, wolvic 0010 ([brand.md](brand.md)).
+- [x] **BitBrowser in the user agent.** 2026-12-08, wolvic 0012: `BitBrowser/1.x Wolvic/1.x`; Wolvic's token kept for sites that look for it.
 - [ ] **Try the clean launch on the headset.** The door lands in Cyberspace in VR with no second press; ☰ has Settings and Show toolbar.
 - [ ] **Try the Cyberspace search on the headset.** Settings lists it, the home page and address bar use the chosen engine.
 - [ ] **On hold: signing with BitBrowser's own key.** Waits for the owner to decide where a key that must never be lost is kept.
