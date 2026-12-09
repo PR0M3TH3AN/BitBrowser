@@ -148,14 +148,32 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             note("download stopped by " + self.client_address[0] + f" (asked from byte {start})")
 
+    def apk_route(self, head):
+        """/apk sends the visitor on to /apk/<file name>.apk; True if this was an APK address."""
+        if self.path != "/apk" and not self.path.startswith("/apk/"):
+            return False
+        apk = self.newest_apk()
+        if not apk:
+            self.reply(404)
+        elif self.path == "/apk":
+            # Browsers name a download after the address's last part: end it in the file's name.
+            self.send_response(302)
+            self.send_header("Location", "/apk/" + os.path.basename(apk))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        elif self.path == "/apk/" + os.path.basename(apk):
+            self.send_apk(head)
+        else:
+            self.reply(404)
+        return True
+
     def do_HEAD(self):
-        if self.path == "/apk":
-            return self.send_apk(True)
-        self.reply(404)
+        if not self.apk_route(True):
+            self.reply(404)
 
     def do_GET(self):
-        if self.path == "/apk":
-            return self.send_apk(False)
+        if self.apk_route(False):
+            return
         if self.path not in ("/", "/drop"):
             return self.reply(404)
         note("page opened from " + self.client_address[0])
