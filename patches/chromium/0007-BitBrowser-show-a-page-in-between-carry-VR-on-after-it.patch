@@ -1,0 +1,182 @@
+From 7b1c6c220e08dd22f40d0d578a0d89d28df85582 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 22:40:56 -0500
+Subject: [PATCH] BitBrowser: show a page in between, carry VR on after it
+
+A carried arrival that loads and does not ask for VR within 3 s is shown,
+so an airlock's Continue can be pressed. Its grant stays: its own next
+navigation within 3 minutes is carried again.
+---
+ .../browser/xr/service/xr_navigation_carry.cc | 57 +++++++++++++++++++
+ .../browser/xr/service/xr_navigation_carry.h  | 21 +++++++
+ 2 files changed, 78 insertions(+)
+
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+index ce6d88dabe..fd9598f4f4 100644
+--- a/content/browser/xr/service/xr_navigation_carry.cc
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -44,12 +44,36 @@ void XrNavigationCarry::OnNavigationStartedWhilePresenting(
+   carry->pending_navigation_id_ = handle->GetNavigationId();
+   carry->grace_timer_.Stop();
+   carry->grace_frame_ = FrameTreeNodeId();
++  carry->settle_timer_.Stop();
++  carry->granted_frame_ = FrameTreeNodeId();
+   carry->last_carry_started_ = base::TimeTicks::Now();
+   DVLOG(1) << "BitBrowser: carrying an immersive session across navigation "
+            << handle->GetNavigationId();
+   Notify(*contents, ImmersiveNavigationCarryPhase::kStarted);
+ }
+ 
++void XrNavigationCarry::DidStartNavigation(NavigationHandle* handle) {
++  // BitBrowser: a document that arrived in VR and has not used its grant
++  // (an airlock, say) going on by itself carries VR on to where it goes.
++  // The visitor's own navigations (the address bar, a bookmark) do not.
++  if (handle->IsSameDocument() || !handle->IsRendererInitiated() ||
++      handle->GetNavigationId() == pending_navigation_id_) {
++    return;
++  }
++  RenderFrameHost* current =
++      web_contents()->UnsafeFindFrameByFrameTreeNodeId(
++          handle->GetFrameTreeNodeId());
++  if (!current || !current->GetPage().IsPrimary()) {
++    return;
++  }
++  auto* grant = XrSessionGrant::GetForCurrentDocument(current);
++  if (!grant || base::TimeTicks::Now() - grant->created() > kChainWindow) {
++    return;
++  }
++  DVLOG(1) << "BitBrowser: a granted page goes on; carrying VR with it";
++  OnNavigationStartedWhilePresenting(handle);
++}
++
+ void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
+   if (!pending_navigation_id_ ||
+       handle->GetNavigationId() != pending_navigation_id_) {
+@@ -67,10 +91,37 @@ void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
+   }
+ 
+   XrSessionGrant::CreateForCurrentDocument(handle->GetRenderFrameHost());
++  granted_frame_ = handle->GetFrameTreeNodeId();
+   DVLOG(1) << "BitBrowser: immersive session granted to the new document";
+   Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCommitted);
+ }
+ 
++void XrNavigationCarry::DidFinishLoad(RenderFrameHost* rfh, const GURL& url) {
++  if (!rfh || granted_frame_.is_null() ||
++      rfh->GetFrameTreeNodeId() != granted_frame_ || !HasGrant(rfh) ||
++      pending_navigation_id_) {
++    return;
++  }
++  settle_timer_.Start(FROM_HERE, kSettle,
++                      base::BindOnce(&XrNavigationCarry::OnSettled,
++                                     base::Unretained(this)));
++}
++
++void XrNavigationCarry::OnSettled() {
++  if (granted_frame_.is_null() || pending_navigation_id_) {
++    return;
++  }
++  RenderFrameHost* rfh =
++      web_contents()->UnsafeFindFrameByFrameTreeNodeId(granted_frame_);
++  granted_frame_ = FrameTreeNodeId();
++  if (!HasGrant(rfh)) {
++    return;  // It took VR, or went on.
++  }
++  // It loaded and did not ask for VR: show it, so it can be read and pressed.
++  DVLOG(1) << "BitBrowser: the arriving page did not take VR; showing it";
++  Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCancelled);
++}
++
+ // static
+ void XrNavigationCarry::OnPageEndedSession(RenderFrameHost* rfh) {
+   if (!rfh || !rfh->GetPage().IsPrimary()) {
+@@ -126,6 +177,12 @@ bool XrNavigationCarry::ConsumeGrant(RenderFrameHost* rfh) {
+     return false;
+   }
+   XrSessionGrant::DeleteForCurrentDocument(rfh);
++  if (auto* contents = WebContents::FromRenderFrameHost(rfh)) {
++    if (auto* carry = XrNavigationCarry::FromWebContents(contents)) {
++      carry->settle_timer_.Stop();
++      carry->granted_frame_ = FrameTreeNodeId();
++    }
++  }
+   if (auto* contents = WebContents::FromRenderFrameHost(rfh)) {
+     Notify(*contents, ImmersiveNavigationCarryPhase::kGrantUsed);
+   }
+diff --git a/content/browser/xr/service/xr_navigation_carry.h b/content/browser/xr/service/xr_navigation_carry.h
+index fde0e49099..065068745d 100644
+--- a/content/browser/xr/service/xr_navigation_carry.h
++++ b/content/browser/xr/service/xr_navigation_carry.h
+@@ -14,6 +14,7 @@
+ #include "content/public/browser/document_user_data.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
++#include "url/gurl.h"
+ 
+ namespace content {
+ 
+@@ -31,6 +32,12 @@ class RenderFrameHost;
+ // document: it lasts until the document makes an immersive-vr request or is
+ // replaced, and is never moved to another document.
+ //
++// BitBrowser: a granted document that does not take VR (an airlock, a
++// question to answer, a flat page) is shown once it has loaded and kSettle has
++// passed, so the visitor can read and press it. Its grant stays: the next
++// navigation it makes itself within kChainWindow is carried again, so the
++// world after it arrives in VR.
++//
+ // The session itself is not carried: the old document's session ends as it
+ // always does. The embedder is told each step so that its shell can keep the
+ // visitor in its own immersive view between the two sessions.
+@@ -55,6 +62,10 @@ class XrNavigationCarry : public WebContentsObserver,
+   static bool WithinGrace(RenderFrameHost* rfh);
+ 
+   static constexpr base::TimeDelta kGrace = base::Seconds(2);
++  // How long a loaded document holding a grant may wait before it is shown.
++  static constexpr base::TimeDelta kSettle = base::Seconds(3);
++  // How long a grant may be carried on by its document's own navigation.
++  static constexpr base::TimeDelta kChainWindow = base::Minutes(3);
+ 
+   // Whether `rfh`'s current document holds an unused grant.
+   static bool HasGrant(RenderFrameHost* rfh);
+@@ -67,9 +78,12 @@ class XrNavigationCarry : public WebContentsObserver,
+   explicit XrNavigationCarry(WebContents* contents);
+ 
+   // WebContentsObserver
++  void DidStartNavigation(NavigationHandle* handle) override;
+   void DidFinishNavigation(NavigationHandle* handle) override;
++  void DidFinishLoad(RenderFrameHost* rfh, const GURL& url) override;
+ 
+   void OnGraceExpired();
++  void OnSettled();
+ 
+   int64_t pending_navigation_id_ = 0;
+   // The frame whose page ended its session, while the grace runs.
+@@ -78,6 +92,9 @@ class XrNavigationCarry : public WebContentsObserver,
+   // When the last carry started; a page's session ending just after is the
+   // old page going, not a page leaving VR.
+   base::TimeTicks last_carry_started_;
++  // The frame whose document was last granted, while it may still be shown.
++  FrameTreeNodeId granted_frame_;
++  base::OneShotTimer settle_timer_;
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+@@ -87,10 +104,14 @@ class XrSessionGrant : public DocumentUserData<XrSessionGrant> {
+  public:
+   ~XrSessionGrant() override;
+ 
++  base::TimeTicks created() const { return created_; }
++
+  private:
+   friend DocumentUserData<XrSessionGrant>;
+   explicit XrSessionGrant(RenderFrameHost* rfh);
+ 
++  const base::TimeTicks created_ = base::TimeTicks::Now();
++
+   DOCUMENT_USER_DATA_KEY_DECL();
+ };
+ 
+-- 
+2.43.0
+
