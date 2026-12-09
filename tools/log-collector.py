@@ -95,24 +95,67 @@ class Handler(BaseHTTPRequestHandler):
                 if n.startswith("bitbrowser-") and n.endswith(".apk") and "release" not in n]
         return max(apks, key=os.path.getmtime) if apks else None
 
-    def do_GET(self):
-        if self.path == "/apk":
-            apk = self.newest_apk()
-            if not apk:
-                return self.reply(404)
-            note("sent " + os.path.basename(apk) + " to " + self.client_address[0])
-            self.send_response(200)
-            self.send_header("Content-Type", "application/vnd.android.package-archive")
-            self.send_header("Content-Disposition", 'attachment; filename="' + os.path.basename(apk) + '"')
-            self.send_header("Content-Length", str(os.path.getsize(apk)))
-            self.end_headers()
+    def send_apk(self, head):
+        apk = self.newest_apk()
+        if not apk:
+            return self.reply(404)
+        size = os.path.getsize(apk)
+        start, end = 0, size - 1
+        # Download managers resume in pieces: answer a single "bytes=a-b" range.
+        wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", "").strip())
+        partial = False
+        if wanted and (wanted.group(1) or wanted.group(2)):
+            if wanted.group(1):
+                start = int(wanted.group(1))
+                if wanted.group(2):
+                    end = min(int(wanted.group(2)), size - 1)
+            else:
+                start = max(0, size - int(wanted.group(2)))
+            if start > end:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            partial = True
+        if not head and start == 0:
+            note("sending " + os.path.basename(apk) + " to " + self.client_address[0])
+        self.send_response(206 if partial else 200)
+        self.send_header("Content-Type", "application/vnd.android.package-archive")
+        self.send_header("Content-Disposition", 'attachment; filename="' + os.path.basename(apk) + '"')
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("ETag", '"' + str(int(os.path.getmtime(apk))) + "-" + str(size) + '"')
+        self.send_header("Last-Modified", self.date_time_string(int(os.path.getmtime(apk))))
+        if partial:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.end_headers()
+        if head:
+            return
+        try:
             with open(apk, "rb") as f:
-                while True:
-                    chunk = f.read(1 << 20)
+                f.seek(start)
+                left = end - start + 1
+                while left > 0:
+                    chunk = f.read(min(left, 1 << 20))
                     if not chunk:
                         break
                     self.wfile.write(chunk)
-            return
+                    left -= len(chunk)
+            if end == size - 1:
+                note("sent " + os.path.basename(apk) + " to " + self.client_address[0]
+                     + (f" (from byte {start})" if start else ""))
+        except (BrokenPipeError, ConnectionResetError):
+            note("download stopped by " + self.client_address[0] + f" (asked from byte {start})")
+
+    def do_HEAD(self):
+        if self.path == "/apk":
+            return self.send_apk(True)
+        self.reply(404)
+
+    def do_GET(self):
+        if self.path == "/apk":
+            return self.send_apk(False)
         if self.path not in ("/", "/drop"):
             return self.reply(404)
         note("page opened from " + self.client_address[0])
