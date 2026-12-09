@@ -72,10 +72,43 @@ below:
   browser closes, is never saved, and never comes from a page reached any way
   but a carried door. The camera does not carry.
 
+- **A door that fails, or a world that crashes, keeps you in VR** (chromium
+  0010, wolvic 0014, next build). A carried door that lands on an error page
+  (no connection, a refused site), or the page in VR losing its renderer,
+  used to bring the shell's windows back. Now the loading door stays and
+  BitBrowser draws its own panel in VR, where the Airlock is drawn: "That
+  door didn't open" (or "This world stopped"), with **Go back**, **Try
+  again**, and the left Menu button to leave VR. With nowhere to go back to,
+  the left button is **Leave VR**. A crashed page is first reloaded by the
+  shell as before, carried into VR; the panel shows only if that doesn't
+  bring the world back (it stops 3 times in 15 seconds, or no page takes VR
+  in time). Until the visitor chooses, nothing ends VR: every load of the
+  tab in the meantime is carried.
+- **Going back stays in VR** (wolvic 0014, next build). In VR the left Menu
+  button used to leave VR at once. When the page has one before it, Menu now
+  asks on the browser's own panel: **Go back** (the page before arrives in
+  VR, like any door) or **Leave VR**. Menu again stays. With no page before,
+  Menu leaves VR at once as it did.
+- **A frame's own storage carries through a door** (chromium 0010, next
+  build). A frame of one site inside a world of another (BitLogin's, for
+  example) gets storage split off for that world by Chromium. If the
+  visitor lets it use its own storage (`document.requestStorageAccess`),
+  BitBrowser remembers that for the pair of sites and carries it through
+  every door, as with the microphone: in the next world the permission
+  already reads as granted, so the frame isn't asked again and the visitor
+  signs in once. It lasts until the browser closes and is never saved. It
+  needs BitLogin's frame to ask for its storage; the Orchestrator has it.
+
 What still ends VR without the visitor: a page in between that does not take
-VR is shown flat until it goes on (the airlock), a door that fails to load,
-and a page that crashes. The airlock shown in VR itself is BitPortal's to
-build.
+VR is shown flat until it goes on (the airlock), and a world's own Exit VR
+button (after the 2-second hold).
+
+**Facing after a door is the world's to fix.** The browser keeps the
+visitor's real-world facing through a door; each world puts its spawn along
+its own forward, so the visitor can arrive facing the wrong way. On an
+arrival (`sessiongranted`), a world can read the head pose on its first
+frame and turn its spawn to match. Suggested to the kit through the
+Orchestrator, 2026-12-09.
 
 ## When it applies
 

@@ -24,8 +24,9 @@ a payment, never learns what BitLogin is.
 
 ## 1b. Picking a file inside VR
 
-- [ ] **Wolvic's file picker as the panel during VR.** Put `FilePromptWidget` in the scene drawn during a session, controllers to it, Menu cancels.
-- [ ] **Wolvic's other prompts in VR too.** Permission requests, `alert` and `confirm`, a site's sign-in box.
+- [x] **Wolvic's file picker as the panel during VR.** 2026-12-09, wolvic 0014 (next build): drawn over the world where the Airlock is, controllers to it, Menu cancels. Scrolling a long list may not work yet.
+- [x] **Wolvic's other prompts in VR too.** 2026-12-09, wolvic 0014 (next build): permission questions (microphone, camera, a frame's own storage), `alert` and `confirm` are asked on the browser's panel in VR, titled with the page's address; Menu is no. `prompt()` is answered as cancelled in VR (no typing there yet).
+- [ ] **A site's sign-in box (HTTP auth) in VR.** Needs typing; after "Typing into the trusted panel".
 - [ ] **Check the picker on the headset.** Readable at that distance, and does it see the files the visitor expects.
 
 ## 2. Trusted pairing
@@ -52,7 +53,8 @@ a payment, never learns what BitLogin is.
 
 ## 7. Going back without leaving VR
 
-- [ ] **Back stays in VR, through the Airlock.** Instead of leaving immersive mode (`VRBrowserActivity.onBackPressed`). After the Airlock and item 3.
+- [x] **Back stays in VR.** 2026-12-09, wolvic 0014 (next build): with a page before, the left Menu button asks Go back or Leave VR on the browser's own panel; Go back is carried into VR. Without the Airlock: the page before is one the visitor already went to.
+- [ ] **Try Back in VR on the headset.** Menu in a world reached through a door: the panel shows, Go back arrives in VR, Menu again stays, Leave VR leaves.
 
 ## 8. On the headset: the first runs
 
@@ -73,7 +75,12 @@ a payment, never learns what BitLogin is.
 - [x] **Airlock no longer stuck behind VR.** 2026-12-08, chromium 0007: first headset try of never-drop VR held VR over BitPortal's airlock, which waited unseen for Continue. A page that doesn't take VR within 3 s of loading is now shown, and its own next navigation carries VR on ([crossing.md](crossing.md)).
 - [ ] **Ask BitPortal for an airlock in VR.** So the question at the door is asked inside VR, not on the flat window.
 - [ ] **Try never-drop VR on the headset.** Doors inside `/shell/`, the door test's steps 1, 4, 6 and 7, and a world's own Exit VR button (back to flat after 2 s).
-- [ ] **Stay in VR when a door fails or a world crashes.** Today the shell's windows come back.
+- [x] **Stay in VR when a door fails or a world crashes.** 2026-12-09, chromium 0010, wolvic 0014 (next build): the browser's own panel in VR, Go back, Try again, Menu leaves ([crossing.md](crossing.md)).
+- [ ] **Try a failed door and a crash on the headset.** A door to an address that doesn't answer, and `chrome://crash` from a world (if the engine allows it there); the panel shows, both choices arrive in VR.
+- [x] **One sign-in across worlds: the browser's part.** 2026-12-09, chromium 0010 (next build): a frame's storage permission (`requestStorageAccess`) is remembered and carried through doors. BitLogin's part sent to the Orchestrator.
+- [ ] **Try BitLogin's sign-in through two worlds on the headset.** Once BitLogin asks for its storage; signed in once, still signed in after the door.
+- [x] **Facing after a door.** 2026-12-09: the world's to do (turn the spawn to the head on arrival); suggested to the kit through the Orchestrator.
+- [x] **Downloading the kit once: design note.** 2026-12-09, [kit-cache.md](kit-cache.md); waits for the headset numbers.
 - [x] **Sound in a world you arrive at.** 2026-12-08, chromium 0008: arriving through a door counts as the press Chrome waits for before a page may play sound.
 - [x] **A quieter, single test log.** 2026-12-08, wolvic 0012: one process sends it (each line went twice), the headset's repeating noise left out.
 - [x] **No false manifest error.** 2026-12-08, wolvic 0013 (next build): Chromium's default manifest for a page without one (BitPortal, the home page) was logged as a parse error; the earlier note blaming BitPortal's manifest was wrong.
@@ -84,16 +91,17 @@ a payment, never learns what BitLogin is.
 - [ ] **Twenty doors in a row.** Is the crossing stable over many doors, and does Wolvic's interface look right afterwards.
 - [ ] **Try bridge milestones 1 and 2.** `window.nswp`, the Airlock, the arrival tick box, with `tests/nswp/`.
 - [ ] **Tune the crossing's waits.** 45 s for a page still loading, 3 s after it loads; guesses, the headset will say.
-- [ ] **A build without the test log for anyone else.** The debug build's log shows visited addresses to the home network.
+- [x] **A build without the test log for anyone else.** 2026-12-09: the release build type, no test log, no collector address in it; signed with the debug key until the owner decides on BitBrowser's own ([debug-log.md](debug-log.md)).
+- [ ] **Try the release build on the headset once.** It's minified, which the test builds aren't; check a door, the panel and a failed door before giving it to anyone.
 
 ## 9. The Airlock and the bridge, later
 
 - [ ] **On hold: the Airlock's designed look and chamber.** Waits for the owner's decisions from pictures (roadmap piece 5).
 - [ ] **Make the browser's own layer unmistakable.** So a world can't draw a copy; still open in the browser spec.
-- [ ] **A countdown for a world approved before.** Today every door is one press on Continue.
+- [x] **A countdown for a world approved before.** 2026-12-09, wolvic 0014 (next build): a site the visitor continued to in this run goes on after 3 seconds, unless it has a warning; Stay, Menu or the tick box stops it. Forgotten when the browser closes.
 - [ ] **The vouching check.** `manifests.json` publishers and a world's announcement, shown in the Airlock.
 - [ ] **`naddr` doors.** Opening a Nostr-address door needs relays the browser doesn't talk to yet.
-- [ ] **Settings the browser keeps itself.** Comfort, turning, hand, seated or standing kept by the browser and sent itself, so a world can't change them on the way.
+- [x] **Settings the browser keeps itself.** 2026-12-09, wolvic 0014 (next build): turn, hand and view narrowing in Settings, Controllers, sent by the browser in every shared arrival ([arrival.md](arrival.md)). Seated or standing waits for a kit setting.
 - [x] **The microphone carries through a door.** 2026-12-08, chromium 0008: allowed in one world, the next world through a door isn't asked again; for this run only ([crossing.md](crossing.md)). Asked by the owner and (BitPortal Orchestrator, 2026-12-09).
 - [ ] **A visitor's choices carry across doors.** Comfort, turning, hand, seated or standing, joined to the permission prompts in 1b (BitPortal Orchestrator, 2026-12-09).
 - [ ] **The Airlock shows the world's details.** Title and logo, then pictures, video and words from its announcement (the `logo` and `media` tags, NSWP door-title-and-world-details.md §2–3), beside the vouching check (BitPortal Orchestrator, 2026-12-09).

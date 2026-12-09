@@ -77,12 +77,20 @@ box, and it always starts unticked.
 
 **Going home** (`nswp.home()`) never shares anything.
 
+## Settings the browser keeps itself (wolvic 0014, next build)
+
+In Settings, Controllers, three choices are kept by BitBrowser and sent
+by the browser itself in every arrival you choose to share: **how far one
+turn goes** (`turn`: 30, 45 or 90 degrees), **which hand's stick moves
+you** (`hand`), and **whether the view narrows while moving** (`narrow`).
+Each starts as "Each world's own", which sends nothing. When set, it wins
+over whatever the world you leave says, so no world can change it on the
+way. They go only where your settings go (the tick box at each door).
+
 ## Not yet
 
-- **Settings the browser keeps itself.** Today what you carry is what the
-  world you leave says. Comfort, how you turn, which hand, and seated or
-  standing really belong to you, so a later step has the browser keep them
-  and send them itself. Then a world can't change them on the way.
+- **Seated or standing.** The kit has no setting for it yet, so the
+  browser can't send it.
 - **Per-site memory.** The box doesn't remember a choice for a site.
 - **The vouching check** (`manifests.json` publishers and a world's
   announcement), `naddr` doors, the designed look: as in milestone 1.

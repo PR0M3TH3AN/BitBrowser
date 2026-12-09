@@ -1,0 +1,793 @@
+From fb3f3ce67b2fbe992105b59692619522b7bb1602 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 08:02:19 -0500
+Subject: [PATCH] BitBrowser: stay in VR when a door fails or a world crashes;
+ Back and frame storage carried
+
+A carried door that lands on an error page, or the page in VR losing its
+renderer, no longer ends VR: the shell holds the visitor in VR, carries the
+tab's next load (a reload, Go back, Try again) into VR, and if nothing
+recovers asks the tab to show the browser's own panel. Only the visitor's
+choice there ends VR (Tab.endImmersiveHold). A load the visitor chooses on
+the browser's panel in VR (Go back) is carried too (Tab.carryNextNavigation).
+
+A frame's storage permission (document.requestStorageAccess) the visitor
+grants is remembered for the pair of sites and carried through doors, like
+the microphone, so a sign-in frame inside each world is asked once.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ content/browser/xr/service/vr_service_impl.cc |   7 +
+ .../browser/xr/service/xr_navigation_carry.cc |  59 ++++++++
+ .../browser/xr/service/xr_navigation_carry.h  |  17 +++
+ .../public/browser/xr_integration_client.cc   |   4 +
+ .../public/browser/xr_integration_client.h    |  11 ++
+ wolvic/browser/tab_jni.cc                     |  12 ++
+ .../vr/wolvic_xr_integration_client.cc        | 143 +++++++++++++++++-
+ .../browser/vr/wolvic_xr_integration_client.h |  29 +++-
+ wolvic/browser/wolvic_contents.cc             |  10 ++
+ .../browser/wolvic_web_contents_delegate.cc   |  14 ++
+ wolvic/browser/wolvic_web_contents_delegate.h |   5 +
+ wolvic/java/org/chromium/wolvic/Tab.java      |  12 ++
+ .../wolvic/WolvicWebContentsDelegate.java     |   8 +
+ wolvic/wolvic_permission_manager.cc           |  80 +++++++++-
+ wolvic/wolvic_permission_manager.h            |  15 ++
+ 15 files changed, 420 insertions(+), 6 deletions(-)
+
+diff --git a/content/browser/xr/service/vr_service_impl.cc b/content/browser/xr/service/vr_service_impl.cc
+index b477e7b49d..bdef657f33 100644
+--- a/content/browser/xr/service/vr_service_impl.cc
++++ b/content/browser/xr/service/vr_service_impl.cc
+@@ -340,6 +340,11 @@ void VRServiceImpl::RenderFrameDeleted(content::RenderFrameHost* host) {
+   if (host != render_frame_host_)
+     return;
+ 
++  // BitBrowser: the frame holding VR went away with its renderer: a crash.
++  if (has_immersive_session_) {
++    XrNavigationCarry::OnImmersiveSessionStopped(host);
++  }
++
+   // Clear out the render_frame_host_ before doing any closing activities.
+   render_frame_host_ = nullptr;
+ 
+@@ -1041,6 +1046,8 @@ void VRServiceImpl::OnExitPresent() {
+         ->OnXrHasRenderTarget(default_frame_sink_id);
+ 
+     if (has_immersive_session_) {
++      // BitBrowser: tells a crash in VR from a session simply ending.
++      XrNavigationCarry::OnImmersiveSessionStopped(render_frame_host_);
+       render_frame_host_->GetProcess()->OnImmersiveXrSessionStopped();
+       GetSessionMetricsHelper()->StopAndRecordImmersiveSession();
+       has_immersive_session_ = false;
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+index 182f600a67..53b93eb528 100644
+--- a/content/browser/xr/service/xr_navigation_carry.cc
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -9,6 +9,7 @@
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/page.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
+@@ -105,6 +106,16 @@ void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
+   pending_navigation_id_ = 0;
+ 
+   // BitBrowser: a frame of the page in view counts, not only the page itself.
++  if (handle->HasCommitted() && handle->IsErrorPage() &&
++      !handle->IsSameDocument()) {
++    // BitBrowser: the door did not open (no connection, the site refused). The
++    // visitor didn't choose to leave VR; the embedder may hold them there.
++    LOG(INFO) << "BitBrowser: a door taken in VR failed to open";
++    if (auto* client = GetXrIntegrationClient()) {
++      client->OnImmersiveDoorFailed(*web_contents(), handle->GetURL(),
++                                    /*crashed=*/false);
++    }
++  }
+   if (!handle->HasCommitted() || handle->IsErrorPage() ||
+       handle->IsSameDocument() || !handle->GetRenderFrameHost() ||
+       !handle->GetRenderFrameHost()->GetPage().IsPrimary()) {
+@@ -151,6 +162,54 @@ void XrNavigationCarry::OnSettled() {
+   Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCancelled);
+ }
+ 
++void XrNavigationCarry::PrimaryMainFrameRenderProcessGone(
++    base::TerminationStatus status) {
++  // BitBrowser: the page's renderer went away while the visitor was in VR,
++  // arriving in it, or just after its session stopped: the world crashed.
++  const bool in_vr =
++      pending_navigation_id_ || !granted_frame_.is_null() ||
++      grace_timer_.IsRunning() ||
++      (!last_session_stopped_.is_null() &&
++       base::TimeTicks::Now() - last_session_stopped_ < kCrashWindow);
++  if (!in_vr) {
++    return;
++  }
++  DoorFailed(web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL(),
++             /*crashed=*/true);
++}
++
++void XrNavigationCarry::DoorFailed(const GURL& url, bool crashed) {
++  pending_navigation_id_ = 0;
++  pending_from_ = url::Origin();
++  grace_timer_.Stop();
++  grace_frame_ = FrameTreeNodeId();
++  settle_timer_.Stop();
++  granted_frame_ = FrameTreeNodeId();
++  last_session_stopped_ = base::TimeTicks();
++  LOG(INFO) << "BitBrowser: a world stopped while in VR";
++  if (auto* client = GetXrIntegrationClient()) {
++    client->OnImmersiveDoorFailed(*web_contents(), url, crashed);
++  }
++}
++
++// static
++void XrNavigationCarry::OnImmersiveSessionStopped(RenderFrameHost* rfh) {
++  if (!rfh) {
++    return;
++  }
++  WebContents* contents = WebContents::FromRenderFrameHost(rfh);
++  if (!contents) {
++    return;
++  }
++  XrNavigationCarry::CreateForWebContents(contents);
++  auto* carry = XrNavigationCarry::FromWebContents(contents);
++  if (!rfh->GetProcess()->IsInitializedAndNotDead()) {
++    carry->DoorFailed(rfh->GetLastCommittedURL(), /*crashed=*/true);
++    return;
++  }
++  carry->last_session_stopped_ = base::TimeTicks::Now();
++}
++
+ // static
+ void XrNavigationCarry::OnPageEndedSession(RenderFrameHost* rfh) {
+   if (!rfh || !rfh->GetPage().IsPrimary()) {
+diff --git a/content/browser/xr/service/xr_navigation_carry.h b/content/browser/xr/service/xr_navigation_carry.h
+index b86ef01118..f42f25f25e 100644
+--- a/content/browser/xr/service/xr_navigation_carry.h
++++ b/content/browser/xr/service/xr_navigation_carry.h
+@@ -7,6 +7,7 @@
+ 
+ #include <cstdint>
+ 
++#include "base/process/kill.h"
+ #include "base/time/time.h"
+ #include "base/timer/timer.h"
+ #include "content/public/browser/frame_tree_node_id.h"
+@@ -58,6 +59,15 @@ class XrNavigationCarry : public WebContentsObserver,
+   // starting within it is carried as if the session were still running.
+   static void OnPageEndedSession(RenderFrameHost* rfh);
+ 
++  // BitBrowser: called by VRServiceImpl whenever `rfh`'s immersive session
++  // stops, for any reason. If its renderer has gone, the world crashed in VR:
++  // the embedder is told (XrIntegrationClient::OnImmersiveDoorFailed).
++  static void OnImmersiveSessionStopped(RenderFrameHost* rfh);
++
++  // How soon after a session stops the page's renderer going away still counts
++  // as a crash in VR (the two are told in either order).
++  static constexpr base::TimeDelta kCrashWindow = base::Seconds(1);
++
+   // Whether `rfh`'s frame ended its session within the grace, with nothing
+   // carried since.
+   static bool WithinGrace(RenderFrameHost* rfh);
+@@ -83,6 +93,11 @@ class XrNavigationCarry : public WebContentsObserver,
+   void ReadyToCommitNavigation(NavigationHandle* handle) override;
+   void DidFinishNavigation(NavigationHandle* handle) override;
+   void DidFinishLoad(RenderFrameHost* rfh, const GURL& url) override;
++  void PrimaryMainFrameRenderProcessGone(
++      base::TerminationStatus status) override;
++
++  // Tells the embedder a door failed, and forgets any carry under way.
++  void DoorFailed(const GURL& url, bool crashed);
+ 
+   void OnGraceExpired();
+   void OnSettled();
+@@ -99,6 +114,8 @@ class XrNavigationCarry : public WebContentsObserver,
+   // The frame whose document was last granted, while it may still be shown.
+   FrameTreeNodeId granted_frame_;
+   base::OneShotTimer settle_timer_;
++  // When an immersive session of this page last stopped.
++  base::TimeTicks last_session_stopped_;
+ 
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+ };
+diff --git a/content/public/browser/xr_integration_client.cc b/content/public/browser/xr_integration_client.cc
+index 6385c16c4c..7f7f3963ee 100644
+--- a/content/public/browser/xr_integration_client.cc
++++ b/content/public/browser/xr_integration_client.cc
+@@ -46,4 +46,8 @@ void XrIntegrationClient::OnImmersiveNavigationArrived(WebContents& contents,
+                                                        const url::Origin& from,
+                                                        const url::Origin& to) {}
+ 
++void XrIntegrationClient::OnImmersiveDoorFailed(WebContents& contents,
++                                                const GURL& url,
++                                                bool crashed) {}
++
+ }  // namespace content
+diff --git a/content/public/browser/xr_integration_client.h b/content/public/browser/xr_integration_client.h
+index 1877bcc99f..24a59b7b04 100644
+--- a/content/public/browser/xr_integration_client.h
++++ b/content/public/browser/xr_integration_client.h
+@@ -8,6 +8,7 @@
+ #include <memory>
+ 
+ #include "content/common/content_export.h"
++#include "url/gurl.h"
+ #include "url/origin.h"
+ #include "content/public/browser/browser_xr_runtime.h"
+ #include "device/vr/public/mojom/isolated_xr_service.mojom-forward.h"
+@@ -105,6 +106,16 @@ class CONTENT_EXPORT XrIntegrationClient {
+   virtual void OnImmersiveNavigationArrived(WebContents& contents,
+                                             const url::Origin& from,
+                                             const url::Origin& to);
++
++  // BitBrowser: a door taken in VR failed. Either a carried navigation
++  // committed to an error page (`crashed` false; kCancelled follows), or the
++  // page holding VR, or arriving in it, stopped because its renderer went away
++  // (`crashed` true). `url` is where the visitor was going, or where they
++  // were. The visitor never chose to leave VR, so the embedder may hold them in
++  // its own immersive view and offer a way on.
++  virtual void OnImmersiveDoorFailed(WebContents& contents,
++                                     const GURL& url,
++                                     bool crashed);
+ };
+ 
+ // BitBrowser: carries the visitor into VR through `handle`, as if the page
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index efb1e5aa6c..d36c5963d6 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -15,6 +15,7 @@
+ #include "url/gurl.h"
+ #include "wolvic/browser/autocomplete/wolvic_autofill_client.h"
+ #include "wolvic/browser/autocomplete/wolvic_password_manager_client.h"
++#include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+ #include "wolvic/browser/wolvic_contents.h"
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+ #include "wolvic/wolvic_browser_context.h"
+@@ -51,6 +52,17 @@ void JNI_Tab_AttachWebContents(JNIEnv* env,
+   web_contents->ResumeLoadingCreatedWebContents();
+ }
+ 
++// BitBrowser: the visitor chose Leave VR on the browser's panel after a
++// failed door.
++void JNI_Tab_EndImmersiveHold(JNIEnv* env) {
++  WolvicXrIntegrationClient::EndFailureHold();
++}
++
++// BitBrowser: the visitor chose Go back on the browser's panel in VR.
++void JNI_Tab_CarryNextNavigation(JNIEnv* env) {
++  WolvicXrIntegrationClient::CarryNextNavigation();
++}
++
+ void JNI_Tab_ReleaseWebContents(JNIEnv* env,
+                                 const JavaRef<jobject>& jweb_contents) {
+   WebContents* web_contents = WebContents::FromJavaWebContents(jweb_contents);
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.cc b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+index 31fb67269c..18b7ae0d20 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.cc
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+@@ -9,11 +9,14 @@
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
++#include "base/no_destructor.h"
+ #include "base/time/time.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_handle.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_install_helper.h"
++#include "wolvic/browser/wolvic_contents.h"
++#include "wolvic/browser/wolvic_web_contents_delegate.h"
+ #include "wolvic/browser/vr/wvr_api.h"
+ #include "wolvic/browser/vr/wvr_device_provider.h"
+ #include "wolvic/wolvic_permission_manager.h"
+@@ -51,8 +54,130 @@ constexpr base::TimeDelta kTransitionAfterCommit = base::Seconds(45);
+ // shell gives up on it (the request may have failed).
+ constexpr base::TimeDelta kTransitionAfterRequest = base::Seconds(15);
+ 
++// After a crash in VR, how long the shell may take to start reloading the page
++// before the visitor is shown the browser's panel instead.
++constexpr base::TimeDelta kRecoverAfterCrash = base::Seconds(4);
++
++// The failure hold. One shell, one visitor: kept here, not per tab.
++WolvicXrIntegrationClient* g_client = nullptr;
++bool g_failure_hold = false;
++bool g_failure_crashed = false;
++base::TimeTicks g_failure_at;
++// When the visitor last chose, in VR, to go somewhere.
++base::TimeTicks g_carry_next_at;
++constexpr base::TimeDelta kCarryNextWindow = base::Seconds(5);
++GURL& FailureUrl() {
++  static base::NoDestructor<GURL> url;
++  return *url;
++}
++base::WeakPtr<content::WebContents>& FailureContents() {
++  static base::NoDestructor<base::WeakPtr<content::WebContents>> contents;
++  return *contents;
++}
++
+ }  // namespace
+ 
++WolvicXrIntegrationClient::WolvicXrIntegrationClient(
++    base::PassKey<WolvicContentBrowserClient>) {
++  g_client = this;
++}
++
++WolvicXrIntegrationClient::~WolvicXrIntegrationClient() {
++  if (g_client == this) {
++    g_client = nullptr;
++  }
++}
++
++// static
++bool WolvicXrIntegrationClient::InFailureHold() {
++  return g_failure_hold;
++}
++
++// static
++void WolvicXrIntegrationClient::EndFailureHold() {
++  LOG(INFO) << "BitBrowser: the visitor left VR from the browser's panel";
++  g_failure_hold = false;
++  FailureContents().reset();
++  if (g_client) {
++    g_client->EndNavigationTransition();
++  } else {
++    WvrApi::SetNavigationTransition(false);
++  }
++}
++
++// static
++void WolvicXrIntegrationClient::CarryNextNavigation() {
++  g_carry_next_at = base::TimeTicks::Now();
++}
++
++// static
++bool WolvicXrIntegrationClient::TakeCarryNextNavigation() {
++  if (g_failure_hold) {
++    return true;
++  }
++  if (!g_carry_next_at.is_null() &&
++      base::TimeTicks::Now() - g_carry_next_at < kCarryNextWindow) {
++    g_carry_next_at = base::TimeTicks();
++    return true;
++  }
++  return false;
++}
++
++void WolvicXrIntegrationClient::OnImmersiveDoorFailed(
++    content::WebContents& contents,
++    const GURL& url,
++    bool crashed) {
++  // The engine may tell one crash twice (the session's frame and the page).
++  if (g_failure_hold && crashed && g_failure_crashed &&
++      base::TimeTicks::Now() - g_failure_at < base::Seconds(2)) {
++    return;
++  }
++  LOG(INFO) << "BitBrowser: holding VR after "
++            << (crashed ? "a world stopped" : "a door failed");
++  g_failure_hold = true;
++  g_failure_crashed = crashed;
++  g_failure_at = base::TimeTicks::Now();
++  FailureUrl() = url;
++  FailureContents() = contents.GetWeakPtr();
++  transition_timer_.Stop();
++  WvrApi::SetNavigationTransition(true);
++  if (crashed) {
++    // The shell reloads a crashed page itself; that load is carried. If none
++    // starts, the visitor gets the panel.
++    transition_timer_.Start(
++        FROM_HERE, kRecoverAfterCrash,
++        base::BindOnce(&WolvicXrIntegrationClient::OnTransitionTimeout,
++                       base::Unretained(this)));
++  }
++  // A door that failed is followed by kCancelled, which shows the panel.
++}
++
++void WolvicXrIntegrationClient::OnTransitionTimeout() {
++  if (g_failure_hold) {
++    ShowFailure(FailureContents().get());
++    return;
++  }
++  EndNavigationTransition();
++}
++
++void WolvicXrIntegrationClient::ShowFailure(content::WebContents* contents) {
++  transition_timer_.Stop();
++  if (contents) {
++    FailureContents() = contents->GetWeakPtr();
++  }
++  if (!contents || !WolvicContents::FromWebContents(contents) ||
++      !contents->GetDelegate()) {
++    // No tab to draw the panel for: nothing to hold the visitor with.
++    EndFailureHold();
++    return;
++  }
++  // Still held: only the visitor's choice on the panel ends it.
++  WvrApi::SetNavigationTransition(true);
++  static_cast<WolvicWebContentsDelegate*>(contents->GetDelegate())
++      ->OnImmersiveDoorFailed(contents, FailureUrl().spec(),
++                              g_failure_crashed);
++}
++
+ bool WolvicXrIntegrationClient::ShouldCarryImmersiveSessionAcrossNavigation(
+     content::NavigationHandle& handle) {
+   const std::string mode =
+@@ -78,22 +203,33 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
+     case content::ImmersiveNavigationCarryPhase::kStarted:
+       transition_timer_.Stop();
+       WvrApi::SetNavigationTransition(true);
++      if (g_failure_hold) {
++        FailureContents() = contents.GetWeakPtr();
++      }
+       break;
+     case content::ImmersiveNavigationCarryPhase::kCommitted:
+       transition_timer_.Start(
+           FROM_HERE, kTransitionAfterCommit,
+-          base::BindOnce(&WolvicXrIntegrationClient::EndNavigationTransition,
++          base::BindOnce(&WolvicXrIntegrationClient::OnTransitionTimeout,
+                          base::Unretained(this)));
+       break;
+     case content::ImmersiveNavigationCarryPhase::kCancelled:
++      if (g_failure_hold) {
++        // BitBrowser: never dropped after a failure; the visitor chooses.
++        ShowFailure(&contents);
++        break;
++      }
+       EndNavigationTransition();
+       break;
+     case content::ImmersiveNavigationCarryPhase::kGrantUsed:
++      // A page took VR again: the failure is over.
++      g_failure_hold = false;
++      FailureContents().reset();
+       // The session's own start ends the transition (WvrApi::StartWebXR).
+       // Should the request fail instead, this ends it.
+       transition_timer_.Start(
+           FROM_HERE, kTransitionAfterRequest,
+-          base::BindOnce(&WolvicXrIntegrationClient::EndNavigationTransition,
++          base::BindOnce(&WolvicXrIntegrationClient::OnTransitionTimeout,
+                          base::Unretained(this)));
+       break;
+   }
+@@ -106,6 +242,9 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationArrived(
+   WolvicPermissionManager::GetInstance(
+       contents.GetBrowserContext()->IsOffTheRecord())
+       ->CarryMicrophone(from, to);
++  WolvicPermissionManager::GetInstance(
++      contents.GetBrowserContext()->IsOffTheRecord())
++      ->CarryStorageAccess(from, to);
+ }
+ 
+ void WolvicXrIntegrationClient::EndNavigationTransition() {
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.h b/wolvic/browser/vr/wolvic_xr_integration_client.h
+index 125feae652..304fc53967 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.h
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.h
+@@ -19,8 +19,8 @@ class WolvicContentBrowserClient;
+ class WolvicXrIntegrationClient : public content::XrIntegrationClient {
+  public:
+   explicit WolvicXrIntegrationClient(
+-      base::PassKey<WolvicContentBrowserClient>) {}
+-  ~WolvicXrIntegrationClient() override = default;
++      base::PassKey<WolvicContentBrowserClient>);
++  ~WolvicXrIntegrationClient() override;
+   WolvicXrIntegrationClient(const WolvicXrIntegrationClient&) = delete;
+   WolvicXrIntegrationClient& operator=(const WolvicXrIntegrationClient&) =
+       delete;
+@@ -41,11 +41,36 @@ class WolvicXrIntegrationClient : public content::XrIntegrationClient {
+   void OnImmersiveNavigationArrived(content::WebContents& contents,
+                                     const url::Origin& from,
+                                     const url::Origin& to) override;
++  void OnImmersiveDoorFailed(content::WebContents& contents,
++                             const GURL& url,
++                             bool crashed) override;
++
++  // BitBrowser's rule: VR is never dropped between worlds; only the visitor
++  // leaves it. After a door fails or a world crashes in VR, the visitor is
++  // held in the shell's immersive view until a page takes VR again or they
++  // choose to leave. While held, the next page load of the tab (the shell
++  // reloading a crashed page, the visitor's Go back or Try again) is carried
++  // into VR (WolvicContents::DidStartNavigation).
++  static bool InFailureHold();
++  // The visitor chose to leave VR from the browser's own panel.
++  static void EndFailureHold();
++  // The visitor chose, on the browser's own panel in VR, to go somewhere (Go
++  // back): the tab's next page load, starting within a few seconds, is
++  // carried into VR.
++  static void CarryNextNavigation();
++  // Whether the tab's page load starting now should be carried into VR (a
++  // failure hold, or the visitor's choice just made). Uses up the choice.
++  static bool TakeCarryNextNavigation();
+ 
+  private:
+   WolvicXrIntegrationClient() = default;
+ 
+   void EndNavigationTransition();
++  // A wait ran out: in a failure hold, the visitor is shown the browser's own
++  // panel; otherwise the shell's windows come back.
++  void OnTransitionTimeout();
++  // Asks the tab to show the browser's panel for a failed door, in VR.
++  void ShowFailure(content::WebContents* contents);
+ 
+   // How long the shell keeps the visitor in its own immersive view after a
+   // carried navigation commits, waiting for the new page to ask for its
+diff --git a/wolvic/browser/wolvic_contents.cc b/wolvic/browser/wolvic_contents.cc
+index 2093f2b141..2341c63761 100644
+--- a/wolvic/browser/wolvic_contents.cc
++++ b/wolvic/browser/wolvic_contents.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "wolvic/browser/wolvic_contents.h"
+ 
++#include "wolvic/browser/vr/wolvic_xr_integration_client.h"
++
+ #include "components/find_in_page/find_tab_helper.h"
+ #include "components/webapps/browser/installable/installable_data.h"
+ #include "components/webapps/browser/installable/installable_manager.h"
+@@ -105,6 +107,14 @@ constexpr char kCyberspace[] = "https://portal.bitblocks.network/walk/cyberspace
+ // door between two worlds. Only from the home page, only the visitor's own
+ // press, and only into Cyberspace; any other address opens as usual.
+ void WolvicContents::DidStartNavigation(content::NavigationHandle* handle) {
++  // BitBrowser: held in VR after a failed door or a crash, the tab's next page
++  // load (a reload, Go back, Try again) is carried into VR, whoever starts it;
++  // so is a load the visitor chose on the browser's own panel in VR (Go back).
++  if (handle->IsInPrimaryMainFrame() && !handle->IsSameDocument() &&
++      WolvicXrIntegrationClient::TakeCarryNextNavigation()) {
++    content::CarryImmersiveSessionIntoNavigation(handle);
++    return;
++  }
+   if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument() ||
+       !handle->IsRendererInitiated() || !handle->HasUserGesture()) {
+     return;
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 6746ddc0a9..5ee0677e8f 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -88,6 +88,20 @@ void WolvicWebContentsDelegate::OnNswpHome(content::WebContents* web_contents,
+       base::android::ConvertUTF8ToJavaString(env, from_origin));
+ }
+ 
++void WolvicWebContentsDelegate::OnImmersiveDoorFailed(
++    content::WebContents* web_contents,
++    const std::string& url,
++    bool crashed) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    return;
++  }
++  Java_WolvicWebContentsDelegate_onImmersiveDoorFailed(
++      env, java_delegate, base::android::ConvertUTF8ToJavaString(env, url),
++      crashed);
++}
++
+ // Called by web_contents_impl.cc whenever a navigation requires the creation
+ // of a new window (for example a link with target=_blank and window.open)
+ content::WebContents* WolvicWebContentsDelegate::AddNewContents(
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 3b63926110..50b654a638 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -40,6 +40,11 @@ class WolvicWebContentsDelegate
+                       const std::string& carried);
+   void OnNswpHome(content::WebContents* web_contents,
+                   const std::string& from_origin);
++  // BitBrowser: a door taken in VR failed, or the world stopped. VR is held;
++  // the browser shows its own panel there, and the visitor chooses.
++  void OnImmersiveDoorFailed(content::WebContents* web_contents,
++                             const std::string& url,
++                             bool crashed);
+ 
+   // web_contents_delegate_android::WebContentsDelegateAndroid:
+   void LoadingStateChanged(content::WebContents* source,
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 5c89043b52..dfb50f35a2 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -206,8 +206,20 @@ public class Tab {
+         mNavigationController.loadUrl(params);
+     }
+ 
++    /** BitBrowser: the visitor chose Leave VR on the browser's panel after a failed door. */
++    public static void endImmersiveHold() {
++        TabJni.get().endImmersiveHold();
++    }
++
++    /** BitBrowser: the tab's next page load, chosen by the visitor in VR, is carried into VR. */
++    public static void carryNextNavigation() {
++        TabJni.get().carryNextNavigation();
++    }
++
+     @NativeMethods
+     public interface Natives {
++        void endImmersiveHold();
++        void carryNextNavigation();
+         void attachWebContents(WebContents webContents);
+         void releaseWebContents(WebContents webContents);
+         void setWebContentsDelegate(WebContents webContents, WolvicWebContentsDelegate delegate);
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index b03b2602fd..c6b37dec39 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -48,6 +48,14 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+     @CalledByNative
+     protected void onNswpHome(String fromOrigin) {}
+ 
++    /**
++     * BitBrowser: a door taken in VR failed to open, or the world stopped ({@code crashed}).
++     * VR is held; the browser shows its own panel there and the visitor chooses: go back, try
++     * again, or leave VR ({@link Tab#endImmersiveHold()}). Does nothing unless overridden.
++     */
++    @CalledByNative
++    protected void onImmersiveDoorFailed(String url, boolean crashed) {}
++
+     // Find in page callback methods.
+     @CalledByNative
+     protected abstract void onFindResultAvailable(FindNotificationDetails result);
+diff --git a/wolvic/wolvic_permission_manager.cc b/wolvic/wolvic_permission_manager.cc
+index 21db2ca03e..d4ee58d10e 100644
+--- a/wolvic/wolvic_permission_manager.cc
++++ b/wolvic/wolvic_permission_manager.cc
+@@ -354,9 +354,30 @@ void WolvicPermissionManager::RequestPermissionsFromCurrentDocument(
+     return;
+   }
+ 
++  // BitBrowser: a frame the visitor already let use its own storage on this
++  // site, or on a world they walked here from, isn't asked again.
++  const GURL embedding_origin =
++      permissions::PermissionUtil::GetLastCommittedOriginAsURL(
++          render_frame_host->GetMainFrame());
++  const std::vector<blink::PermissionType> types =
++      blink::PermissionDescriptorToPermissionTypes(
++          request_description.permissions);
++  if (!types.empty() &&
++      std::all_of(types.begin(), types.end(), [](blink::PermissionType type) {
++        return type == blink::PermissionType::STORAGE_ACCESS_GRANT;
++      }) &&
++      StorageAccessAllowed(request_description.requesting_origin,
++                           embedding_origin)) {
++    std::move(callback).Run(ToPermissionResults(
++        std::vector<blink::mojom::PermissionStatus>(
++            types.size(), blink::mojom::PermissionStatus::GRANTED)));
++    return;
++  }
++
+   JNIEnv* env = base::android::AttachCurrentThread();
+   in_progress_requests_.emplace_back(std::make_unique<InProgressRequest>(
+       request_description, std::move(callback)));
++  in_progress_requests_.back()->embedding_origin = embedding_origin;
+ 
+   RequestContentPermissions(env, in_progress_requests_.back().get());
+ }
+@@ -369,6 +390,11 @@ blink::mojom::PermissionStatus WolvicPermissionManager::GetPermissionStatus(
+       blink::PermissionType::PAYMENT_HANDLER) {
+     return blink::mojom::PermissionStatus::GRANTED;
+   }
++  if (blink::PermissionDescriptorToPermissionType(permission) ==
++          blink::PermissionType::STORAGE_ACCESS_GRANT &&
++      StorageAccessAllowed(requesting_origin, embedding_origin)) {
++    return blink::mojom::PermissionStatus::GRANTED;
++  }
+ 
+   // We don't save any permissions statuses on Chromium side, so return 'ASK'
+   // here to make sure that any permissions are requested from Wolvic.
+@@ -449,6 +475,41 @@ bool WolvicPermissionManager::MicrophoneAllowed(
+              blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE);
+ }
+ 
++bool WolvicPermissionManager::StorageAccessAllowed(const GURL& embedded,
++                                                   const GURL& top) const {
++  if (!embedded.is_valid() || !top.is_valid()) {
++    return false;
++  }
++  return storage_access_grants_.contains(
++      {net::SchemefulSite(embedded), net::SchemefulSite(top)});
++}
++
++void WolvicPermissionManager::CarryStorageAccess(const url::Origin& from,
++                                                 const url::Origin& to) {
++  if (from.opaque() || to.opaque()) {
++    return;
++  }
++  const net::SchemefulSite from_site(from);
++  const net::SchemefulSite to_site(to);
++  if (from_site == to_site) {
++    return;
++  }
++  std::vector<std::pair<net::SchemefulSite, net::SchemefulSite>> carried;
++  for (const auto& [embedded, top] : storage_access_grants_) {
++    if (top == from_site) {
++      carried.emplace_back(embedded, to_site);
++    }
++  }
++  if (carried.empty()) {
++    return;
++  }
++  LOG(INFO) << "BitBrowser: " << carried.size()
++            << " frame storage permission(s) carried through a door";
++  for (auto& grant : carried) {
++    storage_access_grants_.insert(std::move(grant));
++  }
++}
++
+ void WolvicPermissionManager::CarryMicrophone(const url::Origin& from,
+                                               const url::Origin& to) {
+   if (from.opaque() || to.opaque() || from == to || !MicrophoneAllowed(from)) {
+@@ -642,9 +703,24 @@ void WolvicPermissionManager::CompleteRequest(
+   std::unique_ptr<InProgressRequest> request = std::move(*it);
+   in_progress_requests_.erase(it);
+ 
+-  auto results = ToPermissionResults(
++  const std::vector<content::PermissionStatus> statuses =
+       CombineStatuses(request->content_results.value(),
+-                      request->android_results.value()));
++                      request->android_results.value());
++  // BitBrowser: remember a frame the visitor let use its own storage here.
++  const std::vector<blink::PermissionType> types =
++      blink::PermissionDescriptorToPermissionTypes(
++          request->description.permissions);
++  for (size_t i = 0; i < types.size() && i < statuses.size(); ++i) {
++    if (types[i] == blink::PermissionType::STORAGE_ACCESS_GRANT &&
++        statuses[i] == content::PermissionStatus::GRANTED &&
++        request->description.requesting_origin.is_valid() &&
++        request->embedding_origin.is_valid()) {
++      storage_access_grants_.emplace(
++          net::SchemefulSite(request->description.requesting_origin),
++          net::SchemefulSite(request->embedding_origin));
++    }
++  }
++  auto results = ToPermissionResults(statuses);
+   for (auto& callback : request->callbacks) {
+     std::move(callback).Run(results);
+   }
+diff --git a/wolvic/wolvic_permission_manager.h b/wolvic/wolvic_permission_manager.h
+index 322b9d4662..9a4ac0e26a 100644
+--- a/wolvic/wolvic_permission_manager.h
++++ b/wolvic/wolvic_permission_manager.h
+@@ -11,6 +11,7 @@
+ #include "content/public/browser/permission_controller_delegate.h"
+ #include "content/public/browser/permission_request_description.h"
+ #include "content/public/browser/permission_result.h"
++#include "net/base/schemeful_site.h"
+ 
+ namespace wolvic {
+ 
+@@ -35,6 +36,8 @@ struct InProgressRequest {
+ 
+   absl::optional<content::MediaStreamRequest> media_request;
+   absl::optional<content::MediaResponseCallback> media_callback;
++  // BitBrowser: the page the request was made in (its main frame).
++  GURL embedding_origin;
+ };
+ 
+ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+@@ -86,6 +89,10 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+   // allowed in the world the visitor left through a door, the world they
+   // arrived at may use it without asking again. Kept for this run only.
+   void CarryMicrophone(const url::Origin& from, const url::Origin& to);
++  // BitBrowser: what the visitor let a frame keep in one world (its own
++  // storage, document.requestStorageAccess) it keeps in the next, through a
++  // door from `from` to `to`.
++  void CarryStorageAccess(const url::Origin& from, const url::Origin& to);
+ 
+   // Callbacks from Java.
+   void OnContentPermissionResult(
+@@ -128,6 +135,14 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+   // Origins that may use the microphone because it was carried to them.
+   base::flat_set<url::Origin> carried_microphone_;
+ 
++  // BitBrowser: a frame of one site (BitLogin's, say) the visitor let use its
++  // own storage inside a page of another (document.requestStorageAccess), as
++  // (frame's site, page's site). Asked once; carried through doors, so every
++  // world the visitor walks into is one place.
++  bool StorageAccessAllowed(const GURL& embedded, const GURL& top) const;
++  base::flat_set<std::pair<net::SchemefulSite, net::SchemefulSite>>
++      storage_access_grants_;
++
+   base::WeakPtrFactory<WolvicPermissionManager> weak_ptr_factory_{this};
+ };
+ 
+-- 
+2.43.0
+

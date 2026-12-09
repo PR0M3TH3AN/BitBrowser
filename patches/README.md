@@ -32,7 +32,11 @@ worlds (chromium 0006), and a page in between shown with VR carried on after it
 (chromium 0007), sound and the microphone through a door with a quieter engine
 (chromium 0008), a world in a frame moving the whole tab (chromium 0009): [../docs/crossing.md](../docs/crossing.md); the loading door, the
 user agent, a single quieter test log and no thumbnail errors (wolvic 0012), no false manifest error (wolvic 0013):
-[../docs/brand.md](../docs/brand.md), [../docs/debug-log.md](../docs/debug-log.md).
+[../docs/brand.md](../docs/brand.md), [../docs/debug-log.md](../docs/debug-log.md);
+a failed door or a crash staying in VR, Back in VR, and a frame's storage
+carried through doors (chromium 0010, wolvic 0014): [../docs/crossing.md](../docs/crossing.md);
+questions, the file picker and the Airlock's countdown in VR, and settings the
+browser keeps itself (wolvic 0014): [TODO.md](../docs/TODO.md), [../docs/arrival.md](../docs/arrival.md).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
