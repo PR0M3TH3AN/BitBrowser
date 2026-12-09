@@ -54,6 +54,10 @@ the log as `drop:`, so it lines up with what the browser was doing. Opening the
 page is noted too, which shows whether the headset can reach the computer at
 all. No build is needed. Files up to 64 MB; the inbox is never served back.
 
+Run with `BITBROWSER_APKS=~/bitbrowser-build/apks` and the page also links the
+newest test build (`/apk`), so it can be installed straight from the headset.
+Builds with "release" in the name are never served.
+
 The computer's address is built into the APK: a new address means a new build.
 
 ## Only the main process, and less noise (wolvic 0012, 2026-12-08)

@@ -1,0 +1,57 @@
+From 5245c3da582781ffad72aa426d37dffa0b29b087 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:18:57 -0500
+Subject: [PATCH] BitBrowser: a press on a VR panel counts where the pointer
+ last was
+
+On the headset the pointer reached the Menu panel but a trigger pull never
+did: pulling the trigger moves the hand off the panel. A press or release
+just after the beam slips off now goes to where it last pointed. Each press
+and where the panel opened are logged.
+---
+ app/src/main/cpp/BrowserWorld.cpp | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 4f035ec..cead893 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -790,10 +790,25 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+         controller.pointerY = y;
+         VRBrowser::HandleMotionEvent(immersivePanelHandle, controller.index, jboolean(true), jboolean(pressed), x, y);
+       }
+-    } else if (controller.widget) {
++    } else if (controller.widget == immersivePanelHandle && pressed != wasPressed) {
++      // A press or release just after the beam slipped off the panel (pulling
++      // the trigger moves the hand): it counts where the pointer last was.
++      VRBrowser::HandleMotionEvent(immersivePanelHandle, controller.index, jboolean(true), jboolean(pressed),
++                                   controller.pointerX, controller.pointerY);
++      if (!pressed) {
++        VRBrowser::HandleMotionEvent(0, controller.index, jboolean(true), jboolean(false), 0.0f, 0.0f);
++        controller.widget = 0;
++      }
++    } else if (controller.widget && !(pressed && controller.widget == immersivePanelHandle)) {
+       VRBrowser::HandleMotionEvent(0, controller.index, jboolean(true), jboolean(pressed), 0.0f, 0.0f);
+       controller.widget = 0;
+     }
++    if (pressed != wasPressed) {
++      VRB_LOG("BitBrowser panel: controller %d %s, on panel %d, at %.0f,%.0f, ray from %.2f,%.2f,%.2f dir %.2f,%.2f,%.2f",
++              controller.index, pressed ? "pressed" : "released", controller.widget == immersivePanelHandle,
++              controller.pointerX, controller.pointerY, start.x(), start.y(), start.z(),
++              direction.x(), direction.y(), direction.z());
++    }
+   }
+ }
+ 
+@@ -1896,6 +1911,8 @@ BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
+     const float yaw = atan2f(-forward.x(), -forward.z());
+     m.immersivePanelAnchor = vrb::Matrix::Translation(head.GetTranslation())
+         .PostMultiply(vrb::Matrix::Rotation(vrb::Vector(0.0f, 1.0f, 0.0f), yaw));
++    const vrb::Vector at = head.GetTranslation();
++    VRB_LOG("BitBrowser panel: opened at head %.2f,%.2f,%.2f yaw %.2f", at.x(), at.y(), at.z(), yaw);
+   }
+   m.immersivePanelHandle = aHandle;
+ }
+-- 
+2.43.0
+
