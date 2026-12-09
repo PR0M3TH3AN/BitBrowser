@@ -1,0 +1,88 @@
+From 10432cd89a4ac71946f209a2c7c9e668732c5360 Mon Sep 17 00:00:00 2001
+From: PR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 12:52:25 -0500
+Subject: [PATCH] BitBrowser: walked doors in VR, and Nostr-address doors
+ through the portal's Airlock
+
+A door with no press is let through while the visitor is in VR (BitBrowser's
+Airlock still shows for a web address). A door named only by a Nostr address
+goes to https://portal.bitblocks.network/go/#to=<naddr>, carried in VR, as the
+kit itself does in other browsers; this browser talks to no relays.
+---
+ .../api/impl/TabWebContentsDelegate.java      | 55 ++++++++++++++++++-
+ 1 file changed, 54 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 36f8a29..a1b652e 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -153,12 +153,65 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+     @Override
+     protected void onNswpNavigate(String url, String naddr, String hostname,
+                                   String registrableDomain, String hostPrefix, String warnings,
+-                                  String error, String fromOrigin, String carried) {
++                                  String error, String fromOrigin, String carried,
++                                  boolean pressed) {
++        final Boolean presenting = isWebXRPresenting();
++        // If the browser can't tell, the page's own word that it is in a headset is taken.
++        final boolean inVr = presenting != null ? presenting : carried.contains("\"immersive\":true");
++        if (!pressed && !inVr) {
++            // Out of VR a door needs the visitor's press; a page can't send them on its own.
++            android.util.Log.w("BitBrowserNswp", "a door with no press, out of VR: ignored");
++            return;
++        }
++        if (!naddr.isEmpty()) {
++            // A door named by a Nostr address: this browser doesn't talk to relays, so the
++            // visitor goes through their portal's Airlock, which looks it up and shows where
++            // it leads (what the kit does in any other browser). Carried into VR.
++            String way = portalAirlockFor(naddr, carried, inVr);
++            android.util.Log.i("BitBrowserNswp", "a Nostr-address door, through " + PORTAL_AIRLOCK);
++            loadAsVisitor(way);
++            return;
++        }
+         showDoor(new NswpDoor(error, url, naddr, hostname, registrableDomain, hostPrefix,
+                 warnings, fromOrigin, false, carried,
+                 error.isEmpty() ? this::loadAsVisitor : null));
+     }
+ 
++    // BitBrowser: the portal whose Airlock looks up Nostr-address doors.
++    private static final String PORTAL_AIRLOCK = "https://portal.bitblocks.network/go/";
++
++    private static String portalAirlockFor(@NonNull String naddr, @NonNull String carried,
++                                           boolean inVr) {
++        StringBuilder hash = new StringBuilder("to=").append(android.net.Uri.encode(naddr));
++        if (inVr) {
++            hash.append("&xr=1");
++        }
++        try {
++            org.json.JSONObject what = carried.isEmpty()
++                    ? new org.json.JSONObject() : new org.json.JSONObject(carried);
++            if (what.optBoolean("joined")) {
++                hash.append("&joined=1");
++                if (what.optBoolean("mic")) {
++                    hash.append("&mic=1");
++                }
++            }
++            if ("intense".equals(what.optString("moving"))) {
++                hash.append("&moving=intense");
++            }
++        } catch (org.json.JSONException ignored) {
++            // Nothing carried, then.
++        }
++        return PORTAL_AIRLOCK + "#" + hash;
++    }
++
++    private @Nullable Boolean isWebXRPresenting() {
++        android.content.Context context = mSession.mRuntime.getContext();
++        if (context instanceof com.igalia.wolvic.ui.widgets.WidgetManagerDelegate) {
++            return ((com.igalia.wolvic.ui.widgets.WidgetManagerDelegate) context).isWebXRPresenting();
++        }
++        return null;
++    }
++
+     @Override
+     protected void onNswpHome(String fromOrigin) {
+         String home = SettingsStore.getInstance(mSession.mRuntime.getContext()).getHomepage();
+-- 
+2.43.0
+
