@@ -76,6 +76,7 @@ a payment, never learns what BitLogin is.
 - [ ] **Stay in VR when a door fails or a world crashes.** Today the shell's windows come back.
 - [x] **Sound in a world you arrive at.** 2026-12-08, chromium 0008: arriving through a door counts as the press Chrome waits for before a page may play sound.
 - [x] **A quieter, single test log.** 2026-12-08, wolvic 0012: one process sends it (each line went twice), the headset's repeating noise left out.
+- [x] **No false manifest error.** 2026-12-08, wolvic 0013 (next build): Chromium's default manifest for a page without one (BitPortal, the home page) was logged as a parse error; the earlier note blaming BitPortal's manifest was wrong.
 - [ ] **Find the site refusing secure connections.** About one a second in the first never-drop run; the log now names the host (chromium 0008).
 - [ ] **Frame rate in worlds.** 20 to 40 Hz for up to 2 minutes in Cyberspace and the playground; measure again with the quieter log.
 - [ ] **Every one of our worlds, once per kit release.** Arcade, cathedral, foundry, gallery, grove, library, observatory, playground, portal, starter, tour, workshop: loads, Enter VR on the first press, hands show, a door out keeps VR; results to the Orchestrator (BitPortal Orchestrator, 2026-12-09).
