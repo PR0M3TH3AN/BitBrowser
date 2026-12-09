@@ -36,7 +36,9 @@ user agent, a single quieter test log and no thumbnail errors (wolvic 0012), no 
 a failed door or a crash staying in VR, Back in VR, and a frame's storage
 carried through doors (chromium 0010, wolvic 0014): [../docs/crossing.md](../docs/crossing.md);
 questions, the file picker and the Airlock's countdown in VR, and settings the
-browser keeps itself (wolvic 0014): [TODO.md](../docs/TODO.md), [../docs/arrival.md](../docs/arrival.md).
+browser keeps itself (wolvic 0014): [TODO.md](../docs/TODO.md), [../docs/arrival.md](../docs/arrival.md);
+the VR panels the right size and in front of the visitor, with the hands where
+they are (wolvic 0015; found on the headset: each panel was a grey wall).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
