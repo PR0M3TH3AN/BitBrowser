@@ -38,7 +38,8 @@ carried through doors (chromium 0010, wolvic 0014): [../docs/crossing.md](../doc
 questions, the file picker and the Airlock's countdown in VR, and settings the
 browser keeps itself (wolvic 0014): [TODO.md](../docs/TODO.md), [../docs/arrival.md](../docs/arrival.md);
 the VR panels the right size and in front of the visitor, with the hands where
-they are (wolvic 0015; found on the headset: each panel was a grey wall).
+they are (wolvic 0015; found on the headset: each panel was a grey wall);
+a press on a VR panel counting where the pointer last was (wolvic 0016).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

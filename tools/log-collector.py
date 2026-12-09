@@ -10,7 +10,9 @@ keep it on this computer.
 
 It also serves a drop page at http://<this computer>:<PORT>/ for sending
 screenshots, links and notes from the headset. They are saved in an "inbox"
-folder next to the log, and each one is noted in the log.
+folder next to the log, and each one is noted in the log. With
+BITBROWSER_APKS set to a folder, /apk serves the newest bitbrowser-*.apk in
+it (never one with "release" in its name).
 """
 import os
 import re
@@ -42,6 +44,7 @@ p.h{color:#9aa4b2;font-size:18px}
 <button id="send">Send text</button>
 <label class="b">Send screenshots<input id="f" type="file" accept="image/*,video/*" multiple></label>
 <p class="h">Quest screenshots are in Oculus / Screenshots. They're saved on the laptop only.</p>
+<p><a href="/apk" style="color:#f7931a">Download the newest test build</a></p>
 <div id="log"></div>
 <script>
 const log = m => { document.getElementById('log').textContent = m + '\\n' + document.getElementById('log').textContent; };
@@ -82,7 +85,34 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def newest_apk(self):
+        # The newest test build in BITBROWSER_APKS (debug builds only: never
+        # one named "release").
+        folder = os.environ.get("BITBROWSER_APKS", "")
+        if not folder or not os.path.isdir(folder):
+            return None
+        apks = [os.path.join(folder, n) for n in os.listdir(folder)
+                if n.startswith("bitbrowser-") and n.endswith(".apk") and "release" not in n]
+        return max(apks, key=os.path.getmtime) if apks else None
+
     def do_GET(self):
+        if self.path == "/apk":
+            apk = self.newest_apk()
+            if not apk:
+                return self.reply(404)
+            note("sent " + os.path.basename(apk) + " to " + self.client_address[0])
+            self.send_response(200)
+            self.send_header("Content-Type", "application/vnd.android.package-archive")
+            self.send_header("Content-Disposition", 'attachment; filename="' + os.path.basename(apk) + '"')
+            self.send_header("Content-Length", str(os.path.getsize(apk)))
+            self.end_headers()
+            with open(apk, "rb") as f:
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            return
         if self.path not in ("/", "/drop"):
             return self.reply(404)
         note("page opened from " + self.client_address[0])
