@@ -55,6 +55,9 @@ below:
   world after it arrives in VR. Address-bar and bookmark navigations are the
   visitor's own and are not carried this way.
 
+- **A world in a frame whose door moves the whole tab** (chromium 0009,
+  next build). BitPortal's room inside `/shell/` calling `nswp.navigate`
+  replaces the whole page, not its own frame; that is carried too.
 - **A world you arrive at has its sound on** (chromium 0008). Chrome lets a
   page play sound only after a press on it, and inside VR there is none to
   give. The press at the door counts, so a world's music and voices start.

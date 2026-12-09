@@ -30,7 +30,7 @@ home page's door straight into VR (chromium 0005, wolvic 0010), start on the hom
 page (wolvic 0011): [../docs/brand.md](../docs/brand.md); VR never dropped between
 worlds (chromium 0006), and a page in between shown with VR carried on after it
 (chromium 0007), sound and the microphone through a door with a quieter engine
-(chromium 0008): [../docs/crossing.md](../docs/crossing.md); the loading door, the
+(chromium 0008), a world in a frame moving the whole tab (chromium 0009): [../docs/crossing.md](../docs/crossing.md); the loading door, the
 user agent, a single quieter test log and no thumbnail errors (wolvic 0012), no false manifest error (wolvic 0013):
 [../docs/brand.md](../docs/brand.md), [../docs/debug-log.md](../docs/debug-log.md).
 
