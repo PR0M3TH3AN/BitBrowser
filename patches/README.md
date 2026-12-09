@@ -43,7 +43,10 @@ a press on a VR panel counting where the pointer last was (wolvic 0016);
 a door walked into in VR opening, and a Nostr-address door going through the
 portal's Airlock (chromium 0011, wolvic 0017); `nswp.navigate` answering
 false when a door won't open, and the world `visible-blurred` under the
-browser's panels (chromium 0012, wolvic 0018).
+browser's panels (chromium 0012, wolvic 0018); a blurred world's
+controllers taken away rather than frozen (chromium 0013); doors straight
+through by default, the microphone carried, and the panel pointer along the
+aim pose (wolvic 0019).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
