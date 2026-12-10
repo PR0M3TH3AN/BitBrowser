@@ -42,7 +42,7 @@ p.h{color:#9aa4b2;font-size:18px}
 <h1>Send to laptop</h1>
 <textarea id="t" placeholder="A note, a link, what happened..."></textarea><br>
 <button id="send">Send text</button>
-<label class="b">Send screenshots<input id="f" type="file" accept="image/*,video/*" multiple></label>
+<button id="pick">Send screenshots</button><input id="f" type="file" accept="image/*,video/*" multiple>
 <p class="h">Quest screenshots are in Oculus / Screenshots. They're saved on the laptop only.</p>
 <p><a href="/apk" style="color:#f7931a">Download the newest test build</a></p>
 <div id="log"></div>
@@ -54,6 +54,13 @@ document.getElementById('send').onclick = async () => {
   const r = await fetch('/drop/text', {method: 'POST', body: t.value});
   log(r.ok ? 'Sent the text.' : 'Text not sent (' + r.status + ')');
   if (r.ok) t.value = '';
+  // Close the keyboard, so the next press reaches the page (2026-12-09: after
+  // sending text, Send screenshots did nothing in BitBrowser).
+  t.blur();
+};
+document.getElementById('pick').onclick = () => {
+  document.activeElement && document.activeElement.blur();
+  document.getElementById('f').click();
 };
 document.getElementById('f').onchange = async e => {
   for (const file of e.target.files) {
