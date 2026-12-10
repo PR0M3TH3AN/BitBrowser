@@ -180,13 +180,13 @@ What Meta's terms ask at each step: [meta-terms-checklist.md](meta-terms-checkli
 - **Needs from you:** the Meta developer organisation and listing, which are
   yours alone.
 
-### 9. Beyond the headset: phone, TV, desktop and iOS
+### 9. Beyond the headset: phone, TV and desktop
 
 Asked by the owner 2026-12-09. One engine (Chromium with BitBrowser's
 patches) with a shell for each place: Android phone and Android TV first
 (one build, a few weeks each), then desktop on Linux, Windows and macOS
-(months, mostly packaging and signing), and iOS as a WebKit app (Apple
-requires WebKit outside the EU and Japan, so no WebXR there). Automated
+(months, mostly packaging and signing). Not iOS (the owner, 2026-12-09).
+Xbox, USB and Steam controllers on every place. Automated
 rebuilds come before the second place ships. The plan:
 [platforms.md](platforms.md).
 
@@ -217,4 +217,4 @@ rebuilds come before the second place ships. The plan:
 | Piece 5 | How the Airlock looks | Yours, from pictures |
 | Piece 7 | The package name; keeping the signing key safe; creating the forks | Yours |
 | Piece 8 | Whether to go to the Horizon Store; the Meta developer organisation | Yours |
-| Piece 9 | When to start; Play Store or sideload; Apple developer account and a Mac; Windows code signing; whether to build for iOS | Yours |
+| Piece 9 | When to start; Play Store or sideload; Apple developer account and a Mac; Windows code signing; the Steam Controller without Steam | Yours |
