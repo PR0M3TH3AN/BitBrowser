@@ -1,0 +1,377 @@
+From 1ae1f1b22ad43257bc9a2e1ae9b255b8b7f52c4a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 17:32:01 -0500
+Subject: [PATCH] BitBrowser: the picker keeps the storage permission, headset picker,
+ downloaded apps to the installer, keyboard log lines
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 92 +++++++++++++++++++
+ .../ui/views/library/DownloadsView.java       | 16 ++++
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 11 +++
+ .../ui/widgets/prompts/FilePromptWidget.java  | 78 ++++++++++++++++
+ app/src/main/res/layout/prompt_file.xml       | 15 +++
+ app/src/main/res/values/strings.xml           |  1 +
+ app/src/oculusvrArmDebug/AndroidManifest.xml  |  2 +-
+ .../oculusvrArmRelease/AndroidManifest.xml    |  2 +-
+ 8 files changed, 215 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index ad5a49e..b42962e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -773,6 +773,98 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+     }
+ 
++    // BitBrowser: the headset's own file picker (no storage permission needed). The chosen
++    // files are copied into the browser's cache, as plain files a page can be handed.
++    private static final int SYSTEM_PICKER_REQUEST = 7303;
++    private @Nullable java.util.function.Consumer<android.net.Uri[]> mSystemPickerDone;
++
++    public void pickWithSystemPicker(@Nullable String[] aMimeTypes, boolean aMultiple,
++                                     @NonNull java.util.function.Consumer<android.net.Uri[]> aDone) {
++        if (mSystemPickerDone != null) {
++            mSystemPickerDone.accept(new android.net.Uri[0]);
++        }
++        mSystemPickerDone = aDone;
++        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
++        intent.addCategory(Intent.CATEGORY_OPENABLE);
++        intent.setType("*/*");
++        if (aMimeTypes != null) {
++            java.util.List<String> types = new java.util.ArrayList<>();
++            for (String t : aMimeTypes) {
++                if (t != null && t.contains("/")) {
++                    types.add(t);
++                }
++            }
++            if (!types.isEmpty()) {
++                intent.putExtra(Intent.EXTRA_MIME_TYPES, types.toArray(new String[0]));
++            }
++        }
++        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, aMultiple);
++        try {
++            startActivityForResult(intent, SYSTEM_PICKER_REQUEST);
++            com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "the headset's picker opened");
++        } catch (Exception e) {
++            com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "the headset's picker failed: " + e);
++            mSystemPickerDone = null;
++            aDone.accept(new android.net.Uri[0]);
++        }
++    }
++
++    @Override
++    protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
++        super.onActivityResult(requestCode, resultCode, data);
++        if (requestCode != SYSTEM_PICKER_REQUEST || mSystemPickerDone == null) {
++            return;
++        }
++        java.util.function.Consumer<android.net.Uri[]> done = mSystemPickerDone;
++        mSystemPickerDone = null;
++        java.util.List<android.net.Uri> chosen = new java.util.ArrayList<>();
++        if (resultCode == RESULT_OK && data != null) {
++            if (data.getClipData() != null) {
++                for (int i = 0; i < data.getClipData().getItemCount(); i++) {
++                    chosen.add(data.getClipData().getItemAt(i).getUri());
++                }
++            } else if (data.getData() != null) {
++                chosen.add(data.getData());
++            }
++        }
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "the headset's picker gave " + chosen.size());
++        if (chosen.isEmpty()) {
++            done.accept(new android.net.Uri[0]);
++            return;
++        }
++        new Thread(() -> {
++            java.util.List<android.net.Uri> files = new java.util.ArrayList<>();
++            java.io.File dir = new java.io.File(getCacheDir(), "picked/" + System.currentTimeMillis());
++            dir.mkdirs();
++            for (android.net.Uri uri : chosen) {
++                String name = "file";
++                try (android.database.Cursor c = getContentResolver().query(uri,
++                        new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
++                    if (c != null && c.moveToFirst() && c.getString(0) != null) {
++                        name = c.getString(0).replaceAll("[/\\\\]", "_");
++                    }
++                } catch (Exception ignored) {
++                }
++                java.io.File out = new java.io.File(dir, name);
++                try (java.io.InputStream in = getContentResolver().openInputStream(uri);
++                     java.io.OutputStream o = new java.io.FileOutputStream(out)) {
++                    if (in == null) {
++                        continue;
++                    }
++                    byte[] buf = new byte[1 << 16];
++                    int n;
++                    while ((n = in.read(buf)) > 0) {
++                        o.write(buf, 0, n);
++                    }
++                    files.add(android.net.Uri.fromFile(out));
++                } catch (Exception e) {
++                    com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "couldn't copy a file: " + e);
++                }
++            }
++            runOnUiThread(() -> done.accept(files.toArray(new android.net.Uri[0])));
++        }).start();
++    }
++
+     @Override
+     protected void onNewIntent(final Intent intent) {
+         Log.d(LOGTAG,"VRBrowserActivity onNewIntent");
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/library/DownloadsView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/library/DownloadsView.java
+index 2e9ac7d..56d9f19 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/library/DownloadsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/library/DownloadsView.java
+@@ -201,6 +201,22 @@ public class DownloadsView extends LibraryView implements DownloadsManager.Downl
+                             null
+                     );
+                 }
++            } else if (item.getFilename() != null && item.getFilename().toLowerCase().endsWith(".apk")) {
++                // BitBrowser: an app is handed to the headset's installer, which asks the
++                // visitor itself; opening it as a page did nothing.
++                try {
++                    java.io.File file = new java.io.File(android.net.Uri.parse(item.getOutputFileUriAsString()).getPath());
++                    android.net.Uri uri = androidx.core.content.FileProvider.getUriForFile(getContext(),
++                            getContext().getPackageName() + ".provider", file);
++                    android.content.Intent install = new android.content.Intent(android.content.Intent.ACTION_VIEW)
++                            .setDataAndType(uri, "application/vnd.android.package-archive")
++                            .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
++                                    | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
++                    getContext().startActivity(install);
++                } catch (Exception e) {
++                    android.util.Log.w("BitBrowserInstall", "couldn't hand the app to the installer: " + e);
++                    SessionStore.get().getActiveSession().loadUri(item.getOutputFileUriAsString());
++                }
+             } else {
+                 SessionStore.get().getActiveSession().loadUri(item.getOutputFileUriAsString());
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 4dd0111..5c8c4e6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -501,6 +501,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+         boolean showKeyboard = mInputConnection != null;
+         boolean keyboardIsVisible = this.getVisibility() == View.VISIBLE;
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "typing into "
++                + (aFocusedView == null ? "nothing" : aFocusedView == mAttachedWindow ? "the page"
++                : aFocusedView.getClass().getSimpleName())
++                + (aFocusedView != null && !aFocusedView.onCheckIsTextEditor() ? " (not a text box)" : "")
++                + ", connection=" + (mInputConnection != null));
+         if (showKeyboard != keyboardIsVisible) {
+             if (showKeyboard) {
+                 mWidgetManager.pushBackHandler(mBackHandler);
+@@ -1098,6 +1103,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     private void handleText(String aText, boolean skipCase) {
+         if (mFocusedView == null || mInputConnection == null) {
++            com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "a key went nowhere: focused="
++                    + (mFocusedView != null) + " connection=" + (mInputConnection != null));
+             return;
+         }
+ 
+@@ -1404,6 +1411,10 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     @Override
+     public void showSoftInput(@NonNull WSession session) {
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "a page asked for the keyboard; attached="
++                + (mAttachedWindow != null) + " focused=" + (mFocusedView == null ? "none"
++                : mFocusedView == mAttachedWindow ? "the page" : mFocusedView.getClass().getSimpleName())
++                + " visible=" + (getVisibility() == View.VISIBLE) + " restarted=" + mInputRestarted);
+         if (mFocusedView != mAttachedWindow || getVisibility() != View.VISIBLE || mInputRestarted) {
+             post(() -> updateFocusedView(mAttachedWindow));
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index aec2c81..2d7018c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -109,9 +109,31 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+         });
+         // hidden unless multiple selection is enabled
+         mBinding.positiveButton.setVisibility(GONE);
++
++        // BitBrowser: the headset's own picker, for what this list can't see.
++        mBinding.systemButton.setOnClickListener(view -> {
++            if (mAudio != null) {
++                mAudio.playSound(AudioEngine.Sound.CLICK);
++            }
++            ((VRBrowserActivity) getContext()).pickWithSystemPicker(mMimeTypes, mMultiple, uris -> {
++                if (!(mPromptDelegate instanceof FilePromptDelegate)) {
++                    return;
++                }
++                if (uris.length > 0) {
++                    ((FilePromptDelegate) mPromptDelegate).confirm(uris);
++                } else {
++                    mPromptDelegate.dismiss();
++                }
++                hide(REMOVE_WIDGET);
++            });
++        });
+     }
+ 
++    private String[] mMimeTypes;
++    private boolean mMultiple;
++
+     public void setIsMultipleSelection(boolean isMultipleSelection) {
++        mMultiple = isMultipleSelection;
+         mFileUploadAdapter.setIsMultipleSelection(isMultipleSelection);
+         mBinding.positiveButton.setVisibility(isMultipleSelection ? VISIBLE : GONE);
+ 
+@@ -119,6 +141,7 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+     }
+ 
+     public void setMimeTypes(String[] mimeTypes) {
++        mMimeTypes = mimeTypes;
+         mFileUploadAdapter.setMimeTypes(mimeTypes);
+ 
+         onDownloadsUpdate(mDownloadsManager.getDownloads());
+@@ -151,6 +174,8 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+     private final com.igalia.wolvic.ui.widgets.WidgetManagerDelegate.PermissionListener mMediaListener =
+             (requestCode, permissions, grantResults) -> {
+                 if (requestCode == MEDIA_PERMISSION_REQUEST) {
++                    com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "photos "
++                            + (canReadMedia() ? "allowed" : "not allowed"));
+                     onDownloadsUpdate(mDownloadsManager.getDownloads());
+                 }
+             };
+@@ -160,12 +185,64 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+             return;
+         }
+         mAskedForMedia = true;
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "asking for the headset's photos"
++                + (((android.app.Activity) getContext()).shouldShowRequestPermissionRationale(
++                        android.Manifest.permission.READ_EXTERNAL_STORAGE) ? " (refused before)" : ""));
+         mWidgetManager.addPermissionListener(mMediaListener);
+         ((android.app.Activity) getContext()).requestPermissions(
+                 new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}, MEDIA_PERMISSION_REQUEST);
+     }
+ 
++    // Where the headset keeps its screenshots and recordings, and the usual photo folders: looked
++    // at directly as well, in case the media library hasn't indexed a new one yet.
++    private static final String[] MEDIA_FOLDERS = {
++            "Oculus/Screenshots", "Oculus/VideoShots", "Pictures/Screenshots", "Pictures", "DCIM/Camera", "DCIM",
++    };
++
+     private List<FileUploadItem> getFileItemsFromMedia() {
++        // Asked here, not in show(): the picker is opened through show(int, boolean) too.
++        askForMediaOnce();
++        List<FileUploadItem> items = getFileItemsFromMediaStore();
++        int fromLibrary = items.size();
++        java.util.Set<String> seen = new java.util.HashSet<>();
++        for (FileUploadItem item : items) {
++            seen.add(item.getUri().getPath());
++        }
++        List<File> found = new ArrayList<>();
++        File root = android.os.Environment.getExternalStorageDirectory();
++        for (String folder : MEDIA_FOLDERS) {
++            File[] files = new File(root, folder).listFiles();
++            if (files == null) {
++                continue;
++            }
++            for (File f : files) {
++                if (f.isFile() && f.canRead() && !seen.contains(f.getAbsolutePath()) && mimeFor(f) != null) {
++                    seen.add(f.getAbsolutePath());
++                    found.add(f);
++                }
++            }
++        }
++        found.sort((a, b) -> Long.compare(b.lastModified(), a.lastModified()));
++        for (File f : found) {
++            if (items.size() >= MEDIA_LIMIT) {
++                break;
++            }
++            items.add(new FileUploadItem(f.getName(), Uri.fromFile(f), mimeFor(f), f.length()));
++        }
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "photos allowed=" + canReadMedia()
++                + ", from the media library " + fromLibrary + ", from the folders " + (items.size() - fromLibrary)
++                + ", Oculus/Screenshots readable=" + new File(root, "Oculus/Screenshots").canRead());
++        return items;
++    }
++
++    private static @androidx.annotation.Nullable String mimeFor(@NonNull File f) {
++        String ext = android.webkit.MimeTypeMap.getFileExtensionFromUrl(Uri.fromFile(f).toString());
++        String mime = ext == null ? null
++                : android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext.toLowerCase(java.util.Locale.ROOT));
++        return mime != null && (mime.startsWith("image/") || mime.startsWith("video/")) ? mime : null;
++    }
++
++    private List<FileUploadItem> getFileItemsFromMediaStore() {
+         List<FileUploadItem> items = new ArrayList<>();
+         if (!canReadMedia()) {
+             return items;
+@@ -196,6 +273,7 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+             }
+         } catch (Exception e) {
+             Log.w(LOGTAG, "the headset's photos couldn't be listed: " + e);
++            com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "the media library failed: " + e);
+         }
+         return items;
+     }
+diff --git a/app/src/main/res/layout/prompt_file.xml b/app/src/main/res/layout/prompt_file.xml
+index f01b079..8f46480 100644
+--- a/app/src/main/res/layout/prompt_file.xml
++++ b/app/src/main/res/layout/prompt_file.xml
+@@ -93,6 +93,21 @@
+             app:layout_constraintEnd_toEndOf="parent"
+             app:layout_constraintTop_toBottomOf="@+id/bodyContainer">
+ 
++            <!-- BitBrowser: the headset's own file picker, which needs no permission. -->
++            <Button
++                android:id="@+id/systemButton"
++                android:layout_width="wrap_content"
++                android:layout_height="wrap_content"
++                android:background="@drawable/dialog_regular_button_background"
++                android:fontFamily="sans-serif"
++                android:minWidth="120dp"
++                android:padding="10dp"
++                android:text="@string/bitbrowser_picker_headset_files"
++                android:textColor="@drawable/prompt_button_text_color"
++                android:textStyle="bold"
++                app:layout_constraintStart_toStartOf="parent"
++                app:layout_constraintTop_toTopOf="parent" />
++
+             <Button
+                 android:id="@+id/negativeButton"
+                 android:layout_width="wrap_content"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 341316f..8cfd945 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2778,6 +2778,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_vr_menu_title" translatable="false">Where to?</string>
+     <string name="bitbrowser_vr_menu_body" translatable="false">Go back to the place before this one and stay in VR, or leave VR.</string>
+     <string name="bitbrowser_vr_menu_settings" translatable="false">Settings</string>
++    <string name="bitbrowser_picker_headset_files" translatable="false">Headset files…</string>
+     <string name="bitbrowser_vr_menu_stay" translatable="false">The Menu button again keeps you here.</string>
+     <string name="bitbrowser_permission_storage_access_title" translatable="false">Use its saved sign-in here?</string>
+     <string name="bitbrowser_permission_storage_access" translatable="false">%1$s, inside this page, asks to use what it saved on its own site (your sign-in, for example). The page itself can\'t read it. BitBrowser keeps your answer for the worlds you walk to from here.</string>
+diff --git a/app/src/oculusvrArmDebug/AndroidManifest.xml b/app/src/oculusvrArmDebug/AndroidManifest.xml
+index cc55e7c..958f549 100644
+--- a/app/src/oculusvrArmDebug/AndroidManifest.xml
++++ b/app/src/oculusvrArmDebug/AndroidManifest.xml
+@@ -12,7 +12,7 @@
+     <uses-feature android:name="com.oculus.feature.PASSTHROUGH" android:required="false" />
+ 
+     <!-- Not needed in Android 10 (API >= 29) -->
+-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove"/>
++    <!-- BitBrowser: kept, so the file picker can list the headset's photos and screenshots. -->
+     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>
+     <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove"/>
+ 
+diff --git a/app/src/oculusvrArmRelease/AndroidManifest.xml b/app/src/oculusvrArmRelease/AndroidManifest.xml
+index afdd503..92617c2 100644
+--- a/app/src/oculusvrArmRelease/AndroidManifest.xml
++++ b/app/src/oculusvrArmRelease/AndroidManifest.xml
+@@ -12,7 +12,7 @@
+     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" tools:node="remove" />
+ 
+     <!-- Not needed in Android 10 (API >= 29) -->
+-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" tools:node="remove"/>
++    <!-- BitBrowser: kept, so the file picker can list the headset's photos and screenshots. -->
+     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" tools:node="remove"/>
+     <uses-permission android:name="android.permission.READ_PHONE_STATE" tools:node="remove"/>
+ 
+-- 
+2.43.0
+

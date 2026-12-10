@@ -1,0 +1,179 @@
+From 3a21e4fd059cbea50b89252547f3f5d70d80e0ae Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 23:17:39 -0500
+Subject: [PATCH] BitBrowser: just do the thing: the microphone and saved
+ sign-ins without a question, and no hidden leave-page question in VR
+
+The owner, 2026-12-09: "these are annoying. can we make the ui just do
+the thing and not need conf by default?" A new switch in Settings,
+Privacy, "Ask before using the microphone or saved sign-ins", off by
+default; the camera still asks. In VR a page's beforeunload question is
+answered Leave: it was drawn flat behind the world and left Go back stuck.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/PermissionDelegate.java     | 16 ++++++++++++----
+ .../igalia/wolvic/browser/PromptDelegate.java  |  6 ++++++
+ .../igalia/wolvic/browser/SettingsStore.java   |  8 ++++++++
+ .../widgets/settings/PrivacyOptionsView.java   | 18 ++++++++++++++++++
+ app/src/main/res/layout/options_privacy.xml    |  7 +++++++
+ app/src/main/res/values/non_L10n.xml           |  1 +
+ app/src/main/res/values/strings.xml            |  1 +
+ 7 files changed, 53 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index b6314fd..efbb9ec 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -251,6 +251,12 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+             // was refused without asking; the engine remembers a yes and carries it through
+             // doors, so the visitor is asked once.
+             type = PermissionWidget.PermissionType.StorageAccess;
++            if (!SettingsStore.getInstance(mContext).isBitBrowserAskMedia()) {
++                // BitBrowser: the owner's default (2026-12-09): a frame gets back its own saved
++                // sign-in without a question. The engine remembers it and carries it through doors.
++                Log.i(LOGTAG, "saved sign-in given without asking: " + perm.uri);
++                return WResult.fromValue(ContentPermission.VALUE_ALLOW);
++            }
+         } else if (perm.permission == PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) {
+             final WResult<Integer> result = WResult.create();
+             WindowWidget windowWidget = mWidgetManager.getFocusedWindow();
+@@ -336,11 +342,13 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+         }
+ 
+         if (type == PermissionWidget.PermissionType.Microphone
+-                && !SettingsStore.getInstance(mContext).isBitBrowserAskAtDoors()
+                 && isPermissionGranted(android.Manifest.permission.RECORD_AUDIO)
+-                && com.igalia.wolvic.browser.api.NswpArrival.micCarriedTo(aUri)) {
+-            // BitBrowser: the visitor walked in here with their microphone on.
+-            Log.i(LOGTAG, "microphone carried through the door: " + aUri);
++                && (!SettingsStore.getInstance(mContext).isBitBrowserAskMedia()
++                    || (!SettingsStore.getInstance(mContext).isBitBrowserAskAtDoors()
++                        && com.igalia.wolvic.browser.api.NswpArrival.micCarriedTo(aUri)))) {
++            // BitBrowser: the owner's default (2026-12-09), "make the ui just do the thing":
++            // the microphone alone is given without a question. "Ask before using the microphone or saved sign-ins" asks again.
++            Log.i(LOGTAG, "microphone given without asking: " + aUri);
+             aMediaCallback.grant(null, audio);
+             return;
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 498fbbb..617701b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -577,6 +577,12 @@ public class PromptDelegate implements
+     @Nullable
+     @Override
+     public WResult<PromptResponse> onBeforeUnloadPrompt(@NonNull WSession session, @NonNull BeforeUnloadPrompt prompt) {
++        // BitBrowser: in VR the visitor already chose to go (Go back, a door); a flat "Leave this
++        // page?" can't be seen there and left them stuck (2026-12-09). Leave without asking.
++        if (mWidgetManager.isWebXRPresenting()) {
++            android.util.Log.i("BitBrowserPrompt", "left a page in VR without its leave-page question");
++            return WResult.fromValue(prompt.confirm(WAllowOrDeny.ALLOW));
++        }
+         final WResult<PromptResponse> result = WResult.create();
+ 
+         mPrompt = new ConfirmPromptWidget(mContext);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 3c01cb2..716773f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -456,6 +456,14 @@ public class SettingsStore {
+                 BITBROWSER_ASK_AT_DOORS_DEFAULT);
+     }
+ 
++    public boolean isBitBrowserAskMedia() {
++        return mPrefs.getBoolean(mContext.getString(R.string.settings_key_bitbrowser_ask_media), false);
++    }
++
++    public void setBitBrowserAskMedia(boolean ask) {
++        mPrefs.edit().putBoolean(mContext.getString(R.string.settings_key_bitbrowser_ask_media), ask).apply();
++    }
++
+     public void setBitBrowserAskAtDoors(boolean ask) {
+         mPrefs.edit().putBoolean(mContext.getString(R.string.settings_key_bitbrowser_ask_at_doors), ask).apply();
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+index ee67746..c002b23 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+@@ -149,6 +149,8 @@ class PrivacyOptionsView extends SettingsView {
+ 
+         mBinding.askAtDoorsSwitch.setOnCheckedChangeListener(mAskAtDoorsListener);
+         setAskAtDoors(SettingsStore.getInstance(getContext()).isBitBrowserAskAtDoors(), false);
++        mBinding.askMediaSwitch.setOnCheckedChangeListener(mAskMediaListener);
++        setAskMedia(SettingsStore.getInstance(getContext()).isBitBrowserAskMedia(), false);
+ 
+         int share = SettingsStore.getInstance(getContext()).getBitBrowserShare();
+         mBinding.nswpShareRadio.setOnCheckedChangeListener(mShareListener);
+@@ -259,10 +261,26 @@ class PrivacyOptionsView extends SettingsView {
+         }
+     }
+ 
++    private SwitchSetting.OnCheckedChangeListener mAskMediaListener = (compoundButton, value, doApply) -> {
++        setAskMedia(value, doApply);
++    };
++
++    private void setAskMedia(boolean value, boolean doApply) {
++        mBinding.askMediaSwitch.setOnCheckedChangeListener(null);
++        mBinding.askMediaSwitch.setValue(value, false);
++        mBinding.askMediaSwitch.setOnCheckedChangeListener(mAskMediaListener);
++        if (doApply) {
++            SettingsStore.getInstance(getContext()).setBitBrowserAskMedia(value);
++        }
++    }
++
+     private void resetOptions() {
+         if (mBinding.askAtDoorsSwitch.isChecked() != SettingsStore.BITBROWSER_ASK_AT_DOORS_DEFAULT) {
+             setAskAtDoors(SettingsStore.BITBROWSER_ASK_AT_DOORS_DEFAULT, true);
+         }
++        if (mBinding.askMediaSwitch.isChecked()) {
++            setAskMedia(false, true);
++        }
+         if (mBinding.drmContentPlaybackSwitch.isChecked() != SettingsStore.DRM_PLAYBACK_DEFAULT) {
+             setDrmContent(SettingsStore.DRM_PLAYBACK_DEFAULT, true);
+         }
+diff --git a/app/src/main/res/layout/options_privacy.xml b/app/src/main/res/layout/options_privacy.xml
+index 3df3041..968279e 100644
+--- a/app/src/main/res/layout/options_privacy.xml
++++ b/app/src/main/res/layout/options_privacy.xml
+@@ -136,6 +136,13 @@
+                     android:layout_height="wrap_content"
+                     app:description="@string/bitbrowser_ask_at_doors" />
+ 
++                <!-- BitBrowser: off (the default), the microphone and saved sign-ins without a question. -->
++                <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                    android:id="@+id/askMediaSwitch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:description="@string/bitbrowser_ask_media" />
++
+                 <!-- BitBrowser: what a door passes on to the next world (NSWP-03 arrival). -->
+                 <com.igalia.wolvic.ui.views.settings.RadioGroupVSetting
+                     android:id="@+id/nswpShareRadio"
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index e3fa111..05c2311 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -21,6 +21,7 @@
+     <string name="settings_key_tracking_protection_level" translatable="false">settings_tracking_protection_level</string>
+     <string name="settings_key_bitbrowser_share" translatable="false">settings_bitbrowser_share</string>
+     <string name="settings_key_bitbrowser_ask_at_doors" translatable="false">settings_bitbrowser_ask_at_doors</string>
++    <string name="settings_key_bitbrowser_ask_media" translatable="false">settings_bitbrowser_ask_media</string>
+     <string name="settings_key_bitbrowser_door_note_shown" translatable="false">settings_bitbrowser_door_note_shown</string>
+     <string name="settings_key_bitbrowser_body_turn" translatable="false">settings_bitbrowser_body_turn</string>
+     <string name="settings_key_bitbrowser_body_hand" translatable="false">settings_bitbrowser_body_hand</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 8cfd945..6b612a5 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2802,6 +2802,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_airlock_share_everywhere" translatable="false">You share with every site (Settings, Privacy).</string>
+     <string name="bitbrowser_airlock_share_never" translatable="false">You chose to share nothing (Settings, Privacy). Tick the box to share this once.</string>
+     <string name="bitbrowser_ask_at_doors" translatable="false">Ask at each door between worlds (otherwise BitBrowser takes you straight through, carrying your settings and microphone)</string>
++    <string name="bitbrowser_ask_media" translatable="false">Ask before using the microphone or saved sign-ins (otherwise BitBrowser just lets a page use them; the camera always asks)</string>
+     <string name="bitbrowser_door_note" translatable="false">From now on BitBrowser takes you straight through doors between worlds, with your settings and your microphone as they are. To be asked at each door instead: Settings, Privacy, \"Ask at each door\".</string>
+     <string name="bitbrowser_carry_immersive" translatable="false">that you\'re in a headset</string>
+     <string name="bitbrowser_carry_settings" translatable="false">your settings</string>
+-- 
+2.43.0
+
