@@ -217,4 +217,4 @@ rebuilds come before the second place ships. The plan:
 | Piece 5 | How the Airlock looks | Yours, from pictures |
 | Piece 7 | The package name; keeping the signing key safe; creating the forks | Yours |
 | Piece 8 | Whether to go to the Horizon Store; the Meta developer organisation | Yours |
-| Piece 9 | When to start; Play Store or sideload; Apple developer account and a Mac; Windows code signing; the Steam Controller without Steam | Yours |
+| Piece 9 | When to start; Play Store or sideload; Apple developer account and a Mac; Windows code signing | Yours |
