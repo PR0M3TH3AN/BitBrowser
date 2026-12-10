@@ -90,10 +90,9 @@ it in every world.
 | Steam Controller, with Steam running | Yes: Steam shows it as a standard pad | Yes: Steam shows it as an Xbox pad | Not tried | No Steam there |
 | Steam Controller, without Steam | Shows as mouse and keyboard, not a pad | Same | Same | Same |
 
-- **Steam Controller without Steam:** the browser could read it directly
-  (its USB and Bluetooth reports are documented by the community) and hand it
-  to pages as a standard pad. That's engine work, done only if the owner
-  wants it without Steam, and it is unverified until tried with a real one.
+- **Steam Controller: Steam running is enough** (the owner, 2026-12-09).
+  BitBrowser won't read it directly; without Steam (and on Android and TV)
+  it isn't supported.
 - **Pads whose buttons come out in the wrong order:** Chromium has a
   per-pad mapping table; BitBrowser would add rows for pads that test wrong.
 - **To test:** an Xbox pad, a generic USB pad, and a Steam Controller on
@@ -117,4 +116,3 @@ ships. Each place multiplies that. Before the second place ships:
 | A | Play Store or sideload only; the Android signing key (shared with the headset's or not) |
 | B | Which TV boxes to test on |
 | C | An Apple developer account and a Mac for macOS; a Windows code-signing certificate |
-| Controllers | Whether the Steam Controller must work without Steam running |
