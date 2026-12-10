@@ -116,3 +116,17 @@ ships. Each place multiplies that. Before the second place ships:
 | A | Play Store or sideload only; the Android signing key (shared with the headset's or not) |
 | B | Which TV boxes to test on |
 | C | An Apple developer account and a Mac for macOS; a Windows code-signing certificate |
+
+## A second engine later: Ladybird, watched
+
+The owner, 2026-12-09: "lets keep an eye on it". Ladybird is an independent
+engine (a nonprofit, BSD licence), so it fits a Nostr browser long term. As
+known in mid-2026 it lacked what BitBrowser needs: no WebXR (so never the
+headset until it has it), partial WebGL and early WebGPU, WebRTC and the
+microphone missing or early, Linux and macOS first with Windows in progress
+and Android experimental. To keep the door open at no cost: BitBrowser's
+behaviour stays defined by NSWP's browser spec, not by Chromium patches
+alone, so a second engine would implement a written spec.
+
+**Look again** once a year, or sooner when it ships WebGL 2, WebRTC and an
+Android port. The first try would be a desktop BitBrowser on it.
