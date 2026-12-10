@@ -1,0 +1,73 @@
+From a66252de1cb9023037e9213ad78d1094e307f5d6 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 20:40:57 -0500
+Subject: [PATCH] BitBrowser: a door someone else chose always shows the
+ Airlock
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+NSWP kit 0.148.0 hands nswp.navigate carried.ask = true for a door the
+visitor didn't choose (a link in a room's chat; browser/spec.md §4).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/browser/api/NswpDoor.java   | 21 ++++++++++++++++++-
+ .../wolvic/ui/widgets/AirlockWidget.java      |  2 +-
+ 2 files changed, 21 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+index a01cb7b..e16a281 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+@@ -41,6 +41,12 @@ public class NswpDoor {
+     public final boolean isHome;
+     /** What the visitor carries, as JSON, cleaned by the engine; empty for nothing. */
+     public final @NonNull String carried;
++    /**
++     * Someone other than the visitor chose this door (a link in a room's chat): the Airlock asks
++     * for this crossing even when the visitor goes straight through otherwise. Never goes on to
++     * the arrival, and never changes the saved setting.
++     */
++    public final boolean ask;
+ 
+     private final @Nullable Consumer<String> mLoad;
+     private @Nullable Runnable mDeclined;
+@@ -62,7 +68,20 @@ public class NswpDoor {
+                 : Collections.unmodifiableList(Arrays.asList(warnings.split(",")));
+         this.fromOrigin = fromOrigin;
+         this.isHome = isHome;
+-        this.carried = carried;
++        boolean ask = false;
++        String kept = carried;
++        if (!carried.isEmpty()) {
++            try {
++                org.json.JSONObject json = new org.json.JSONObject(carried);
++                ask = json.optBoolean("ask", false);
++                json.remove("ask");
++                kept = json.length() == 0 ? "" : json.toString();
++            } catch (org.json.JSONException e) {
++                kept = "";
++            }
++        }
++        this.ask = ask;
++        this.carried = kept;
+         mLoad = load;
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index 32e112a..1734ed2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -112,7 +112,7 @@ public class AirlockWidget extends UIWidget {
+         }
+         SettingsStore settings = SettingsStore.getInstance(getContext());
+         boolean straight = aDoor.isOpenable() && aDoor.warnings.isEmpty()
+-                && !settings.isBitBrowserAskAtDoors();
++                && !aDoor.ask && !settings.isBitBrowserAskAtDoors();
+         if (straight && settings.isBitBrowserDoorNoteShown()) {
+             if (mDoor != null) {
+                 close();
+-- 
+2.43.0
+
