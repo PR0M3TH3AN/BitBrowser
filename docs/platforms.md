@@ -1,10 +1,10 @@
-# BitBrowser beyond the headset: phone, TV, desktop and iOS
+# BitBrowser beyond the headset: phone, TV and desktop
 
 **Asked:** 2026-12-09, by the owner: BitBrowser as an Android app and a
 desktop app too, "an immersive browser for mobile and desktop" that keeps
 moving from site to site seamless; Android TV so sites such as bitvid serve
 to TV screens, with the remote, motion remotes and any USB controller;
-desktop on **Linux, Windows and macOS**; **iOS if possible.** **Planned, not
+desktop on **Linux, Windows and macOS**. iOS was asked about, then dropped by the owner the same day ("no IOS then"). **Planned, not
 started.** The headset comes first; this follows once it is polished.
 
 ## One engine, a shell for each place
@@ -69,22 +69,35 @@ world can't tell which BitBrowser it is in except by what the device can do.
 - **About months, not weeks,** most of it packaging, signing and updates
   rather than browser features.
 
-### D. iOS: doable, but as a different engine
+### Not iOS
 
-- **Apple's rule:** outside the EU and Japan, every iOS browser must use
-  Apple's WebKit. Chromium, and so BitBrowser's engine patches, can't ship
-  there. In the EU and Japan Apple lets other engines in under its own
-  entitlement and conditions.
-- **So, iOS in two possible shapes:**
-  1. **A WebKit app everywhere (realistic):** a native shell around WebKit
-     that gives pages `window.nswp` as injected script and draws the Airlock
-     natively. Doors, carrying settings and BitLogin can work this way. What
-     can't: WebXR, which iOS WebKit doesn't offer, so worlds run as full
-     screen 3D with touch, not in a headset; and anything the engine patches
-     do deep inside Chromium has to be rebuilt in the shell, where it can.
-  2. **Chromium in the EU and Japan only:** possible, heavy, and serves only
-     those regions. Not recommended first.
-- **About months,** and a second engine to keep up for good.
+Dropped by the owner, 2026-12-09. Apple requires its own WebKit engine for
+iOS browsers outside the EU and Japan, so BitBrowser's engine couldn't ship
+there, and iOS WebKit has no WebXR.
+
+## Controllers, on every place
+
+The owner's ask: Xbox and other USB or Bluetooth controllers, and the Steam
+Controller. Pages see controllers through the standard **Gamepad API**,
+which Chromium already supports on each system; the browser's part is to
+make sure each kind arrives, and the kit's part is walking and turning with
+it in every world.
+
+| Controller | Linux | Windows | macOS | Android, TV |
+|---|---|---|---|---|
+| Xbox (USB, Bluetooth) | Yes | Yes | Yes | Yes |
+| PlayStation, Switch Pro, generic USB | Yes, mapping varies by pad | Mostly | Mostly | Mostly |
+| Steam Controller, with Steam running | Yes: Steam shows it as a standard pad | Yes: Steam shows it as an Xbox pad | Not tried | No Steam there |
+| Steam Controller, without Steam | Shows as mouse and keyboard, not a pad | Same | Same | Same |
+
+- **Steam Controller without Steam:** the browser could read it directly
+  (its USB and Bluetooth reports are documented by the community) and hand it
+  to pages as a standard pad. That's engine work, done only if the owner
+  wants it without Steam, and it is unverified until tried with a real one.
+- **Pads whose buttons come out in the wrong order:** Chromium has a
+  per-pad mapping table; BitBrowser would add rows for pads that test wrong.
+- **To test:** an Xbox pad, a generic USB pad, and a Steam Controller on
+  each place before it ships.
 
 ## What it costs to keep up
 
@@ -104,4 +117,4 @@ ships. Each place multiplies that. Before the second place ships:
 | A | Play Store or sideload only; the Android signing key (shared with the headset's or not) |
 | B | Which TV boxes to test on |
 | C | An Apple developer account and a Mac for macOS; a Windows code-signing certificate |
-| D | Whether to build the WebKit iOS app, knowing worlds there are 3D on the screen, not in a headset |
+| Controllers | Whether the Steam Controller must work without Steam running |
