@@ -1,0 +1,330 @@
+From 01906b3b5af97127e645ab2658d0ac52425a27e5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:53:16 -0500
+Subject: [PATCH] BitBrowser: a world goes back into VR after its sign-in; a
+ test build logs messages
+
+- GrantImmersiveSessionToPage: the page shown in a tab may make one
+  immersive-vr request without a press, for 20 s, announced by a
+  sessiongranted event (as after a door). Wolvic calls it when a window the
+  world opened in VR closes itself (a finished sign-in).
+- With the switch bitbrowser-log-messages (test builds only), each message a
+  page or frame receives from another window is logged: to which page, from
+  which origin, and its "t" and "nonce", nothing else.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../renderer_host/render_process_host_impl.cc |  2 +
+ content/browser/xr/service/vr_service_impl.cc |  7 +++
+ content/browser/xr/service/vr_service_impl.h  |  4 ++
+ .../browser/xr/service/xr_navigation_carry.cc | 31 +++++++++++
+ .../browser/xr/service/xr_navigation_carry.h  |  4 ++
+ .../xr/service/xr_runtime_manager_impl.cc     |  7 +++
+ .../xr/service/xr_runtime_manager_impl.h      |  3 ++
+ .../public/browser/xr_integration_client.h    |  6 +++
+ .../renderer/core/frame/local_dom_window.cc   | 52 +++++++++++++++++++
+ wolvic/browser/tab_jni.cc                     |  9 ++++
+ wolvic/java/org/chromium/wolvic/Tab.java      | 10 ++++
+ 11 files changed, 135 insertions(+)
+
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 773173cd93..81abae7bda 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -3796,6 +3796,8 @@ void RenderProcessHostImpl::PropagateBrowserCommandLineToRenderer(
+   // Propagate the following switches to the renderer command line (along
+   // with any associated values) if present in the browser command line.
+   static const char* const kSwitchNames[] = {
++      // BitBrowser: a test build's message log (LocalDOMWindow).
++      "bitbrowser-log-messages",
+       switches::kDisableInProcessStackTraces,
+       sandbox::policy::switches::kDisableLandlockSandbox,
+       sandbox::policy::switches::kDisableSeccompFilterSandbox,
+diff --git a/content/browser/xr/service/vr_service_impl.cc b/content/browser/xr/service/vr_service_impl.cc
+index e896d2b1bc..3f8f1c91b7 100644
+--- a/content/browser/xr/service/vr_service_impl.cc
++++ b/content/browser/xr/service/vr_service_impl.cc
+@@ -290,6 +290,13 @@ void VRServiceImpl::SetClient(
+   }
+ }
+ 
++void VRServiceImpl::OnGrantedByBrowser(RenderFrameHost* rfh) {
++  if (rfh != render_frame_host_ || !service_client_) {
++    return;
++  }
++  service_client_->OnSessionGranted();
++}
++
+ void VRServiceImpl::DidStartNavigation(content::NavigationHandle* handle) {
+   // BitBrowser: the document of the frame holding the immersive session being
+   // replaced (the page itself or a frame of the page in view), while it holds
+diff --git a/content/browser/xr/service/vr_service_impl.h b/content/browser/xr/service/vr_service_impl.h
+index 04d2ff16ae..a016b09f25 100644
+--- a/content/browser/xr/service/vr_service_impl.h
++++ b/content/browser/xr/service/vr_service_impl.h
+@@ -62,6 +62,10 @@ class CONTENT_EXPORT VRServiceImpl : public device::mojom::VRService,
+   static void Create(content::RenderFrameHost* render_frame_host,
+                      mojo::PendingReceiver<device::mojom::VRService> receiver);
+ 
++  // BitBrowser: the browser granted `rfh`'s document one immersive-vr
++  // request; if it is this service's, the page is told (sessiongranted).
++  void OnGrantedByBrowser(RenderFrameHost* rfh);
++
+   // device::mojom::VRService implementation
+   void SetClient(mojo::PendingRemote<device::mojom::VRServiceClient>
+                      service_client) override;
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+index 53b93eb528..19cf778c7f 100644
+--- a/content/browser/xr/service/xr_navigation_carry.cc
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -12,6 +12,10 @@
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
++#include "base/functional/bind.h"
++#include "base/task/single_thread_task_runner.h"
++#include "content/browser/xr/service/xr_runtime_manager_impl.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+ #include "third_party/blink/public/mojom/autoplay/autoplay.mojom.h"
+@@ -284,6 +288,33 @@ void CarryImmersiveSessionIntoNavigation(NavigationHandle* handle) {
+   XrNavigationCarry::OnNavigationStartedWhilePresenting(handle);
+ }
+ 
++bool GrantImmersiveSessionToPage(WebContents* contents) {
++  if (!contents) {
++    return false;
++  }
++  RenderFrameHost* rfh = contents->GetPrimaryMainFrame();
++  if (!rfh || !rfh->IsRenderFrameLive()) {
++    return false;
++  }
++  XrSessionGrant::GetOrCreateForCurrentDocument(rfh);
++  XRRuntimeManagerImpl::GetOrCreateInstance(*contents)
++      ->NotifySessionGranted(rfh);
++  // A page that doesn't take it soon doesn't keep it: it was given for this
++  // moment, not for a press it might make much later.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
++      FROM_HERE,
++      base::BindOnce(
++          [](WeakDocumentPtr document) {
++            if (RenderFrameHost* still = document.AsRenderFrameHostIfValid()) {
++              XrSessionGrant::DeleteForCurrentDocument(still);
++            }
++          },
++          rfh->GetWeakDocumentPtr()),
++      XrNavigationCarry::kPageGrantLasts);
++  LOG(WARNING) << "BitBrowser: a page already shown was granted VR again";
++  return true;
++}
++
+ WEB_CONTENTS_USER_DATA_KEY_IMPL(XrNavigationCarry);
+ 
+ XrSessionGrant::XrSessionGrant(RenderFrameHost* rfh)
+diff --git a/content/browser/xr/service/xr_navigation_carry.h b/content/browser/xr/service/xr_navigation_carry.h
+index f42f25f25e..2aaee9fed7 100644
+--- a/content/browser/xr/service/xr_navigation_carry.h
++++ b/content/browser/xr/service/xr_navigation_carry.h
+@@ -84,6 +84,10 @@ class XrNavigationCarry : public WebContentsObserver,
+   // Uses `rfh`'s grant, if it holds one. Returns whether it did.
+   static bool ConsumeGrant(RenderFrameHost* rfh);
+ 
++  // How long a grant given to a page already shown (GrantImmersiveSessionToPage)
++  // lasts before it is taken back unused.
++  static constexpr base::TimeDelta kPageGrantLasts = base::Seconds(20);
++
+  private:
+   friend WebContentsUserData<XrNavigationCarry>;
+   explicit XrNavigationCarry(WebContents* contents);
+diff --git a/content/browser/xr/service/xr_runtime_manager_impl.cc b/content/browser/xr/service/xr_runtime_manager_impl.cc
+index 2a922bba60..d15bf50037 100644
+--- a/content/browser/xr/service/xr_runtime_manager_impl.cc
++++ b/content/browser/xr/service/xr_runtime_manager_impl.cc
+@@ -251,6 +251,13 @@ void XRRuntimeManagerImpl::RemoveService(VRServiceImpl* service) {
+   }
+ }
+ 
++void XRRuntimeManagerImpl::NotifySessionGranted(RenderFrameHost* rfh) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  for (VRServiceImpl* service : services_) {
++    service->OnGrantedByBrowser(rfh);
++  }
++}
++
+ BrowserXRRuntimeImpl* XRRuntimeManagerImpl::GetRuntime(
+     device::mojom::XRDeviceId id) {
+   auto it = runtimes_.find(id);
+diff --git a/content/browser/xr/service/xr_runtime_manager_impl.h b/content/browser/xr/service/xr_runtime_manager_impl.h
+index 1092299cb8..89138cb87d 100644
+--- a/content/browser/xr/service/xr_runtime_manager_impl.h
++++ b/content/browser/xr/service/xr_runtime_manager_impl.h
+@@ -70,6 +70,9 @@ class CONTENT_EXPORT XRRuntimeManagerImpl
+   // own this object.
+   void AddService(VRServiceImpl* service);
+   void RemoveService(VRServiceImpl* service);
++  // BitBrowser: tells `rfh`'s document, through its services, that it may
++  // make one immersive-vr request without a press.
++  void NotifySessionGranted(RenderFrameHost* rfh);
+ 
+   BrowserXRRuntimeImpl* GetRuntimeForOptions(
+       device::mojom::XRSessionOptions* options);
+diff --git a/content/public/browser/xr_integration_client.h b/content/public/browser/xr_integration_client.h
+index 24a59b7b04..4c8aa935de 100644
+--- a/content/public/browser/xr_integration_client.h
++++ b/content/public/browser/xr_integration_client.h
+@@ -127,6 +127,12 @@ class CONTENT_EXPORT XrIntegrationClient {
+ CONTENT_EXPORT void CarryImmersiveSessionIntoNavigation(
+     NavigationHandle* handle);
+ 
++// BitBrowser: the page shown in `contents` may make one immersive-vr request
++// without a press, for a short while; it is told by a sessiongranted event on
++// navigator.xr. For a world going back into VR after a window it opened in VR
++// closed itself (a sign-in finished). False if there is no live page.
++CONTENT_EXPORT bool GrantImmersiveSessionToPage(WebContents* contents);
++
+ }  // namespace content
+ 
+ #endif  // CONTENT_PUBLIC_BROWSER_XR_INTEGRATION_CLIENT_H_
+diff --git a/third_party/blink/renderer/core/frame/local_dom_window.cc b/third_party/blink/renderer/core/frame/local_dom_window.cc
+index f36ed41328..f1ea9f72bc 100644
+--- a/third_party/blink/renderer/core/frame/local_dom_window.cc
++++ b/third_party/blink/renderer/core/frame/local_dom_window.cc
+@@ -31,6 +31,7 @@
+ #include <utility>
+ 
+ #include "base/command_line.h"
++#include "base/logging.h"
+ #include "base/metrics/histogram_macros.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/trace_event/trace_id_helper.h"
+@@ -56,6 +57,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_value.h"
++#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+ #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_scroll_to_options.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_void_function.h"
+@@ -1310,6 +1312,51 @@ void LocalDOMWindow::DispatchPostMessage(
+                                       location, source_agent_cluster_id);
+ }
+ 
++namespace {
++
++// BitBrowser: test builds (the switch bitbrowser-log-messages, given only when
++// the build sends a test log) log each message a page is sent from another
++// window or frame: who sent it, to which page, and its "t" and "nonce" if it
++// has them (BitLogin's hello, frame, grant, done). Never anything else in it.
++void LogBitBrowserMessage(LocalDOMWindow* window, MessageEvent* event) {
++  String t = "-";
++  String nonce = "-";
++  if (LocalFrame* frame = window->GetFrame()) {
++    ScriptState* script_state = ToScriptStateForMainWorld(frame);
++    if (script_state && script_state->ContextIsValid()) {
++      ScriptState::Scope scope(script_state);
++      v8::Isolate* isolate = script_state->GetIsolate();
++      v8::Local<v8::Context> context = script_state->GetContext();
++      v8::TryCatch try_catch(isolate);
++      v8::Local<v8::Value> data = event->data(script_state).V8Value();
++      if (!data.IsEmpty() && data->IsObject()) {
++        v8::Local<v8::Object> object = data.As<v8::Object>();
++        auto read = [&](const char* key) -> String {
++          v8::Local<v8::Value> value;
++          if (!object->Get(context, V8AtomicString(isolate, key))
++                   .ToLocal(&value) ||
++              !value->IsString()) {
++            return "-";
++          }
++          String text = ToCoreString(isolate, value.As<v8::String>());
++          return text.length() > 64 ? text.DeprecatedSubstring(0, 64) : text;
++        };
++        t = read("t");
++        nonce = read("nonce");
++      }
++    }
++  }
++  LOG(WARNING) << "BitBrowser message: to " << window->Url().GetString().Utf8()
++               << " from "
++               << (event->GetSecurityOrigin()
++                       ? event->GetSecurityOrigin()->ToString().Utf8()
++                       : std::string("null"))
++               << " t=" << t.Utf8()
++               << " nonce=" << nonce.Utf8();
++}
++
++}  // namespace
++
+ void LocalDOMWindow::DispatchMessageEventWithOriginCheck(
+     const SecurityOrigin* intended_target_origin,
+     MessageEvent* event,
+@@ -1397,6 +1444,11 @@ void LocalDOMWindow::DispatchMessageEventWithOriginCheck(
+     }
+   }
+ 
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(
++          "bitbrowser-log-messages")) {
++    LogBitBrowserMessage(this, event);
++  }
++
+   event->SetShouldMeasureDataAccessBeforeOrigin();
+ 
+   if (GetFrame() &&
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 778b171b91..bdde26daa8 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -10,6 +10,7 @@
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/xr_integration_client.h"
+ #include "content/public/common/page_zoom.h"
+ #include "third_party/blink/public/common/page/page_zoom.h"
+ #include "url/gurl.h"
+@@ -73,6 +74,14 @@ void JNI_Tab_SetBrowserPanelUp(JNIEnv* env, jboolean up) {
+   WvrDevice::SetBrowserPanelUp(up);
+ }
+ 
++// BitBrowser: the page shown in this tab may go back into VR once, without a
++// press (a window it opened in VR closed itself after a sign-in).
++jboolean JNI_Tab_GrantImmersiveSession(JNIEnv* env,
++                                       const JavaRef<jobject>& jweb_contents) {
++  return content::GrantImmersiveSessionToPage(
++      WebContents::FromJavaWebContents(jweb_contents));
++}
++
+ // BitBrowser: the visitor chose Go back on the browser's panel in VR.
+ void JNI_Tab_CarryNextNavigation(JNIEnv* env) {
+   WolvicXrIntegrationClient::CarryNextNavigation();
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index dcb76fbb5e..980f43d40d 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -211,6 +211,15 @@ public class Tab {
+         TabJni.get().endImmersiveHold();
+     }
+ 
++    /**
++     * BitBrowser: the page shown in this WebContents may go back into VR once, without a press,
++     * for a short while (a window it opened in VR closed itself after a sign-in). It is told by a
++     * sessiongranted event. False if there is no live page.
++     */
++    public static boolean grantImmersiveSession(WebContents webContents) {
++        return TabJni.get().grantImmersiveSession(webContents);
++    }
++
+     /** BitBrowser: the tab's next page load, chosen by the visitor in VR, is carried into VR. */
+     public static void carryNextNavigation() {
+         TabJni.get().carryNextNavigation();
+@@ -235,6 +244,7 @@ public class Tab {
+     @NativeMethods
+     public interface Natives {
+         void setBrowserPanelUp(boolean up);
++        boolean grantImmersiveSession(WebContents webContents);
+         void nswpDoorDeclined(WebContents webContents);
+         void endImmersiveHold();
+         void carryNextNavigation();
+-- 
+2.43.0
+
