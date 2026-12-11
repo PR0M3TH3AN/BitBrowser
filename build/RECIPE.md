@@ -143,13 +143,13 @@ terms, or copies it themselves from a machine that already has it
 
 ## 7. The APK
 
-Use the machine's own LAN address in place of `192.168.68.119`: the test build
-sends its log there.
+The test build sends its log to the one drop page, which is the ThinkPad's
+(`192.168.68.85`, the owner's word, 2026-12-11), wherever the APK is built.
 
 ```bash
 cd ~/bitbrowser-build/wolvic
 JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 sh ~/bitbrowser-build/heavy-build.sh \
-  ./gradlew assembleOculusvrArm64ChromiumGenericDebug -PbitbrowserLogTo=http://192.168.68.119:8898
+  ./gradlew assembleOculusvrArm64ChromiumGenericDebug -PbitbrowserLogTo=http://192.168.68.85:8898
 B=~/bitbrowser-build/apks/bitbrowser-windows-$(date +%F).apk
 cp app/build/outputs/apk/oculusvrArm64ChromiumGeneric/debug/Wolvic-oculusvr-arm64-chromium-generic-debug.apk "$B"
 sha256sum "$B"
@@ -161,13 +161,18 @@ on first use. That's enough to sideload.
 
 ## 8. Serve it to the Quest
 
+There's one drop page, on the ThinkPad. It serves the APKs in
+`~/bitbrowser-build/apks-desktop` there, so an APK built elsewhere is copied
+into that folder. It was started like this; run it the same way on any
+machine that takes over:
+
 ```bash
 cd ~/bitbrowser-build/logs
-BITBROWSER_APKS=$HOME/bitbrowser-build/apks python3 ~/Documents/GitHub/BitBrowser/tools/log-collector.py headset.log 8898
+BITBROWSER_APKS=$HOME/bitbrowser-build/apks-desktop python3 ~/Documents/GitHub/BitBrowser/tools/log-collector.py headset.log 8898
 ```
 
 On the headset, in BitBrowser or the Quest browser, open
-`http://192.168.68.119:8898/`. It has the drop page, and "Download the newest
+`http://192.168.68.85:8898/`. It has the drop page, and "Download the newest
 test build" (`/apk`) gives the newest `bitbrowser-*.apk`. The headset's log
 lands in `headset.log`, and its notes and screenshots in `inbox/`.
 
@@ -209,8 +214,7 @@ cp out/Default/snapshot_blob.bin ~/bitbrowser-build/wolvic/app/src/chromium/asse
 cp out/Default/icudtl.dat out/Default/wolvic.pak ~/bitbrowser-build/wolvic/app/src/chromium/assets/
 ```
 
-Then step 7 (the APK, with `-PbitbrowserLogTo=` set to the desktop's own
-address) and step 8 (serving). Only the Gradle command takes the lock.
+Then step 7 (the APK, with `-PbitbrowserLogTo=` set to the ThinkPad's drop page) and step 8 (copy it into the ThinkPad's `apks-desktop`). Only the Gradle command takes the lock.
 On its first run, Gradle downloads JetBrains Runtime 21 for its daemon (from
 api.foojay.io, set in `wolvic/gradle/gradle-daemon-jvm.properties`) and its
 libraries. Where those downloads aren't allowed, copy `~/.gradle/jdks`,
