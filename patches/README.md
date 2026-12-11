@@ -58,7 +58,9 @@ leave-page question in VR (wolvic 0024); `nswp.can("windows")` answered, the
 world's hands back after a panel, and logs for refused VR, permissions and new
 windows (chromium 0016); a window over a world kept if VR ends, typed into with
 the keyboard under it, its address drawn above it, Back into VR no longer
-refused, and a closing window returning to its world (wolvic 0025).
+refused, and a closing window returning to its world (wolvic 0025); BitBrowser's
+own welcome at first launch in place of Wolvic's terms, its licences in
+Settings, and its logo where Wolvic's was (wolvic 0026).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
