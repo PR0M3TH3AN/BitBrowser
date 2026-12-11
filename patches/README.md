@@ -54,7 +54,11 @@ settings in VR, the kit's hands, 72 Hz and the microphone asked at the start
 (the storage permission kept), the headset's own picker, downloaded apps
 handed to the installer, and the keyboard's path logged (wolvic 0023); the
 microphone and saved sign-ins without a question by default, and no hidden
-leave-page question in VR (wolvic 0024).
+leave-page question in VR (wolvic 0024); `nswp.can("windows")` answered, the
+world's hands back after a panel, and logs for refused VR, permissions and new
+windows (chromium 0016); a window over a world kept if VR ends, typed into with
+the keyboard under it, its address drawn above it, Back into VR no longer
+refused, and a closing window returning to its world (wolvic 0025).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
