@@ -37,18 +37,32 @@ The first build should try that before anything else.
 - Either one is a new dependency to download, so it waits for the owner's yes (the no-downloads
   rule). Its licence would go in Settings › Licences.
 
-## How a BitLogin page asks for a scan
+## The scan channel: how BitLogin's page asks and gets the text
 
-- **Call:** `window.nswp.scanCode()` on the bridge BitBrowser already gives pages (chromium 0002).
-  It returns a promise of the decoded text, or `null` if cancelled or nothing was read in time
-  (60 s).
-- **Only these pages:** the main frame of `https://login.bitportal.network` or
-  `https://bitlogin.network`. No other origin and no frame inside a page can call it. Elsewhere it
-  answers `null` and the camera isn't touched.
-- **Permission:** the headset's camera question is asked the first time a scan is asked for, never
-  at launch. A no is kept, and later scans answer `null` until it's allowed in Settings.
-- **One at a time:** a new call cancels the scan in progress.
-- **Only QR codes, and only text:** the page gets the code's text, never an image.
+BitLogin's spec is bitlogin PR 176, docs/phone-shows-the-code.md, section Q2. The scan goes only to
+BitLogin's own top-level `/headset/` page: never to a world, never to a frame, and never by
+`postMessage`. The channel is this:
+
+- **The call:** `window.nswp.scanCode()`, a function on the bridge BitBrowser's engine puts in
+  pages (chromium 0002). It returns a promise. That promise resolves with the QR code's text, as
+  a string, or with `null` if the scan was cancelled (Menu button), timed out (60 s) or the camera
+  was refused. Nothing else carries the text: no event, no message, no storage.
+- **Where it exists:** the function is only defined in the top-level document of
+  `https://bitlogin.network/headset/` or `https://login.bitportal.network/headset/` (exact
+  origin, path starting `/headset/`). Anywhere else, including frames inside those pages,
+  `window.nswp.scanCode` is `undefined`. So a page can test for the channel with
+  `typeof window.nswp?.scanCode === "function"`, and use the typed code where it's missing (Q7).
+- **Checked twice:** the renderer only defines it for those documents, and the browser process
+  checks the frame's committed address again before opening the camera. A request from anywhere
+  else is refused without touching the camera.
+- **Who can call it:** only the page itself. A world that opened the page can't reach into it
+  (another origin), and a `postMessage` from the world never starts or answers a scan. BitLogin's
+  page also checks its own origin, as its spec says.
+- **When:** only after a press on the page (a user gesture), so a page can't start the camera
+  unseen. One scan at a time; a new call cancels the one in progress and resolves it `null`.
+- **Permission:** the headset's camera question is asked the first time a scan is asked for,
+  never at launch. A no is kept, and later scans resolve `null` until it's allowed in Settings.
+- **Only text:** the page gets the code's text, never an image. The browser reads only QR codes.
 
 ## Seeing the phone while scanning
 
