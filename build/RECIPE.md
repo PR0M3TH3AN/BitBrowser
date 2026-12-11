@@ -174,3 +174,43 @@ lands in `headset.log`, and its notes and screenshots in `inbox/`.
 If a firewall is on: `sudo ufw allow from 192.168.68.0/22 to any port 8898 proto tcp`
 (owner). Serve the debug log only for test builds: it carries the addresses
 visited.
+
+## The short way: a copy of the ThinkPad's tree
+
+If `~/bitbrowser-build` was copied over from the ThinkPad (the owner's rsync,
+`out/Lite` left out), steps 1 to 6 are already done. Both checkouts are on
+their `bitbrowser` branches with every patch committed, including chromium
+0016 and wolvic 0025. The engine's `out/Default` is built up to the change
+before them. The Android SDK and Meta's SDK came with the copy.
+
+Take the heavy lock only for the two build commands, not for the checks
+around them: other sessions' checks wait on it.
+
+```bash
+export PATH="$HOME/bitbrowser-build/depot_tools:$PATH"
+cd ~/bitbrowser-build/chromium/src
+git log --oneline -1    # 88bb21f050 BitBrowser: windows shown in VR, ...
+cd ~/bitbrowser-build/wolvic
+git log --oneline -1    # f56c49c BitBrowser: a window over a world you can type in, ...
+```
+
+If the home folder isn't `/home/user`, fix the two paths in
+`wolvic/local.properties`, then regenerate the engine's build files
+(`gn gen out/Default`, a minute, no lock needed).
+
+The engine, incremental: a handful of files, then the final ThinLTO link.
+
+```bash
+cd ~/bitbrowser-build/chromium/src
+BITBLOCKS_MEMORY_MAX=48G sh ~/bitbrowser-build/heavy-build.sh autoninja -j 10 -C out/Default content_aar ui_aar
+./fix_aar.sh out/Default/Content.aar && ./fix_aar.sh out/Default/ChromiumUi.aar
+cp Content.aar ChromiumUi.aar ~/bitbrowser-build/aar/
+cp out/Default/snapshot_blob.bin ~/bitbrowser-build/wolvic/app/src/chromium/assets/snapshot_blob_64.bin
+cp out/Default/icudtl.dat out/Default/wolvic.pak ~/bitbrowser-build/wolvic/app/src/chromium/assets/
+```
+
+Then step 7 (the APK, with `-PbitbrowserLogTo=` set to the desktop's own
+address) and step 8 (serving). Only the Gradle command takes the lock.
+Gradle downloads its own caches on the first run, a few minutes. Before
+serving, check the new engine is in the APK with the `strings` line in
+step 7.
