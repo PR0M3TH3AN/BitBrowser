@@ -211,6 +211,10 @@ cp out/Default/icudtl.dat out/Default/wolvic.pak ~/bitbrowser-build/wolvic/app/s
 
 Then step 7 (the APK, with `-PbitbrowserLogTo=` set to the desktop's own
 address) and step 8 (serving). Only the Gradle command takes the lock.
-Gradle downloads its own caches on the first run, a few minutes. Before
+On its first run, Gradle downloads JetBrains Runtime 21 for its daemon (from
+api.foojay.io, set in `wolvic/gradle/gradle-daemon-jvm.properties`) and its
+libraries. Where those downloads aren't allowed, copy `~/.gradle/jdks`,
+`~/.gradle/caches` and `~/.gradle/wrapper` from a machine that has built it
+(about 9 GB) while no Gradle is running on either machine. Before
 serving, check the new engine is in the APK with the `strings` line in
 step 7.
