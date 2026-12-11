@@ -1,0 +1,155 @@
+From d0fc36aa97df8bd814b7e31e1c2f5ab6665afffb Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:13:17 -0500
+Subject: [PATCH] BitBrowser: dev builds say so, and open the drop page beside
+ the home page
+
+A build made with a debug-log address (-PbitbrowserLogTo) is a dev build. It is
+called "BitBrowser Dev" in the headset's library and on the welcome screen.
+
+On start, a dev build makes sure its drop page (the log address, where notes,
+screenshots and new builds are) is open in a second window beside the home
+page: straight after Start on a fresh install, and on later starts if no tab
+has it. Restored tabs are kept, and there's never a second drop page.
+
+Release builds are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              |  5 ++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  2 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 47 +++++++++++++++++++
+ .../dialogs/LegalDocumentDialogWidget.java    |  4 ++
+ app/src/main/res/layout/welcome_content.xml   |  1 +
+ app/src/main/res/values/strings.xml           |  1 +
+ 6 files changed, 60 insertions(+)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index c1aea04..fbd7822 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -205,6 +205,11 @@ android {
+         debug {
+             applicationIdSuffix = getDevApplicationIdSuffix()
+             buildConfigField "String", "BITBROWSER_LOG_TO", "\"${project.findProperty('bitbrowserLogTo') ?: ''}\""
++            // BitBrowser: a build with a debug-log address is a dev build, and says so in the
++            // headset's library (the owner, 2026-12-11). Release builds keep "BitBrowser".
++            if (project.findProperty('bitbrowserLogTo')) {
++                resValue 'string', 'app_name', 'BitBrowser Dev'
++            }
+             pseudoLocalesEnabled = true
+         }
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 24e7075..698f2d4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -560,6 +560,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 SettingsStore.getInstance(this).setTermsServiceAccepted(true);
+                 SettingsStore.getInstance(this).setPrivacyPolicyAccepted(true);
+                 showWhatsNewDialogIfNeeded();
++                // BitBrowser: a dev build's drop page beside the home page.
++                mWindows.ensureDevWindows();
+             } else {
+                 // TODO ask for confirmation ("are you really sure that you want to close Wolvic?")
+                 Log.w(LOGTAG, "The user rejected the privacy policy, closing the app.");
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 7050cb3..79e8cff 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -869,6 +869,53 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         }
+ 
+         mAfterRestore = true;
++        if (SettingsStore.getInstance(mContext).isTermsServiceAccepted()) {
++            ensureDevWindows();
++        }
++    }
++
++    /**
++     * BitBrowser: a dev build (one with a debug-log address) keeps its drop page, where the
++     * headset sends notes and screenshots and gets new builds, open in a second window beside
++     * the home page (the owner, 2026-12-11). Restored tabs win; if no tab has the drop page,
++     * it opens in the other window, or in a new one. Never a second drop page.
++     */
++    public void ensureDevWindows() {
++        String logTo = com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO;
++        if (logTo == null || logTo.isEmpty() || mPrivateMode) {
++            return;
++        }
++        String base = logTo.endsWith("/") ? logTo.substring(0, logTo.length() - 1) : logTo;
++        for (Session session : SessionStore.get().getSessions(false)) {
++            String uri = session.getCurrentUri();
++            if (uri != null && uri.startsWith(base)) {
++                return;
++            }
++        }
++        String drop = base + "/";
++        WindowWidget homeWindow = getFocusedWindow();
++        WindowWidget target = null;
++        for (WindowWidget window : getCurrentWindows()) {
++            if (window != homeWindow) {
++                target = window;
++                break;
++            }
++        }
++        if (target == null) {
++            target = addWindow();
++            if (target == null) {
++                return;
++            }
++            target.getSession().loadUri(drop);
++        } else {
++            Session session = SessionStore.get().createSuspendedSession(drop, false);
++            setFirstPaint(target, session);
++            target.setSession(session, WindowWidget.DEACTIVATE_CURRENT_SESSION);
++        }
++        Log.i(LOGTAG, "BitBrowser dev: the drop page opened beside the home page");
++        if (homeWindow != null) {
++            focusWindow(homeWindow);
++        }
+     }
+ 
+     private void removeWindow(@NonNull WindowWidget aWindow) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/LegalDocumentDialogWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/LegalDocumentDialogWidget.java
+index f87cd1c..6d6d0dd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/LegalDocumentDialogWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/LegalDocumentDialogWidget.java
+@@ -107,6 +107,10 @@ public class LegalDocumentDialogWidget extends UIDialog {
+         mBinding.acceptButton.setLayoutParams(start);
+         if (!BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
+             mBinding.testBuildNote.setVisibility(View.VISIBLE);
++            android.widget.TextView title = mBinding.scrollbar.findViewById(R.id.welcomeTitle);
++            if (title != null) {
++                title.setText(R.string.bitbrowser_welcome_title_dev);
++            }
+         }
+         View link = mBinding.scrollbar.findViewById(R.id.welcomeLicencesLink);
+         ViewGroup licences = mBinding.scrollbar.findViewById(R.id.welcomeLicences);
+diff --git a/app/src/main/res/layout/welcome_content.xml b/app/src/main/res/layout/welcome_content.xml
+index 5493ef5..ec8bed4 100644
+--- a/app/src/main/res/layout/welcome_content.xml
++++ b/app/src/main/res/layout/welcome_content.xml
+@@ -23,6 +23,7 @@
+     </FrameLayout>
+ 
+     <TextView
++        android:id="@+id/welcomeTitle"
+         style="@style/policyTitle"
+         android:text="@string/bitbrowser_welcome_title" />
+ 
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 9d77db7..44a08fa 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2611,6 +2611,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <!-- These strings are displayed in the privacy dialog on first launch. -->
+     <!-- BitBrowser's first-launch screen and licences (the owner, 2026-12-11). -->
+     <string name="bitbrowser_welcome_title">Welcome to BitBrowser</string>
++    <string name="bitbrowser_welcome_title_dev">Welcome to BitBrowser Dev</string>
+     <string name="bitbrowser_welcome_body">A free, open-source browser for walking the spatial web. Built on Wolvic, by Igalia, and on Chromium. Not made or endorsed by Igalia, Mozilla, Google or Meta.</string>
+     <string name="bitbrowser_licences_link">Licences</string>
+     <string name="bitbrowser_welcome_start">Start</string>
+-- 
+2.43.0
+
