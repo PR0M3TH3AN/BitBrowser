@@ -1,0 +1,206 @@
+From c59d638ca2c18c28ab58da088349a4f4953da042 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:18:41 -0500
+Subject: [PATCH] BitBrowser: Tabs in the menu, and a dev build's two windows
+ side by side
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+☰ has Tabs, which opens the tabs panel (switch, close, New tab). With the
+toolbar hidden, as it is by default, the panel shows over the window rather
+than above the hidden toolbar.
+
+In a dev build, the home page and drop page windows sit evenly either side of
+straight ahead, not one ahead and one to its left: every window is turned
+together by half the gap between them, again after leaving VR.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  8 +++
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 49 ++++++++++++++++++-
+ .../ui/widgets/menus/HamburgerMenuWidget.java | 11 +++++
+ app/src/main/cpp/BrowserWorld.cpp             | 11 +++++
+ app/src/main/cpp/BrowserWorld.h               |  2 +
+ app/src/main/res/values/strings.xml           |  1 +
+ 6 files changed, 81 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 698f2d4..7cf6c07 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1452,6 +1452,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         // Show the window in front of you when you exit immersive mode.
+         recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
++        // BitBrowser, dev builds: two windows evenly either side again.
++        mWindows.centerTwoWindows();
+ 
+         Handler handler = new Handler(Looper.getMainLooper());
+         handler.postDelayed(() -> {
+@@ -2563,6 +2565,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void togglePassthroughNative();
+     private native void setLockEnabledNative(@LockMode int aLockMode);
+     private native void recenterUIYawNative(@YawTarget int aTarget);
++    private native void setUIYawNative(float aRadians);
++
++    /** BitBrowser: turn every window together, to the right by aRadians from straight ahead. */
++    public void setUIYaw(float aRadians) {
++        queueRunnable(() -> setUIYawNative(aRadians));
++    }
+     private native void setControllersVisibleNative(boolean aVisible);
+     private native void runCallbackNative(long aCallback);
+     private native void deleteCallbackNative(long aCallback);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 79e8cff..28c94e1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -889,6 +889,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         for (Session session : SessionStore.get().getSessions(false)) {
+             String uri = session.getCurrentUri();
+             if (uri != null && uri.startsWith(base)) {
++                centerTwoWindows();
+                 return;
+             }
+         }
+@@ -916,6 +917,35 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         if (homeWindow != null) {
+             focusWindow(homeWindow);
+         }
++        centerTwoWindows();
++    }
++
++    /**
++     * BitBrowser, dev builds: two windows sit evenly either side of straight ahead (the owner:
++     * "side by side"), not one ahead and one to its left. Wolvic places the second window to the left of
++     * the front one; every window is turned together to the right by half the gap between their
++     * centres. Recentering the view undoes it, as it does any turn.
++     */
++    public void centerTwoWindows() {
++        String logTo = com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO;
++        if (logTo == null || logTo.isEmpty()) {
++            return;
++        }
++        WindowWidget front = getFrontWindow();
++        WindowWidget left = getLeftWindow();
++        if (getCurrentWindows().size() != 2 || front == null || left == null) {
++            return;
++        }
++        float width = front.getPlacement().worldWidth;
++        float padding = WidgetPlacement.dpToMeters(WidgetPlacement.dpDimension(mContext, R.dimen.multi_window_padding));
++        float radius = Math.abs(WidgetPlacement.getWindowWorldZ(mContext));
++        if (width <= 0 || radius <= 0) {
++            return;
++        }
++        float between = (mStoredCurvedMode || mForcedCurvedMode)
++                ? (width + padding) / radius
++                : (float) Math.atan((width + padding) / radius);
++        ((com.igalia.wolvic.VRBrowserActivity) mContext).setUIYaw(between / 2.0f);
+     }
+ 
+     private void removeWindow(@NonNull WindowWidget aWindow) {
+@@ -1289,7 +1319,24 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             mTabsWidget.setTabDelegate(this);
+         }
+ 
+-        mTabsWidget.getPlacement().parentHandle = mWidgetManager.getTray().getHandle();
++        // BitBrowser: above the toolbar when it's shown; otherwise over the focused window
++        // (the toolbar is hidden by default, and ☰ opens the tabs too).
++        WidgetPlacement tabsPlacement = mTabsWidget.getPlacement();
++        if (mWidgetManager.getTray().isVisible() || getFocusedWindow() == null) {
++            tabsPlacement.parentHandle = mWidgetManager.getTray().getHandle();
++            tabsPlacement.parentAnchorY = 1.0f;
++            tabsPlacement.anchorY = 0.0f;
++            tabsPlacement.rotationAxisX = 1.0f;
++            tabsPlacement.rotation = (float) Math.toRadians(45);
++            tabsPlacement.translationZ = 0.0f;
++        } else {
++            tabsPlacement.parentHandle = getFocusedWindow().getHandle();
++            tabsPlacement.parentAnchorY = 0.5f;
++            tabsPlacement.anchorY = 0.5f;
++            tabsPlacement.rotationAxisX = 0.0f;
++            tabsPlacement.rotation = 0.0f;
++            tabsPlacement.translationZ = WidgetPlacement.unitFromMeters(0.15f);
++        }
+         mTabsWidget.setPrivateMode(mPrivateMode);
+         mTabsWidget.setDelegate(() -> mWidgetManager.getTray().setTabsWidgetVisible(false));
+         mWidgetManager.getTray().setTabsWidgetVisible(true);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
+index 91b658f..cf43079 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/HamburgerMenuWidget.java
+@@ -344,6 +344,17 @@ public class HamburgerMenuWidget extends UIWidget implements
+                     (VRBrowserActivity) getContext(),
+                     androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.getInstance(((VRBrowserActivity) getContext()).getApplication()))
+                     .get(com.igalia.wolvic.ui.viewmodel.TrayViewModel.class);
++            // BitBrowser: the tabs one press away, with the toolbar hidden (the owner, 2026-12-11).
++            mItems.add(new HamburgerMenuAdapter.MenuItem.Builder(
++                    HamburgerMenuAdapter.MenuItem.TYPE_DEFAULT,
++                    (menuItem) -> {
++                        onDismiss();
++                        mWidgetManager.getWindows().onTabsClicked();
++                        return null;
++                    })
++                    .withTitle(getContext().getString(R.string.bitbrowser_menu_tabs))
++                    .withIcon(R.drawable.ic_icon_tray_tabs)
++                    .build());
+             mItems.add(new HamburgerMenuAdapter.MenuItem.Builder(
+                     HamburgerMenuAdapter.MenuItem.TYPE_DEFAULT,
+                     (menuItem) -> {
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 146faa9..270180b 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -1913,6 +1913,12 @@ BrowserWorld::SetControllersVisible(const bool aVisible) {
+   m.controllers->SetVisible(aVisible);
+ }
+ 
++void
++BrowserWorld::SetUIYaw(const float aRadians) {
++  m.widgetsYaw = vrb::Matrix::Rotation(vrb::Vector(0.0f, 1.0f, 0.0f), -aRadians);
++  UpdateVisibleWidgets();
++}
++
+ void
+ BrowserWorld::RecenterUIYaw(const YawTarget aTarget) {
+   vrb::Matrix head = m.device->GetHeadTransform();
+@@ -2473,6 +2479,11 @@ JNI_METHOD(void, setControllersVisibleNative)
+   crow::BrowserWorld::Instance().SetControllersVisible(aVisible);
+ }
+ 
++JNI_METHOD(void, setUIYawNative)
++(JNIEnv*, jobject, jfloat aRadians) {
++  crow::BrowserWorld::Instance().SetUIYaw(aRadians);
++}
++
+ JNI_METHOD(void, recenterUIYawNative)
+ (JNIEnv*, jobject, jint aTarget) {
+   crow::BrowserWorld::YawTarget value = crow::BrowserWorld::YawTarget::ALL;
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index bedd723..e445f60 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -73,6 +73,8 @@ public:
+   void SetControllersVisible(const bool aVisible);
+   enum class YawTarget { ALL, WIDGETS };
+   void RecenterUIYaw(const YawTarget aTarget);
++  // BitBrowser: turn every window together, to the right by aRadians from straight ahead.
++  void SetUIYaw(const float aRadians);
+   void SetCylinderDensity(const float aDensity);
+   enum class WebXRInterstialState { FORCED, ALLOW_DISMISS, HIDDEN };
+   void SetWebXRInterstitalState(const WebXRInterstialState aState);
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 44a08fa..f445363 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2773,6 +2773,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+ 
+     <!-- BitBrowser: the browser's own Airlock, shown when a page in VR asks for a door. -->
+     <string name="bitbrowser_menu_settings" translatable="false">Settings</string>
++    <string name="bitbrowser_menu_tabs" translatable="false">Tabs</string>
+     <string name="bitbrowser_menu_show_toolbar" translatable="false">Show toolbar</string>
+     <string name="bitbrowser_menu_hide_toolbar" translatable="false">Hide toolbar</string>
+     <string name="bitbrowser_airlock_title" translatable="false">Going to another place</string>
+-- 
+2.43.0
+

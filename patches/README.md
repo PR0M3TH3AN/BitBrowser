@@ -62,7 +62,8 @@ refused, and a closing window returning to its world (wolvic 0025); BitBrowser's
 own welcome at first launch in place of Wolvic's terms, its licences in
 Settings, and its logo where Wolvic's was (wolvic 0026); no controller screen
 before the first world (wolvic 0027); dev builds named as such, with the drop
-page opened beside the home page (wolvic 0028).
+page opened beside the home page (wolvic 0028); Tabs in ☰, and a dev build's
+two windows evenly side by side (wolvic 0029).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
