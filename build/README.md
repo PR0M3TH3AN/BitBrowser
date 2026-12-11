@@ -6,6 +6,7 @@ itself is generated and is not kept.
 
 | File | What it is | Where it goes |
 |---|---|---|
+| `RECIPE.md` | From an empty machine to the Quest APK served on the LAN, step by step | read it, don't copy it |
 | `RESUME.md` | The running notes: how far the build got, how to resume, what went wrong | `~/bitbrowser-build/RESUME.md` |
 | `args.gn` | The engine's build arguments, including the three Wolvic needs that its `CHROMIUM.md` leaves out | `chromium/src/out/Default/args.gn` |
 | `heavy-build.sh` | Runs a build under the machine's one heavy-run lock, at low priority | `~/bitbrowser-build/heavy-build.sh` |
