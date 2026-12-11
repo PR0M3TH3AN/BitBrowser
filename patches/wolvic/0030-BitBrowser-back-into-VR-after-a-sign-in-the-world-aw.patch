@@ -1,0 +1,439 @@
+From d3a93d8cab7411a61e7572d6498c6e585c5e9adf Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 15:53:23 -0500
+Subject: [PATCH] BitBrowser: back into VR after a sign-in, the world awake
+ under it, Tabs in VR
+
+- A window a world opened in VR, handed to the flat browser when VR ended,
+  that closes itself (a finished sign-in) offers the world one way back into
+  VR without a press (the engine's grant). Closed by the visitor, it stays flat.
+- A page under a window it opened stays visible to itself, silent, instead of
+  hidden and slowed: a world waiting for its sign-in answers at once.
+- Test builds log each page's visibility, and turn on the engine's message log.
+- Tabs on the Menu button's "Where to?" in VR: the tabs over the world, as
+  Settings is. The world's own tab closes it; another tab or New tab leaves VR
+  for it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/RuntimeImpl.java  |   4 +
+ .../wolvic/browser/api/impl/SessionImpl.java  |  20 +++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  17 +-
+ .../igalia/wolvic/browser/api/WSession.java   |  16 ++
+ .../igalia/wolvic/browser/engine/Session.java |  21 +++
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  27 +++-
+ .../wolvic/ui/widgets/VrTabsWidget.java       | 148 ++++++++++++++++++
+ .../wolvic/ui/widgets/WindowWidget.java       |  19 ++-
+ 8 files changed, 266 insertions(+), 6 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/VrTabsWidget.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index dcaa22f..d670f00 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -188,6 +188,10 @@ public class RuntimeImpl implements WRuntime {
+         CommandLine.init(new String[] {});
+         if (BuildConfig.DEBUG)
+             CommandLine.getInstance().appendSwitchWithValue("enable-logging", "stderr");
++        // BitBrowser: a test build logs each message between windows and frames (who to whom,
++        // its "t" and "nonce" only). Never in a release build: it shows the addresses visited.
++        if (!com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO.isEmpty())
++            CommandLine.getInstance().appendSwitch("bitbrowser-log-messages");
+ 
+         // Disable AndroidUseCorrectWindowBounds (enabled by the field-trial testing config in
+         // M14x): it makes GetBoundsInRootWindow / window.outerWidth/Height report the physical
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index d3e5b67..26a2b5e 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -131,6 +131,8 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+ 
+         assert mTab.getActiveWebContents() != null;
+         WebContents webContents = mTab.getActiveWebContents();
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("visibility", (active ? "shown: " : "hidden: ")
++                + webContents.getVisibleUrl().getSpec());
+         if (active) {
+             webContents.updateWebContentsVisibility(Visibility.VISIBLE);
+         } else {
+@@ -173,6 +175,24 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         org.chromium.wolvic.Tab.carryNextNavigation();
+     }
+ 
++    @Override
++    public void keepAwakeUnderWindow() {
++        if (mTab == null || mTab.getActiveWebContents() == null)
++            return;
++        WebContents webContents = mTab.getActiveWebContents();
++        webContents.updateWebContentsVisibility(Visibility.VISIBLE);
++        webContents.setAudioMuted(true);
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("visibility", "kept awake under its window: "
++                + webContents.getVisibleUrl().getSpec());
++    }
++
++    @Override
++    public boolean grantImmersiveSession() {
++        if (mTab == null || mTab.getActiveWebContents() == null)
++            return false;
++        return org.chromium.wolvic.Tab.grantImmersiveSession(mTab.getActiveWebContents());
++    }
++
+     @Override
+     public void setBrowserPanelUp(boolean up) {
+         org.chromium.wolvic.Tab.setBrowserPanelUp(up);
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 7cf6c07..5cec91b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1443,6 +1443,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             }
+             mWindows.exitImmersiveMode();
+             if (handed != null && mWindows.getFocusedWindow() != null) {
++                handed.setOpenedOverVr(true);
+                 mWindows.getFocusedWindow().onStackSession(handed);
+             }
+             for (WebXRListener listener: mWebXRListeners) {
+@@ -2085,12 +2086,26 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             mVrMenu = new com.igalia.wolvic.ui.widgets.VrMenuWidget(this);
+         }
+         mVrMenu.open(session::goBackInVr, () -> queueRunnable(this::exitImmersiveNative),
+-                this::openSettingsInVr);
++                this::openSettingsInVr, this::openTabsInVr);
+         return true;
+     }
+ 
+     private @Nullable com.igalia.wolvic.ui.widgets.settings.VrSettingsWidget mVrSettings;
+ 
++    private @Nullable com.igalia.wolvic.ui.widgets.VrTabsWidget mVrTabs;
++
++    // BitBrowser: the tabs over the world, from "Where to?".
++    private void openTabsInVr() {
++        if (mWindows == null) {
++            return;
++        }
++        if (mVrTabs == null) {
++            mVrTabs = new com.igalia.wolvic.ui.widgets.VrTabsWidget(this);
++        }
++        Session world = mWindows.getFocusedWindow() != null ? mWindows.getFocusedWindow().getSession() : null;
++        mVrTabs.open(world, mWindows, () -> queueRunnable(this::exitImmersiveNative));
++    }
++
+     // BitBrowser: settings over the world, from "Where to?".
+     private void openSettingsInVr() {
+         if (mVrSettings == null) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index aa59fc2..9ebb6e7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -2603,6 +2603,22 @@ public interface WSession {
+     default void setBrowserPanelUp(boolean up) {
+     }
+ 
++    /**
++     * BitBrowser: this page opened the window now shown over it, and waits for its answer (a
++     * world waiting for its sign-in). It stays visible to itself, so it runs at full speed, but
++     * makes no sound. Its next setActive undoes this.
++     */
++    default void keepAwakeUnderWindow() {
++    }
++
++    /**
++     * BitBrowser: the page shown here may go back into VR once, without a press, for a short
++     * while (a window it opened in VR closed itself after a sign-in). False if it can't.
++     */
++    default boolean grantImmersiveSession() {
++        return false;
++    }
++
+     /**
+      * Go forward in history and assumes the call was based on a user interaction.
+      *
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 42cc72d..7e89076 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -860,6 +860,27 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+      * is shown again where the window was (a sign-in window closing itself,
+      * 2026-12-10). False if there is no such page.
+      */
++    /** BitBrowser: the page that opened this one's window, if it did. */
++    @Nullable
++    public String getParentId() {
++        return mState.mParentId;
++    }
++
++    /**
++     * BitBrowser: this window was shown as a panel over a world in VR, and handed to the flat
++     * browser when VR ended. If it closes itself (a sign-in that finished), the world goes back
++     * into VR (WindowWidget.onCloseRequest).
++     */
++    private boolean mOpenedOverVr;
++
++    public void setOpenedOverVr(boolean aOpenedOverVr) {
++        mOpenedOverVr = aOpenedOverVr;
++    }
++
++    public boolean wasOpenedOverVr() {
++        return mOpenedOverVr;
++    }
++
+     public boolean unstackToParent() {
+         if (mState.mParentId == null) {
+             return false;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 9188719..e88db7e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -32,6 +32,7 @@ public class VrMenuWidget extends UIWidget {
+     private @Nullable Runnable mGoBack;
+     private @Nullable Runnable mLeave;
+     private @Nullable Runnable mSettings;
++    private @Nullable Runnable mTabs;
+ 
+     public VrMenuWidget(Context aContext) {
+         super(aContext);
+@@ -52,11 +53,26 @@ public class VrMenuWidget extends UIWidget {
+         settings.setTextColor(aContext.getColorStateList(R.drawable.dialog_button_text_color));
+         settings.setBackgroundResource(R.drawable.dialog_regular_button_background);
+         settings.setOnClickListener(v -> choose(mSettings));
++        // BitBrowser: the tabs, over the world too.
++        android.widget.Button tabs = new android.widget.Button(aContext);
++        tabs.setText(R.string.bitbrowser_menu_tabs);
++        tabs.setAllCaps(false);
++        tabs.setTextColor(aContext.getColorStateList(R.drawable.dialog_button_text_color));
++        tabs.setBackgroundResource(R.drawable.dialog_regular_button_background);
++        tabs.setOnClickListener(v -> choose(mTabs));
++        final float density = aContext.getResources().getDisplayMetrics().density;
++        android.widget.LinearLayout row = new android.widget.LinearLayout(aContext);
++        row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
++        android.widget.LinearLayout.LayoutParams each = new android.widget.LinearLayout.LayoutParams(
++                (int) (120 * density), (int) (36 * density));
++        each.setMargins((int) (6 * density), 0, (int) (6 * density), 0);
++        row.addView(tabs, each);
++        row.addView(settings, new android.widget.LinearLayout.LayoutParams(each));
+         android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+-                (int) (156 * aContext.getResources().getDisplayMetrics().density),
+-                (int) (36 * aContext.getResources().getDisplayMetrics().density),
++                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
++                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                 android.view.Gravity.CENTER_HORIZONTAL | android.view.Gravity.BOTTOM);
+-        mBinding.descriptionContainer.addView(settings, lp);
++        mBinding.descriptionContainer.addView(row, lp);
+         mBinding.description.setPadding(0, 0, 0,
+                 (int) (44 * aContext.getResources().getDisplayMetrics().density));
+         mBinding.leftButton.setText(R.string.bitbrowser_door_failed_leave);
+@@ -82,10 +98,12 @@ public class VrMenuWidget extends UIWidget {
+         return mGoBack != null;
+     }
+ 
+-    public void open(@NonNull Runnable aGoBack, @NonNull Runnable aLeave, @NonNull Runnable aSettings) {
++    public void open(@NonNull Runnable aGoBack, @NonNull Runnable aLeave, @NonNull Runnable aSettings,
++                     @NonNull Runnable aTabs) {
+         mGoBack = aGoBack;
+         mLeave = aLeave;
+         mSettings = aSettings;
++        mTabs = aTabs;
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(getHandle());
+@@ -107,6 +125,7 @@ public class VrMenuWidget extends UIWidget {
+         mGoBack = null;
+         mLeave = null;
+         mSettings = null;
++        mTabs = null;
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(0);
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrTabsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrTabsWidget.java
+new file mode 100644
+index 0000000..1076a4c
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrTabsWidget.java
+@@ -0,0 +1,148 @@
++/* BitBrowser: the tabs, over a world in VR. This Source Code Form is subject to
++ * the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
++ * distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.ui.widgets;
++
++import android.content.Context;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.utils.BitBrowserDebugLog;
++
++import java.util.List;
++
++/**
++ * BitBrowser: Tabs, from the Menu button's "Where to?" panel while a world is running, drawn over
++ * the world as Settings is (VrSettingsWidget). Picking the world's own tab closes it. Picking
++ * another tab, or New tab, leaves VR for it; the world stays in its tab, with its Enter VR. The
++ * Menu button closes it.
++ */
++public class VrTabsWidget extends TabsWidget {
++    private static final String LOGTAG = "BitBrowserVrTabs";
++
++    private static final float WIDTH_METERS = 1.3f;
++    private static final float DISTANCE_METERS = 1.5f;
++
++    private boolean mOpen;
++    private @Nullable Session mWorld;
++    private @Nullable TabDelegate mWindows;
++    private @Nullable Runnable mLeaveVr;
++
++    public VrTabsWidget(Context aContext) {
++        super(aContext);
++        setTabDelegate(new TabDelegate() {
++            @Override
++            public void onTabAdd() {
++                leaveThen(() -> {
++                    if (mWindows != null) mWindows.onTabAdd();
++                });
++            }
++
++            @Override
++            public void onTabSelect(Session aTab) {
++                if (aTab == mWorld) {
++                    return; // The world's own tab: back to it (the panel closes).
++                }
++                leaveThen(() -> {
++                    if (mWindows != null) mWindows.onTabSelect(aTab);
++                });
++            }
++
++            @Override
++            public void onTabsClose(List<Session> aTabs) {
++                if (mWorld != null && aTabs.contains(mWorld)) {
++                    leaveThen(() -> {
++                        if (mWindows != null) mWindows.onTabsClose(aTabs);
++                    });
++                } else if (mWindows != null) {
++                    mWindows.onTabsClose(aTabs);
++                }
++            }
++
++            @Override
++            public void onTabsBookmark(List<Session> aTabs) {
++                if (mWindows != null) mWindows.onTabsBookmark(aTabs);
++            }
++
++            @Override
++            public void onTabSync() {
++                if (mWindows != null) mWindows.onTabSync();
++            }
++        });
++    }
++
++    @Override
++    protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
++        super.initializeWidgetPlacement(aPlacement);
++        aPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++        aPlacement.parentHandle = -1;
++        aPlacement.parentAnchorX = 0.5f;
++        aPlacement.parentAnchorY = 0.5f;
++        aPlacement.anchorX = 0.5f;
++        aPlacement.anchorY = 0.5f;
++        aPlacement.rotationAxisX = 0.0f;
++        aPlacement.rotation = 0.0f;
++        aPlacement.worldWidth = WIDTH_METERS; // world units are metres; translations are dp
++        aPlacement.translationX = 0.0f;
++        aPlacement.translationY = 0.0f;
++        aPlacement.translationZ = -WidgetPlacement.unitFromMeters(DISTANCE_METERS);
++        aPlacement.cylinder = false;
++        aPlacement.layer = false;
++    }
++
++    public boolean isOpen() {
++        return mOpen;
++    }
++
++    /**
++     * @param aWorld the tab of the world running now.
++     * @param aWindows where tab choices go once out of VR (Windows).
++     * @param aLeaveVr ends the world's session, as Leave VR does.
++     */
++    public void open(@Nullable Session aWorld, @NonNull TabDelegate aWindows, @NonNull Runnable aLeaveVr) {
++        mWorld = aWorld;
++        mWindows = aWindows;
++        mLeaveVr = aLeaveVr;
++        mOpen = true;
++        setDelegate(this::close);
++        show(REQUEST_FOCUS);
++        if (mWidgetManager != null) {
++            mWidgetManager.setImmersivePanel(getHandle());
++            mWidgetManager.setImmersivePanelDismiss(this::close);
++        }
++        Log.i(LOGTAG, "tabs in VR");
++    }
++
++    /** Leave VR, then do what was picked, on the flat browser. */
++    private void leaveThen(@NonNull Runnable aThen) {
++        Runnable leave = mLeaveVr;
++        BitBrowserDebugLog.record("tabs", "leaving VR for another tab");
++        if (leave != null) {
++            leave.run();
++        }
++        // The world's session ends first, so the tab it leaves isn't swapped out under it.
++        postDelayed(aThen, 300);
++    }
++
++    public void close() {
++        if (isVisible()) {
++            hide(KEEP_WIDGET);
++        }
++    }
++
++    @Override
++    public void hide(@HideFlags int aHideFlags) {
++        super.hide(aHideFlags);
++        if (mOpen) {
++            mOpen = false;
++            if (mWidgetManager != null) {
++                mWidgetManager.setImmersivePanelDismiss(null);
++                mWidgetManager.setImmersivePanel(0);
++            }
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 2e2020d..6637805 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -1392,7 +1392,16 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         aSession.updateLastUse();
+         Session current = mSession;
+         setSession(aSession, WindowWidget.DEACTIVATE_CURRENT_SESSION);
+-        current.captureBackgroundBitmap(getWindowWidth(), getWindowHeight()).thenAccept(aVoid -> current.setActive(false));
++        // BitBrowser: a page that opened this window waits for its answer (a world waiting for
++        // its sign-in): it stays awake under it, silent, instead of hidden and slowed.
++        final boolean opener = current != null && current.getId() != null
++                && current.getId().equals(aSession.getParentId());
++        current.captureBackgroundBitmap(getWindowWidth(), getWindowHeight()).thenAccept(aVoid -> {
++            current.setActive(false);
++            if (opener && current.getWSession() != null && current != mSession) {
++                current.getWSession().keepAwakeUnderWindow();
++            }
++        });
+ 
+         // Delay the notification so it it's displayed in the tray when a link in
+         // full screen ones in a new tab. Otherwise the navigation bar has not the correct size and
+@@ -1983,6 +1992,14 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+                 + (mSession != null ? mSession.getCurrentUri() : "none"));
+         Session session = SessionStore.get().getSession(aSession);
+         if (session != null && session == mSession && session.unstackToParent()) {
++            // BitBrowser: a window a world opened in VR, which closed itself (a sign-in that
++            // finished; a cancelled or failed one is closed by the visitor, and stays flat):
++            // the world may go back into VR at once, without a press.
++            if (session.wasOpenedOverVr() && mSession != null && mSession.getWSession() != null) {
++                boolean granted = mSession.getWSession().grantImmersiveSession();
++                com.igalia.wolvic.utils.BitBrowserDebugLog.record("window", "back into VR offered to "
++                        + mSession.getCurrentUri() + ": " + granted);
++            }
+             return;
+         }
+         mWidgetManager.getWindows().onTabsClose(Collections.singletonList(session));
+-- 
+2.43.0
+
