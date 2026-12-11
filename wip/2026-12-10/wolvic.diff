@@ -1,0 +1,669 @@
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
+index 2c2e0d6..6e33b2e 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
+@@ -7,6 +7,7 @@ import com.igalia.wolvic.browser.api.WSession;
+ 
+ import org.chromium.wolvic.PermissionManagerBridge;
+ 
++import java.util.ArrayDeque;
+ import java.util.ArrayList;
+ import java.util.Arrays;
+ import java.util.List;
+@@ -19,11 +20,26 @@ public class ChromiumPermissionDelegate implements PermissionManagerBridge.Deleg
+     private final WSession mSession;
+     private final WSession.PermissionDelegate mPermissionDelegate;
+ 
++    // BitBrowser: the engine's permission bridge has one delegate for the whole
++    // app, and each session used to take it over. When a short-lived session (the
++    // sign-in panel over a world) went away, it left the bridge holding a delegate
++    // with no one behind it, and every later request, a world's "Back into VR"
++    // included, was answered "ask" with no one asking: refused (2026-12-10). The
++    // sessions with a delegate are kept newest first, and when one goes, the
++    // bridge falls back to the one before it.
++    private static final ArrayDeque<ChromiumPermissionDelegate> sActive = new ArrayDeque<>();
++
+     public ChromiumPermissionDelegate(WSession session,
+                                       WSession.PermissionDelegate mPermissionDelegate) {
+         this.mSession = session;
+         this.mPermissionDelegate = mPermissionDelegate;
+-        PermissionManagerBridge.get().setDelegate(this);
++        sActive.removeIf(d -> d.mSession == session);
++        if (mPermissionDelegate != null) {
++            sActive.push(this);
++            PermissionManagerBridge.get().setDelegate(this);
++        } else if (!sActive.isEmpty()) {
++            PermissionManagerBridge.get().setDelegate(sActive.peek());
++        }
+     }
+ 
+     private static @WSession.Permission int toContentPermissionType(
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index b42962e..11883ce 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1426,14 +1426,16 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+ 
+         runOnUiThread(() -> {
+-            // BitBrowser: the panel and the Airlock belong to the session that just ended.
+-            if (mImmersivePanel != null) {
+-                mImmersivePanel.close();
+-            }
++            // BitBrowser: the Airlock belongs to the session that just ended. A
++            // window shown as the panel is kept: the flat browser shows it.
++            Session handed = mImmersivePanel != null ? mImmersivePanel.handOff() : null;
+             if (mAirlock != null) {
+                 mAirlock.close();
+             }
+             mWindows.exitImmersiveMode();
++            if (handed != null && mWindows.getFocusedWindow() != null) {
++                mWindows.getFocusedWindow().onStackSession(handed);
++            }
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onExitWebXR();
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index baf755b..42cc72d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -855,6 +855,25 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         }
+     }
+ 
++    /**
++     * BitBrowser: a window opened by a page goes, and the page that opened it
++     * is shown again where the window was (a sign-in window closing itself,
++     * 2026-12-10). False if there is no such page.
++     */
++    public boolean unstackToParent() {
++        if (mState.mParentId == null) {
++            return false;
++        }
++        Session parent = SessionStore.get().getSession(mState.mParentId);
++        if (parent == null || parent.mState.mDisplay != null) {
++            return false;
++        }
++        for (SessionChangeListener listener: mSessionChangeListeners) {
++            listener.onUnstackSession(this, parent);
++        }
++        return true;
++    }
++
+     public void goForward() {
+         if (mState.mCanGoForward && mState.mSession != null) {
+             mState.mSession.goForward();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index c020324..c722c93 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -12,6 +12,7 @@ import android.view.MotionEvent;
+ import android.view.Surface;
+ 
+ import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
+ 
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.engine.Session;
+@@ -30,7 +31,8 @@ import com.igalia.wolvic.browser.engine.SessionStore;
+  * First milestone only: no address bar or lock yet, no secret, no hold to
+  * summon the browser's own layer.
+  */
+-public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDelegate {
++public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDelegate,
++        WSession.NavigationDelegate {
+     private static final String LOGTAG = "BitBrowserPanel";
+ 
+     // A sign-in page is laid out for about 480 by 760 CSS pixels.
+@@ -40,6 +42,8 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     private static final float PANEL_DISTANCE_METERS = 1.2f;
+ 
+     private Session mSession;
++    // BitBrowser: the window's address, drawn by the browser over the panel.
++    private PanelAddressWidget mAddress;
+     private Surface mSurface;
+     private int mSurfaceWidth;
+     private int mSurfaceHeight;
+@@ -78,12 +82,21 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }
+         mSession = aSession;
+         mSession.addContentListener(this);
++        mSession.addNavigationListener(this);
+         mSession.setActive(true);
+         mSession.updateLastUse();
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(getHandle());
++            // BitBrowser: typing into the window, with the keyboard under it.
++            if (mWidgetManager.getKeyboard() != null) {
++                mWidgetManager.getKeyboard().attachToPanel(this, aSession);
++            }
+         }
++        if (mAddress == null) {
++            mAddress = new PanelAddressWidget(getContext(), PANEL_WIDTH_DP, PANEL_WIDTH_METERS);
++        }
++        mAddress.showFor(getHandle(), aSession.getCurrentUri());
+         Log.i(LOGTAG, "panel opened over the immersive session");
+     }
+ 
+@@ -95,16 +108,54 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         Session session = mSession;
+         mSession = null;
+         if (mWidgetManager != null) {
++            if (mWidgetManager.getKeyboard() != null) {
++                mWidgetManager.getKeyboard().detachFromPanel();
++            }
+             mWidgetManager.setImmersivePanel(0);
+         }
++        if (mAddress != null) {
++            mAddress.hide(REMOVE_WIDGET);
++        }
+         hide(REMOVE_WIDGET);
+         session.removeContentListener(this);
++        session.removeNavigationListener(this);
+         session.surfaceDestroyed();
+         mSurface = null;
+         SessionStore.get().destroySession(session);
+         Log.i(LOGTAG, "panel closed");
+     }
+ 
++    /**
++     * BitBrowser: VR ended while the panel was up. The window it shows is kept
++     * and handed back, for the flat browser to show, so a sign-in in progress is
++     * never lost to a session ending (the Orchestrator, 2026-12-10). Null if no
++     * window was up.
++     */
++    @Nullable
++    public Session handOff() {
++        if (mSession == null) {
++            return null;
++        }
++        Session session = mSession;
++        mSession = null;
++        if (mWidgetManager != null) {
++            if (mWidgetManager.getKeyboard() != null) {
++                mWidgetManager.getKeyboard().detachFromPanel();
++            }
++            mWidgetManager.setImmersivePanel(0);
++        }
++        if (mAddress != null) {
++            mAddress.hide(REMOVE_WIDGET);
++        }
++        hide(REMOVE_WIDGET);
++        session.removeContentListener(this);
++        session.removeNavigationListener(this);
++        session.surfaceDestroyed();
++        mSurface = null;
++        Log.i(LOGTAG, "panel handed to the flat browser: " + session.getCurrentUri());
++        return session;
++    }
++
+     @Override
+     public void setSurfaceTexture(SurfaceTexture aTexture, final int aWidth, final int aHeight, Runnable aFirstDrawCallback) {
+         if (aTexture == null) {
+@@ -143,6 +194,45 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }
+     }
+ 
++    // BitBrowser: a text box in the window takes the keyboard, as a window's page does.
++    @Override
++    public boolean onCheckIsTextEditor() {
++        return mSession != null && mSession.isInputActive();
++    }
++
++    @Override
++    public android.view.inputmethod.InputConnection onCreateInputConnection(final android.view.inputmethod.EditorInfo outAttrs) {
++        WSession session = mSession != null ? mSession.getWSession() : null;
++        return session == null ? null : session.getTextInput().onCreateInputConnection(outAttrs);
++    }
++
++    @Override
++    public boolean onKeyPreIme(int aKeyCode, android.view.KeyEvent aEvent) {
++        if (super.onKeyPreIme(aKeyCode, aEvent)) {
++            return true;
++        }
++        WSession session = mSession != null ? mSession.getWSession() : null;
++        return session != null && session.getTextInput().onKeyPreIme(aKeyCode, aEvent);
++    }
++
++    @Override
++    public boolean onKeyUp(int aKeyCode, android.view.KeyEvent aEvent) {
++        if (super.onKeyUp(aKeyCode, aEvent)) {
++            return true;
++        }
++        WSession session = mSession != null ? mSession.getWSession() : null;
++        return session != null && session.getTextInput().onKeyUp(aKeyCode, aEvent);
++    }
++
++    @Override
++    public boolean onKeyDown(int aKeyCode, android.view.KeyEvent aEvent) {
++        if (super.onKeyDown(aKeyCode, aEvent)) {
++            return true;
++        }
++        WSession session = mSession != null ? mSession.getWSession() : null;
++        return session != null && session.getTextInput().onKeyDown(aKeyCode, aEvent);
++    }
++
+     @Override
+     public void handleTouchEvent(MotionEvent aEvent) {
+         WSession session = mSession != null ? mSession.getWSession() : null;
+@@ -164,6 +254,14 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }
+     }
+ 
++    // WSession.NavigationDelegate: the address over the panel is always the page's own.
++    @Override
++    public void onLocationChange(@NonNull WSession aSession, @Nullable String aUrl) {
++        if (mAddress != null && mSession != null && mSession.getWSession() == aSession) {
++            mAddress.setAddress(aUrl);
++        }
++    }
++
+     // WSession.ContentDelegate
+     @Override
+     public void onCloseRequest(@NonNull WSession aSession) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 5c8c4e6..1e4f61a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -95,6 +95,12 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private LinearLayout mKeyboardLayout;
+     private RelativeLayout mKeyboardContainer;
+     private WindowWidget mAttachedWindow;
++    // BitBrowser: the panel over a VR session the keyboard types into, while it
++    // is up (null otherwise), its window, and the keyboard's own placement
++    // before, given back when the panel goes.
++    private ImmersivePanelWidget mPanel;
++    private Session mPanelSession;
++    private WidgetPlacement mPlacementBeforePanel;
+     private InputConnection mInputConnection;
+     private CompletableFuture<Void> mPostInputCmd;
+     private EditorInfo mEditorInfo = new EditorInfo();
+@@ -479,7 +485,85 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     }
+ 
+     private boolean isAttachToWindowWidget() {
+-        return mFocusedView instanceof WindowWidget;
++        return mFocusedView instanceof WindowWidget || (mPanel != null && mFocusedView == mPanel);
++    }
++
++    // BitBrowser: the page the keyboard types into: the panel's while it is up.
++    private View pageView() {
++        return mPanel != null ? mPanel : mAttachedWindow;
++    }
++
++    /**
++     * BitBrowser: a window shown as a panel over a VR session. The keyboard is
++     * drawn under it, in the scene drawn during the session, and types into it.
++     */
++    public void attachToPanel(@NonNull ImmersivePanelWidget aPanel, @NonNull Session aSession) {
++        if (mPanel == aPanel && mPanelSession == aSession) {
++            return;
++        }
++        if (mPanel != null) {
++            detachFromPanel();
++        }
++        if (mFocusedView != null) {
++            updateFocusedView(null);
++        }
++        if (mSession != null) {
++            mSession.removeTextInputListener(this);
++        }
++        mPanel = aPanel;
++        mPanelSession = aSession;
++        mPanelSession.addTextInputListener(this);
++        mPlacementBeforePanel = mWidgetPlacement.clone();
++        mWidgetManager.removeWidget(this);
++        WidgetPlacement p = mWidgetPlacement;
++        p.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++        p.parentHandle = aPanel.getHandle();
++        p.layer = false;
++        p.cylinder = false;
++        p.anchorX = 0.5f;
++        p.anchorY = 1.0f;
++        p.parentAnchorX = 0.5f;
++        p.parentAnchorY = 0.0f;
++        p.parentAnchorGravity = WidgetPlacement.GRAVITY_DEFAULT;
++        p.translationX = 0.0f;
++        p.translationY = -WidgetPlacement.unitFromMeters(0.03f);
++        p.translationZ = WidgetPlacement.unitFromMeters(0.12f);
++        p.rotationAxisX = 1.0f;
++        p.rotationAxisY = 0.0f;
++        p.rotationAxisZ = 0.0f;
++        p.rotation = (float) Math.toRadians(-25.0f);
++        p.worldWidth = 0.75f;
++        p.visible = false;
++        mWidgetManager.addWidget(this);
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "attached to the panel");
++    }
++
++    /** BitBrowser: the panel went: the keyboard is the window's again. */
++    public void detachFromPanel() {
++        if (mPanel == null) {
++            return;
++        }
++        if (mFocusedView == mPanel) {
++            updateFocusedView(null);
++        }
++        mPanelSession.removeTextInputListener(this);
++        mPanelSession = null;
++        mPanel = null;
++        mWidgetManager.removeWidget(this);
++        if (mPlacementBeforePanel != null) {
++            mWidgetPlacement.copyFrom(mPlacementBeforePanel);
++            mPlacementBeforePanel = null;
++        }
++        mWidgetPlacement.visible = false;
++        if (mAttachedWindow != null) {
++            mWidgetPlacement.parentHandle = mAttachedWindow.getHandle();
++            mSession = mAttachedWindow.getSession();
++        }
++        if (mSession != null) {
++            mSession.addTextInputListener(this);
++        }
++        mWidgetManager.addWidget(this);
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "back with the window");
+     }
+ 
+     public void updateFocusedView(View aFocusedView) {
+@@ -503,6 +587,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         boolean keyboardIsVisible = this.getVisibility() == View.VISIBLE;
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "typing into "
+                 + (aFocusedView == null ? "nothing" : aFocusedView == mAttachedWindow ? "the page"
++                : mPanel != null && aFocusedView == mPanel ? "the panel"
+                 : aFocusedView.getClass().getSimpleName())
+                 + (aFocusedView != null && !aFocusedView.onCheckIsTextEditor() ? " (not a text box)" : "")
+                 + ", connection=" + (mInputConnection != null));
+@@ -532,7 +617,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         }
+ 
+         exitVoiceInputMode();
+-        if (mFocusedView != null && mFocusedView != mAttachedWindow) {
++        if (mFocusedView != null && mFocusedView != pageView()) {
+             mFocusedView.clearFocus();
+         }
+         mWidgetPlacement.visible = false;
+@@ -1413,24 +1498,24 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     public void showSoftInput(@NonNull WSession session) {
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "a page asked for the keyboard; attached="
+                 + (mAttachedWindow != null) + " focused=" + (mFocusedView == null ? "none"
+-                : mFocusedView == mAttachedWindow ? "the page" : mFocusedView.getClass().getSimpleName())
++                : mFocusedView == pageView() ? "the page" : mFocusedView.getClass().getSimpleName())
+                 + " visible=" + (getVisibility() == View.VISIBLE) + " restarted=" + mInputRestarted);
+-        if (mFocusedView != mAttachedWindow || getVisibility() != View.VISIBLE || mInputRestarted) {
+-            post(() -> updateFocusedView(mAttachedWindow));
++        if (mFocusedView != pageView() || getVisibility() != View.VISIBLE || mInputRestarted) {
++            post(() -> updateFocusedView(pageView()));
+         }
+         mInputRestarted = false;
+     }
+ 
+     @Override
+     public void hideSoftInput(@NonNull WSession session) {
+-        if (mFocusedView == mAttachedWindow && getVisibility() == View.VISIBLE) {
++        if (mFocusedView == pageView() && getVisibility() == View.VISIBLE) {
+             dismiss();
+         }
+     }
+ 
+     @Override
+     public void updateSelection(@NonNull WSession session, final int selStart, final int selEnd, final int compositionStart, final int compositionEnd) {
+-        if (mFocusedView != mAttachedWindow || mInputConnection == null) {
++        if (mFocusedView != pageView() || mInputConnection == null) {
+             return;
+         }
+ 
+@@ -1535,7 +1620,10 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     @Override
+     public void onSessionChanged(@NonNull Session aOldSession, @NonNull Session aSession) {
+         aOldSession.removeTextInputListener(this);
+-        aSession.addTextInputListener(this);
++        mSession = aSession;
++        if (mPanel == null) {
++            aSession.addTextInputListener(this);
++        }
+     }
+ 
+     public void simulateVoiceButtonClick() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+new file mode 100644
+index 0000000..7144e0d
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -0,0 +1,92 @@
++package com.igalia.wolvic.ui.widgets;
++
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.net.Uri;
++import android.text.SpannableStringBuilder;
++import android.text.Spanned;
++import android.text.TextUtils;
++import android.text.style.ForegroundColorSpan;
++import android.text.style.StyleSpan;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.widget.TextView;
++
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser: the address of the window shown as a panel over a VR session,
++ * drawn by the browser just above it, never by the page (NSWP browser/spec.md
++ * section 4, `windows`: "with the address drawn by the shell"). The host is
++ * what the visitor reads first; nothing in the page can draw over it.
++ */
++public class PanelAddressWidget extends UIWidget {
++    private static final int HEIGHT_DP = 44;
++    private final TextView mText;
++
++    public PanelAddressWidget(Context aContext, int aWidthDp, float aWorldWidth) {
++        super(aContext);
++        mText = new TextView(aContext);
++        mText.setSingleLine(true);
++        mText.setEllipsize(TextUtils.TruncateAt.END);
++        mText.setGravity(Gravity.CENTER_VERTICAL);
++        mText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
++        mText.setTextColor(Color.rgb(232, 236, 242));
++        mText.setPadding(dp(14), 0, dp(14), 0);
++        mText.setBackgroundColor(Color.rgb(16, 20, 28));
++        addView(mText, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
++        mWidgetPlacement.width = aWidthDp;
++        mWidgetPlacement.worldWidth = aWorldWidth;
++    }
++
++    private int dp(int aDp) {
++        return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, aDp,
++                getResources().getDisplayMetrics());
++    }
++
++    @Override
++    protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
++        aPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++        aPlacement.height = HEIGHT_DP;
++        aPlacement.anchorX = 0.5f;
++        aPlacement.anchorY = 0.0f;
++        aPlacement.parentAnchorX = 0.5f;
++        aPlacement.parentAnchorY = 1.0f;
++        aPlacement.translationY = WidgetPlacement.unitFromMeters(0.01f);
++        aPlacement.cylinder = false;
++        aPlacement.layer = false;
++        aPlacement.visible = false;
++    }
++
++    /** Shows the window's true address, `aUrl`, over the panel with handle `aPanelHandle`. */
++    public void showFor(int aPanelHandle, @Nullable String aUrl) {
++        mWidgetPlacement.parentHandle = aPanelHandle;
++        setAddress(aUrl);
++        show(KEEP_FOCUS);
++    }
++
++    public void setAddress(@Nullable String aUrl) {
++        SpannableStringBuilder b = new SpannableStringBuilder();
++        Uri uri = aUrl != null ? Uri.parse(aUrl) : null;
++        String scheme = uri != null ? uri.getScheme() : null;
++        String host = uri != null ? uri.getHost() : null;
++        if (host == null || host.isEmpty()) {
++            b.append(aUrl != null ? aUrl : "");
++        } else {
++            boolean secure = "https".equals(scheme);
++            b.append(secure ? "🔒 " : "Not secure  ");
++            int start = b.length();
++            b.append(host);
++            b.setSpan(new StyleSpan(Typeface.BOLD), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++            String rest = uri.getEncodedPath();
++            if (rest != null && !rest.isEmpty() && !rest.equals("/")) {
++                int s = b.length();
++                b.append(rest);
++                b.setSpan(new ForegroundColorSpan(Color.rgb(154, 164, 178)), s, b.length(),
++                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
++            }
++        }
++        mText.setText(b);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 16e2cbb..2e2020d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -1404,6 +1404,9 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+ 
+     @Override
+     public void onUnstackSession(Session aSession, Session aParent) {
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("window", "back from "
++                + aSession.getCurrentUri() + " to " + aParent.getCurrentUri()
++                + (mSession == aSession ? "" : " (not shown here)"));
+         if (mSession == aSession) {
+             setSession(aParent, WindowWidget.DEACTIVATE_CURRENT_SESSION);
+         }
+@@ -1976,7 +1979,12 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+ 
+     @Override
+     public void onCloseRequest(@NonNull WSession aSession) {
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("window", "a page closed its own window: "
++                + (mSession != null ? mSession.getCurrentUri() : "none"));
+         Session session = SessionStore.get().getSession(aSession);
++        if (session != null && session == mSession && session.unstackToParent()) {
++            return;
++        }
+         mWidgetManager.getWindows().onTabsClose(Collections.singletonList(session));
+     }
+ 
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 8a7f6fa..4198113 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -745,6 +745,29 @@ BrowserWorld::State::HandleControllerScroll(Controller& controller, int handle)
+ void
+ BrowserWorld::State::UpdateImmersivePanelInput() {
+   WidgetPtr panel = GetWidget(immersivePanelHandle);
++  // BitBrowser: what the controllers can point at: the panel, and what is
++  // drawn with it (the keyboard, while the panel's page is typing).
++  std::vector<WidgetPtr> targets;
++  if (panel) {
++    targets.push_back(panel);
++  }
++  for (WidgetPtr& widget: widgets) {
++    if (widget->GetPlacement() && widget->GetPlacement()->parentHandle == immersivePanelHandle &&
++        widget->IsVisible()) {
++      targets.push_back(widget);
++    }
++  }
++  auto isTarget = [&targets](int32_t aHandle) {
++    if (!aHandle) {
++      return false;
++    }
++    for (WidgetPtr& t: targets) {
++      if (t->GetHandle() == aHandle) {
++        return true;
++      }
++    }
++    return false;
++  };
+   for (Controller& controller: controllers->GetControllers()) {
+     if (!controller.enabled || (controller.index < 0)) {
+       continue;
+@@ -767,47 +790,64 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+       VRBrowser::HandleImmersivePanelDismiss();
+       continue;
+     }
+-    if (!panel || !controller.hasAim) {
++    if (targets.empty() || !controller.hasAim) {
+       continue;
+     }
+-    vrb::Vector hitPoint;
+-    vrb::Vector hitNormal;
+-    float distance = 0.0f;
+-    bool isInWidget = false;
+-    const bool dragging = pressed && wasPressed && controller.widget == immersivePanelHandle;
++    const bool dragging = pressed && wasPressed && isTarget(controller.widget);
+     // The pointing pose: in a session immersiveBeamTransform is the grip pose
+     // and transformMatrix the aim pose relative to the grip (OpenXRInputSource).
+     // The grip's own -Z runs up the handle, well above where the hand points.
+     const vrb::Matrix aim = controller.immersiveBeamTransform.PostMultiply(controller.transformMatrix);
+     const vrb::Vector start = aim.MultiplyPosition(vrb::Vector());
+     const vrb::Vector direction = aim.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f));
+-    if (panel->TestControllerIntersection(start, direction, hitPoint, hitNormal,
+-                                          !dragging, isInWidget, distance) && (isInWidget || dragging)) {
++    WidgetPtr hit;
++    vrb::Vector hitPoint;
++    float best = std::numeric_limits<float>::max();
++    for (WidgetPtr& target: targets) {
++      // While dragging, only what the press began on.
++      if (dragging && target->GetHandle() != controller.widget) {
++        continue;
++      }
++      vrb::Vector point;
++      vrb::Vector normal;
++      float distance = 0.0f;
++      bool isInWidget = false;
++      if (target->TestControllerIntersection(start, direction, point, normal,
++                                             !dragging, isInWidget, distance) &&
++          (isInWidget || dragging) && distance < best) {
++        best = distance;
++        hit = target;
++        hitPoint = point;
++      }
++    }
++    if (hit) {
++      const int32_t handle = hit->GetHandle();
+       float x = 0.0f, y = 0.0f;
+-      panel->ConvertToWidgetCoordinates(hitPoint, x, y, !dragging);
++      hit->ConvertToWidgetCoordinates(hitPoint, x, y, !dragging);
+       if (x != controller.pointerX || y != controller.pointerY || pressed != wasPressed ||
+-          controller.widget != immersivePanelHandle) {
+-        controller.widget = immersivePanelHandle;
++          controller.widget != handle) {
++        controller.widget = handle;
+         controller.pointerX = x;
+         controller.pointerY = y;
+-        VRBrowser::HandleMotionEvent(immersivePanelHandle, controller.index, jboolean(true), jboolean(pressed), x, y);
++        VRBrowser::HandleMotionEvent(handle, controller.index, jboolean(true), jboolean(pressed), x, y);
+       }
+-    } else if (controller.widget == immersivePanelHandle && pressed != wasPressed) {
+-      // A press or release just after the beam slipped off the panel (pulling
+-      // the trigger moves the hand): it counts where the pointer last was.
+-      VRBrowser::HandleMotionEvent(immersivePanelHandle, controller.index, jboolean(true), jboolean(pressed),
++    } else if (isTarget(controller.widget) && pressed != wasPressed) {
++      // A press or release just after the beam slipped off (pulling the
++      // trigger moves the hand): it counts where the pointer last was.
++      VRBrowser::HandleMotionEvent(controller.widget, controller.index, jboolean(true), jboolean(pressed),
+                                    controller.pointerX, controller.pointerY);
+       if (!pressed) {
+         VRBrowser::HandleMotionEvent(0, controller.index, jboolean(true), jboolean(false), 0.0f, 0.0f);
+         controller.widget = 0;
+       }
+-    } else if (controller.widget && !(pressed && controller.widget == immersivePanelHandle)) {
++    } else if (controller.widget && !(pressed && isTarget(controller.widget))) {
+       VRBrowser::HandleMotionEvent(0, controller.index, jboolean(true), jboolean(pressed), 0.0f, 0.0f);
+       controller.widget = 0;
+     }
+     if (pressed != wasPressed) {
+-      VRB_LOG("BitBrowser panel: controller %d %s, on panel %d, at %.0f,%.0f, ray from %.2f,%.2f,%.2f dir %.2f,%.2f,%.2f",
++      VRB_LOG("BitBrowser panel: controller %d %s, on panel %d, on keyboard %d, at %.0f,%.0f, ray from %.2f,%.2f,%.2f dir %.2f,%.2f,%.2f",
+               controller.index, pressed ? "pressed" : "released", controller.widget == immersivePanelHandle,
++              controller.widget != immersivePanelHandle && isTarget(controller.widget),
+               controller.pointerX, controller.pointerY, start.x(), start.y(), start.z(),
+               direction.x(), direction.y(), direction.z());
+     }

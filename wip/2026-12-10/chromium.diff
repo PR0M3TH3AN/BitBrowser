@@ -1,0 +1,108 @@
+diff --git a/content/browser/xr/service/vr_service_impl.cc b/content/browser/xr/service/vr_service_impl.cc
+index bdef657f33..e896d2b1bc 100644
+--- a/content/browser/xr/service/vr_service_impl.cc
++++ b/content/browser/xr/service/vr_service_impl.cc
+@@ -138,8 +138,8 @@ void RejectSession(device::mojom::VRService::RequestSessionCallback callback,
+                    const std::string& failure_reason_description,
+                    std::unordered_set<device::mojom::XRSessionFeature>*
+                        rejected_features = nullptr) {
+-  DVLOG(2) << __func__
+-           << ": failure reason description=" << failure_reason_description;
++  LOG(WARNING) << "BitBrowser VR request refused (" << error
++               << "): " << failure_reason_description;
+ 
+   webxr::mojom::SessionRejectedRecordPtr session_rejected_record =
+       webxr::mojom::SessionRejectedRecord::New();
+diff --git a/wolvic/browser/vr/wvr_device.cc b/wolvic/browser/vr/wvr_device.cc
+index 5bdbcc109d..88fddc39fd 100644
+--- a/wolvic/browser/vr/wvr_device.cc
++++ b/wolvic/browser/vr/wvr_device.cc
+@@ -43,7 +43,14 @@ void WvrDevice::SetBrowserPanelUp(bool up) {
+     return;
+   }
+   g_panel_up = up;
+-  if (g_device && g_device->HasExclusiveSession()) {
++  // BitBrowser: said even with no session running. Each page's VR service
++  // remembers the last state it was told, and gives it to its next session: a
++  // panel that closed after the session had ended (the sign-in window, when the
++  // world left VR) left the world "blurred", so its next session started with
++  // no hands or controllers (2026-12-10).
++  if (g_device) {
++    LOG(WARNING) << "BitBrowser panel: world told it is "
++                 << (up ? "blurred" : "visible");
+     g_device->OnVisibilityStateChanged(
+         up ? device::mojom::XRVisibilityState::VISIBLE_BLURRED
+            : device::mojom::XRVisibilityState::VISIBLE);
+@@ -164,6 +171,11 @@ void WvrDevice::OnStartPresenting(device::mojom::XRSessionPtr session) {
+ 
+   // Set HasExclusiveSession status to true. This lasts until OnSessionEnded.
+   VRDeviceBase::OnStartPresenting();
++  // BitBrowser: a new session starts as the panel stands now, never as a state
++  // left from an earlier one.
++  OnVisibilityStateChanged(g_panel_up
++                               ? device::mojom::XRVisibilityState::VISIBLE_BLURRED
++                               : device::mojom::XRVisibilityState::VISIBLE);
+ 
+   DCHECK(!exclusive_controller_receiver_.is_bound());
+ 
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 2d8bfdc455..4cfe45693f 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -118,6 +118,12 @@ content::WebContents* WolvicWebContentsDelegate::AddNewContents(
+   if (java_delegate.is_null())
+     return nullptr;
+ 
++  // BitBrowser: whether the new window can talk to the page that opened it
++  // (window.opener, postMessage), for BitLogin's window over a world.
++  LOG(WARNING) << "BitBrowser window: opened by "
++               << source->GetLastCommittedURL().spec() << " for "
++               << target_url.spec() << ", opener kept="
++               << new_contents->HasOpener() << ", gesture=" << user_gesture;
+   Java_WolvicWebContentsDelegate_onCreateNewWindow(
+       env, java_delegate, new_contents->GetJavaWebContents());
+ 
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 538026d0f6..fd9d1f6970 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -27,10 +27,12 @@ namespace wolvic {
+ namespace {
+ 
+ // What this browser offers, by the names agreed in NSWP browser/spec.md
+-// section 4. "windows" waits for the address drawn over the panel, "panels"
+-// for later; anything else, payments above all, is no.
++// section 4. "windows": a window a page opens in VR is shown as a panel over
++// the world, with its address drawn by the browser above it, and stays the
++// opener's real window (2026-12-10). "panels" for later; anything else,
++// payments above all, is no.
+ bool Offers(const std::string& name) {
+-  return name == "navigate" || name == "airlock";
++  return name == "navigate" || name == "airlock" || name == "windows";
+ }
+ 
+ constexpr int kMaxDestinationJson = 16 * 1024;
+diff --git a/wolvic/wolvic_permission_manager.cc b/wolvic/wolvic_permission_manager.cc
+index d4ee58d10e..b3848dcd9c 100644
+--- a/wolvic/wolvic_permission_manager.cc
++++ b/wolvic/wolvic_permission_manager.cc
+@@ -350,6 +350,9 @@ void WolvicPermissionManager::RequestPermissionsFromCurrentDocument(
+   // request.
+   auto* existing_request = FindInProgressRequest(request_description);
+   if (existing_request) {
++    LOG(WARNING) << "BitBrowser permission: joined a request still waiting for "
++                 << request_description.requesting_origin.spec() << " ("
++                 << in_progress_requests_.size() << " waiting)";
+     existing_request->callbacks.emplace_back(std::move(callback));
+     return;
+   }
+@@ -374,6 +377,9 @@ void WolvicPermissionManager::RequestPermissionsFromCurrentDocument(
+     return;
+   }
+ 
++  LOG(WARNING) << "BitBrowser permission: asking the app for "
++               << request_description.requesting_origin.spec() << " ("
++               << request_description.permissions.size() << " kinds)";
+   JNIEnv* env = base::android::AttachCurrentThread();
+   in_progress_requests_.emplace_back(std::make_unique<InProgressRequest>(
+       request_description, std::move(callback)));
