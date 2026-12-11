@@ -1,0 +1,85 @@
+# Phone sign-in by QR: the headset reads the phone's code
+
+Design note, 2026-12-11. The owner's direction (via the Orchestrator): the phone shows a QR code
+and the headset reads it with its cameras. BitLogin writes the spec for what the code carries. This
+note covers BitBrowser's side only. Nothing here is built yet.
+
+## Can BitBrowser use the headset's cameras?
+
+Yes, without Meta's SDK. Meta's Passthrough Camera API is plain Android Camera2:
+
+- **Permission:** `horizonos.permission.HEADSET_CAMERA` (or `android.permission.CAMERA` on older
+  documentation). It's a runtime permission, so the headset asks the visitor once.
+- **Manifest:** `<uses-permission android:name="horizonos.permission.HEADSET_CAMERA"/>` and
+  `<uses-feature android:name="horizonos.feature.HEADSET_CAMERA" android:required="false"/>`.
+  Use `required="false"` so BitBrowser still installs on headsets without the cameras.
+- **Devices:** Quest 3 and 3S, Horizon OS v74 or later, with passthrough on.
+- **Frames:** Camera2. The two passthrough cameras are picked out by Meta's vendor tags
+  `com.meta.extra_metadata.camera_source` and `com.meta.extra_metadata.position`. The page read
+  gives no resolution or frame rate; Meta's native overview, not read yet, has them.
+- **Rules:** Meta's Developer Data Use Policy counts camera images as Device User Data. BitBrowser
+  keeps frames in memory only, decodes them on the headset, and never stores or sends one. Only
+  the decoded text goes to the page.
+
+Not yet known: whether Horizon OS gives the camera to an app while its OpenXR session is running.
+The first build should try that before anything else.
+
+## Decoding the QR code
+
+- **Meta's "Scanner API" is not a QR decoder.** The page is a write-up of the Spatial SDK's
+  Scanner showcase sample: a `CameraController` wrapper with ML Kit object detection, marked
+  deprecated in its repository. It's tied to the Spatial SDK and doesn't read codes. Not used.
+- **Chromium's `BarcodeDetector` doesn't help either.** On Android it calls Google Play
+  Services, which the Quest doesn't have. On desktop Chrome it uses a closed library.
+- **Recommended: zxing-cpp** (Apache-2.0, C++, decodes QR from a grey image). It would go in
+  BitBrowser's native code next to the camera reader. The alternative is ZXing's Java core
+  (Apache-2.0, about 0.5 MB), which is simpler to add but slower.
+- Either one is a new dependency to download, so it waits for the owner's yes (the no-downloads
+  rule). Its licence would go in Settings › Licences.
+
+## The scan channel: how BitLogin's page asks and gets the text
+
+BitLogin's spec is bitlogin PR 176, docs/phone-shows-the-code.md, section Q2. The scan goes only to
+BitLogin's own top-level `/headset/` page: never to a world, never to a frame, and never by
+`postMessage`. The channel is this:
+
+- **The call:** `window.nswp.scanCode()`, a function on the bridge BitBrowser's engine puts in
+  pages (chromium 0002). It returns a promise. That promise resolves with the QR code's text, as
+  a string, or with `null` if the scan was cancelled (Menu button), timed out (60 s) or the camera
+  was refused. Nothing else carries the text: no event, no message, no storage.
+- **Where it exists:** the function is only defined in the top-level document of
+  `https://bitlogin.network/headset/` or `https://login.bitportal.network/headset/` (exact
+  origin, path starting `/headset/`). Anywhere else, including frames inside those pages,
+  `window.nswp.scanCode` is `undefined`. So a page can test for the channel with
+  `typeof window.nswp?.scanCode === "function"`, and use the typed code where it's missing (Q7).
+- **Checked twice:** the renderer only defines it for those documents, and the browser process
+  checks the frame's committed address again before opening the camera. A request from anywhere
+  else is refused without touching the camera.
+- **Who can call it:** only the page itself. A world that opened the page can't reach into it
+  (another origin), and a `postMessage` from the world never starts or answers a scan. BitLogin's
+  page also checks its own origin, as its spec says.
+- **When:** only after a press on the page (a user gesture), so a page can't start the camera
+  unseen. One scan at a time; a new call cancels the one in progress and resolves it `null`.
+- **Permission:** the headset's camera question is asked the first time a scan is asked for,
+  never at launch. A no is kept, and later scans resolve `null` until it's allowed in Settings.
+- **Only text:** the page gets the code's text, never an image. The browser reads only QR codes.
+
+## Seeing the phone while scanning
+
+- **On the flat browser:** Wolvic already has passthrough (OpenXRPassthroughStrategy,
+  XR_FB_passthrough). During a scan, the room behind the window is shown, with a frame in front of
+  the visitor: "Hold your phone's code here".
+- **Inside a world:** the world draws its whole view, so passthrough has to go over it. The plan
+  is a passthrough window (an XR_FB_passthrough layer with its own shape), drawn by the browser in
+  front of the world during the scan. The world stays in VR, with "visible-blurred" as for other
+  browser panels. Whether Horizon OS composites an app's passthrough layer over an immersive
+  WebXR session is the second thing the first build must try.
+- The scan ends by itself once the code is read, or by the Menu button. Passthrough goes away and
+  the world carries on.
+
+## Order of work, after the owner's yes to the decoder download
+
+1. A test build that only opens the camera, both flat and during a world, and logs one frame's
+   size. This answers the two unknowns.
+2. Decoding and `nswp.scanCode()` on the flat browser.
+3. The passthrough window inside a world.
