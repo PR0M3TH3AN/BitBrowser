@@ -88,8 +88,20 @@ What that means in practice:
 - Worth considering: a v3 rotation to a second key made at the same time and
   kept in a third place, so a single future loss is survivable.
 
-Today all builds, including the release build, are signed with the debug key
-in `~/bitbrowser-build`. That's fine for testing and must not ship to anyone.
+**Made, 2026-12-11. The owner holds it.**
+
+- A PKCS12 keystore, alias `bitbrowser`, RSA 4096, made in memory only, never
+  written to disk or put in a repository.
+- The owner keeps it and its backups himself. Where it's kept is never written
+  down anywhere.
+- Its public certificate's SHA-256 fingerprint is
+  `47:7C:4E:16:A8:C9:3E:A1:5B:9B:D6:FE:0E:5C:74:B3:DA:D3:FB:CD:AE:AD:9D:E5:EA:10:27:CE:84:11:A5:FF`.
+  A release BitBrowser must show this signer; `apksigner verify
+  --print-certs` prints it, without colons.
+- Signing a release with it is the owner's own step, each time, never an
+  agent's.
+- Test builds keep the debug key. They must not ship to anyone.
+- **Still to make:** the release-signing key, for the manifest.
 
 ## Privacy
 
@@ -116,8 +128,8 @@ off. This is for sideloaded BitBrowser (the debug-key test builds don't count).
 
 ## Before it can be built
 
-1. The owner decides where the signing key lives and makes it
-   ([TODO](TODO.md), section 10).
+1. ~~The owner decides where the signing key lives and makes it.~~ Made
+   2026-12-11; the owner holds it ([TODO](TODO.md), section 10).
 2. The release-signing key, the same way.
 3. A written release process: build, sign, manifest, sign the manifest,
    publish, each step the owner's yes.
