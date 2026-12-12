@@ -1,0 +1,125 @@
+From 45a1090bea35333285c16c4ec0a0f233f27a1684 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 21:25:27 -0500
+Subject: [PATCH] BitBrowser: a frame's saved sign-in counts as allowed after a
+ restart
+
+Where the app gives a frame its own saved data without asking (the owner's
+default), the engine answers hasStorageAccess and the storage-access
+permission query "granted" from the start, not only after the frame has
+asked in this run. BitLogin's world signer reads its sign-in through that
+grant; after a restart it found "prompt", read its partitioned store, and
+the visitor looked signed out (2026-12-11).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/browser/tab_jni.cc                |  7 +++++++
+ wolvic/java/org/chromium/wolvic/Tab.java |  9 +++++++++
+ wolvic/wolvic_permission_manager.cc      | 13 +++++++++++++
+ wolvic/wolvic_permission_manager.h       |  9 +++++++++
+ 4 files changed, 38 insertions(+)
+
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index bdde26daa8..78f7c04e76 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -23,6 +23,7 @@
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+ #include "wolvic/wolvic_browser_context.h"
+ #include "wolvic/wolvic_content_browser_client.h"
++#include "wolvic/wolvic_permission_manager.h"
+ 
+ using base::android::JavaRef;
+ using base::android::ScopedJavaLocalRef;
+@@ -82,6 +83,12 @@ jboolean JNI_Tab_GrantImmersiveSession(JNIEnv* env,
+       WebContents::FromJavaWebContents(jweb_contents));
+ }
+ 
++// BitBrowser: whether the app gives a frame its own saved data without asking.
++void JNI_Tab_SetStorageAccessWithoutAsking(JNIEnv* env,
++                                           jboolean without_asking) {
++  WolvicPermissionManager::SetStorageAccessWithoutAsking(without_asking);
++}
++
+ // BitBrowser: the visitor chose Go back on the browser's panel in VR.
+ void JNI_Tab_CarryNextNavigation(JNIEnv* env) {
+   WolvicXrIntegrationClient::CarryNextNavigation();
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 980f43d40d..f28ba4eeb0 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -220,6 +220,14 @@ public class Tab {
+         return TabJni.get().grantImmersiveSession(webContents);
+     }
+ 
++    /**
++     * BitBrowser: the app gives a frame its own saved data (storage access) without asking. The
++     * engine then answers a frame that asks whether it has it "granted", after a restart too.
++     */
++    public static void setStorageAccessWithoutAsking(boolean withoutAsking) {
++        TabJni.get().setStorageAccessWithoutAsking(withoutAsking);
++    }
++
+     /** BitBrowser: the tab's next page load, chosen by the visitor in VR, is carried into VR. */
+     public static void carryNextNavigation() {
+         TabJni.get().carryNextNavigation();
+@@ -245,6 +253,7 @@ public class Tab {
+     public interface Natives {
+         void setBrowserPanelUp(boolean up);
+         boolean grantImmersiveSession(WebContents webContents);
++        void setStorageAccessWithoutAsking(boolean withoutAsking);
+         void nswpDoorDeclined(WebContents webContents);
+         void endImmersiveHold();
+         void carryNextNavigation();
+diff --git a/wolvic/wolvic_permission_manager.cc b/wolvic/wolvic_permission_manager.cc
+index b3848dcd9c..a2956cfd8e 100644
+--- a/wolvic/wolvic_permission_manager.cc
++++ b/wolvic/wolvic_permission_manager.cc
+@@ -481,11 +481,24 @@ bool WolvicPermissionManager::MicrophoneAllowed(
+              blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE);
+ }
+ 
++namespace {
++bool g_storage_access_without_asking = false;
++}  // namespace
++
++// static
++void WolvicPermissionManager::SetStorageAccessWithoutAsking(
++    bool without_asking) {
++  g_storage_access_without_asking = without_asking;
++}
++
+ bool WolvicPermissionManager::StorageAccessAllowed(const GURL& embedded,
+                                                    const GURL& top) const {
+   if (!embedded.is_valid() || !top.is_valid()) {
+     return false;
+   }
++  if (g_storage_access_without_asking && !off_the_record_) {
++    return true;
++  }
+   return storage_access_grants_.contains(
+       {net::SchemefulSite(embedded), net::SchemefulSite(top)});
+ }
+diff --git a/wolvic/wolvic_permission_manager.h b/wolvic/wolvic_permission_manager.h
+index 9a4ac0e26a..b6b356c664 100644
+--- a/wolvic/wolvic_permission_manager.h
++++ b/wolvic/wolvic_permission_manager.h
+@@ -114,6 +114,15 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+ 
+  private:
+   explicit WolvicPermissionManager(bool off_the_record);
++
++ public:
++  // BitBrowser: the app gives a frame its own saved data without asking (the
++  // owner's default). Then a frame's storage access already counts as granted
++  // when it asks whether it has it, after a restart too, instead of only once
++  // it has asked in this run.
++  static void SetStorageAccessWithoutAsking(bool without_asking);
++
++ private:
+   void CompleteRequest(InProgressRequest* in_progress_request);
+   void RequestContentPermissions(JNIEnv* env,
+                                  InProgressRequest* in_progress_request);
+-- 
+2.43.0
+
