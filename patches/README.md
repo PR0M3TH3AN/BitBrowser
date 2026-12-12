@@ -68,7 +68,8 @@ VR without a press, and a test build's log of each message between windows
 (chromium 0017); a world back in VR when its sign-in window closes itself, kept
 awake under that window, and Tabs over a world in VR (wolvic 0030); a test build's message log in the page
 console (chromium 0018); each press logged with what it hit, and no window turn
-on leaving VR (wolvic 0031).
+on leaving VR (wolvic 0031); a frame's saved sign-in allowed after a restart
+too (chromium 0019, wolvic 0032).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
