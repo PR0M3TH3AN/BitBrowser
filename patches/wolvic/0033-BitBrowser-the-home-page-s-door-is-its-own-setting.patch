@@ -1,0 +1,396 @@
+From bf04163d9ced081ad6b466edd9fc784860a98089 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:13:00 -0500
+Subject: [PATCH 33/34] BitBrowser: the home page's door is its own setting
+
+Choosing another search engine also changed the door, which then only
+focused the search box. The door now leads where Settings, Display, "Home
+page door leads to" says (Cyberspace by default), whatever the search
+engine; the address bar follows the engine. The engine is told the door's
+address, and Nostr-address doors go through that site's Airlock (/go/), so
+no address of ours is written into the app's code paths.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  | 23 ++++++++++++
+ .../api/impl/TabWebContentsDelegate.java      | 22 ++++++++----
+ .../igalia/wolvic/VRBrowserApplication.java   |  1 +
+ .../igalia/wolvic/browser/BitBrowserHome.java | 31 ++++++++++++++++
+ .../igalia/wolvic/browser/SettingsStore.java  | 36 +++++++++++++++++++
+ .../widgets/settings/DisplayOptionsView.java  | 21 +++++++++++
+ .../main/assets/bitbrowser/home/index.html    | 27 +++++++++-----
+ app/src/main/res/layout/options_display.xml   | 12 +++++++
+ app/src/main/res/values/non_L10n.xml          |  1 +
+ app/src/main/res/values/strings.xml           |  2 ++
+ 10 files changed, 161 insertions(+), 15 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 6afbc89..912d3df 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -65,6 +65,28 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         mSessionFinder = new SessionFinderImpl(mTab.getActiveWebContents());
+     }
+ 
++    // BitBrowser: the engine is told where the home page's door leads, now and whenever the
++    // visitor changes it in Settings.
++    private static android.content.SharedPreferences.OnSharedPreferenceChangeListener sDoorListener;
++
++    private static void tellEngineWhereTheDoorLeads(android.content.Context context) {
++        final android.content.Context app = context.getApplicationContext();
++        org.chromium.wolvic.Tab.setDoorAddress(
++                com.igalia.wolvic.browser.SettingsStore.getInstance(app).getBitBrowserDoor());
++        if (sDoorListener != null) {
++            return;
++        }
++        final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
++        sDoorListener = (prefs, changed) -> {
++            if (key.equals(changed)) {
++                org.chromium.wolvic.Tab.setDoorAddress(
++                        com.igalia.wolvic.browser.SettingsStore.getInstance(app).getBitBrowserDoor());
++            }
++        };
++        androidx.preference.PreferenceManager.getDefaultSharedPreferences(app)
++                .registerOnSharedPreferenceChangeListener(sDoorListener);
++    }
++
+     private class ReadyCallback implements RuntimeImpl.Callback {
+         @Override
+         public void onReady() {
+@@ -74,6 +96,7 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+             org.chromium.wolvic.Tab.setStorageAccessWithoutAsking(
+                     !com.igalia.wolvic.browser.SettingsStore.getInstance(
+                             mRuntime.getContainerView().getContext()).isBitBrowserAskMedia());
++            tellEngineWhereTheDoorLeads(mRuntime.getContainerView().getContext());
+             mTab = new TabImpl(
+                     mRuntime.getContainerView().getContext(), SessionImpl.this, mWebContents);
+             mSettings.setWebContents(mTab.getWebContents());
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 7d6600d..06b8866 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -168,8 +168,9 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+             // A door named by a Nostr address: this browser doesn't talk to relays, so the
+             // visitor goes through their portal's Airlock, which looks it up and shows where
+             // it leads (what the kit does in any other browser). Carried into VR.
+-            String way = portalAirlockFor(naddr, carried, inVr);
+-            android.util.Log.i("BitBrowserNswp", "a Nostr-address door, through " + PORTAL_AIRLOCK);
++            String airlock = portalAirlock();
++            String way = portalAirlockFor(airlock, naddr, carried, inVr);
++            android.util.Log.i("BitBrowserNswp", "a Nostr-address door, through " + airlock);
+             loadAsVisitor(way);
+             return;
+         }
+@@ -179,11 +180,18 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+                 .onDeclined(() -> org.chromium.wolvic.Tab.nswpDoorDeclined(mWebContents)));
+     }
+ 
+-    // BitBrowser: the portal whose Airlock looks up Nostr-address doors.
+-    private static final String PORTAL_AIRLOCK = "https://portal.bitblocks.network/go/";
++    // BitBrowser: the portal whose Airlock looks up Nostr-address doors: the site the home
++    // page's door leads to (the visitor's setting, BitPortal's Cyberspace unless changed), at
++    // /go/, where NSWP's browser spec puts a portal's Airlock.
++    private @NonNull String portalAirlock() {
++        String door = com.igalia.wolvic.browser.SettingsStore.getInstance(
++                mSession.mRuntime.getContext()).getBitBrowserDoor();
++        android.net.Uri uri = android.net.Uri.parse(door);
++        return uri.getScheme() + "://" + uri.getEncodedAuthority() + "/go/";
++    }
+ 
+-    private static String portalAirlockFor(@NonNull String naddr, @NonNull String carried,
+-                                           boolean inVr) {
++    private static String portalAirlockFor(@NonNull String airlock, @NonNull String naddr,
++                                           @NonNull String carried, boolean inVr) {
+         StringBuilder hash = new StringBuilder("to=").append(android.net.Uri.encode(naddr));
+         if (inVr) {
+             hash.append("&xr=1");
+@@ -203,7 +211,7 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         } catch (org.json.JSONException ignored) {
+             // Nothing carried, then.
+         }
+-        return PORTAL_AIRLOCK + "#" + hash;
++        return airlock + "#" + hash;
+     }
+ 
+     private @Nullable Boolean isWebXRPresenting() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+index d84e5b6..c0f75fd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+@@ -114,6 +114,7 @@ public class VRBrowserApplication extends Application implements AppServicesProv
+         mPublicSuffixes.prefetch();
+         // BitBrowser: the built-in home page, copied where the engine can open it.
+         com.igalia.wolvic.browser.BitBrowserHome.install(this);
++        com.igalia.wolvic.browser.BitBrowserHome.installDoor(this);
+         com.igalia.wolvic.utils.BitBrowserDebugLog.start(this);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserHome.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserHome.java
+index 9a38631..54df5cf 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserHome.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserHome.java
+@@ -78,6 +78,11 @@ public final class BitBrowserHome {
+         Log.i(LOGTAG, "home page installed in " + dir);
+     }
+ 
++    /** After the copy: the door's address, from Settings, beside the home page. */
++    public static void installDoor(@NonNull Context aContext) {
++        writeDoor(aContext, SettingsStore.getInstance(aContext).getBitBrowserDoor());
++    }
++
+     /** Stands for the search terms in the address written by {@link #writeSearch}. */
+     public static final String QUERY_TOKEN = "BITBROWSERQUERY";
+ 
+@@ -111,6 +116,32 @@ public final class BitBrowserHome {
+         }
+     }
+ 
++    /**
++     * Tells the home page where its door leads: writes {@code door.js} beside it, setting
++     * {@code window.BITBROWSER_DOOR} to the address chosen in Settings, Display (Cyberspace
++     * unless changed). Apart from the search engine.
++     */
++    public static void writeDoor(@NonNull Context aContext, @NonNull String url) {
++        try {
++            File dir = new File(aContext.getApplicationContext().getFilesDir(), ASSETS);
++            if (!dir.isDirectory() && !dir.mkdirs()) {
++                return;
++            }
++            org.json.JSONObject o = new org.json.JSONObject();
++            o.put("url", url);
++            String js = "window.BITBROWSER_DOOR = " + o.toString().replace("</", "<\\/") + ";\n";
++            File tmp = new File(dir, "door.js.tmp");
++            try (OutputStream out = new FileOutputStream(tmp)) {
++                out.write(js.getBytes(java.nio.charset.StandardCharsets.UTF_8));
++            }
++            if (!tmp.renameTo(new File(dir, "door.js"))) {
++                Log.e(LOGTAG, "could not write door.js");
++            }
++        } catch (Exception e) {
++            Log.e(LOGTAG, "could not write door.js: " + e);
++        }
++    }
++
+     private static String read(@NonNull File file) {
+         try (InputStream in = new java.io.FileInputStream(file)) {
+             byte[] bytes = new byte[64];
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 716773f..efc9261 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -456,6 +456,42 @@ public class SettingsStore {
+                 BITBROWSER_ASK_AT_DOORS_DEFAULT);
+     }
+ 
++    /**
++     * BitBrowser: where the home page's door leads, a spatial search or any world. Cyberspace,
++     * BitPortal's spatial search, unless the visitor picks another. It's apart from the search
++     * engine (the address bar follows that). The door's address also decides which press goes
++     * straight into VR from the home page, and whose Airlock looks up Nostr-address doors (that
++     * site's {@code /go/}, as NSWP's browser spec names a portal's Airlock).
++     */
++    public static final String BITBROWSER_DOOR_DEFAULT = "https://portal.bitblocks.network/walk/cyberspace/";
++
++    public @NonNull String getBitBrowserDoor() {
++        String door = mPrefs.getString(mContext.getString(R.string.settings_key_bitbrowser_door),
++                BITBROWSER_DOOR_DEFAULT);
++        return isBitBrowserDoorAddress(door) ? door : BITBROWSER_DOOR_DEFAULT;
++    }
++
++    /** Saves the door's address (the default if it isn't an https address) and tells the home page. */
++    public void setBitBrowserDoor(@Nullable String aDoor) {
++        String door = aDoor == null ? "" : aDoor.trim();
++        if (!door.isEmpty() && !door.contains("://")) {
++            door = "https://" + door;
++        }
++        if (!isBitBrowserDoorAddress(door)) {
++            door = BITBROWSER_DOOR_DEFAULT;
++        }
++        mPrefs.edit().putString(mContext.getString(R.string.settings_key_bitbrowser_door), door).apply();
++        BitBrowserHome.writeDoor(mContext, door);
++    }
++
++    public static boolean isBitBrowserDoorAddress(@Nullable String aDoor) {
++        if (aDoor == null) {
++            return false;
++        }
++        android.net.Uri uri = android.net.Uri.parse(aDoor);
++        return "https".equals(uri.getScheme()) && uri.getHost() != null && !uri.getHost().isEmpty();
++    }
++
+     public boolean isBitBrowserAskMedia() {
+         return mPrefs.getBoolean(mContext.getString(R.string.settings_key_bitbrowser_ask_media), false);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DisplayOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DisplayOptionsView.java
+index e11a4e2..6994198 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DisplayOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DisplayOptionsView.java
+@@ -120,6 +120,12 @@ class DisplayOptionsView extends SettingsView {
+         mBinding.homepageEdit.setOnSaveClickedListener(mHomepageListener);
+         setHomepage(SettingsStore.getInstance(getContext()).getHomepage());
+ 
++        // BitBrowser: where the home page's door leads (Cyberspace unless changed).
++        mBinding.bitbrowserDoorEdit.setHint1(getContext().getString(R.string.bitbrowser_door_hint));
++        mBinding.bitbrowserDoorEdit.setDefaultFirstValue(SettingsStore.BITBROWSER_DOOR_DEFAULT);
++        mBinding.bitbrowserDoorEdit.setFirstText(SettingsStore.getInstance(getContext()).getBitBrowserDoor());
++        mBinding.bitbrowserDoorEdit.setOnSaveClickedListener(mDoorListener);
++
+         mBinding.densityEdit.setHint1(String.valueOf(SettingsStore.DISPLAY_DENSITY_DEFAULT));
+         mBinding.densityEdit.setDefaultFirstValue(String.valueOf(SettingsStore.DISPLAY_DENSITY_DEFAULT));
+         mBinding.densityEdit.setFirstText(Float.toString(SettingsStore.getInstance(getContext()).getDisplayDensity()));
+@@ -166,6 +172,11 @@ class DisplayOptionsView extends SettingsView {
+             mBinding.homepageEdit.cancel();
+         }
+ 
++        if (mBinding.bitbrowserDoorEdit.isEditing()) {
++            editing = true;
++            mBinding.bitbrowserDoorEdit.cancel();
++        }
++
+         return editing;
+     }
+ 
+@@ -218,6 +229,15 @@ class DisplayOptionsView extends SettingsView {
+         }
+     };
+ 
++    private OnClickListener mDoorListener = (view) -> setDoor(mBinding.bitbrowserDoorEdit.getFirstText());
++
++    private void setDoor(String aDoor) {
++        SettingsStore.getInstance(getContext()).setBitBrowserDoor(aDoor);
++        mBinding.bitbrowserDoorEdit.setOnSaveClickedListener(null);
++        mBinding.bitbrowserDoorEdit.setFirstText(SettingsStore.getInstance(getContext()).getBitBrowserDoor());
++        mBinding.bitbrowserDoorEdit.setOnSaveClickedListener(mDoorListener);
++    }
++
+     private OnClickListener mDensityListener = (view) -> {
+         try {
+             float prevDensity = SettingsStore.getInstance(getContext()).getDisplayDensity();
+@@ -288,6 +308,7 @@ class DisplayOptionsView extends SettingsView {
+ 
+ 
+         setHomepage(mDefaultHomepageUrl);
++        setDoor(SettingsStore.BITBROWSER_DOOR_DEFAULT);
+         setAutoplay(SettingsStore.AUTOPLAY_ENABLED, true);
+         setCurvedDisplay(false, true);
+         setHeadLock(SettingsStore.HEAD_LOCK_DEFAULT, true);
+diff --git a/app/src/main/assets/bitbrowser/home/index.html b/app/src/main/assets/bitbrowser/home/index.html
+index cc2e6a9..a7d9fe3 100644
+--- a/app/src/main/assets/bitbrowser/home/index.html
++++ b/app/src/main/assets/bitbrowser/home/index.html
+@@ -2,7 +2,9 @@
+ <!-- BitBrowser's home page: a neon door in a dark room with a fading blue grid,
+      and one search bar. An address opens; anything else is searched with the
+      search engine chosen in Settings (Cyberspace unless the visitor picks
+-     another), through the door. The browser writes that choice to search.js.
++     another). The browser writes that choice to search.js. The door leads
++     where Settings, Display says (Cyberspace unless changed), apart from the
++     search engine; the browser writes that to door.js.
+      Built into the app (no network needed to show it) and copied to the app's
+      own storage on start. Cyberspace is BitPortal's search of WebXR worlds.
+      Design: the "BitBrowser Brand & Home" canvas. -->
+@@ -152,6 +154,7 @@
+ </div>
+ 
+ <script src="search.js"></script>
++<script src="door.js"></script>
+ <script>
+ "use strict";
+ // The mockup's floor grid in one-point perspective; dir -1 draws the ceiling.
+@@ -190,8 +193,15 @@ const ENGINE = (window.BITBROWSER_SEARCH && typeof window.BITBROWSER_SEARCH.url
+                 /^https:\/\//.test(window.BITBROWSER_SEARCH.url))
+   ? window.BITBROWSER_SEARCH
+   : { name: "Cyberspace", url: CYBERSPACE + "#q=BITBROWSERQUERY", home: CYBERSPACE };
++// Where the door leads, written by the browser into door.js: { url }. Its own
++// setting, apart from the search engine; Cyberspace if it's missing.
++const DOOR = (window.BITBROWSER_DOOR && typeof window.BITBROWSER_DOOR.url === "string" &&
++              /^https:\/\//.test(window.BITBROWSER_DOOR.url))
++  ? window.BITBROWSER_DOOR.url : CYBERSPACE;
++const DOOR_NAME = DOOR === CYBERSPACE ? "Cyberspace" : new URL(DOOR).hostname;
++document.getElementById("door").setAttribute("aria-label", "Go through the door to " + DOOR_NAME);
+ q.placeholder = "Search " + ENGINE.name + " or enter a site address";
+-const HINT_ROOM_TEXT = "Type an address to go there, or search " + ENGINE.name + " through the door.";
++const HINT_ROOM_TEXT = "Type an address to go there, search " + ENGINE.name + ", or step through the door into " + DOOR_NAME + ".";
+ hint.textContent = HINT_ROOM_TEXT;
+ 
+ // An address, or null if what was typed isn't one.
+@@ -212,12 +222,13 @@ function goThroughDoor(to, words) {
+ }
+ 
+ // Enter, Search, or the door: an address opens at once; anything else is
+-// searched through the door. The door with nothing typed opens Cyberspace's
+-// front page when Cyberspace is the engine, and otherwise waits for words.
+-function search() {
++// searched with the chosen engine. The door with nothing typed leads where its
++// own setting says, whatever the search engine; Enter or Search with nothing
++// typed waits for words.
++function search(fromDoor) {
+   const t = q.value.trim();
+   if (!t) {
+-    if (ENGINE.home) goThroughDoor(ENGINE.home, "Stepping into " + ENGINE.name + "…");
++    if (fromDoor) goThroughDoor(DOOR, "Stepping into " + DOOR_NAME + "…");
+     else q.focus();
+     return;
+   }
+@@ -225,8 +236,8 @@ function search() {
+   if (to) { location.href = to; return; }
+   goThroughDoor(ENGINE.url.split("BITBROWSERQUERY").join(encodeURIComponent(t)), "Searching " + ENGINE.name + "…");
+ }
+-document.getElementById("search").addEventListener("submit", (e) => { e.preventDefault(); search(); });
+-document.getElementById("door").addEventListener("click", search);
++document.getElementById("search").addEventListener("submit", (e) => { e.preventDefault(); search(false); });
++document.getElementById("door").addEventListener("click", () => search(true));
+ // Coming back here (the Back button) shows the room again, not the flash.
+ addEventListener("pageshow", () => { stage.classList.remove("entering"); hint.textContent = HINT_ROOM_TEXT; });
+ </script>
+diff --git a/app/src/main/res/layout/options_display.xml b/app/src/main/res/layout/options_display.xml
+index 2d3248d..442cadd 100644
+--- a/app/src/main/res/layout/options_display.xml
++++ b/app/src/main/res/layout/options_display.xml
+@@ -55,6 +55,18 @@
+                     app:highlightedTextColor="@color/fog"
+                     app:hintTextColor="@color/iron_blur" />
+ 
++                <!-- BitBrowser: where the home page's door leads, a spatial search or any
++                     world, apart from the search engine. -->
++                <com.igalia.wolvic.ui.views.settings.SingleEditSetting
++                    android:id="@+id/bitbrowser_door_edit"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:width="300dp"
++                    android:inputType="textWebEmailAddress"
++                    app:description="@string/bitbrowser_door"
++                    app:highlightedTextColor="@color/fog"
++                    app:hintTextColor="@color/iron_blur" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/curved_display_switch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index 05c2311..e0f56b6 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -22,6 +22,7 @@
+     <string name="settings_key_bitbrowser_share" translatable="false">settings_bitbrowser_share</string>
+     <string name="settings_key_bitbrowser_ask_at_doors" translatable="false">settings_bitbrowser_ask_at_doors</string>
+     <string name="settings_key_bitbrowser_ask_media" translatable="false">settings_bitbrowser_ask_media</string>
++    <string name="settings_key_bitbrowser_door" translatable="false">settings_bitbrowser_door</string>
+     <string name="settings_key_bitbrowser_door_note_shown" translatable="false">settings_bitbrowser_door_note_shown</string>
+     <string name="settings_key_bitbrowser_body_turn" translatable="false">settings_bitbrowser_body_turn</string>
+     <string name="settings_key_bitbrowser_body_hand" translatable="false">settings_bitbrowser_body_hand</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index f445363..2d7f46e 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2774,6 +2774,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <!-- BitBrowser: the browser's own Airlock, shown when a page in VR asks for a door. -->
+     <string name="bitbrowser_menu_settings" translatable="false">Settings</string>
+     <string name="bitbrowser_menu_tabs" translatable="false">Tabs</string>
++    <string name="bitbrowser_door" translatable="false">Home page door leads to</string>
++    <string name="bitbrowser_door_hint" translatable="false">Cyberspace (default)</string>
+     <string name="bitbrowser_menu_show_toolbar" translatable="false">Show toolbar</string>
+     <string name="bitbrowser_menu_hide_toolbar" translatable="false">Hide toolbar</string>
+     <string name="bitbrowser_airlock_title" translatable="false">Going to another place</string>
+-- 
+2.43.0
+

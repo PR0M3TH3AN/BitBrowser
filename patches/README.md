@@ -69,7 +69,11 @@ VR without a press, and a test build's log of each message between windows
 awake under that window, and Tabs over a world in VR (wolvic 0030); a test build's message log in the page
 console (chromium 0018); each press logged with what it hit, and no window turn
 on leaving VR (wolvic 0031); a frame's saved sign-in allowed after a restart
-too (chromium 0019, wolvic 0032).
+too (chromium 0019, wolvic 0032); the home page's door is its own setting, and
+the engine and Airlock follow it, with no address of ours written in (chromium
+0020, wolvic 0033); the door's worlds are one place for the microphone and
+saved sign-ins (chromium 0022, wolvic 0034; [place.md](../docs/place.md)).
+chromium 0021 is Astra's WebXR handoff trace (branch codex/quest-cadence).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

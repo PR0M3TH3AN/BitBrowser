@@ -42,8 +42,10 @@ It needs no network and loads no fonts or scripts from anywhere.
   rest, and the visitor can pick any of them, as in Chrome or Brave. The
   address bar uses the same choice. The browser writes the choice to
   `search.js` beside the home page (Wolvic patch 0009).
-- **The door with nothing typed** opens Cyberspace's front page when
-  Cyberspace is the engine; with another engine it waits for words.
+- **The door with nothing typed** leads where Settings, Display, "Home page
+  door leads to" says (Cyberspace unless changed), whatever the search engine
+  (since 2026-12-14, [place.md](place.md)). Enter or Search with nothing
+  typed waits for words.
 - **BitPortal doesn't read `#q=` yet** (NSWP backlog item 414), so a
   Cyberspace search opens its front page without the words applied.
 - **Why this is neutral:** a browser maker's own search as the changeable

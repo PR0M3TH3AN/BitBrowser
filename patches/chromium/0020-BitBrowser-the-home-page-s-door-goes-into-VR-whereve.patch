@@ -1,0 +1,140 @@
+From 4530d074de1226a7963e1a1e81ad099fdc6f5001 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 23:13:00 -0500
+Subject: [PATCH] BitBrowser: the home page's door goes into VR wherever its
+ setting leads
+
+The press on the home page's door went straight into VR only for Cyberspace,
+whose address was written into the engine. The app now tells the engine
+where the door leads (the visitor's setting, Cyberspace unless changed), so
+any spatial search the visitor picks gets the same treatment. No address of
+ours stays in the engine.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/browser/tab_jni.cc                |  5 ++++
+ wolvic/browser/wolvic_contents.cc        | 32 ++++++++++++++++++------
+ wolvic/browser/wolvic_contents.h         |  3 +++
+ wolvic/java/org/chromium/wolvic/Tab.java |  9 +++++++
+ 4 files changed, 41 insertions(+), 8 deletions(-)
+
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 78f7c04e76..32d9592e78 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -83,6 +83,11 @@ jboolean JNI_Tab_GrantImmersiveSession(JNIEnv* env,
+       WebContents::FromJavaWebContents(jweb_contents));
+ }
+ 
++// BitBrowser: where the home page's door leads, the visitor's setting.
++void JNI_Tab_SetDoorAddress(JNIEnv* env, std::string& door) {
++  WolvicContents::SetDoorAddress(GURL(door));
++}
++
+ // BitBrowser: whether the app gives a frame its own saved data without asking.
+ void JNI_Tab_SetStorageAccessWithoutAsking(JNIEnv* env,
+                                            jboolean without_asking) {
+diff --git a/wolvic/browser/wolvic_contents.cc b/wolvic/browser/wolvic_contents.cc
+index 2341c63761..85f5093cf6 100644
+--- a/wolvic/browser/wolvic_contents.cc
++++ b/wolvic/browser/wolvic_contents.cc
+@@ -14,6 +14,9 @@
+ #include "content/public/browser/page.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
++#include "base/no_destructor.h"
++#include "url/gurl.h"
++#include "url/url_constants.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ #include "third_party/blink/public/common/manifest/manifest_util.h"
+@@ -97,15 +100,26 @@ namespace {
+ 
+ // BitBrowser: the built-in home page (BitBrowserHome copies it here).
+ constexpr char kHomePageSuffix[] = "/files/bitbrowser/home/index.html";
+-// Its door into Cyberspace, BitPortal's search of WebXR worlds.
+-constexpr char kCyberspace[] = "https://portal.bitblocks.network/walk/cyberspace/";
++
++// Where the home page's door leads: the visitor's choice in the app's
++// settings (Cyberspace unless changed), told by the app. Nothing until then.
++GURL& DoorAddress() {
++  static base::NoDestructor<GURL> door;
++  return *door;
++}
+ 
+ }  // namespace
+ 
+-// BitBrowser: the home page's door into Cyberspace takes the visitor straight
+-// into VR, the press on the door standing for the press on "Enter VR", as at a
+-// door between two worlds. Only from the home page, only the visitor's own
+-// press, and only into Cyberspace; any other address opens as usual.
++// static
++void WolvicContents::SetDoorAddress(const GURL& door) {
++  DoorAddress() = door.is_valid() && door.SchemeIs(url::kHttpsScheme) ? door : GURL();
++}
++
++// BitBrowser: the home page's door takes the visitor straight into VR, the
++// press on the door standing for the press on "Enter VR", as at a door between
++// two worlds. Only from the home page, only the visitor's own press, and only
++// to where the door leads (the visitor's setting, Cyberspace unless changed);
++// any other address opens as usual.
+ void WolvicContents::DidStartNavigation(content::NavigationHandle* handle) {
+   // BitBrowser: held in VR after a failed door or a crash, the tab's next page
+   // load (a reload, Go back, Try again) is carried into VR, whoever starts it;
+@@ -124,8 +138,10 @@ void WolvicContents::DidStartNavigation(content::NavigationHandle* handle) {
+     return;
+   }
+   const GURL& to = handle->GetURL();
+-  if (to.DeprecatedGetOriginAsURL() != GURL(kCyberspace).DeprecatedGetOriginAsURL() ||
+-      !to.path().starts_with(GURL(kCyberspace).path())) {
++  const GURL& door = DoorAddress();
++  if (!door.is_valid() ||
++      to.DeprecatedGetOriginAsURL() != door.DeprecatedGetOriginAsURL() ||
++      !to.path().starts_with(door.path())) {
+     return;
+   }
+   content::CarryImmersiveSessionIntoNavigation(handle);
+diff --git a/wolvic/browser/wolvic_contents.h b/wolvic/browser/wolvic_contents.h
+index 21254793b3..cb13597e29 100644
+--- a/wolvic/browser/wolvic_contents.h
++++ b/wolvic/browser/wolvic_contents.h
+@@ -19,6 +19,9 @@ class WolvicContents : public content::WebContentsObserver {
+  public:
+   static WolvicContents* FromWebContents(content::WebContents* web_contents);
+ 
++  // BitBrowser: where the home page's door leads (the app's setting).
++  static void SetDoorAddress(const GURL& door);
++
+   WolvicContents(std::unique_ptr<content::WebContents> web_contents);
+   void Init();
+ 
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index f28ba4eeb0..ca42ea74ea 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -220,6 +220,14 @@ public class Tab {
+         return TabJni.get().grantImmersiveSession(webContents);
+     }
+ 
++    /**
++     * BitBrowser: where the home page's door leads (the visitor's setting). A press on the door
++     * from the home page to that address goes straight into VR.
++     */
++    public static void setDoorAddress(String door) {
++        TabJni.get().setDoorAddress(door);
++    }
++
+     /**
+      * BitBrowser: the app gives a frame its own saved data (storage access) without asking. The
+      * engine then answers a frame that asks whether it has it "granted", after a restart too.
+@@ -254,6 +262,7 @@ public class Tab {
+         void setBrowserPanelUp(boolean up);
+         boolean grantImmersiveSession(WebContents webContents);
+         void setStorageAccessWithoutAsking(boolean withoutAsking);
++        void setDoorAddress(String door);
+         void nswpDoorDeclined(WebContents webContents);
+         void endImmersiveHold();
+         void carryNextNavigation();
+-- 
+2.43.0
+
