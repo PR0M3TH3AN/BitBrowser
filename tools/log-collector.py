@@ -12,19 +12,22 @@ It also serves a drop page at http://<this computer>:<PORT>/ for sending
 screenshots, links and notes from the headset. They are saved in an "inbox"
 folder next to the log, and each one is noted in the log. With
 BITBROWSER_APKS set to a folder, /apk serves the newest bitbrowser-*.apk in
-it (never one with "release" in its name).
+it (never one with "release" in its name), or the one named in newest.txt in
+that folder if there is one. /builds lists every test build there, each at
+/apk/<its file name>, for side-by-side trials.
 """
 import os
 import re
 import sys
 import time
 import urllib.parse
+import html
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "bitbrowser-headset.log"
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8898
 MAX_BODY = 8 * 1024 * 1024
-MAX_FILE = 64 * 1024 * 1024
+MAX_FILE = 256 * 1024 * 1024
 INBOX = os.path.join(os.path.dirname(os.path.abspath(OUT)), "inbox")
 
 PAGE = """<!DOCTYPE html>
@@ -44,7 +47,7 @@ p.h{color:#9aa4b2;font-size:18px}
 <button id="send">Send text</button>
 <button id="pick">Send screenshots</button><input id="f" type="file" accept="image/*,video/*" multiple>
 <p class="h">Quest screenshots are in Oculus / Screenshots. They're saved on the laptop only.</p>
-<p><a href="/apk" style="color:#f7931a">Download the newest test build</a></p>
+<p><a href="/apk" style="color:#f7931a">Download the newest test build</a> &middot; <a href="/builds" style="color:#f7931a">All test builds</a></p>
 <div id="log"></div>
 <script>
 const log = m => { document.getElementById('log').textContent = m + '\\n' + document.getElementById('log').textContent; };
@@ -74,6 +77,41 @@ document.getElementById('f').onchange = async e => {
 """
 
 
+# The kit's meter (NSWP @nswp/core startMeter) ends its run with a "Send meter
+# report" button that opens http://<this computer>:<PORT>/meter#<report>. A
+# top-level visit is allowed from an https page where a fetch is not; this page
+# reads the report after the "#" (never sent in the request) and posts it here.
+METER_MAX = 64 * 1024
+METER_PAGE = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Meter report</title>
+<style>
+body{font:22px system-ui,sans-serif;background:#10141c;color:#e8ecf2;margin:0;padding:28px;max-width:900px}
+h1{font-size:30px;margin:0 0 18px}
+#s{color:#9fd29f;margin-bottom:18px}
+pre{white-space:pre-wrap;font:16px ui-monospace,monospace;color:#c8d0dc}
+</style></head><body>
+<h1>Meter report</h1>
+<div id="s">Sending...</div>
+<pre id="r"></pre>
+<script>
+(async () => {
+  const s = document.getElementById('s');
+  let text = '';
+  try { text = decodeURIComponent(location.hash.slice(1)); } catch (e) { text = ''; }
+  document.getElementById('r').textContent = text;
+  if (!text.trim()) { s.textContent = 'No report in this address.'; return; }
+  try {
+    const r = await fetch('/drop/meter', {method: 'POST', body: text});
+    s.textContent = r.ok ? 'Sent to the laptop. You can close this page.' : 'Not sent (' + r.status + ')';
+    // A reload sends nothing twice.
+    if (r.ok) history.replaceState(null, '', '/meter');
+  } catch (e) { s.textContent = 'Not sent: ' + e; }
+})();
+</script></body></html>
+"""
+
+
 def note(line):
     with open(OUT, "a", encoding="utf-8") as f:
         f.write("E " + time.strftime("%m-%d %H:%M:%S") + " drop: " + line + "\n")
@@ -92,18 +130,49 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def newest_apk(self):
-        # The newest test build in BITBROWSER_APKS (debug builds only: never
-        # one named "release").
+    def test_apks(self):
+        # The test builds in BITBROWSER_APKS (debug builds only: never one
+        # named "release"), newest first.
         folder = os.environ.get("BITBROWSER_APKS", "")
         if not folder or not os.path.isdir(folder):
-            return None
+            return []
         apks = [os.path.join(folder, n) for n in os.listdir(folder)
                 if n.startswith("bitbrowser-") and n.endswith(".apk") and "release" not in n]
-        return max(apks, key=os.path.getmtime) if apks else None
+        return sorted(apks, key=os.path.getmtime, reverse=True)
 
-    def send_apk(self, head):
-        apk = self.newest_apk()
+    def newest_apk(self):
+        # The one named in newest.txt beside them, if it's one of them;
+        # otherwise the newest. So builds for a trial can sit there without
+        # becoming /apk.
+        apks = self.test_apks()
+        folder = os.environ.get("BITBROWSER_APKS", "")
+        try:
+            with open(os.path.join(folder, "newest.txt")) as f:
+                chosen = f.read().strip()
+            for apk in apks:
+                if os.path.basename(apk) == chosen:
+                    return apk
+        except OSError:
+            pass
+        return apks[0] if apks else None
+
+    def builds_page(self):
+        rows = []
+        newest = self.newest_apk()
+        for apk in self.test_apks():
+            name = os.path.basename(apk)
+            mb = os.path.getsize(apk) / 1e6
+            when = time.strftime("%Y-%m-%d %H:%M", time.localtime(os.path.getmtime(apk)))
+            mark = " (the newest, at /apk)" if apk == newest else ""
+            rows.append('<li><a href="/apk/' + html.escape(urllib.parse.quote(name)) + '">'
+                        + html.escape(name) + "</a> " + f"{mb:.0f} MB, {when}" + mark + "</li>")
+        body = ('<!DOCTYPE html><meta name="viewport" content="width=device-width">'
+                '<title>Test builds</title><body style="font:20px system-ui;background:#0b0d12;'
+                'color:#e6e9ef;padding:1em"><h1>Test builds</h1><ul>' + "".join(rows)
+                + '</ul><p><a href="/" style="color:#f7931a">Back</a></p>')
+        self.reply(200, body.encode(), "text/html; charset=utf-8")
+
+    def send_apk(self, head, apk):
         if not apk:
             return self.reply(404)
         size = os.path.getsize(apk)
@@ -156,7 +225,8 @@ class Handler(BaseHTTPRequestHandler):
             note("download stopped by " + self.client_address[0] + f" (asked from byte {start})")
 
     def apk_route(self, head):
-        """/apk sends the visitor on to /apk/<file name>.apk; True if this was an APK address."""
+        """/apk sends the visitor on to /apk/<file name>.apk, the newest; /apk/<file name>.apk
+        serves any test build by its exact name. True if this was an APK address."""
         if self.path != "/apk" and not self.path.startswith("/apk/"):
             return False
         apk = self.newest_apk()
@@ -165,13 +235,16 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/apk":
             # Browsers name a download after the address's last part: end it in the file's name.
             self.send_response(302)
-            self.send_header("Location", "/apk/" + os.path.basename(apk))
+            self.send_header("Location", "/apk/" + urllib.parse.quote(os.path.basename(apk)))
             self.send_header("Content-Length", "0")
             self.end_headers()
-        elif self.path == "/apk/" + os.path.basename(apk):
-            self.send_apk(head)
         else:
-            self.reply(404)
+            wanted = urllib.parse.unquote(self.path[len("/apk/"):])
+            named = [a for a in self.test_apks() if os.path.basename(a) == wanted]
+            if named:
+                self.send_apk(head, named[0])
+            else:
+                self.reply(404)
         return True
 
     def do_HEAD(self):
@@ -181,6 +254,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.apk_route(False):
             return
+        if self.path == "/builds":
+            return self.builds_page()
+        if self.path == "/meter":
+            note("meter page opened from " + self.client_address[0])
+            return self.reply(200, METER_PAGE.encode(), "text/html; charset=utf-8")
         if self.path not in ("/", "/drop"):
             return self.reply(404)
         note("page opened from " + self.client_address[0])
@@ -192,8 +270,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(413)
         os.makedirs(INBOX, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
+        if url.path == "/drop/meter" and n > METER_MAX:
+            return self.reply(413)
         if url.path == "/drop/text":
             name = stamp + "-note.txt"
+        elif url.path == "/drop/meter":
+            name = stamp + "-meter.txt"
         else:
             given = urllib.parse.parse_qs(url.query).get("name", [""])[0]
             name = stamp + "-" + safe_name(given)

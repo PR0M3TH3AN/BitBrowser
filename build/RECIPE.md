@@ -156,6 +156,19 @@ sha256sum "$B"
 unzip -p "$B" lib/arm64-v8a/libcontent_native.so | strings | grep -c "BitBrowser window: opened by"   # 1 or more: the new engine is in it
 ```
 
+Since wolvic 0035, test builds compile Wolvic's native code at -O2 (it was -O0,
+on the frame path). Two more options:
+
+- `-PbitbrowserNoLog` leaves the test log out: nothing kept or sent, no engine
+  logging to stderr. Use it to measure a world as a visitor would run it.
+- `-PbitbrowserBuildTag=<tag>` names the build apart in the headset's library
+  ("BitBrowser Dev <tag>") and in its version ("<version>-<tag>"), for
+  side-by-side trials.
+
+The drop page lists every test build in `BITBROWSER_APKS` at `/builds`, each
+at `/apk/<file name>`. `/apk` stays the newest, or the file named in
+`newest.txt` in that folder.
+
 The debug build is signed with `~/.android/debug.keystore`, which Gradle makes
 on first use. That's enough to sideload.
 
