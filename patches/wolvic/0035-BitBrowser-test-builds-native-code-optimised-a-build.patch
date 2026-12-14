@@ -1,0 +1,106 @@
+From 42ddcc79f591c6bb40a83259469919b519460c03 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 10:37:47 -0500
+Subject: [PATCH] BitBrowser: test builds' native code optimised; a build
+ without the test log
+
+Wolvic's own native code runs every frame (the frame hand-off, the blitter,
+controllers, OpenXR), and test builds compiled it at -O0: every number taken
+on the headset was against slower code than any visitor would run
+(2026-12-14, CombatRig's frame rate). Debug builds now compile it at -O2,
+with -g kept.
+
+-PbitbrowserNoLog leaves the whole test log out: nothing kept or sent, no
+engine logging to stderr, no message lines. -PbitbrowserBuildTag=<tag>
+names a test build apart ("BitBrowser Dev <tag>", version "-<tag>") for
+side-by-side trials.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              | 27 +++++++++++++++++--
+ .../wolvic/browser/api/impl/RuntimeImpl.java  |  3 ++-
+ .../wolvic/utils/BitBrowserDebugLog.java      |  4 +--
+ 3 files changed, 29 insertions(+), 5 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index fbd7822..739ed38 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -121,6 +121,9 @@ android {
+         // BitBrowser: where a debug build sends its log (BitBrowserDebugLog), e.g.
+         // -PbitbrowserLogTo=http://192.168.68.84:8898; empty sends nothing. Debug builds only.
+         buildConfigField "String", "BITBROWSER_LOG_TO", "\"\""
++        // BitBrowser: the test log (events kept and served in the headset, engine logging to
++        // stderr). Debug builds only, and not with -PbitbrowserNoLog.
++        buildConfigField "boolean", "BITBROWSER_TEST_LOG", "false"
+         buildConfigField "Boolean", "CN_FIRST_RUN_IN_PHONE_UI", "false"
+         buildConfigField "Boolean", "FXA_USE_CHINA_SERVER", "false"
+         buildConfigField "String[]", "SPEECH_SERVICES", "{ com.igalia.wolvic.speech.SpeechServices.VOSK }"
+@@ -204,12 +207,32 @@ android {
+         }
+         debug {
+             applicationIdSuffix = getDevApplicationIdSuffix()
+-            buildConfigField "String", "BITBROWSER_LOG_TO", "\"${project.findProperty('bitbrowserLogTo') ?: ''}\""
++            // BitBrowser: -PbitbrowserNoLog leaves the whole test log out (nothing kept, nothing
++            // sent, no engine logging), to measure a world as a visitor would run it.
++            def noLog = project.hasProperty('bitbrowserNoLog')
++            def logTo = noLog ? '' : (project.findProperty('bitbrowserLogTo') ?: '')
++            buildConfigField "String", "BITBROWSER_LOG_TO", "\"${logTo}\""
++            buildConfigField "boolean", "BITBROWSER_TEST_LOG", noLog ? "false" : "true"
+             // BitBrowser: a build with a debug-log address is a dev build, and says so in the
+             // headset's library (the owner, 2026-12-11). Release builds keep "BitBrowser".
+-            if (project.findProperty('bitbrowserLogTo')) {
++            // -PbitbrowserBuildTag=<tag> names a test build apart from the others ("BitBrowser
++            // Dev <tag>", version "<version>-<tag>"), for side-by-side trials on the headset.
++            def tag = project.findProperty('bitbrowserBuildTag')
++            if (tag) {
++                resValue 'string', 'app_name', "BitBrowser Dev ${tag}"
++                versionNameSuffix = "-${tag}"
++            } else if (logTo) {
+                 resValue 'string', 'app_name', 'BitBrowser Dev'
+             }
++            // BitBrowser: Wolvic's own native code runs every frame (the frame hand-off, the
++            // blitter, controllers, OpenXR). Test builds compiled it at -O0, slower than any
++            // visitor's build (2026-12-14); it's optimised now, with -g kept for symbols.
++            externalNativeBuild {
++                cmake {
++                    cFlags "-O2"
++                    cppFlags "-O2"
++                }
++            }
+             pseudoLocalesEnabled = true
+         }
+     }
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index d670f00..c8d8d59 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -186,7 +186,8 @@ public class RuntimeImpl implements WRuntime {
+         PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
+ 
+         CommandLine.init(new String[] {});
+-        if (BuildConfig.DEBUG)
++        // BitBrowser: not in a test build made without the test log (-PbitbrowserNoLog).
++        if (BuildConfig.DEBUG && com.igalia.wolvic.BuildConfig.BITBROWSER_TEST_LOG)
+             CommandLine.getInstance().appendSwitchWithValue("enable-logging", "stderr");
+         // BitBrowser: a test build logs each message between windows and frames (who to whom,
+         // its "t" and "nonce" only). Never in a release build: it shows the addresses visited.
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+index 3e0e517..df56972 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -65,9 +65,9 @@ public final class BitBrowserDebugLog {
+ 
+     private BitBrowserDebugLog() {}
+ 
+-    /** Whether events are kept: a debug build only. */
++    /** Whether events are kept: a debug build only, unless built with -PbitbrowserNoLog. */
+     public static boolean enabled() {
+-        return BuildConfig.DEBUG;
++        return BuildConfig.DEBUG && BuildConfig.BITBROWSER_TEST_LOG;
+     }
+ 
+     /** Keeps one event (and writes it to the system log, tag BitBrowserDebugLog). */
+-- 
+2.43.0
+

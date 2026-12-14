@@ -74,6 +74,9 @@ the engine and Airlock follow it, with no address of ours written in (chromium
 0020, wolvic 0033); the door's worlds are one place for the microphone and
 saved sign-ins (chromium 0022, wolvic 0034; [place.md](../docs/place.md)).
 chromium 0021 is Astra's WebXR handoff trace (branch codex/quest-cadence).
+Test builds' native code at -O2, a build without the test log
+(-PbitbrowserNoLog), and named test builds (-PbitbrowserBuildTag) (wolvic
+0035).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
