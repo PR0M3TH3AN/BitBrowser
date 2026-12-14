@@ -1,6 +1,6 @@
 # Measuring the WebXR frame path
 
-See [GPU checks and the Quest test route](gpu-check.md) for the browser comparison, viewport patches and local counter reader.
+See [the frame-rate plan](frame-rate-plan.md) for the order of work, and [GPU checks and the Quest test route](gpu-check.md) for the browser comparison, viewport patches and local counter reader.
 
 The target for the reference headset is 72 delivered frames per second, or
 13.89 ms per display interval. Check the actual refresh rate on the device.
