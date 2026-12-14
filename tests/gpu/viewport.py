@@ -13,7 +13,7 @@ def extract(pattern, first, last):
 
 
 usable = extract('chromium/0023-*', 'const auto usable', 'if (usable(')
-coords = extract('wolvic/0035-*', 'const auto setUV', 'setUV(aLeftEye')
+coords = extract('wolvic/0036-*', 'const auto setUV', 'setUV(aLeftEye')
 test = '''
 #include <cassert>
 #include <cmath>

@@ -15,7 +15,7 @@ Keep the existing WebGL 2 path as the comparison baseline. Plan a separate Chrom
 
 ### Dynamic scaling fix
 
-Apply Chromium 0023 after 0021 and Wolvic 0035 together. These patches live in the patch series. They do not alter the installed app or force a lower resolution.
+Apply Chromium 0023 after 0021 and Wolvic 0036 together. These patches live in the patch series. They do not alter the installed app or force a lower resolution.
 
 1. When two immersive views use [dynamic viewport scaling](https://developer.mozilla.org/en-US/docs/Web/API/XRView/requestViewportScale), Blink must return the same right-eye origin that it forwards to the compositor. Shrink the width inside the right half. Keep its origin at the seam.
 2. The Chromium Wolvic manager used only the allocation size. Carry normalized crops on each frame through the existing WebXR frame lifecycle. At the next pose request, send the previously rendered frame's crops through the existing shared state. Keep the texture allocation and GPU fences intact.
