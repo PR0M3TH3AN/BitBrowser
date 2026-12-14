@@ -1,0 +1,787 @@
+From 2833830b6a522a0a0c8eedf0ba5622890e1674ba Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 10:22:21 -0500
+Subject: [PATCH 34/34] BitBrowser: the door's worlds are one place for the
+ microphone
+
+The owner (2026-12-11): BitPortal's worlds are one location; any other site
+asks for itself. The place is the door's site and the worlds it lists in
+/.well-known/bitbrowser-place.json (kept for offline, read again after 12
+hours or when the door changes). The microphone is asked about once for the
+whole place, in VR as a panel, and the answer kept until forgotten in
+Settings, Privacy; any other site is asked once and its answer kept. Saved
+data in a frame is asked for per site outside the place. Unit tests:
+BitBrowserPlaceTest.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  15 +-
+ .../igalia/wolvic/VRBrowserApplication.java   |   1 +
+ .../wolvic/browser/BitBrowserPlace.java       | 371 ++++++++++++++++++
+ .../wolvic/browser/PermissionDelegate.java    | 120 +++++-
+ .../igalia/wolvic/browser/SettingsStore.java  |   4 +
+ .../widgets/settings/PrivacyOptionsView.java  |   2 +
+ app/src/main/res/layout/options_privacy.xml   |   8 +
+ app/src/main/res/values/strings.xml           |   6 +-
+ .../wolvic/browser/BitBrowserPlaceTest.java   |  95 +++++
+ 9 files changed, 598 insertions(+), 24 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 912d3df..29f3bb9 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -73,9 +73,14 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         final android.content.Context app = context.getApplicationContext();
+         org.chromium.wolvic.Tab.setDoorAddress(
+                 com.igalia.wolvic.browser.SettingsStore.getInstance(app).getBitBrowserDoor());
++        // BitBrowser: the engine is told which worlds are one place (the door's site's list), so
++        // a frame of the place inside a page of the place gets its saved data without a question,
++        // after a restart too, and only those carry permissions through doors.
++        tellEngineThePlace();
+         if (sDoorListener != null) {
+             return;
+         }
++        com.igalia.wolvic.browser.BitBrowserPlace.addListener(SessionImpl::tellEngineThePlace);
+         final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
+         sDoorListener = (prefs, changed) -> {
+             if (key.equals(changed)) {
+@@ -87,15 +92,15 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+                 .registerOnSharedPreferenceChangeListener(sDoorListener);
+     }
+ 
++    private static void tellEngineThePlace() {
++        org.chromium.wolvic.Tab.setPlace(
++                com.igalia.wolvic.browser.BitBrowserPlace.origins().toArray(new String[0]));
++    }
++
+     private class ReadyCallback implements RuntimeImpl.Callback {
+         @Override
+         public void onReady() {
+             assert mTab == null;
+-            // BitBrowser: the engine answers a frame's "do I have my saved data?" as the app
+-            // would answer its request (the owner's default: without asking).
+-            org.chromium.wolvic.Tab.setStorageAccessWithoutAsking(
+-                    !com.igalia.wolvic.browser.SettingsStore.getInstance(
+-                            mRuntime.getContainerView().getContext()).isBitBrowserAskMedia());
+             tellEngineWhereTheDoorLeads(mRuntime.getContainerView().getContext());
+             mTab = new TabImpl(
+                     mRuntime.getContainerView().getContext(), SessionImpl.this, mWebContents);
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+index c0f75fd..f43c719 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+@@ -115,6 +115,7 @@ public class VRBrowserApplication extends Application implements AppServicesProv
+         // BitBrowser: the built-in home page, copied where the engine can open it.
+         com.igalia.wolvic.browser.BitBrowserHome.install(this);
+         com.igalia.wolvic.browser.BitBrowserHome.installDoor(this);
++        com.igalia.wolvic.browser.BitBrowserPlace.load(this);
+         com.igalia.wolvic.utils.BitBrowserDebugLog.start(this);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+new file mode 100644
+index 0000000..4e075d9
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -0,0 +1,371 @@
++/* BitBrowser: the worlds that are one place. This Source Code Form is subject to the
++ * terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
++ * distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.browser;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++import androidx.preference.PreferenceManager;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.Locale;
++import java.util.Set;
++import java.util.concurrent.CopyOnWriteArrayList;
++
++/**
++ * BitBrowser: the worlds that are one place for permissions (the owner's word, 2026-12-11:
++ * "Bitportal worlds should be treated as all one location. Any other website ... should be a
++ * per-site basis for permissions").
++ *
++ * <p>The place is the site the home page's door leads to (Settings, Display; BitPortal's
++ * Cyberspace unless changed) and the worlds that site lists. The browser holds no list, key or
++ * address of its own: it reads {@code <door origin>/.well-known/bitbrowser-place.json}, keeps a
++ * copy for when it's offline, and reads it again now and then. To the visitor it reads: the portal
++ * you chose as your door says these worlds are one place. If the file is missing or can't be
++ * read, the place is the door's own site alone and everything else asks per site.
++ *
++ * <p>The file:
++ * <pre>
++ * { "version": 1,
++ *   "origins": ["https://bitportal.network", "https://login.bitportal.network", ...] }
++ * </pre>
++ * Each entry is an https origin (no path). Entries that aren't are skipped.
++ *
++ * <p>In the place, the microphone is asked about once for all of it, and the answer kept for all
++ * of it until the visitor forgets it in Settings, Privacy; frames of the place embedded in pages of
++ * the place get their own saved data (BitLogin's sign-in) without a question. Any other site is
++ * asked once, and its answer kept for that site.
++ */
++public final class BitBrowserPlace {
++    private static final String LOGTAG = "BitBrowserPlace";
++    public static final int VERSION = 1;
++    public static final String WELL_KNOWN = "/.well-known/bitbrowser-place.json";
++    private static final int MAX_BYTES = 512 * 1024;
++    private static final int MAX_ORIGINS = 5000;
++    private static final long REFRESH_AFTER_MS = 12L * 60 * 60 * 1000;
++    private static final String CACHE = "bitbrowser/place.json";
++
++    private static final String PREF_FETCHED = "bitbrowser_place_fetched";
++    private static final String PREF_FROM = "bitbrowser_place_from";
++    private static final String PREF_PLACE_MIC = "bitbrowser_place_mic";
++    private static final String PREF_PLACE_MIC_FOR = "bitbrowser_place_mic_for";
++    private static final String PREF_SITE_ANSWERS = "bitbrowser_site_answers";
++
++    public static final String ALLOW = "allow";
++    public static final String DENY = "deny";
++
++    /** What to do when a page asks for the microphone. */
++    public enum Decision { GRANT, REJECT, ASK_PLACE, ASK_SITE }
++
++    private static volatile Set<String> sOrigins = Collections.emptySet();
++    private static final CopyOnWriteArrayList<Runnable> sListeners = new CopyOnWriteArrayList<>();
++    private static volatile boolean sFetching;
++
++    private BitBrowserPlace() {}
++
++    // ---- Pure rules (tested in BitBrowserPlaceTest) ----
++
++    /** The https origin of an address, lower case ("https://host[:port]"), or null. */
++    public static @Nullable String originOf(@Nullable String url) {
++        if (url == null) {
++            return null;
++        }
++        Uri uri = Uri.parse(url.trim());
++        String scheme = uri.getScheme();
++        String host = uri.getHost();
++        if (!"https".equalsIgnoreCase(scheme) || host == null || host.isEmpty()) {
++            return null;
++        }
++        int port = uri.getPort();
++        return "https://" + host.toLowerCase(Locale.ROOT) + (port > 0 && port != 443 ? ":" + port : "");
++    }
++
++    /**
++     * The place a door's site lists: its own origin, and the origins in its file. A file that is
++     * missing, of another version or unreadable lists nothing more.
++     */
++    public static @NonNull Set<String> parse(@Nullable String json, @Nullable String doorOrigin) {
++        Set<String> origins = new HashSet<>();
++        if (doorOrigin != null) {
++            origins.add(doorOrigin);
++        }
++        if (json == null || json.isEmpty()) {
++            return origins;
++        }
++        try {
++            JSONObject o = new JSONObject(json);
++            if (o.optInt("version", 0) != VERSION) {
++                return origins;
++            }
++            JSONArray list = o.optJSONArray("origins");
++            if (list == null) {
++                return origins;
++            }
++            for (int i = 0; i < list.length() && i < MAX_ORIGINS; i++) {
++                String entry = list.optString(i, "");
++                String origin = originOf(entry);
++                // An origin, not a page: "https://host/" is fine, "https://host/world" is skipped.
++                String path = Uri.parse(entry).getPath();
++                if (origin != null && (path == null || path.isEmpty() || path.equals("/"))) {
++                    origins.add(origin);
++                }
++            }
++        } catch (Exception e) {
++            Log.w(LOGTAG, "the place file couldn't be read: " + e);
++        }
++        return origins;
++    }
++
++    /**
++     * The microphone: a page of the place takes the place's answer, any other site its own.
++     * No answer yet: ask, once for the place or once for the site.
++     */
++    public static @NonNull Decision decide(boolean inPlace, @Nullable String placeAnswer,
++                                           @Nullable String siteAnswer) {
++        String answer = inPlace ? placeAnswer : siteAnswer;
++        if (ALLOW.equals(answer)) {
++            return Decision.GRANT;
++        }
++        if (DENY.equals(answer)) {
++            return Decision.REJECT;
++        }
++        return inPlace ? Decision.ASK_PLACE : Decision.ASK_SITE;
++    }
++
++    // ---- The place now ----
++
++    /** The origins of the place now; empty when the visitor asked to be asked about everything. */
++    public static @NonNull Set<String> origins() {
++        return sOrigins;
++    }
++
++    public static boolean contains(@Nullable String url) {
++        String origin = originOf(url);
++        return origin != null && sOrigins.contains(origin);
++    }
++
++    /** Runs (on the main thread) whenever the place changes. */
++    public static void addListener(@NonNull Runnable listener) {
++        sListeners.add(listener);
++    }
++
++    /**
++     * Reads the kept copy, then the door's site again if the copy is old or from another door.
++     * Called at start and when the door or "Ask before..." changes.
++     */
++    public static void load(@NonNull Context aContext) {
++        final Context context = aContext.getApplicationContext();
++        final SettingsStore settings = SettingsStore.getInstance(context);
++        final String door = originOf(settings.getBitBrowserDoor());
++        if (settings.isBitBrowserAskMedia()) {
++            set(Collections.emptySet());
++            return;
++        }
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        boolean sameDoor = door != null && door.equals(prefs.getString(PREF_FROM, null));
++        set(parse(sameDoor ? readCache(context) : null, door));
++        long fetched = sameDoor ? prefs.getLong(PREF_FETCHED, 0) : 0;
++        if (door != null && System.currentTimeMillis() - fetched > REFRESH_AFTER_MS) {
++            fetch(context, door);
++        }
++    }
++
++    private static void set(@NonNull Set<String> origins) {
++        sOrigins = Collections.unmodifiableSet(origins);
++        Log.i(LOGTAG, "the place: " + origins.size() + " origin(s)");
++        new Handler(Looper.getMainLooper()).post(() -> {
++            for (Runnable listener : sListeners) {
++                listener.run();
++            }
++        });
++    }
++
++    private static void fetch(@NonNull Context context, @NonNull String door) {
++        if (sFetching) {
++            return;
++        }
++        sFetching = true;
++        new Thread(() -> {
++            try {
++                String body = download(door + WELL_KNOWN);
++                if (body == null) {
++                    return;
++                }
++                writeCache(context, body);
++                PreferenceManager.getDefaultSharedPreferences(context).edit()
++                        .putString(PREF_FROM, door)
++                        .putLong(PREF_FETCHED, System.currentTimeMillis())
++                        .apply();
++                // The door may have changed meanwhile.
++                if (door.equals(originOf(SettingsStore.getInstance(context).getBitBrowserDoor()))
++                        && !SettingsStore.getInstance(context).isBitBrowserAskMedia()) {
++                    set(parse(body, door));
++                }
++            } finally {
++                sFetching = false;
++            }
++        }, "BitBrowserPlace").start();
++    }
++
++    private static @Nullable String download(@NonNull String address) {
++        HttpURLConnection connection = null;
++        try {
++            connection = (HttpURLConnection) new URL(address).openConnection();
++            connection.setConnectTimeout(10000);
++            connection.setReadTimeout(10000);
++            connection.setInstanceFollowRedirects(false);
++            connection.setRequestProperty("Accept", "application/json");
++            if (connection.getResponseCode() != 200) {
++                Log.i(LOGTAG, "no place file at " + address + " (" + connection.getResponseCode() + ")");
++                return null;
++            }
++            try (InputStream in = connection.getInputStream()) {
++                ByteArrayOutputStream out = new ByteArrayOutputStream();
++                byte[] buffer = new byte[8192];
++                int read;
++                while ((read = in.read(buffer)) != -1) {
++                    out.write(buffer, 0, read);
++                    if (out.size() > MAX_BYTES) {
++                        Log.w(LOGTAG, "the place file is too big");
++                        return null;
++                    }
++                }
++                return out.toString(StandardCharsets.UTF_8.name());
++            }
++        } catch (Exception e) {
++            Log.i(LOGTAG, "the place file couldn't be fetched: " + e);
++            return null;
++        } finally {
++            if (connection != null) {
++                connection.disconnect();
++            }
++        }
++    }
++
++    private static @Nullable String readCache(@NonNull Context context) {
++        File file = new File(context.getFilesDir(), CACHE);
++        if (!file.isFile() || file.length() > MAX_BYTES) {
++            return null;
++        }
++        try (InputStream in = new java.io.FileInputStream(file)) {
++            byte[] bytes = new byte[(int) file.length()];
++            int n = 0;
++            while (n < bytes.length) {
++                int read = in.read(bytes, n, bytes.length - n);
++                if (read < 0) {
++                    break;
++                }
++                n += read;
++            }
++            return new String(bytes, 0, n, StandardCharsets.UTF_8);
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    private static void writeCache(@NonNull Context context, @NonNull String body) {
++        File file = new File(context.getFilesDir(), CACHE);
++        File dir = file.getParentFile();
++        if (dir != null && !dir.isDirectory() && !dir.mkdirs()) {
++            return;
++        }
++        File tmp = new File(file.getPath() + ".tmp");
++        try (OutputStream out = new FileOutputStream(tmp)) {
++            out.write(body.getBytes(StandardCharsets.UTF_8));
++        } catch (Exception e) {
++            return;
++        }
++        if (!tmp.renameTo(file)) {
++            Log.w(LOGTAG, "could not keep the place file");
++        }
++    }
++
++    // ---- Answers ----
++
++    /** The place's microphone answer, kept for the door's site it was given for. */
++    public static @Nullable String placeMicAnswer(@NonNull Context context) {
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        String door = originOf(SettingsStore.getInstance(context).getBitBrowserDoor());
++        if (door == null || !door.equals(prefs.getString(PREF_PLACE_MIC_FOR, null))) {
++            return null;
++        }
++        return prefs.getString(PREF_PLACE_MIC, null);
++    }
++
++    public static void setPlaceMicAnswer(@NonNull Context context, boolean allowed) {
++        String door = originOf(SettingsStore.getInstance(context).getBitBrowserDoor());
++        PreferenceManager.getDefaultSharedPreferences(context).edit()
++                .putString(PREF_PLACE_MIC, allowed ? ALLOW : DENY)
++                .putString(PREF_PLACE_MIC_FOR, door)
++                .apply();
++        Log.i(LOGTAG, "the place's microphone: " + (allowed ? ALLOW : DENY));
++    }
++
++    /** A site's own answer for one kind ("mic", "storage"), or null. */
++    public static @Nullable String siteAnswer(@NonNull Context context, @NonNull String kind,
++                                              @Nullable String url) {
++        String origin = originOf(url);
++        if (origin == null) {
++            return null;
++        }
++        Set<String> answers = PreferenceManager.getDefaultSharedPreferences(context)
++                .getStringSet(PREF_SITE_ANSWERS, Collections.emptySet());
++        if (answers.contains(kind + " " + origin + " " + ALLOW)) {
++            return ALLOW;
++        }
++        if (answers.contains(kind + " " + origin + " " + DENY)) {
++            return DENY;
++        }
++        return null;
++    }
++
++    public static void setSiteAnswer(@NonNull Context context, @NonNull String kind,
++                                     @Nullable String url, boolean allowed) {
++        String origin = originOf(url);
++        if (origin == null) {
++            return;
++        }
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        Set<String> answers = new HashSet<>(prefs.getStringSet(PREF_SITE_ANSWERS, Collections.emptySet()));
++        answers.remove(kind + " " + origin + " " + ALLOW);
++        answers.remove(kind + " " + origin + " " + DENY);
++        answers.add(kind + " " + origin + " " + (allowed ? ALLOW : DENY));
++        prefs.edit().putStringSet(PREF_SITE_ANSWERS, answers).apply();
++    }
++
++    /** Settings, Privacy: forget every microphone and saved-data answer, the place's and each site's. */
++    public static void forgetAnswers(@NonNull Context context) {
++        PreferenceManager.getDefaultSharedPreferences(context).edit()
++                .remove(PREF_PLACE_MIC)
++                .remove(PREF_PLACE_MIC_FOR)
++                .remove(PREF_SITE_ANSWERS)
++                .apply();
++        Log.i(LOGTAG, "microphone and saved-data answers forgotten");
++    }
++
++    @VisibleForTesting
++    static void setForTest(@NonNull Set<String> origins) {
++        sOrigins = Collections.unmodifiableSet(new HashSet<>(origins));
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index efbb9ec..542ef4c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -247,16 +247,31 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+         } else if (perm.permission == PERMISSION_GEOLOCATION) {
+             type = PermissionWidget.PermissionType.Location;
+         } else if (perm.permission == WSession.PermissionDelegate.PERMISSION_STORAGE_ACCESS) {
+-            // BitBrowser: a frame asking for its own saved data here (BitLogin's sign-in). It
+-            // was refused without asking; the engine remembers a yes and carries it through
+-            // doors, so the visitor is asked once.
+-            type = PermissionWidget.PermissionType.StorageAccess;
+-            if (!SettingsStore.getInstance(mContext).isBitBrowserAskMedia()) {
+-                // BitBrowser: the owner's default (2026-12-09): a frame gets back its own saved
+-                // sign-in without a question. The engine remembers it and carries it through doors.
+-                Log.i(LOGTAG, "saved sign-in given without asking: " + perm.uri);
+-                return WResult.fromValue(ContentPermission.VALUE_ALLOW);
++            // BitBrowser: a frame asking for its own saved data here (BitLogin's sign-in). A
++            // frame of the door's place inside a page of the place never gets here: the engine
++            // gives it without a question (BitBrowserPlace). Any other is asked once, and its
++            // answer kept for that site.
++            final String saved = BitBrowserPlace.siteAnswer(mContext, "storage", perm.uri);
++            if (saved != null) {
++                Log.i(LOGTAG, "saved data, kept answer " + saved + ": " + perm.uri);
++                return WResult.fromValue(BitBrowserPlace.ALLOW.equals(saved)
++                        ? ContentPermission.VALUE_ALLOW : ContentPermission.VALUE_DENY);
+             }
++            final WResult<Integer> asked = WResult.create();
++            handlePermission(perm.uri, PermissionWidget.PermissionType.StorageAccess, new Callback() {
++                @Override
++                public void grant() {
++                    BitBrowserPlace.setSiteAnswer(mContext, "storage", perm.uri, true);
++                    asked.complete(ContentPermission.VALUE_ALLOW);
++                }
++
++                @Override
++                public void reject() {
++                    BitBrowserPlace.setSiteAnswer(mContext, "storage", perm.uri, false);
++                    asked.complete(ContentPermission.VALUE_DENY);
++                }
++            });
++            return asked;
+         } else if (perm.permission == PERMISSION_MEDIA_KEY_SYSTEM_ACCESS) {
+             final WResult<Integer> result = WResult.create();
+             WindowWidget windowWidget = mWidgetManager.getFocusedWindow();
+@@ -342,15 +357,37 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+         }
+ 
+         if (type == PermissionWidget.PermissionType.Microphone
+-                && isPermissionGranted(android.Manifest.permission.RECORD_AUDIO)
+-                && (!SettingsStore.getInstance(mContext).isBitBrowserAskMedia()
+-                    || (!SettingsStore.getInstance(mContext).isBitBrowserAskAtDoors()
+-                        && com.igalia.wolvic.browser.api.NswpArrival.micCarriedTo(aUri)))) {
+-            // BitBrowser: the owner's default (2026-12-09), "make the ui just do the thing":
+-            // the microphone alone is given without a question. "Ask before using the microphone or saved sign-ins" asks again.
+-            Log.i(LOGTAG, "microphone given without asking: " + aUri);
+-            aMediaCallback.grant(null, audio);
+-            return;
++                && isPermissionGranted(android.Manifest.permission.RECORD_AUDIO)) {
++            // BitBrowser (the owner, 2026-12-11): the worlds of the door's place are one place;
++            // the microphone is asked about once for all of them and the answer kept. Any other
++            // site is asked once, and its own answer kept (BitBrowserPlace).
++            final boolean inPlace = BitBrowserPlace.contains(aUri);
++            BitBrowserPlace.Decision decision = BitBrowserPlace.decide(inPlace,
++                    BitBrowserPlace.placeMicAnswer(mContext),
++                    BitBrowserPlace.siteAnswer(mContext, "mic", aUri));
++            Log.i(LOGTAG, "microphone, " + (inPlace ? "in the place" : "its own site") + ": "
++                    + decision + " " + aUri);
++            switch (decision) {
++                case GRANT:
++                    aMediaCallback.grant(null, audio);
++                    return;
++                case REJECT:
++                    aMediaCallback.reject();
++                    return;
++                default:
++                    askMicrophoneOnce(aUri, inPlace, new WSession.PermissionDelegate.Callback() {
++                        @Override
++                        public void grant() {
++                            aMediaCallback.grant(null, audio);
++                        }
++
++                        @Override
++                        public void reject() {
++                            aMediaCallback.reject();
++                        }
++                    });
++                    return;
++            }
+         }
+ 
+         WSession.PermissionDelegate.Callback callback = new WSession.PermissionDelegate.Callback() {
+@@ -368,6 +405,53 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+         handlePermission(aUri, type, callback);
+     }
+ 
++    /**
++     * BitBrowser: the one question about the microphone, for the place or for one site, in VR as
++     * a panel over the world when a world is showing. The answer is kept.
++     */
++    private void askMicrophoneOnce(@NonNull String aUri, boolean aForPlace,
++                                   @NonNull WSession.PermissionDelegate.Callback aCallback) {
++        Runnable yes = () -> {
++            if (aForPlace) {
++                BitBrowserPlace.setPlaceMicAnswer(mContext, true);
++            } else {
++                BitBrowserPlace.setSiteAnswer(mContext, "mic", aUri, true);
++            }
++            aCallback.grant();
++        };
++        Runnable no = () -> {
++            if (aForPlace) {
++                BitBrowserPlace.setPlaceMicAnswer(mContext, false);
++            } else {
++                BitBrowserPlace.setSiteAnswer(mContext, "mic", aUri, false);
++            }
++            aCallback.reject();
++        };
++        if (aForPlace) {
++            String door = BitBrowserPlace.originOf(SettingsStore.getInstance(mContext).getBitBrowserDoor());
++            String doorHost = door == null ? "" : android.net.Uri.parse(door).getHost();
++            if (mWidgetManager.isWebXRPresenting() && mWidgetManager.askInVr(
++                    mContext.getString(R.string.bitbrowser_place_mic_title),
++                    mContext.getString(R.string.bitbrowser_place_mic_body, doorHost),
++                    R.drawable.ic_icon_microphone,
++                    mContext.getString(R.string.permission_reject),
++                    mContext.getString(R.string.permission_allow), no, yes)) {
++                return;
++            }
++        }
++        handlePermission(aUri, PermissionWidget.PermissionType.Microphone, new Callback() {
++            @Override
++            public void grant() {
++                yes.run();
++            }
++
++            @Override
++            public void reject() {
++                no.run();
++            }
++        });
++    }
++
+     public boolean isPermissionGranted(@NonNull String permission) {
+         return mContext.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index efc9261..6b96ead 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -482,6 +482,8 @@ public class SettingsStore {
+         }
+         mPrefs.edit().putString(mContext.getString(R.string.settings_key_bitbrowser_door), door).apply();
+         BitBrowserHome.writeDoor(mContext, door);
++        // The worlds that are one place are the ones the door's site lists.
++        BitBrowserPlace.load(mContext);
+     }
+ 
+     public static boolean isBitBrowserDoorAddress(@Nullable String aDoor) {
+@@ -498,6 +500,8 @@ public class SettingsStore {
+ 
+     public void setBitBrowserAskMedia(boolean ask) {
+         mPrefs.edit().putBoolean(mContext.getString(R.string.settings_key_bitbrowser_ask_media), ask).apply();
++        // On, the door's place shares nothing: every site is asked for itself.
++        BitBrowserPlace.load(mContext);
+     }
+ 
+     public void setBitBrowserAskAtDoors(boolean ask) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+index 01e6548..dc06d2b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+@@ -151,6 +151,8 @@ class PrivacyOptionsView extends SettingsView {
+ 
+         mBinding.askAtDoorsSwitch.setOnCheckedChangeListener(mAskAtDoorsListener);
+         setAskAtDoors(SettingsStore.getInstance(getContext()).isBitBrowserAskAtDoors(), false);
++        mBinding.forgetAnswersButton.setOnClickListener(v ->
++                com.igalia.wolvic.browser.BitBrowserPlace.forgetAnswers(getContext()));
+         mBinding.askMediaSwitch.setOnCheckedChangeListener(mAskMediaListener);
+         setAskMedia(SettingsStore.getInstance(getContext()).isBitBrowserAskMedia(), false);
+ 
+diff --git a/app/src/main/res/layout/options_privacy.xml b/app/src/main/res/layout/options_privacy.xml
+index 968279e..4beb518 100644
+--- a/app/src/main/res/layout/options_privacy.xml
++++ b/app/src/main/res/layout/options_privacy.xml
+@@ -143,6 +143,14 @@
+                     android:layout_height="wrap_content"
+                     app:description="@string/bitbrowser_ask_media" />
+ 
++                <!-- BitBrowser: forget the place's and each site's microphone and saved-data answers. -->
++                <com.igalia.wolvic.ui.views.settings.ButtonSetting
++                    android:id="@+id/forgetAnswersButton"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:buttonText="@string/bitbrowser_forget_answers_button"
++                    app:description="@string/bitbrowser_forget_answers" />
++
+                 <!-- BitBrowser: what a door passes on to the next world (NSWP-03 arrival). -->
+                 <com.igalia.wolvic.ui.views.settings.RadioGroupVSetting
+                     android:id="@+id/nswpShareRadio"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 2d7f46e..a222c6a 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2776,6 +2776,10 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_menu_tabs" translatable="false">Tabs</string>
+     <string name="bitbrowser_door" translatable="false">Home page door leads to</string>
+     <string name="bitbrowser_door_hint" translatable="false">Cyberspace (default)</string>
++    <string name="bitbrowser_place_mic_title" translatable="false">Use your microphone in these worlds?</string>
++    <string name="bitbrowser_place_mic_body" translatable="false">%1$s, where your home page door leads, says its worlds are one place. Your answer counts for all of them, until you change it in Settings, Privacy.</string>
++    <string name="bitbrowser_forget_answers" translatable="false">Microphone and saved sign-in answers (for the worlds of your door\'s place, and for each other site)</string>
++    <string name="bitbrowser_forget_answers_button" translatable="false">Forget</string>
+     <string name="bitbrowser_menu_show_toolbar" translatable="false">Show toolbar</string>
+     <string name="bitbrowser_menu_hide_toolbar" translatable="false">Hide toolbar</string>
+     <string name="bitbrowser_airlock_title" translatable="false">Going to another place</string>
+@@ -2817,7 +2821,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_airlock_share_everywhere" translatable="false">You share with every site (Settings, Privacy).</string>
+     <string name="bitbrowser_airlock_share_never" translatable="false">You chose to share nothing (Settings, Privacy). Tick the box to share this once.</string>
+     <string name="bitbrowser_ask_at_doors" translatable="false">Ask at each door between worlds (otherwise BitBrowser takes you straight through, carrying your settings and microphone)</string>
+-    <string name="bitbrowser_ask_media" translatable="false">Ask before using the microphone or saved sign-ins (otherwise BitBrowser just lets a page use them; the camera always asks)</string>
++    <string name="bitbrowser_ask_media" translatable="false">Ask about the microphone and saved sign-ins for each site on its own, even in your door\'s worlds (otherwise one answer counts for all the worlds your door\'s site lists; the camera always asks)</string>
+     <string name="bitbrowser_door_note" translatable="false">From now on BitBrowser takes you straight through doors between worlds, with your settings and your microphone as they are. To be asked at each door instead: Settings, Privacy, \"Ask at each door\".</string>
+     <string name="bitbrowser_carry_immersive" translatable="false">that you\'re in a headset</string>
+     <string name="bitbrowser_carry_settings" translatable="false">your settings</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
+new file mode 100644
+index 0000000..75c4858
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
+@@ -0,0 +1,95 @@
++package com.igalia.wolvic.browser;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.util.Set;
++
++/** BitBrowser: the worlds that are one place for permissions (BitBrowserPlace). */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserPlaceTest {
++    private static final String DOOR = "https://portal.example";
++    private static final String FILE = "{\"version\":1,\"origins\":["
++            + "\"https://worlds.example\",\"https://login.example/\","
++            + "\"http://plain.example\",\"https://page.example/a/world\",\"not an origin\"]}";
++
++    @Test
++    public void theFileListsOriginsAndTheDoorIsAlwaysIn() {
++        Set<String> place = BitBrowserPlace.parse(FILE, DOOR);
++        assertTrue(place.contains(DOOR));
++        assertTrue(place.contains("https://worlds.example"));
++        assertTrue(place.contains("https://login.example"));
++        assertFalse(place.contains("https://plain.example"));
++        assertFalse(place.contains("http://plain.example"));
++        assertFalse(place.contains("https://page.example"));
++        assertEquals(3, place.size());
++    }
++
++    @Test
++    public void noFileOrABadOneIsTheDoorAlone() {
++        assertEquals(java.util.Collections.singleton(DOOR), BitBrowserPlace.parse(null, DOOR));
++        assertEquals(java.util.Collections.singleton(DOOR), BitBrowserPlace.parse("not json", DOOR));
++        assertEquals(java.util.Collections.singleton(DOOR), BitBrowserPlace.parse("{\"version\":2,\"origins\":[\"https://a.example\"]}", DOOR));
++    }
++
++    @Test
++    public void originsAreLowerCaseWithoutTheUsualPort() {
++        assertEquals("https://worlds.example", BitBrowserPlace.originOf("https://Worlds.Example:443/walk/x#y"));
++        assertEquals("https://worlds.example:8443", BitBrowserPlace.originOf("https://worlds.example:8443/"));
++        assertNull(BitBrowserPlace.originOf("http://worlds.example/"));
++        assertNull(BitBrowserPlace.originOf("file:///data/home/index.html"));
++    }
++
++    /** The first world of the place to want the microphone asks, once for the whole place. */
++    @Test
++    public void firstAskInThePlace() {
++        BitBrowserPlace.setForTest(BitBrowserPlace.parse(FILE, DOOR));
++        boolean inPlace = BitBrowserPlace.contains("https://worlds.example/walk/garden/");
++        assertTrue(inPlace);
++        assertEquals(BitBrowserPlace.Decision.ASK_PLACE, BitBrowserPlace.decide(inPlace, null, null));
++    }
++
++    /** After a yes in one world, a second world of the place gets it with no question; a no holds too. */
++    @Test
++    public void carriedToASecondWorld() {
++        BitBrowserPlace.setForTest(BitBrowserPlace.parse(FILE, DOOR));
++        boolean second = BitBrowserPlace.contains(DOOR + "/walk/cyberspace/");
++        assertTrue(second);
++        assertEquals(BitBrowserPlace.Decision.GRANT,
++                BitBrowserPlace.decide(second, BitBrowserPlace.ALLOW, null));
++        assertEquals(BitBrowserPlace.Decision.REJECT,
++                BitBrowserPlace.decide(second, BitBrowserPlace.DENY, null));
++    }
++
++    /** Another site asks for itself, whatever the place said, and its own answer is kept. */
++    @Test
++    public void anotherSiteAsking() {
++        BitBrowserPlace.setForTest(BitBrowserPlace.parse(FILE, DOOR));
++        boolean inPlace = BitBrowserPlace.contains("https://elsewhere.example/");
++        assertFalse(inPlace);
++        assertEquals(BitBrowserPlace.Decision.ASK_SITE,
++                BitBrowserPlace.decide(inPlace, BitBrowserPlace.ALLOW, null));
++        assertEquals(BitBrowserPlace.Decision.GRANT,
++                BitBrowserPlace.decide(inPlace, BitBrowserPlace.DENY, BitBrowserPlace.ALLOW));
++        assertEquals(BitBrowserPlace.Decision.REJECT,
++                BitBrowserPlace.decide(inPlace, BitBrowserPlace.ALLOW, BitBrowserPlace.DENY));
++    }
++
++    /** An unlisted world reached from the place is a site of its own. */
++    @Test
++    public void anUnlistedWorldIsItsOwnSite() {
++        BitBrowserPlace.setForTest(BitBrowserPlace.parse(FILE, DOOR));
++        assertFalse(BitBrowserPlace.contains("https://kit-world.example/"));
++        assertFalse(BitBrowserPlace.contains("https://worlds.example.attacker.example/"));
++    }
++}
+-- 
+2.43.0
+

@@ -1,0 +1,198 @@
+From a2c5f2c42f8fd2c3a8478f5b124b46f2aecd9c20 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 10:22:21 -0500
+Subject: [PATCH] BitBrowser: the worlds that are one place share permissions
+
+The app tells the engine which origins are one place (the door's site and
+the worlds it lists in /.well-known/bitbrowser-place.json). A frame of the
+place inside a page of the place has its saved data without a question,
+after a restart too; the microphone and saved data are carried through
+doors only between worlds of the place. Replaces the switch that gave every
+frame its saved data without asking.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/browser/tab_jni.cc                | 18 +++++++----
+ wolvic/java/org/chromium/wolvic/Tab.java | 12 ++++---
+ wolvic/wolvic_permission_manager.cc      | 40 +++++++++++++++++++-----
+ wolvic/wolvic_permission_manager.h       | 13 +++++---
+ 4 files changed, 60 insertions(+), 23 deletions(-)
+
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 32d9592e78..9ba3ea9cf2 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "wolvic/jni_headers/Tab_jni.h"
+ 
++#include "base/android/jni_array.h"
++#include "base/android/jni_string.h"
+ #include "components/webapps/browser/installable/installable_manager.h"
+ #include "components/zoom/page_zoom.h"
+ #include "components/zoom/zoom_controller.h"
+@@ -84,14 +86,18 @@ jboolean JNI_Tab_GrantImmersiveSession(JNIEnv* env,
+ }
+ 
+ // BitBrowser: where the home page's door leads, the visitor's setting.
+-void JNI_Tab_SetDoorAddress(JNIEnv* env, std::string& door) {
+-  WolvicContents::SetDoorAddress(GURL(door));
++void JNI_Tab_SetDoorAddress(JNIEnv* env,
++                            const jni_zero::JavaRef<jstring>& door) {
++  WolvicContents::SetDoorAddress(
++      GURL(base::android::ConvertJavaStringToUTF8(env, door)));
+ }
+ 
+-// BitBrowser: whether the app gives a frame its own saved data without asking.
+-void JNI_Tab_SetStorageAccessWithoutAsking(JNIEnv* env,
+-                                           jboolean without_asking) {
+-  WolvicPermissionManager::SetStorageAccessWithoutAsking(without_asking);
++// BitBrowser: the worlds that are one place (the door's site's list).
++void JNI_Tab_SetPlace(JNIEnv* env,
++                      const jni_zero::JavaRef<jobjectArray>& origins) {
++  std::vector<std::string> list;
++  base::android::AppendJavaStringArrayToStringVector(env, origins, &list);
++  WolvicPermissionManager::SetPlace(list);
+ }
+ 
+ // BitBrowser: the visitor chose Go back on the browser's panel in VR.
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index ca42ea74ea..ccc97bec79 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -229,11 +229,13 @@ public class Tab {
+     }
+ 
+     /**
+-     * BitBrowser: the app gives a frame its own saved data (storage access) without asking. The
+-     * engine then answers a frame that asks whether it has it "granted", after a restart too.
++     * BitBrowser: the worlds that are one place (https origins, from the door's site's list).
++     * A frame of the place inside a page of the place has its saved data (storage access) without
++     * a question, after a restart too; only within the place are permissions carried through
++     * doors. Empty: nothing is shared.
+      */
+-    public static void setStorageAccessWithoutAsking(boolean withoutAsking) {
+-        TabJni.get().setStorageAccessWithoutAsking(withoutAsking);
++    public static void setPlace(String[] origins) {
++        TabJni.get().setPlace(origins);
+     }
+ 
+     /** BitBrowser: the tab's next page load, chosen by the visitor in VR, is carried into VR. */
+@@ -261,7 +263,7 @@ public class Tab {
+     public interface Natives {
+         void setBrowserPanelUp(boolean up);
+         boolean grantImmersiveSession(WebContents webContents);
+-        void setStorageAccessWithoutAsking(boolean withoutAsking);
++        void setPlace(String[] origins);
+         void setDoorAddress(String door);
+         void nswpDoorDeclined(WebContents webContents);
+         void endImmersiveHold();
+diff --git a/wolvic/wolvic_permission_manager.cc b/wolvic/wolvic_permission_manager.cc
+index a2956cfd8e..47db2608d4 100644
+--- a/wolvic/wolvic_permission_manager.cc
++++ b/wolvic/wolvic_permission_manager.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "wolvic/wolvic_permission_manager.h"
+ 
++#include "base/containers/flat_set.h"
++#include "base/no_destructor.h"
++#include "url/url_constants.h"
++
+ #include <jni.h>
+ #include <algorithm>
+ #include <memory>
+@@ -482,13 +486,33 @@ bool WolvicPermissionManager::MicrophoneAllowed(
+ }
+ 
+ namespace {
+-bool g_storage_access_without_asking = false;
++base::flat_set<url::Origin>& Place() {
++  static base::NoDestructor<base::flat_set<url::Origin>> place;
++  return *place;
++}
+ }  // namespace
+ 
+ // static
+-void WolvicPermissionManager::SetStorageAccessWithoutAsking(
+-    bool without_asking) {
+-  g_storage_access_without_asking = without_asking;
++void WolvicPermissionManager::SetPlace(const std::vector<std::string>& origins) {
++  base::flat_set<url::Origin> place;
++  for (const std::string& spec : origins) {
++    GURL url(spec);
++    if (url.is_valid() && url.SchemeIs(url::kHttpsScheme)) {
++      place.insert(url::Origin::Create(url));
++    }
++  }
++  LOG(WARNING) << "BitBrowser place: " << place.size() << " origin(s)";
++  Place() = std::move(place);
++}
++
++// static
++bool WolvicPermissionManager::InPlace(const url::Origin& origin) {
++  return !origin.opaque() && Place().contains(origin);
++}
++
++// static
++bool WolvicPermissionManager::InPlace(const GURL& url) {
++  return url.is_valid() && InPlace(url::Origin::Create(url));
+ }
+ 
+ bool WolvicPermissionManager::StorageAccessAllowed(const GURL& embedded,
+@@ -496,7 +520,7 @@ bool WolvicPermissionManager::StorageAccessAllowed(const GURL& embedded,
+   if (!embedded.is_valid() || !top.is_valid()) {
+     return false;
+   }
+-  if (g_storage_access_without_asking && !off_the_record_) {
++  if (!off_the_record_ && InPlace(embedded) && InPlace(top)) {
+     return true;
+   }
+   return storage_access_grants_.contains(
+@@ -505,7 +529,7 @@ bool WolvicPermissionManager::StorageAccessAllowed(const GURL& embedded,
+ 
+ void WolvicPermissionManager::CarryStorageAccess(const url::Origin& from,
+                                                  const url::Origin& to) {
+-  if (from.opaque() || to.opaque()) {
++  if (from.opaque() || to.opaque() || !InPlace(from) || !InPlace(to)) {
+     return;
+   }
+   const net::SchemefulSite from_site(from);
+@@ -531,7 +555,9 @@ void WolvicPermissionManager::CarryStorageAccess(const url::Origin& from,
+ 
+ void WolvicPermissionManager::CarryMicrophone(const url::Origin& from,
+                                               const url::Origin& to) {
+-  if (from.opaque() || to.opaque() || from == to || !MicrophoneAllowed(from)) {
++  // Only between worlds of the place: any other site is asked for itself.
++  if (from.opaque() || to.opaque() || from == to || !MicrophoneAllowed(from) ||
++      !InPlace(from) || !InPlace(to)) {
+     return;
+   }
+   LOG(INFO) << "BitBrowser: microphone carried through a door";
+diff --git a/wolvic/wolvic_permission_manager.h b/wolvic/wolvic_permission_manager.h
+index b6b356c664..a21ab55792 100644
+--- a/wolvic/wolvic_permission_manager.h
++++ b/wolvic/wolvic_permission_manager.h
+@@ -116,11 +116,14 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+   explicit WolvicPermissionManager(bool off_the_record);
+ 
+  public:
+-  // BitBrowser: the app gives a frame its own saved data without asking (the
+-  // owner's default). Then a frame's storage access already counts as granted
+-  // when it asks whether it has it, after a restart too, instead of only once
+-  // it has asked in this run.
+-  static void SetStorageAccessWithoutAsking(bool without_asking);
++  // BitBrowser: the worlds that are one place for permissions (the app reads
++  // the list from the door's site). A frame of the place inside a page of the
++  // place has its saved data without a question (hasStorageAccess answers
++  // granted, after a restart too); permissions are carried through doors only
++  // between worlds of the place.
++  static void SetPlace(const std::vector<std::string>& origins);
++  static bool InPlace(const url::Origin& origin);
++  static bool InPlace(const GURL& url);
+ 
+  private:
+   void CompleteRequest(InProgressRequest* in_progress_request);
+-- 
+2.43.0
+
