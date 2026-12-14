@@ -6,6 +6,23 @@ const report = {version:1, trials:[]};
 let gl;
 const show = () => { el('report').value = JSON.stringify(report, null, 2); };
 const message = text => { el('status').textContent = text; };
+// ?reportTo=<host>:<port> (the laptop's drop page) adds a button that opens
+// http://<host>:<port>/meter#<report>, as the kit meter's "Send meter report"
+// does: a top-level visit, allowed from https where a fetch to http is not.
+// The report rides after "#", so it isn't sent in the request; the drop page
+// reads it and keeps it on the laptop.
+const reportTo = (() => {
+  const to = new URLSearchParams(globalThis.location?.search ?? '').get('reportTo') || '';
+  return /^[A-Za-z0-9.-]+:\d{1,5}$/.test(to) ? to : '';
+})();
+if (reportTo) {
+  el('sendbox').hidden = false;
+  el('send').onclick = () => {
+    show();
+    location.href = 'http://' + reportTo + '/meter#' +
+      encodeURIComponent('BitBrowser GPU check\n' + navigator.userAgent + '\n' + el('report').value);
+  };
+}
 const fault = e => e?.name || 'Failed';
 function controls(busy) {
   for (const id of ['scale','mode','check','binding']) el(id).disabled = busy;

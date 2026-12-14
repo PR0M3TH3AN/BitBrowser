@@ -10,8 +10,14 @@ globalThis.document={
 globalThis.isSecureContext=true;
 const deny=async()=>{ throw new DOMException('Denied','NotAllowedError'); };
 const nav={xr:{isSessionSupported:async()=>true,requestSession:deny}};
-Object.defineProperty(globalThis,'navigator',{value:nav,configurable:true});
+Object.defineProperty(globalThis,'navigator',{value:Object.assign(nav,{userAgent:'test'}),configurable:true});
+globalThis.location={search:'?reportTo=192.168.68.85:8898',href:''};
 await import("./check.js");
+// The send button opens the drop page's /meter with the report after "#".
+assert.equal(elements.sendbox.hidden,false);
+elements.send.onclick();
+assert.ok(location.href.startsWith('http://192.168.68.85:8898/meter#'));
+assert.ok(decodeURIComponent(location.href.split('#')[1]).includes('"trials"'));
 const result=()=>JSON.parse(elements.report.value);
 await elements.check.onclick();
 assert.equal(result().webgpu.state,'API unavailable');
