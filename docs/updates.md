@@ -101,7 +101,27 @@ What that means in practice:
 - Signing a release with it is the owner's own step, each time, never an
   agent's.
 - Test builds keep the debug key. They must not ship to anyone.
-- **Still to make:** the release-signing key, for the manifest.
+
+### The release-signing key (the manifest)
+
+**Made, 2026-12-14. The owner holds it.**
+
+- An ed25519 key, made in memory only, with its own passphrase. It's backed up
+  apart from the APK key's copies.
+- Its public half is what BitBrowser will carry to check a manifest:
+
+  ```
+  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAPzvc8WDmM0HQ8m5lvhP+xFrTO5KsxOgpsMNNCtKPX5 BitBrowser release notes
+  ```
+
+  Fingerprint `SHA256:lsGnVXWiS5spLwLn87rkkP+EiwhalQLtHTUBPmPxUHo`.
+- Signatures use `ssh-keygen -Y sign` with the namespace
+  **`bitbrowser-release`**. A manifest's signature is checked with
+  `ssh-keygen -Y verify -n bitbrowser-release` against the public key above.
+- Signing a manifest is the owner's step each time, never an agent's. Where
+  the key is kept is never written down.
+- The in-app check that uses it waits for the update feature itself, which
+  needs the owner's word on publishing releases.
 
 ## Privacy
 
@@ -130,6 +150,7 @@ off. This is for sideloaded BitBrowser (the debug-key test builds don't count).
 
 1. ~~The owner decides where the signing key lives and makes it.~~ Made
    2026-12-11; the owner holds it ([TODO](TODO.md), section 10).
-2. The release-signing key, the same way.
+2. ~~The release-signing key, the same way.~~ Made 2026-12-14; the owner
+   holds it.
 3. A written release process: build, sign, manifest, sign the manifest,
    publish, each step the owner's yes.

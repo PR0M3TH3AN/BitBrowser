@@ -133,7 +133,7 @@ a payment, never learns what BitLogin is.
 - [ ] **Try the clean launch on the headset.** The door lands in Cyberspace in VR with no second press; ☰ has Settings and Show toolbar.
 - [ ] **Try the Cyberspace search on the headset.** Settings lists it, the home page and address bar use the chosen engine.
 - [x] **BitBrowser's own signing key: made; the owner holds it.** 2026-12-11: RSA 4096, alias `bitbrowser`, certificate SHA-256 `47:7C:4E:16:A8:C9:3E:A1:5B:9B:D6:FE:0E:5C:74:B3:DA:D3:FB:CD:AE:AD:9D:E5:EA:10:27:CE:84:11:A5:FF` ([updates.md](updates.md#the-signing-key)). Signing a release with it is the owner's step each time; test builds keep the debug key.
-- [ ] **The release-signing key (for the manifest).** Still to make, kept apart from the APK key.
+- [x] **The release-signing key (for the manifest): made; the owner holds it.** 2026-12-14: ed25519, fingerprint `SHA256:lsGnVXWiS5spLwLn87rkkP+EiwhalQLtHTUBPmPxUHo`, signatures with `ssh-keygen -Y sign`, namespace `bitbrowser-release` ([updates.md](updates.md#the-release-signing-key-the-manifest)). The in-app check waits for the update feature.
 - [ ] **Updating from inside BitBrowser.** A notice when a new version is out, Install, the headset's own prompt. Design note: [updates.md](updates.md). Waits for the signing key, a release-signing key and published releases.
 - [ ] **On hold: the two fork repositories in the owner's GitHub.** Waits for the owner's yes, agreed as "after a crossing works on the headset".
 - [ ] **A written way to take each Chromium and Wolvic release.** A standing cost: every security fix, for as long as people use it.
