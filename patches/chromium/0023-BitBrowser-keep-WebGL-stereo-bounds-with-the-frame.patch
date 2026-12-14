@@ -1,0 +1,199 @@
+From f15c6d1747a1de1914db45980fe555e1046739fa Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 10:23:47 -0500
+Subject: [PATCH] BitBrowser: keep WebGL stereo bounds paired with the
+ submitted frame
+
+---
+ .../renderer/modules/xr/xr_webgl_layer.cc     |  9 +++++
+ wolvic/browser/vr/wvr_api.cc                  | 14 +++-----
+ wolvic/browser/vr/wvr_api.h                   |  3 ++
+ wolvic/browser/vr/wvr_manager.cc              | 34 ++++++++++++++++++-
+ wolvic/browser/vr/wvr_manager.h               |  4 +++
+ 5 files changed, 53 insertions(+), 11 deletions(-)
+
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+index 92ada0b..4faeafa 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+@@ -222,8 +222,17 @@ XRViewport* XRWebGLLayer::getViewport(XRView* view) {
+   if (view->ViewData()->ApplyViewportScaleForFrame()) {
+     UpdateViewports();
+   }
+
++  // BitBrowser: in stereo, scaling shrinks each viewport inside its own
++  // half. Scaling the right eye's origin too would put it across the seam
++  // and disagree with the bounds already sent to the compositor.
++  if (session()->immersive() && session()->views().size() == 2 &&
++      view->ViewData()->CurrentViewportScale() != 1.0 &&
++      view->ViewData()->Eye() != device::mojom::blink::XREye::kNone) {
++    return GetViewportForEye(view->ViewData()->Eye());
++  }
++
+   // framebuffer_scale_ is the scale requested by the web developer when this
+   // layer was created. The session's recommended framebuffer scale is the scale
+   // requested by the XR runtime. Both scales must be applied to the viewport.
+   return view->Viewport(framebuffer_scale_ *
+diff --git a/wolvic/browser/vr/wvr_api.cc b/wolvic/browser/vr/wvr_api.cc
+index 7e80063..a85b569 100644
+--- a/wolvic/browser/vr/wvr_api.cc
++++ b/wolvic/browser/vr/wvr_api.cc
+@@ -112,8 +112,10 @@ bool WvrApi::PresentingGenerationChanged() {
+
+ bool WvrApi::SyncState(bool is_frame_submmitted,
+                        int32_t texture_handle,
+                        const gfx::Size& size,
++                       const gfx::RectF& left,
++                       const gfx::RectF& right,
+                        mozilla::gfx::VRDisplayBlendMode blend_mode,
+                        mozilla::gfx::ImmersiveXRSessionType session_type) {
+   if (is_frame_submmitted) {
+     ++sync_frame_index_;
+@@ -124,18 +126,10 @@ bool WvrApi::SyncState(bool is_frame_submmitted,
+   layer.textureSize.width = size.width();
+   layer.textureSize.height = size.height();
+   layer.textureHandle = texture_handle;
+
+-  // for (auto& view: views) {
+-  for (int i = 0; i < 2; ++i) {
+-    auto& externalRect = i == 0 ? layer.leftEyeRect : layer.rightEyeRect;
+-
+-    // TODO : How to get this values?
+-    externalRect.x = i == 0 ? 0 : 0.5f;
+-    externalRect.y = 0;
+-    externalRect.width = 0.5f;
+-    externalRect.height = 1.0f;
+-  }
++  layer.leftEyeRect = {left.x(), left.y(), left.width(), left.height()};
++  layer.rightEyeRect = {right.x(), right.y(), right.width(), right.height()};
+
+   browser_state_.dropFrame = !is_frame_submmitted;
+   browser_state_.blendMode = blend_mode;
+   browser_state_.sessionType = session_type;
+diff --git a/wolvic/browser/vr/wvr_api.h b/wolvic/browser/vr/wvr_api.h
+index 1e0f1aa..487d019 100644
+--- a/wolvic/browser/vr/wvr_api.h
++++ b/wolvic/browser/vr/wvr_api.h
+@@ -8,8 +8,9 @@
+ #include <cstdint>
+ #include <functional>
+
+ #include "base/memory/raw_ptr.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "wolvic/browser/vr/moz_external_vr.h"
+
+ namespace wolvic {
+@@ -33,8 +34,10 @@ class WvrApi {
+   bool PresentingGenerationChanged();
+   bool SyncState(bool is_frame_submmitted,
+                  int32_t texture_handle,
+                  const gfx::Size& size,
++                 const gfx::RectF& left,
++                 const gfx::RectF& right,
+                  mozilla::gfx::VRDisplayBlendMode,
+                  mozilla::gfx::ImmersiveXRSessionType);
+   void PullSystemState();
+
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index e5c4291..a3f57e3 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -302,8 +302,11 @@ void WvrManager::ConnectPresentingService(
+   // the webxr_use_* options as a side effect.
+   device::mojom::XRPresentationTransportOptionsPtr transport_options =
+       GetWebXrFrameTransportOptions(options);
+
++  left_bounds_ = gfx::RectF(0, 0, 0.5f, 1);
++  right_bounds_ = gfx::RectF(0.5f, 0, 0.5f, 1);
++  is_frame_submmitted_ = false;
+   CreateOrResizeWebXrSurface(webxr_size);
+
+   auto submit_frame_sink = device::mojom::XRPresentationConnection::New();
+   submit_frame_sink->client_receiver =
+@@ -672,8 +675,11 @@ void WvrManager::WebXrTryStartAnimatingFrame() {
+   device::mojom::XRFrameDataPtr frame_data = device::mojom::XRFrameData::New();
+   frame_data->render_info = device::mojom::XRRenderInfo::New();
+   frame_data->render_info->frame_id = webxr_.StartFrameAnimating();
+
++  webxr_.GetAnimatingFrame()->bounds_left = left_bounds_;
++  webxr_.GetAnimatingFrame()->bounds_right = right_bounds_;
++
+   // Push the previous frame to the VR display and synchronize with the SDK.
+   if (!SubmitFrameInternal(frame_data->render_info->frame_id))
+     return;
+
+@@ -745,11 +751,19 @@ bool WvrManager::SubmitFrameInternal(int16_t frame_index) {
+     return false;
+   }
+
+   TRACE_EVENT0("gpu", "BitBrowser.XR.WolvicSync");
++  // SyncState presents the last completed blit. Never pair its image with
++  // a new viewport from the next animation or an unused/dropped frame.
++  const auto* rendered = is_frame_submmitted_ && webxr_.HaveRenderingFrame()
++                             ? webxr_.GetRenderingFrame()
++                             : nullptr;
+   if (!wvr_api_->SyncState(
+           is_frame_submmitted_, graphics_->webxr_texture_handle(),
+-          graphics_->webxr_surface_size(), blend_mode_, session_type_)) {
++          graphics_->webxr_surface_size(),
++          rendered ? rendered->bounds_left : left_bounds_,
++          rendered ? rendered->bounds_right : right_bounds_,
++          blend_mode_, session_type_)) {
+     DLOG(WARNING) << __func__
+                   << "SyncState failed. Don't submit frame";
+     return false;
+   }
+@@ -912,8 +926,26 @@ void WvrManager::UpdateLayerBounds(int16_t frame_index,
+     ClosePresentationBindings();
+     return;
+   }
+
++  // Both legacy and projection layers report normalized top-left bounds.
++  // Preserve them even when the allocation itself stays the same size.
++  // Reject nonsensical crops locally. Allow rounding at the texture edge.
++  const auto usable = [](const gfx::RectF& r) {
++    return r.x() >= 0 && r.y() >= 0 && r.width() > 0 && r.height() > 0 &&
++           r.right() <= 1.000001f && r.bottom() <= 1.000001f;
++  };
++  if (usable(left_bounds) && usable(right_bounds)) {
++    left_bounds_ = left_bounds;
++    right_bounds_ = right_bounds;
++  } else {
++    left_bounds_ = gfx::RectF(0, 0, 0.5f, 1);
++    right_bounds_ = gfx::RectF(0.5f, 0, 0.5f, 1);
++  }
++  if (webxr_.HaveAnimatingFrame()) {
++    webxr_.GetAnimatingFrame()->bounds_left = left_bounds_;
++    webxr_.GetAnimatingFrame()->bounds_right = right_bounds_;
++  }
+   CreateOrResizeWebXrSurface(source_size);
+ }
+
+ // Returns the blend mode that should be used by the WebXR session depending on
+diff --git a/wolvic/browser/vr/wvr_manager.h b/wolvic/browser/vr/wvr_manager.h
+index d34c6b5..2413e5d 100644
+--- a/wolvic/browser/vr/wvr_manager.h
++++ b/wolvic/browser/vr/wvr_manager.h
+@@ -18,8 +18,9 @@
+ #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
+ #include "mojo/public/cpp/bindings/pending_associated_remote.h"
+ #include "mojo/public/cpp/bindings/receiver.h"
+ #include "mojo/public/cpp/bindings/remote.h"
++#include "ui/gfx/geometry/rect_f.h"
+ #include "wolvic/browser/vr/moz_external_vr.h"
+ #include "wolvic/browser/vr/wvr_graphics_delegate.h"
+
+ namespace device {
+@@ -122,8 +123,11 @@ class WvrManager : public device::mojom::XRPresentationProvider,
+
+   device::mojom::XRFrameDataProvider::GetFrameDataCallback
+       get_frame_data_callback_;
+
++  // Blink sends only changes. Snapshot these on each animating frame.
++  gfx::RectF left_bounds_{0, 0, 0.5f, 1};
++  gfx::RectF right_bounds_{0.5f, 0, 0.5f, 1};
+   bool is_frame_submmitted_ = false;
+   base::OnceClosure pending_getframedata_;
+
+   float floor_height_;
