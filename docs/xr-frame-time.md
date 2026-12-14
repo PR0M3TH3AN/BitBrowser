@@ -1,5 +1,7 @@
 # Measuring the WebXR frame path
 
+See [GPU checks and the Quest test route](gpu-check.md) for the browser comparison, viewport patches and local counter reader.
+
 The target for the reference headset is 72 delivered frames per second, or
 13.89 ms per display interval. Check the actual refresh rate on the device.
 A fast page callback does not guarantee that the compositor received a frame.
@@ -31,5 +33,5 @@ multiple runs show fewer missed frames without stale images, tearing, input
 lag, overheating, or regressions on exit, re-entry, and door crossings.
 Check a failed swap follows the existing dropped-frame path.
 
-Only the two affected translation units have been syntax-checked against
+The two translation units in Chromium patch 0021 have been syntax-checked against
 the Android ARM64 tree. No APK or device result is implied.
