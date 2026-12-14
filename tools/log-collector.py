@@ -27,7 +27,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 OUT = sys.argv[1] if len(sys.argv) > 1 else "bitbrowser-headset.log"
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8898
 MAX_BODY = 8 * 1024 * 1024
-MAX_FILE = 64 * 1024 * 1024
+MAX_FILE = 256 * 1024 * 1024
 INBOX = os.path.join(os.path.dirname(os.path.abspath(OUT)), "inbox")
 
 PAGE = """<!DOCTYPE html>
@@ -73,6 +73,41 @@ document.getElementById('f').onchange = async e => {
   }
   e.target.value = '';
 };
+</script></body></html>
+"""
+
+
+# The kit's meter (NSWP @nswp/core startMeter) ends its run with a "Send meter
+# report" button that opens http://<this computer>:<PORT>/meter#<report>. A
+# top-level visit is allowed from an https page where a fetch is not; this page
+# reads the report after the "#" (never sent in the request) and posts it here.
+METER_MAX = 64 * 1024
+METER_PAGE = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Meter report</title>
+<style>
+body{font:22px system-ui,sans-serif;background:#10141c;color:#e8ecf2;margin:0;padding:28px;max-width:900px}
+h1{font-size:30px;margin:0 0 18px}
+#s{color:#9fd29f;margin-bottom:18px}
+pre{white-space:pre-wrap;font:16px ui-monospace,monospace;color:#c8d0dc}
+</style></head><body>
+<h1>Meter report</h1>
+<div id="s">Sending...</div>
+<pre id="r"></pre>
+<script>
+(async () => {
+  const s = document.getElementById('s');
+  let text = '';
+  try { text = decodeURIComponent(location.hash.slice(1)); } catch (e) { text = ''; }
+  document.getElementById('r').textContent = text;
+  if (!text.trim()) { s.textContent = 'No report in this address.'; return; }
+  try {
+    const r = await fetch('/drop/meter', {method: 'POST', body: text});
+    s.textContent = r.ok ? 'Sent to the laptop. You can close this page.' : 'Not sent (' + r.status + ')';
+    // A reload sends nothing twice.
+    if (r.ok) history.replaceState(null, '', '/meter');
+  } catch (e) { s.textContent = 'Not sent: ' + e; }
+})();
 </script></body></html>
 """
 
@@ -221,6 +256,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/builds":
             return self.builds_page()
+        if self.path == "/meter":
+            note("meter page opened from " + self.client_address[0])
+            return self.reply(200, METER_PAGE.encode(), "text/html; charset=utf-8")
         if self.path not in ("/", "/drop"):
             return self.reply(404)
         note("page opened from " + self.client_address[0])
@@ -232,8 +270,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(413)
         os.makedirs(INBOX, exist_ok=True)
         stamp = time.strftime("%Y%m%d-%H%M%S")
+        if url.path == "/drop/meter" and n > METER_MAX:
+            return self.reply(413)
         if url.path == "/drop/text":
             name = stamp + "-note.txt"
+        elif url.path == "/drop/meter":
+            name = stamp + "-meter.txt"
         else:
             given = urllib.parse.parse_qs(url.query).get("name", [""])[0]
             name = stamp + "-" + safe_name(given)
