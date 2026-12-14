@@ -14,7 +14,9 @@ folder next to the log, and each one is noted in the log. With
 BITBROWSER_APKS set to a folder, /apk serves the newest bitbrowser-*.apk in
 it (never one with "release" in its name), or the one named in newest.txt in
 that folder if there is one. /builds lists every test build there, each at
-/apk/<its file name>, for side-by-side trials.
+/apk/<its file name>, for side-by-side trials. A tests.json in that folder
+adds a "Tests to run" section to the main page: each test's build, steps and
+links (https or /apk/ only), every value escaped (see tests_section).
 """
 import os
 import re
@@ -22,6 +24,7 @@ import sys
 import time
 import urllib.parse
 import html
+import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "bitbrowser-headset.log"
@@ -41,6 +44,15 @@ button,label.b{display:inline-block;font:24px system-ui;padding:18px 28px;margin
 input[type=file]{display:none}
 #log{margin-top:22px;white-space:pre-wrap;color:#9fd29f}
 p.h{color:#9aa4b2;font-size:18px}
+section.t{margin-top:34px;border-top:2px solid #2a3140;padding-top:18px}
+section.t h2{font-size:26px;margin:0 0 10px}
+div.test{background:#181e2a;border-radius:12px;padding:16px 20px;margin:16px 0}
+div.test h3{font-size:24px;margin:0 0 6px}
+div.test ol{margin:8px 0 0 0;padding-left:1.3em}
+div.test li{margin:6px 0}
+section.t a.apk{display:inline-block;font:24px system-ui;padding:16px 26px;margin:8px 0 2px;border-radius:12px;background:#f7931a;color:#111;text-decoration:none}
+section.t p.f{color:#9aa4b2;font-size:16px;margin:2px 0 6px;word-break:break-all}
+section.t a{color:#f7931a}
 </style></head><body>
 <h1>Send to laptop</h1>
 <textarea id="t" placeholder="A note, a link, what happened..."></textarea><br>
@@ -49,6 +61,7 @@ p.h{color:#9aa4b2;font-size:18px}
 <p class="h">Quest screenshots are in Oculus / Screenshots. They're saved on the laptop only.</p>
 <p><a href="/apk" style="color:#f7931a">Download the newest test build</a> &middot; <a href="/builds" style="color:#f7931a">All test builds</a></p>
 <div id="log"></div>
+<!--TESTS-->
 <script>
 const log = m => { document.getElementById('log').textContent = m + '\\n' + document.getElementById('log').textContent; };
 document.getElementById('send').onclick = async () => {
@@ -120,6 +133,50 @@ def note(line):
 def safe_name(name):
     name = re.sub(r"[^A-Za-z0-9._-]", "_", os.path.basename(name or ""))[-80:].lstrip(".")
     return name or "file"
+
+
+def _https(url):
+    # Only https links, or this page's own /apk/ links, are shown as links.
+    return isinstance(url, str) and (url.startswith("https://") or url.startswith("/apk/"))
+
+
+def tests_section(apks):
+    """The "Tests to run" section, from tests.json in BITBROWSER_APKS:
+    {"title", "intro", "tests": [{"name", "apk", "what", "steps": [str],
+    "links": [{"text", "url"}]}], "after"}. Every value is escaped; a build is
+    linked only if it is one of the test builds here."""
+    folder = os.environ.get("BITBROWSER_APKS", "")
+    try:
+        with open(os.path.join(folder, "tests.json")) as f:
+            t = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    e = lambda v: html.escape(str(v)) if v is not None else ""
+    names = {os.path.basename(a) for a in apks}
+    out = ['<section class="t"><h2>' + e(t.get("title", "Tests to run")) + "</h2>"]
+    if t.get("intro"):
+        out.append('<p class="h">' + e(t["intro"]) + "</p>")
+    for test in t.get("tests", []):
+        out.append('<div class="test"><h3>' + e(test.get("name")) + "</h3>")
+        if test.get("what"):
+            out.append("<p>" + e(test["what"]) + "</p>")
+        apk = test.get("apk")
+        if apk in names:
+            out.append('<a class="apk" href="/apk/' + e(urllib.parse.quote(apk)) + '">Install this build</a>'
+                       + '<p class="f">' + e(apk) + "</p>")
+        elif apk:
+            out.append('<p class="h">Build ' + e(apk) + " isn't here yet.</p>")
+        steps = test.get("steps", [])
+        if steps:
+            out.append("<ol>" + "".join("<li>" + e(x) + "</li>" for x in steps) + "</ol>")
+        for link in test.get("links", []):
+            if _https(link.get("url")):
+                out.append('<p><a href="' + e(link["url"]) + '">' + e(link.get("text", link["url"])) + "</a></p>")
+        out.append("</div>")
+    if t.get("after"):
+        out.append('<p class="h">' + e(t["after"]) + "</p>")
+    out.append("</section>")
+    return "".join(out)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -262,7 +319,8 @@ class Handler(BaseHTTPRequestHandler):
         if self.path not in ("/", "/drop"):
             return self.reply(404)
         note("page opened from " + self.client_address[0])
-        self.reply(200, PAGE.encode(), "text/html; charset=utf-8")
+        page = PAGE.replace("<!--TESTS-->", tests_section(self.test_apks()))
+        self.reply(200, page.encode(), "text/html; charset=utf-8")
 
     def drop(self, n):
         url = urllib.parse.urlsplit(self.path)
@@ -316,5 +374,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
-print(f"BitBrowser log collector: port {PORT}, writing {OUT}, drop page at /, inbox {INBOX}", flush=True)
-ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+# Only when run: a test can import this file without starting a server.
+if __name__ == "__main__":
+    print(f"BitBrowser log collector: port {PORT}, writing {OUT}, drop page at /, inbox {INBOX}", flush=True)
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
