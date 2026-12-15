@@ -94,6 +94,9 @@ The debug log, the drop window and the laptop are switched on at run time, in
 Developer options › "Debug log to a laptop"; off for strangers
 (wolvic 0041; 0042 gives the row room to type in). With it on, each world's
 frame rate, load, memory and heat go in too (wolvic 0047, [docs/debug-log.md](../docs/debug-log.md)).
+An update shows its download and says BitBrowser will close, then the new
+version reopens itself (or offers a notification), and the debug log sends
+its last lines before a crash ends the app (wolvic 0048, [docs/updates.md](../docs/updates.md)).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
