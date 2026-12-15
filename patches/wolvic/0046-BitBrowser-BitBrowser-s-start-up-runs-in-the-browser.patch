@@ -1,4 +1,4 @@
-From 5084bf00b0fe12f62ee649c333312a6dff4622cc Mon Sep 17 00:00:00 2001
+From b52d8d623b0e4fc5f4202f3bbf191a2855fafeed Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 00:33:54 -0500
 Subject: [PATCH] BitBrowser: BitBrowser's start-up runs in the browser's own
@@ -22,12 +22,16 @@ file is never fetched from any other process.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../igalia/wolvic/VRBrowserApplication.java   | 31 ++++++++++++++++++-
+ .../igalia/wolvic/VRBrowserApplication.java   | 31 +++++++++++++++-
  .../wolvic/browser/BitBrowserPlace.java       |  5 +++
- 2 files changed, 35 insertions(+), 1 deletion(-)
+ .../wolvic/utils/BitBrowserProcess.java       | 20 +++++++++++
+ .../wolvic/utils/BitBrowserProcessTest.java   | 36 +++++++++++++++++++
+ 4 files changed, 91 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProcess.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserProcessTest.java
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
-index f4ac4ce..534d09f 100644
+index f4ac4ce..2a07dc8 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
 @@ -97,8 +97,16 @@ public class VRBrowserApplication extends Application implements AppServicesProv
@@ -65,14 +69,14 @@ index f4ac4ce..534d09f 100644
 +    /** BitBrowser: whether this is the browser's own process, not one of the engine's. */
 +    private boolean isBitBrowserMainProcess() {
 +        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
-+            return getPackageName().equals(android.app.Application.getProcessName());
++            return com.igalia.wolvic.utils.BitBrowserProcess.isMain(getPackageName(), android.app.Application.getProcessName());
 +        }
 +        android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
 +        if (am != null && am.getRunningAppProcesses() != null) {
 +            final int pid = android.os.Process.myPid();
 +            for (android.app.ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
 +                if (info.pid == pid) {
-+                    return getPackageName().equals(info.processName);
++                    return com.igalia.wolvic.utils.BitBrowserProcess.isMain(getPackageName(), info.processName);
 +                }
 +            }
 +        }
@@ -84,7 +88,7 @@ index f4ac4ce..534d09f 100644
          return mServices;
      }
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
-index 3671367..763f974 100644
+index 3671367..01a4750 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
 +++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
 @@ -209,6 +209,11 @@ public final class BitBrowserPlace {
@@ -93,12 +97,80 @@ index 3671367..763f974 100644
          }
 +        // Only the browser's own process fetches (an engine process must not open the network).
 +        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
-+                && !context.getPackageName().equals(android.app.Application.getProcessName())) {
++                && !com.igalia.wolvic.utils.BitBrowserProcess.isMain(context.getPackageName(), android.app.Application.getProcessName())) {
 +            return;
 +        }
          sFetching = true;
          new Thread(() -> {
              try {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProcess.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProcess.java
+new file mode 100644
+index 0000000..e4b02ab
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProcess.java
+@@ -0,0 +1,20 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser: which of the app's processes is the browser's own (2026-12-15). The Application starts
++ * in every process, the engine's GPU process and each page's isolated renderer too, and BitBrowser's
++ * start-up must run in the browser's own only: on every build from 2026-12-14 to 12-17 it fetched the
++ * place file inside each renderer, and every renderer was killed as it started, so no page loaded.
++ * Plain Java, so a unit test can hold the rule.
++ */
++public final class BitBrowserProcess {
++    private BitBrowserProcess() {}
++
++    /** Only the process named exactly as the package; an unknown name is never the browser's. */
++    public static boolean isMain(@Nullable String packageName, @Nullable String processName) {
++        return packageName != null && !packageName.isEmpty() && packageName.equals(processName);
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserProcessTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserProcessTest.java
+new file mode 100644
+index 0000000..17f3321
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserProcessTest.java
+@@ -0,0 +1,36 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++/**
++ * BitBrowser: its start-up runs in the browser's own process only, never in the engine's (2026-12-15:
++ * the place file's fetch in every renderer killed each one as it started, and no page loaded).
++ */
++public class BitBrowserProcessTest {
++    private static final String APP = "network.bitblocks.bitbrowser";
++
++    @Test
++    public void onlyTheBrowsersOwnProcess() {
++        assertTrue(BitBrowserProcess.isMain(APP, APP));
++    }
++
++    @Test
++    public void neverAnEngineProcess() {
++        assertFalse(BitBrowserProcess.isMain(APP, APP + ":sandboxed_process0"));
++        assertFalse(BitBrowserProcess.isMain(APP, APP + ":sandboxed_process12"));
++        assertFalse(BitBrowserProcess.isMain(APP, APP + ":privileged_process0"));
++        assertFalse(BitBrowserProcess.isMain(APP, APP + "_zygote"));
++        assertFalse(BitBrowserProcess.isMain(APP, APP + ":sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0"));
++    }
++
++    @Test
++    public void neverWhenTheNameIsUnknown() {
++        assertFalse(BitBrowserProcess.isMain(APP, null));
++        assertFalse(BitBrowserProcess.isMain(APP, ""));
++        assertFalse(BitBrowserProcess.isMain(null, null));
++        assertFalse(BitBrowserProcess.isMain("", ""));
++    }
++}
 -- 
 2.43.0
 
