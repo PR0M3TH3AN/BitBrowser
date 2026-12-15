@@ -1,0 +1,686 @@
+From 4b69d3e5f72cd51a8e57a3d274618671fe7049e5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:29:02 -0500
+Subject: [PATCH] BitBrowser: a test build updates itself from its laptop's
+ drop page
+
+The owner, 2026-12-14: BitBrowser Dev should update itself. Test builds
+only (debug, with a test log); a release build never asks a drop page.
+
+At launch (20 s in, never mid-world) and from Developer options' "Check
+for a newer test build", it reads <laptop>/newest.json (the laptop from
+0038, private networks only): the build the drop page serves, with its
+size, sha256 and build time. If that isn't the build installed here and
+was built after it, a BitBrowser panel offers Install / Not now. Install
+downloads it into the app's own files, checks its size and sha256, checks
+it is this app signed by this app's key, and hands it to PackageInstaller;
+the headset asks the visitor to confirm. The first time, the headset's
+"install unknown apps" setting opens, once. The download is deleted at
+the next launch.
+
+BitBrowserDevUpdateTest (Robolectric) covers reading the page, refusing
+what isn't a test build on that laptop, what counts as newer, and refusing
+a download that isn't the one described. It never fetches: the check is
+off under unit tests, and the fetcher is replaceable.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   2 +
+ .../settings/DeveloperOptionsView.java        |   7 +
+ .../wolvic/utils/BitBrowserDevUpdate.java     | 485 ++++++++++++++++++
+ app/src/main/res/layout/options_developer.xml |   8 +
+ app/src/main/res/values/strings.xml           |   2 +
+ .../wolvic/utils/BitBrowserDevUpdateTest.java |  86 ++++
+ 6 files changed, 590 insertions(+)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index dcc6bbc..ad97578 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -706,6 +706,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (!askForMicrophoneOnce()) {
+             askCameraSpikeOnce();
+         }
++        // BitBrowser, test builds: a newer build on the laptop's drop page is offered (once a launch).
++        com.igalia.wolvic.utils.BitBrowserDevUpdate.checkSoon(this);
+     }
+ 
+     // BitBrowser: the camera probe asks once per launch, in test builds made for it only.
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+index f08fc4f..c94583e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+@@ -57,6 +57,13 @@ class DeveloperOptionsView extends SettingsView {
+             mBinding.bitbrowserLaptopEdit.setDefaultFirstValue(com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO);
+             mBinding.bitbrowserLaptopEdit.setFirstText(SettingsStore.getInstance(getContext()).getBitBrowserLaptop());
+             mBinding.bitbrowserLaptopEdit.setOnSaveClickedListener(mLaptopListener);
++            mBinding.bitbrowserDevUpdateButton.setVisibility(View.VISIBLE);
++            mBinding.bitbrowserDevUpdateButton.setOnClickListener(v -> {
++                if (getContext() instanceof android.app.Activity) {
++                    onDismiss();
++                    com.igalia.wolvic.utils.BitBrowserDevUpdate.checkNow((android.app.Activity) getContext());
++                }
++            });
+         }
+ 
+         // Switches
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+new file mode 100644
+index 0000000..bedb783
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+@@ -0,0 +1,485 @@
++package com.igalia.wolvic.utils;
++
++import android.app.Activity;
++import android.app.PendingIntent;
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.content.SharedPreferences;
++import android.content.pm.PackageInfo;
++import android.content.pm.PackageInstaller;
++import android.content.pm.PackageManager;
++import android.content.pm.Signature;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Handler;
++import android.os.Looper;
++import android.provider.Settings;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++
++import com.igalia.wolvic.BuildConfig;
++import com.igalia.wolvic.browser.SettingsStore;
++import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
++
++import org.json.JSONObject;
++
++import java.io.File;
++import java.io.FileInputStream;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.io.InputStream;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.security.MessageDigest;
++import java.text.ParseException;
++import java.text.SimpleDateFormat;
++import java.util.Arrays;
++import java.util.Locale;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * BitBrowser: a test build updates itself from its laptop's drop page (the owner, 2026-12-14).
++ * Test builds only: a release build never asks a drop page (docs/updates.md has its own design).
++ *
++ * At launch (once a world isn't running) and from Developer options, it reads
++ * {@code <laptop>/newest.json}: the build the drop page serves, with its size, sha256 and build
++ * time. If that isn't the build installed here and it's newer, a BitBrowser panel says so:
++ * Install / Not now. Install downloads it into the app's own files, checks its size and sha256
++ * against the page's, checks that it is this app (same package) signed by the same key as this
++ * one, and hands it to the headset's installer, which asks the visitor to confirm. Android's own
++ * same-signer rule is the last word. The file is deleted at the next launch.
++ */
++public final class BitBrowserDevUpdate {
++    private static final String TAG = "BitBrowserDevUpdate";
++    private static final String DIR = "devupdate";
++    private static final String ACTION = "network.bitblocks.bitbrowser.DEV_UPDATE_STATUS";
++    private static final long MAX_JSON = 64 * 1024;
++    private static final long FIRST_CHECK_MS = 20000;
++    private static final long WORLD_RETRY_MS = 60000;
++
++    /** Reads the drop page. Unit tests give a fake: they reach no network. */
++    public interface Fetcher {
++        String text(@NonNull String url, long max) throws IOException;
++        void file(@NonNull String url, @NonNull File to, long size) throws IOException;
++    }
++
++    /** What the drop page says its newest test build is. */
++    public static final class Info {
++        public final String name;
++        public final String url;
++        public final long size;
++        public final String sha256;
++        public final long builtMs;
++
++        Info(String name, String url, long size, String sha256, long builtMs) {
++            this.name = name;
++            this.url = url;
++            this.size = size;
++            this.sha256 = sha256;
++            this.builtMs = builtMs;
++        }
++    }
++
++    private static final ExecutorService sWork = Executors.newSingleThreadExecutor();
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++    @VisibleForTesting
++    static Fetcher sFetcher = new HttpFetcher();
++    private static boolean sScheduled;
++    /** "Not now" holds for this build until the next launch. */
++    private static String sNotNow;
++
++    private BitBrowserDevUpdate() {}
++
++    public static boolean enabled() {
++        return BuildConfig.DEBUG && !BuildConfig.BITBROWSER_LOG_TO.isEmpty()
++                && !BitBrowserLaptop.underUnitTest();
++    }
++
++    /** At launch: clears an old download, then checks once, 20 s in. */
++    public static void checkSoon(@NonNull Activity activity) {
++        if (!enabled() || sScheduled) {
++            return;
++        }
++        sScheduled = true;
++        File dir = new File(activity.getFilesDir(), DIR);
++        sWork.execute(() -> deleteAll(dir));
++        sMain.postDelayed(() -> check(activity, false), FIRST_CHECK_MS);
++    }
++
++    /** From Developer options: checks now, and says so when this is already the newest. */
++    public static void checkNow(@NonNull Activity activity) {
++        if (enabled()) {
++            check(activity, true);
++        }
++    }
++
++    private static void check(@NonNull Activity activity, boolean asked) {
++        if (activity instanceof WidgetManagerDelegate && ((WidgetManagerDelegate) activity).isWebXRPresenting()) {
++            if (!asked) {
++                // Never mid-world: try again later.
++                sMain.postDelayed(() -> check(activity, false), WORLD_RETRY_MS);
++            }
++            return;
++        }
++        String laptop = SettingsStore.getInstance(activity).getBitBrowserLaptop();
++        Context app = activity.getApplicationContext();
++        sWork.execute(() -> {
++            Info info;
++            try {
++                info = parse(sFetcher.text(laptop + "/newest.json", MAX_JSON), laptop);
++            } catch (Exception e) {
++                log("check: " + e);
++                if (asked) {
++                    sMain.post(() -> say(activity, "Couldn't reach the laptop",
++                            "The drop page at " + laptop + " didn't answer: " + e.getMessage()));
++                }
++                return;
++            }
++            String own = ownSha256(app);
++            long installed = installedAt(app);
++            boolean newer = isNewer(info, own, installed);
++            log("check: laptop has " + info.name + " (" + info.sha256.substring(0, 12) + "…), this is "
++                    + (own == null ? "?" : own.substring(0, 12) + "…") + ", newer: " + newer);
++            sMain.post(() -> {
++                if (newer && (asked || !info.sha256.equals(sNotNow))) {
++                    offer(activity, info);
++                } else if (asked) {
++                    say(activity, "You have the newest test build",
++                            "The drop page's newest build (" + info.name + ") is the one installed, or older.");
++                }
++            });
++        });
++    }
++
++    /** Newer: a different file from the one installed, built after this one was installed. */
++    @VisibleForTesting
++    static boolean isNewer(@NonNull Info info, @Nullable String ownSha256, long installedAtMs) {
++        if (info.sha256.equals(ownSha256)) {
++            return false;
++        }
++        return installedAtMs <= 0 || info.builtMs > installedAtMs;
++    }
++
++    /** Reads newest.json. Its file must be a test build on the same laptop. */
++    @VisibleForTesting
++    static Info parse(@NonNull String json, @NonNull String laptop) throws Exception {
++        JSONObject o = new JSONObject(json);
++        if (o.optInt("version") != 1) {
++            throw new IOException("not version 1");
++        }
++        String name = o.getString("name");
++        String url = o.getString("url");
++        long size = o.getLong("size");
++        String sha = o.getString("sha256").toLowerCase(Locale.ROOT);
++        if (!name.matches("bitbrowser-[A-Za-z0-9._-]+\\.apk") || name.contains("release")) {
++            throw new IOException("not a test build: " + name);
++        }
++        if (!url.startsWith("/apk/") || url.contains("..")) {
++            throw new IOException("not a drop-page address: " + url);
++        }
++        if (!sha.matches("[0-9a-f]{64}") || size <= 0 || size > 1024L * 1024 * 1024) {
++            throw new IOException("bad size or sha256");
++        }
++        return new Info(name, laptop + url, size, sha, parseTime(o.optString("built", "")));
++    }
++
++    private static long parseTime(String iso) {
++        if (iso.isEmpty()) {
++            return 0;
++        }
++        try {
++            return new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).parse(iso).getTime();
++        } catch (ParseException e) {
++            return 0;
++        }
++    }
++
++    private static void offer(@NonNull Activity activity, @NonNull Info info) {
++        WindowWidget window = focused(activity);
++        if (window == null) {
++            return;
++        }
++        window.showConfirmPrompt("A newer test build is on your laptop",
++                info.name + " (" + (info.size / 1000000) + " MB). It installs over this one and keeps your tabs, settings and sign-ins.",
++                new String[]{"Not now", "Install"},
++                (index, checked) -> {
++                    if (index == 1) {
++                        install(activity, info);
++                    } else {
++                        sNotNow = info.sha256;
++                    }
++                });
++    }
++
++    private static void install(@NonNull Activity activity, @NonNull Info info) {
++        PackageManager pm = activity.getPackageManager();
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
++            // Once: the visitor allows BitBrowser to install apps, then presses Install again.
++            say(activity, "Allow BitBrowser to install its updates",
++                    "The headset's settings open next: turn on \"Allow from this source\" for BitBrowser, then come back and check again in Settings › Developer options.");
++            try {
++                activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
++                        Uri.parse("package:" + activity.getPackageName())));
++            } catch (Exception e) {
++                log("unknown sources: " + e);
++            }
++            return;
++        }
++        say(activity, "Getting the new test build", "From your laptop. The headset will ask you to confirm the install.");
++        Context app = activity.getApplicationContext();
++        File dir = new File(app.getFilesDir(), DIR);
++        sWork.execute(() -> {
++            File apk = new File(dir, info.name);
++            try {
++                deleteAll(dir);
++                if (!dir.isDirectory() && !dir.mkdirs()) {
++                    throw new IOException("can't make " + dir);
++                }
++                sFetcher.file(info.url, apk, info.size);
++                String why = verify(app, apk, info);
++                if (why != null) {
++                    throw new IOException(why);
++                }
++                commit(app, apk);
++            } catch (Exception e) {
++                log("install: " + e);
++                apk.delete();
++                sMain.post(() -> say(activity, "The new test build wasn't installed", String.valueOf(e.getMessage())));
++            }
++        });
++    }
++
++    /** Null if the file is the one the page described and is this app, signed as this one is. */
++    @VisibleForTesting
++    static String verify(@NonNull Context context, @NonNull File apk, @NonNull Info info) throws IOException {
++        if (apk.length() != info.size) {
++            return "the download is " + apk.length() + " bytes, not " + info.size;
++        }
++        String sha = sha256(apk);
++        if (!info.sha256.equals(sha)) {
++            return "the download's sha256 isn't the drop page's";
++        }
++        PackageManager pm = context.getPackageManager();
++        PackageInfo theirs = archiveInfo(pm, apk.getPath());
++        if (theirs == null || !context.getPackageName().equals(theirs.packageName)) {
++            return "it isn't BitBrowser (" + (theirs == null ? "unreadable" : theirs.packageName) + ")";
++        }
++        try {
++            PackageInfo ours = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
++                    ? pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNING_CERTIFICATES)
++                    : pm.getPackageInfo(context.getPackageName(), PackageManager.GET_SIGNATURES);
++            if (!Arrays.equals(signers(ours), signers(theirs))) {
++                return "it's signed by a different key from this BitBrowser";
++            }
++        } catch (PackageManager.NameNotFoundException e) {
++            return "can't read this BitBrowser's own signer";
++        }
++        return null;
++    }
++
++    @SuppressWarnings("deprecation")
++    private static PackageInfo archiveInfo(PackageManager pm, String path) {
++        int flags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
++                ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
++        return pm.getPackageArchiveInfo(path, flags);
++    }
++
++    @SuppressWarnings("deprecation")
++    private static Signature[] signers(PackageInfo info) {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
++            return info.signingInfo.getApkContentsSigners();
++        }
++        return info.signatures;
++    }
++
++    private static void commit(@NonNull Context context, @NonNull File apk) throws IOException {
++        PackageInstaller installer = context.getPackageManager().getPackageInstaller();
++        PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
++        params.setAppPackageName(context.getPackageName());
++        params.setSize(apk.length());
++        int id = installer.createSession(params);
++        try (PackageInstaller.Session session = installer.openSession(id)) {
++            try (InputStream in = new FileInputStream(apk);
++                 OutputStream out = session.openWrite("base.apk", 0, apk.length())) {
++                copy(in, out);
++                session.fsync(out);
++            }
++            listen(context);
++            Intent status = new Intent(ACTION).setPackage(context.getPackageName());
++            int flags = PendingIntent.FLAG_UPDATE_CURRENT
++                    | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
++            session.commit(PendingIntent.getBroadcast(context, id, status, flags).getIntentSender());
++            log("handed " + apk.getName() + " to the installer, session " + id);
++        }
++    }
++
++    private static boolean sListening;
++
++    private static synchronized void listen(@NonNull Context context) {
++        if (sListening) {
++            return;
++        }
++        sListening = true;
++        BroadcastReceiver receiver = new BroadcastReceiver() {
++            @Override
++            public void onReceive(Context c, Intent intent) {
++                int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
++                log("installer status " + status + ": " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
++                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
++                    Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
++                    if (confirm != null) {
++                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                        c.startActivity(confirm);
++                    }
++                }
++            }
++        };
++        IntentFilter filter = new IntentFilter(ACTION);
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
++        } else {
++            context.registerReceiver(receiver, filter);
++        }
++    }
++
++    /** This build's own APK's sha256, worked out once per install. */
++    @Nullable
++    private static String ownSha256(@NonNull Context context) {
++        SharedPreferences prefs = context.getSharedPreferences("bitbrowser_devupdate", Context.MODE_PRIVATE);
++        long installed = installedAt(context);
++        if (prefs.getLong("own_at", -1) == installed && prefs.getString("own_sha", null) != null) {
++            return prefs.getString("own_sha", null);
++        }
++        try {
++            String sha = sha256(new File(context.getPackageCodePath()));
++            prefs.edit().putLong("own_at", installed).putString("own_sha", sha).apply();
++            return sha;
++        } catch (IOException e) {
++            log("own sha256: " + e);
++            return null;
++        }
++    }
++
++    private static long installedAt(@NonNull Context context) {
++        try {
++            return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).lastUpdateTime;
++        } catch (PackageManager.NameNotFoundException e) {
++            return 0;
++        }
++    }
++
++    @VisibleForTesting
++    static String sha256(@NonNull File file) throws IOException {
++        try (InputStream in = new FileInputStream(file)) {
++            MessageDigest digest = MessageDigest.getInstance("SHA-256");
++            byte[] buffer = new byte[1 << 16];
++            int n;
++            while ((n = in.read(buffer)) != -1) {
++                digest.update(buffer, 0, n);
++            }
++            StringBuilder hex = new StringBuilder();
++            for (byte b : digest.digest()) {
++                hex.append(String.format(Locale.ROOT, "%02x", b));
++            }
++            return hex.toString();
++        } catch (java.security.NoSuchAlgorithmException e) {
++            throw new IOException(e);
++        }
++    }
++
++    private static void copy(InputStream in, OutputStream out) throws IOException {
++        byte[] buffer = new byte[1 << 16];
++        int n;
++        while ((n = in.read(buffer)) != -1) {
++            out.write(buffer, 0, n);
++        }
++    }
++
++    private static void deleteAll(File dir) {
++        File[] files = dir.listFiles();
++        if (files != null) {
++            for (File f : files) {
++                f.delete();
++            }
++        }
++    }
++
++    @Nullable
++    private static WindowWidget focused(Activity activity) {
++        return activity instanceof WidgetManagerDelegate ? ((WidgetManagerDelegate) activity).getFocusedWindow() : null;
++    }
++
++    private static void say(Activity activity, String title, String body) {
++        WindowWidget window = focused(activity);
++        if (window != null) {
++            window.showConfirmPrompt(title, body, new String[]{"OK"}, null);
++        }
++    }
++
++    private static void log(String text) {
++        Log.i(TAG, text);
++        BitBrowserDebugLog.record("devupdate", text);
++    }
++
++    /** The real reader: plain http on the visitor's own network, with timeouts, off the main thread. */
++    private static final class HttpFetcher implements Fetcher {
++        @Override
++        public String text(@NonNull String url, long max) throws IOException {
++            HttpURLConnection c = open(url);
++            try (InputStream in = c.getInputStream()) {
++                byte[] buffer = new byte[(int) max];
++                int total = 0, n;
++                while (total < max && (n = in.read(buffer, total, (int) max - total)) != -1) {
++                    total += n;
++                }
++                return new String(buffer, 0, total, java.nio.charset.StandardCharsets.UTF_8);
++            } finally {
++                c.disconnect();
++            }
++        }
++
++        @Override
++        public void file(@NonNull String url, @NonNull File to, long size) throws IOException {
++            HttpURLConnection c = open(url);
++            try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(to)) {
++                byte[] buffer = new byte[1 << 16];
++                long total = 0;
++                int n;
++                while ((n = in.read(buffer)) != -1) {
++                    total += n;
++                    if (total > size) {
++                        throw new IOException("the download is bigger than the drop page said");
++                    }
++                    out.write(buffer, 0, n);
++                }
++            } finally {
++                c.disconnect();
++            }
++        }
++
++        private static HttpURLConnection open(String url) throws IOException {
++            Uri uri = Uri.parse(url);
++            if (!"http".equals(uri.getScheme()) || !BitBrowserLaptop.isPrivateHost(uri.getHost())) {
++                throw new IOException("not a laptop on this network: " + url);
++            }
++            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
++            c.setConnectTimeout(5000);
++            c.setReadTimeout(15000);
++            c.setInstanceFollowRedirects(false);
++            if (c.getResponseCode() != 200) {
++                int code = c.getResponseCode();
++                c.disconnect();
++                throw new IOException("the drop page answered " + code);
++            }
++            return c;
++        }
++    }
++}
+diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
+index fc577d8..bfe260c 100644
+--- a/app/src/main/res/layout/options_developer.xml
++++ b/app/src/main/res/layout/options_developer.xml
+@@ -49,6 +49,14 @@
+                     app:highlightedTextColor="@color/fog"
+                     app:hintTextColor="@color/iron_blur" />
+ 
++                <com.igalia.wolvic.ui.views.settings.ButtonSetting
++                    android:id="@+id/bitbrowser_dev_update_button"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:visibility="gone"
++                    app:buttonText="@string/bitbrowser_dev_update_button"
++                    app:description="@string/bitbrowser_dev_update" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/remote_debugging_switch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 8ebaaab..6faf952 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2778,6 +2778,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_door_hint" translatable="false">Cyberspace (default)</string>
+     <string name="bitbrowser_laptop" translatable="false">Test laptop (log and drop page)</string>
+     <string name="bitbrowser_laptop_hint" translatable="false">http://192.168.x.x:8898</string>
++    <string name="bitbrowser_dev_update" translatable="false">Check for a newer test build</string>
++    <string name="bitbrowser_dev_update_button" translatable="false">Check</string>
+     <string name="bitbrowser_place_mic_title" translatable="false">Use your microphone in these worlds?</string>
+     <string name="bitbrowser_place_mic_body" translatable="false">%1$s, where your home page door leads, says its worlds are one place. Your answer counts for all of them, until you change it in Settings, Privacy.</string>
+     <string name="bitbrowser_forget_answers" translatable="false">Microphone and saved sign-in answers (for the worlds of your door\'s place, and for each other site)</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+new file mode 100644
+index 0000000..2d374a8
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+@@ -0,0 +1,86 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertThrows;
++import static org.junit.Assert.assertTrue;
++
++import android.content.Context;
++
++import androidx.test.core.app.ApplicationProvider;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.io.File;
++import java.io.FileOutputStream;
++
++/** BitBrowser: a test build's self-update decides, and refuses, without touching any network. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserDevUpdateTest {
++    private static final String LAPTOP = "http://192.168.68.82:8898";
++    private static final String SHA = "c75a5177c91a375defc07437ef588e990519d6373b7e49ce97e558e477efb6a2";
++
++    private static String json(String name, String url, String sha) {
++        return "{\"version\":1,\"name\":\"" + name + "\",\"url\":\"" + url + "\",\"size\":5,\"sha256\":\""
++                + sha + "\",\"built\":\"2026-12-14T23:12:05-05:00\"}";
++    }
++
++    @Test
++    public void readsTheDropPage() throws Exception {
++        BitBrowserDevUpdate.Info info = BitBrowserDevUpdate.parse(
++                json("bitbrowser-dev-F-2026-12-14.apk", "/apk/bitbrowser-dev-F-2026-12-14.apk", SHA), LAPTOP);
++        assertEquals(LAPTOP + "/apk/bitbrowser-dev-F-2026-12-14.apk", info.url);
++        assertEquals(5, info.size);
++        assertTrue(info.builtMs > 0);
++    }
++
++    @Test
++    public void refusesWhatIsntATestBuildOnThatLaptop() {
++        assertThrows(Exception.class, () -> BitBrowserDevUpdate.parse(json("bitbrowser-release-1.apk", "/apk/bitbrowser-release-1.apk", SHA), LAPTOP));
++        assertThrows(Exception.class, () -> BitBrowserDevUpdate.parse(json("other.apk", "/apk/other.apk", SHA), LAPTOP));
++        assertThrows(Exception.class, () -> BitBrowserDevUpdate.parse(json("bitbrowser-x.apk", "https://elsewhere.example/x.apk", SHA), LAPTOP));
++        assertThrows(Exception.class, () -> BitBrowserDevUpdate.parse(json("bitbrowser-x.apk", "/apk/../x.apk", SHA), LAPTOP));
++        assertThrows(Exception.class, () -> BitBrowserDevUpdate.parse(json("bitbrowser-x.apk", "/apk/bitbrowser-x.apk", "abc"), LAPTOP));
++        assertThrows(Exception.class, () -> BitBrowserDevUpdate.parse("{\"version\":2}", LAPTOP));
++    }
++
++    @Test
++    public void newerMeansADifferentFileBuiltAfterThisInstall() throws Exception {
++        BitBrowserDevUpdate.Info info = BitBrowserDevUpdate.parse(
++                json("bitbrowser-dev-F.apk", "/apk/bitbrowser-dev-F.apk", SHA), LAPTOP);
++        assertFalse("the same file", BitBrowserDevUpdate.isNewer(info, SHA, 1));
++        assertTrue("built after this install", BitBrowserDevUpdate.isNewer(info, "0".repeat(64), info.builtMs - 1000));
++        assertFalse("built before this install", BitBrowserDevUpdate.isNewer(info, "0".repeat(64), info.builtMs + 1000));
++    }
++
++    @Test
++    public void aDownloadThatIsntTheOneDescribedIsRefused() throws Exception {
++        Context context = ApplicationProvider.getApplicationContext();
++        File apk = new File(context.getCacheDir(), "bitbrowser-x.apk");
++        try (FileOutputStream out = new FileOutputStream(apk)) {
++            out.write("hello".getBytes());
++        }
++        String real = BitBrowserDevUpdate.sha256(apk);
++        BitBrowserDevUpdate.Info wrongSize = BitBrowserDevUpdate.parse(
++                "{\"version\":1,\"name\":\"bitbrowser-x.apk\",\"url\":\"/apk/bitbrowser-x.apk\",\"size\":6,\"sha256\":\"" + real + "\"}", LAPTOP);
++        assertNotNull(BitBrowserDevUpdate.verify(context, apk, wrongSize));
++        BitBrowserDevUpdate.Info wrongSha = BitBrowserDevUpdate.parse(json("bitbrowser-x.apk", "/apk/bitbrowser-x.apk", SHA), LAPTOP);
++        assertTrue(BitBrowserDevUpdate.verify(context, apk, wrongSha).contains("sha256"));
++        // The right bytes, but not an APK of this app: refused before the installer.
++        BitBrowserDevUpdate.Info right = BitBrowserDevUpdate.parse(json("bitbrowser-x.apk", "/apk/bitbrowser-x.apk", real), LAPTOP);
++        assertNotNull(BitBrowserDevUpdate.verify(context, apk, right));
++    }
++
++    @Test
++    public void offNeverChecksUnderUnitTests() {
++        // checkSoon and checkNow do nothing here: no fetch is ever made from a unit test.
++        assertFalse(BitBrowserDevUpdate.enabled());
++    }
++}
+-- 
+2.43.0
+

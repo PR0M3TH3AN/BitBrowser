@@ -13,8 +13,10 @@ screenshots, links and notes from the headset. They are saved in an "inbox"
 folder next to the log, and each one is noted in the log. With
 BITBROWSER_APKS set to a folder, /apk serves the newest bitbrowser-*.apk in
 it (never one with "release" in its name), or the one named in newest.txt in
-that folder if there is one. /builds lists every test build there, each at
-/apk/<its file name>, for side-by-side trials. A tests.json in that folder
+that folder if there is one. /newest.json describes that build (name, size,
+sha256, build time) for BitBrowser Dev's own update check (wolvic 0039).
+/builds lists every test build there, each at /apk/<its file name>, for
+side-by-side trials. A tests.json in that folder
 adds a "Tests to run" section to the main page: each test's build, steps and
 links (https or /apk/ only), every value escaped (see tests_section).
 """
@@ -23,6 +25,8 @@ import re
 import sys
 import time
 import urllib.parse
+import datetime
+import hashlib
 import html
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -163,7 +167,9 @@ def tests_section(apks):
         apk = test.get("apk")
         if apk in names:
             out.append('<a class="apk" href="/apk/' + e(urllib.parse.quote(apk)) + '">Install this build</a>'
-                       + '<p class="f">' + e(apk) + "</p>")
+                       + '<p class="f">' + e(apk) + "</p>"
+                       + '<p class="f">If nothing happens, open your browser&#39;s Downloads and press Keep'
+                       + ' (or Download anyway), then open the file to install it.</p>')
         elif apk:
             out.append('<p class="h">Build ' + e(apk) + " isn't here yet.</p>")
         steps = test.get("steps", [])
@@ -177,6 +183,9 @@ def tests_section(apks):
         out.append('<p class="h">' + e(t["after"]) + "</p>")
     out.append("</section>")
     return "".join(out)
+
+
+_SHA = {}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -232,6 +241,9 @@ class Handler(BaseHTTPRequestHandler):
     def send_apk(self, head, apk):
         if not apk:
             return self.reply(404)
+        # Every ask, so a stalled download shows which browser asked and how (2026-12-14).
+        note(("HEAD " if head else "GET ") + os.path.basename(apk) + " from " + self.client_address[0]
+             + " range=" + (self.headers.get("Range") or "-") + " ua=" + (self.headers.get("User-Agent") or "-")[:160])
         size = os.path.getsize(apk)
         start, end = 0, size - 1
         # Download managers resume in pieces: answer a single "bytes=a-b" range.
@@ -304,6 +316,31 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(404)
         return True
 
+    def newest_json(self):
+        """/newest.json: the build /apk serves, for BitBrowser Dev's own update check (wolvic 0039).
+        Its sha256 is kept by (name, size, mtime), since hashing 177 MB per ask is slow."""
+        apk = self.newest_apk()
+        if not apk:
+            return self.reply(404)
+        st = os.stat(apk)
+        key = (os.path.basename(apk), st.st_size, int(st.st_mtime))
+        if _SHA.get("key") != key:
+            h = hashlib.sha256()
+            with open(apk, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            _SHA.update(key=key, sha=h.hexdigest())
+        built = datetime.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")
+        body = json.dumps({"version": 1, "name": key[0], "url": "/apk/" + urllib.parse.quote(key[0]),
+                           "size": st.st_size, "sha256": _SHA["sha"], "built": built}).encode()
+        note("newest.json asked by " + self.client_address[0] + " ua=" + (self.headers.get("User-Agent") or "-")[:120])
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_HEAD(self):
         if not self.apk_route(True):
             self.reply(404)
@@ -313,6 +350,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/builds":
             return self.builds_page()
+        if self.path == "/newest.json":
+            return self.newest_json()
         if self.path == "/meter":
             note("meter page opened from " + self.client_address[0])
             return self.reply(200, METER_PAGE.encode(), "text/html; charset=utf-8")
