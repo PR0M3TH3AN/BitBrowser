@@ -32,6 +32,34 @@ visitor to confirm. There's no signed manifest: the drop page is the
 owner's own laptop, and Android's same-signer rule is the trust. Release
 builds never ask a drop page.
 
+**Testers' dev builds update themselves from the site** (wolvic 0040, the
+owner's ask of 2026-12-15). A dev build made without a laptop (the testers'
+builds on GitHub Releases, built with `-PbitbrowserNoLog`) asks
+`https://browser.bitblocks.network/updates/dev.json` at launch, at most once a
+day, and from Settings › Privacy › "Check for updates now". The answer has the
+same shape as the drop page's, plus a one-line `notes`:
+
+```json
+{"version": 1, "name": "bitbrowser-dev-2026-12-15.apk",
+ "url": "https://github.com/PR0M3TH3AN/BitBrowser/releases/download/dev-2026-12-15/bitbrowser-dev-2026-12-15.apk",
+ "size": 177669741, "sha256": "29d5c1a1…", "built": "2026-12-15T09:00:00-05:00",
+ "notes": "One line of what changed."}
+```
+
+- `url` must be one of this repository's release assets; anything else is
+  refused. GitHub's https redirect to its file host is followed.
+- Newer means a different sha256 and a `built` later than this install. The
+  panel says "BitBrowser has an update" with the notes: Install / Not now, and
+  Not now is quiet for a day. Then the same checks as above, and the headset's
+  installer.
+- Settings › Privacy › "Check for updates" turns it off; it's on by default.
+  The check is one request to browser.bitblocks.network and sends nothing
+  else, the same as the Privacy section below says.
+- `dev.json` is published with each dev release. A dev build only ever accepts
+  builds signed with the same test key.
+- Release builds use neither source. They'll check the signed manifest above;
+  the code has one place for it (`BitBrowserDevUpdate.sourceFor`).
+
 ## Where it checks
 
 BitBrowser's GitHub Releases, through one fixed address built into the app
