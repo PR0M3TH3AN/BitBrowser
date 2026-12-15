@@ -1,0 +1,1234 @@
+From 4a3b36b6f1e44d2553886244607acfd70636680d Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:30:17 -0500
+Subject: [PATCH] BitBrowser: each world's frame rate, load, memory and heat,
+ in the debug log
+
+The owner asked (2026-12-15) for a frame-rate counter that records which world
+it counts in, with CPU, GPU and memory, to make better worlds. This is the
+first part: the log only, no counter on screen yet.
+
+Only while "Debug log to a laptop" is set. At the activity's start, before
+OpenXR, BitBrowserPerf tells the native side whether it's wanted; only then is
+XR_META_performance_metrics asked for, so a plain install's frame path is the
+same as before but for one relaxed atomic load per frame.
+
+- The render thread (BitBrowserPerf.cpp) counts the runtime's frames from
+  xrWaitFrame (missed = gaps over 1.5 display periods, and a histogram of
+  frame intervals), the page's new WebXR frames, and once a second the
+  headset's counters (device CPU/GPU use, app CPU/GPU frame time, compositor
+  dropped and stale frames, where the headset has them). Performance-settings
+  events (thermal, compositing, rendering levels) are kept too. Its own time
+  per frame is measured and logged.
+- Once a second Java writes a "perf" line; every five seconds it adds free
+  memory, the browser process's PSS, Android's thermal status and headroom,
+  and the battery's level and temperature. None needs a permission.
+- When the address changes, or the headset stops drawing, the world's summary
+  goes in as one "perfworld" line of JSON: frame rate, worst 1 %, missed
+  frames, the page's rate, CPU/GPU, peak memory, heat, and the sampler's cost.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/CMakeLists.txt                            |   1 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   4 +
+ .../wolvic/utils/BitBrowserDebugLog.java      |   2 +
+ .../igalia/wolvic/utils/BitBrowserPerf.java   | 213 ++++++++++++
+ .../wolvic/utils/BitBrowserPerfWorld.java     | 310 ++++++++++++++++++
+ app/src/main/cpp/BitBrowserPerf.cpp           | 228 +++++++++++++
+ app/src/main/cpp/BitBrowserPerf.h             |  73 +++++
+ app/src/main/cpp/BrowserWorld.cpp             |   5 +
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 116 +++++++
+ .../wolvic/utils/BitBrowserPerfWorldTest.java |  97 ++++++
+ 10 files changed, 1049 insertions(+)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerfWorld.java
+ create mode 100644 app/src/main/cpp/BitBrowserPerf.cpp
+ create mode 100644 app/src/main/cpp/BitBrowserPerf.h
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserPerfWorldTest.java
+
+diff --git a/app/CMakeLists.txt b/app/CMakeLists.txt
+index 61e9eb6..86dea87 100644
+--- a/app/CMakeLists.txt
++++ b/app/CMakeLists.txt
+@@ -21,6 +21,7 @@ add_library( # Sets the name of the library.
+              SHARED
+ 
+              # Provides a relative path to your source file(s).
++             src/main/cpp/BitBrowserPerf.cpp
+              src/main/cpp/BrowserWorld.cpp
+              src/main/cpp/Cylinder.cpp
+              src/main/cpp/Controller.cpp
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index ad97578..3ea1c84 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -329,6 +329,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         mIsPresentingImmersive.observe(this, this::onPresentingImmersiveChange);
+ 
++        // BitBrowser: before OpenXR starts (in super.onCreate), so the headset's counters are asked
++        // for only while the debug log goes to a laptop.
++        com.igalia.wolvic.utils.BitBrowserPerf.atLaunch(this);
++
+         super.onCreate(savedInstanceState);
+ 
+         mWidgetContainer = new FrameLayout(this);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+index ec350f3..f652970 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -168,6 +168,8 @@ public final class BitBrowserDebugLog {
+                 sPending.clear();
+             }
+         }
++        // The frame rate and load go where the log goes (wolvic 0047).
++        BitBrowserPerf.changed(context);
+     }
+ 
+     private static synchronized void begin() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+new file mode 100644
+index 0000000..8609bbc
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -0,0 +1,213 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import android.app.ActivityManager;
++import android.content.Context;
++import android.content.Intent;
++import android.content.IntentFilter;
++import android.os.BatteryManager;
++import android.os.Build;
++import android.os.Debug;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.Looper;
++import android.os.PowerManager;
++import android.os.SystemClock;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++
++import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.browser.engine.SessionStore;
++
++/**
++ * BitBrowser: the headset's frame rate, load, memory and heat, per world, into the debug log
++ * (2026-12-15). Only while the debug log goes to a laptop: off, it starts nothing and the native
++ * side counts nothing.
++ *
++ * Once a second it takes the render thread's window (BitBrowserPerf.cpp) and writes a "perf" line;
++ * every five seconds it adds Android's memory, thermal and battery numbers. When the address
++ * changes, or the headset stops drawing, the world's summary goes in as one "perfworld" line of
++ * JSON, which the laptop's collector shows on its drop page (/perf).
++ */
++public final class BitBrowserPerf {
++    private static final String LOGTAG = "BitBrowserPerf";
++    private static final long TICK_MS = 1000;
++    private static final int SYSTEM_EVERY = 5;
++
++    private static native void nativeSetWanted(boolean wanted);
++    private static native boolean nativeTake(double[] out);
++    private static native String nativeCounterPaths();
++    private static native boolean nativeMetricsOn();
++
++    private static HandlerThread sThread;
++    private static Handler sHandler;
++    private static Context sContext;
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++    private static volatile String sUrl = "";
++    private static volatile String sTitle = "";
++    private static final double[] sWindow = new double[BitBrowserPerfWorld.SLOTS];
++    private static BitBrowserPerfWorld sWorld;
++    private static int sTicks;
++    private static boolean sPathsLogged;
++
++    private BitBrowserPerf() {}
++
++    /**
++     * At the activity's start, before OpenXR: the headset's counters are asked for only when the
++     * log is on now (BitBrowserDebugLog.enabled()).
++     */
++    public static synchronized void atLaunch(@NonNull Context context) {
++        sContext = context.getApplicationContext();
++        boolean on = BitBrowserDebugLog.enabled();
++        nativeSetWanted(on);
++        if (on) {
++            start();
++        }
++    }
++
++    /** The log was turned on or off in Developer options. The headset's counters wait for a restart. */
++    public static synchronized void changed(@NonNull Context context) {
++        if (sContext == null) {
++            return; // the activity hasn't started; atLaunch will look
++        }
++        boolean on = BitBrowserDebugLog.enabled();
++        nativeSetWanted(on);
++        if (on) {
++            start();
++        } else {
++            stop();
++        }
++    }
++
++    private static void start() {
++        if (sThread != null) {
++            return;
++        }
++        sThread = new HandlerThread("BitBrowserPerf");
++        sThread.start();
++        sHandler = new Handler(sThread.getLooper());
++        sTicks = 0;
++        // The first window is whatever ran before: start clean.
++        nativeTake(sWindow);
++        sHandler.postDelayed(BitBrowserPerf::tick, TICK_MS);
++        BitBrowserDebugLog.record("perf", "on (the headset's counters " +
++                (nativeMetricsOn() ? "on" : "off until BitBrowser restarts, or not on this headset") + ")");
++    }
++
++    private static void stop() {
++        if (sThread == null) {
++            return;
++        }
++        Handler handler = sHandler;
++        HandlerThread thread = sThread;
++        sThread = null;
++        sHandler = null;
++        handler.removeCallbacksAndMessages(null);
++        // The log is off now, so the last summary has nowhere to go: drop it.
++        handler.post(() -> sWorld = null);
++        thread.quitSafely();
++    }
++
++    private static void tick() {
++        Handler handler = sHandler;
++        if (handler == null) {
++            return;
++        }
++        handler.postDelayed(BitBrowserPerf::tick, TICK_MS);
++        // The address and title, read on the UI thread, used on the next tick.
++        sMain.post(BitBrowserPerf::readWorld);
++        try {
++            sample();
++        } catch (Throwable t) {
++            Log.w(LOGTAG, "sample failed: " + t);
++        }
++    }
++
++    private static void readWorld() {
++        Session session = SessionStore.get().getActiveSession();
++        if (session != null) {
++            String url = session.getCurrentUri();
++            String title = session.getCurrentTitle();
++            sUrl = url == null ? "" : url;
++            sTitle = title == null ? "" : title;
++        }
++    }
++
++    private static void sample() {
++        if (!nativeTake(sWindow)) {
++            return;
++        }
++        long javaStart = SystemClock.elapsedRealtimeNanos();
++        BitBrowserPerfWorld.Second s = BitBrowserPerfWorld.Second.fromNative(sWindow);
++        sTicks++;
++        if (!sPathsLogged && nativeMetricsOn()) {
++            sPathsLogged = true;
++            BitBrowserDebugLog.record("perf", "counters " + nativeCounterPaths());
++        }
++        if (sTicks % SYSTEM_EVERY == 1) {
++            system(s);
++        }
++        long now = System.currentTimeMillis();
++        String url = sUrl;
++        // Not drawing (the headset is off, or BitBrowser is in the background): the world's visit ends.
++        if (s.displayFrames == 0) {
++            finishWorld(now);
++            return;
++        }
++        if (sWorld != null && !sWorld.isWorld(url)) {
++            finishWorld(now);
++        }
++        if (sWorld == null) {
++            sWorld = new BitBrowserPerfWorld(url, sTitle, now);
++        }
++        s.javaCostUs = (SystemClock.elapsedRealtimeNanos() - javaStart) / 1000.0;
++        sWorld.add(s, sTitle);
++        BitBrowserDebugLog.record("perf", s.line());
++    }
++
++    private static void finishWorld(long now) {
++        if (sWorld != null && sWorld.samples() > 0) {
++            BitBrowserDebugLog.record("perfworld", sWorld.summary(now));
++        }
++        sWorld = null;
++    }
++
++    /** Android's own numbers: none of these needs a permission. */
++    private static void system(BitBrowserPerfWorld.Second s) {
++        Context context = sContext;
++        if (context == null) {
++            return;
++        }
++        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
++        if (am != null) {
++            ActivityManager.MemoryInfo info = new ActivityManager.MemoryInfo();
++            am.getMemoryInfo(info);
++            s.memAvailMb = info.availMem / 1048576.0;
++            s.memTotalMb = info.totalMem / 1048576.0;
++            s.lowMemory = info.lowMemory;
++        }
++        // The browser's own process (the engine's page processes are isolated and can't be read here).
++        s.pssMb = Debug.getPss() / 1024.0;
++        PowerManager pm = (PowerManager) context.getSystemService(Context.POWER_SERVICE);
++        if (pm != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            s.thermalStatus = pm.getCurrentThermalStatus();
++            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++                float headroom = pm.getThermalHeadroom(10);
++                s.headroom = Float.isNaN(headroom) ? Double.NaN : headroom;
++            }
++        }
++        Intent battery = context.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
++        if (battery != null) {
++            int level = battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
++            int scale = battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
++            int temp = battery.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
++            if (level >= 0 && scale > 0) {
++                s.batteryPct = 100.0 * level / scale;
++            }
++            if (temp != Integer.MIN_VALUE) {
++                s.batteryTempC = temp / 10.0;
++            }
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerfWorld.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerfWorld.java
+new file mode 100644
+index 0000000..8cc1ad7
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerfWorld.java
+@@ -0,0 +1,310 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.Locale;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * BitBrowser: one world's numbers, from the time its address opened until another did (2026-12-15).
++ * Plain Java, so the unit tests can run it; BitBrowserPerf feeds it once a second.
++ */
++public final class BitBrowserPerfWorld {
++
++    public static final int BUCKETS = 200;
++    public static final double BUCKET_MS = 0.5;
++
++    // The native window's slots (BitBrowserPerf.h).
++    static final int VERSION = 0, SECONDS = 1, DISPLAY_FRAMES = 2, MISSED = 3, WORST_MS = 4, PERIOD_MS = 5,
++            PAGE_FRAMES = 6, PRESENTING = 7, CPU = 8, GPU = 9, APP_CPU = 10, APP_GPU = 11, DROPPED = 12,
++            STALE = 13, LEVEL_CPU = 14, LEVEL_GPU = 15, COST_AVG = 16, COST_MAX = 17, HISTOGRAM = 18;
++    public static final int SLOTS = HISTOGRAM + BUCKETS;
++
++    private static final Pattern NADDR = Pattern.compile("naddr1[02-9ac-hj-np-z]{20,}");
++
++    /** One second, from the render thread's window and the system's own numbers. */
++    public static final class Second {
++        public double seconds, displayFrames, missed, worstMs, periodMs = Double.NaN, pageFrames;
++        public boolean presenting;
++        public double cpu = Double.NaN, gpu = Double.NaN, appCpuMs = Double.NaN, appGpuMs = Double.NaN;
++        public double dropped = Double.NaN, stale = Double.NaN, levelCpu = Double.NaN, levelGpu = Double.NaN;
++        public double costAvgUs, costMaxUs;
++        public final long[] buckets = new long[BUCKETS];
++        // Every few seconds, from Android (NaN between).
++        public double memAvailMb = Double.NaN, memTotalMb = Double.NaN, pssMb = Double.NaN;
++        public boolean lowMemory;
++        public double thermalStatus = Double.NaN, headroom = Double.NaN;
++        public double batteryTempC = Double.NaN, batteryPct = Double.NaN;
++        public double javaCostUs = Double.NaN;
++
++        @NonNull
++        public static Second fromNative(@NonNull double[] w) {
++            Second s = new Second();
++            s.seconds = w[SECONDS];
++            s.displayFrames = w[DISPLAY_FRAMES];
++            s.missed = w[MISSED];
++            s.worstMs = w[WORST_MS];
++            s.periodMs = w[PERIOD_MS];
++            s.pageFrames = w[PAGE_FRAMES];
++            s.presenting = w[PRESENTING] > 0;
++            s.cpu = w[CPU];
++            s.gpu = w[GPU];
++            s.appCpuMs = w[APP_CPU];
++            s.appGpuMs = w[APP_GPU];
++            s.dropped = w[DROPPED];
++            s.stale = w[STALE];
++            s.levelCpu = w[LEVEL_CPU];
++            s.levelGpu = w[LEVEL_GPU];
++            s.costAvgUs = w[COST_AVG];
++            s.costMaxUs = w[COST_MAX];
++            for (int i = 0; i < BUCKETS; i++) {
++                s.buckets[i] = (long) w[HISTOGRAM + i];
++            }
++            return s;
++        }
++
++        public double fps() {
++            return seconds > 0 ? displayFrames / seconds : Double.NaN;
++        }
++
++        public double pageFps() {
++            return presenting && seconds > 0 ? pageFrames / seconds : Double.NaN;
++        }
++
++        /** The once-a-second line: only what's known. */
++        @NonNull
++        public String line() {
++            StringBuilder b = new StringBuilder();
++            field(b, "fps", fps(), "");
++            field(b, "missed", missed, "");
++            field(b, "worst", worstMs, "ms");
++            field(b, "period", periodMs, "ms");
++            field(b, "page_fps", pageFps(), "");
++            field(b, "cpu", cpu, "%");
++            field(b, "gpu", gpu, "%");
++            field(b, "app_cpu", appCpuMs, "ms");
++            field(b, "app_gpu", appGpuMs, "ms");
++            field(b, "dropped", dropped, "");
++            field(b, "stale", stale, "");
++            field(b, "level_cpu", levelCpu, "");
++            field(b, "level_gpu", levelGpu, "");
++            field(b, "avail", memAvailMb, "MB");
++            field(b, "pss", pssMb, "MB");
++            if (!Double.isNaN(memAvailMb)) {
++                b.append(" low=").append(lowMemory ? 1 : 0);
++            }
++            field(b, "thermal", thermalStatus, "");
++            field(b, "headroom", headroom, "");
++            field(b, "battery", batteryPct, "%");
++            field(b, "battery_temp", batteryTempC, "C");
++            field(b, "cost", costAvgUs, "us");
++            field(b, "cost_max", costMaxUs, "us");
++            field(b, "java_cost", javaCostUs, "us");
++            return b.toString().trim();
++        }
++
++        private static void field(StringBuilder b, String name, double value, String unit) {
++            if (!Double.isNaN(value)) {
++                b.append(' ').append(name).append('=').append(round(value)).append(unit);
++            }
++        }
++    }
++
++    private final String mUrl;
++    private String mTitle;
++    private final long mStartMillis;
++    private final long[] mBuckets = new long[BUCKETS];
++    private double mSeconds, mFrames, mMissed, mWorstMs, mPageSeconds, mPageFrames;
++    private final Mean mCpu = new Mean(), mGpu = new Mean(), mAppCpu = new Mean(), mAppGpu = new Mean();
++    private double mLevelCpu = Double.NaN, mLevelGpu = Double.NaN;
++    private double mAvailMin = Double.NaN, mPssPeak = Double.NaN, mThermalWorst = Double.NaN;
++    private double mHeadroomMax = Double.NaN, mBatteryTempMax = Double.NaN, mBatteryPct = Double.NaN;
++    private boolean mLowMemory;
++    private final Mean mCost = new Mean();
++    private double mCostMax, mJavaCostMax = Double.NaN;
++    private int mSamples;
++
++    public BitBrowserPerfWorld(@NonNull String url, @Nullable String title, long startMillis) {
++        mUrl = url;
++        mTitle = title == null ? "" : title;
++        mStartMillis = startMillis;
++    }
++
++    public boolean isWorld(@Nullable String url) {
++        return mUrl.equals(url == null ? "" : url);
++    }
++
++    public int samples() {
++        return mSamples;
++    }
++
++    public void add(@NonNull Second s, @Nullable String title) {
++        if (title != null && !title.isEmpty()) {
++            mTitle = title;
++        }
++        mSamples++;
++        mSeconds += s.seconds;
++        mFrames += s.displayFrames;
++        mMissed += s.missed;
++        mWorstMs = Math.max(mWorstMs, s.worstMs);
++        if (s.presenting) {
++            mPageSeconds += s.seconds;
++            mPageFrames += s.pageFrames;
++        }
++        for (int i = 0; i < BUCKETS; i++) {
++            mBuckets[i] += s.buckets[i];
++        }
++        mCpu.add(s.cpu);
++        mGpu.add(s.gpu);
++        mAppCpu.add(s.appCpuMs);
++        mAppGpu.add(s.appGpuMs);
++        mLevelCpu = max(mLevelCpu, s.levelCpu);
++        mLevelGpu = max(mLevelGpu, s.levelGpu);
++        mAvailMin = min(mAvailMin, s.memAvailMb);
++        mPssPeak = max(mPssPeak, s.pssMb);
++        mLowMemory |= s.lowMemory;
++        mThermalWorst = max(mThermalWorst, s.thermalStatus);
++        // Thermal headroom: 1.0 is where the headset starts throttling, so the highest is the worst.
++        mHeadroomMax = max(mHeadroomMax, s.headroom);
++        mBatteryTempMax = max(mBatteryTempMax, s.batteryTempC);
++        if (!Double.isNaN(s.batteryPct)) {
++            mBatteryPct = s.batteryPct;
++        }
++        if (s.costAvgUs > 0) {
++            mCost.add(s.costAvgUs);
++        }
++        mCostMax = Math.max(mCostMax, s.costMaxUs);
++        mJavaCostMax = max(mJavaCostMax, s.javaCostUs);
++    }
++
++    /** The frame interval (ms) that the slowest share p of frames took at least: p = 0.01 for the worst 1 %. */
++    public static double slowestMs(@NonNull long[] buckets, double p) {
++        long total = 0;
++        for (long n : buckets) {
++            total += n;
++        }
++        if (total == 0) {
++            return Double.NaN;
++        }
++        long want = Math.max(1, (long) Math.ceil(total * p));
++        long seen = 0;
++        for (int i = buckets.length - 1; i >= 0; i--) {
++            seen += buckets[i];
++            if (seen >= want) {
++                return i * BUCKET_MS;
++            }
++        }
++        return 0;
++    }
++
++    @Nullable
++    public static String naddr(@Nullable String url) {
++        if (url == null) {
++            return null;
++        }
++        Matcher m = NADDR.matcher(url);
++        return m.find() ? m.group() : null;
++    }
++
++    /** The world's summary, one line of JSON, for the debug log and the laptop's drop page. */
++    @NonNull
++    public String summary(long endMillis) {
++        double low = slowestMs(mBuckets, 0.01);
++        StringBuilder b = new StringBuilder("{");
++        string(b, "url", mUrl);
++        string(b, "title", mTitle);
++        string(b, "naddr", naddr(mUrl));
++        number(b, "start", mStartMillis);
++        number(b, "end", endMillis);
++        number(b, "seconds", mSeconds);
++        number(b, "fps", mSeconds > 0 ? mFrames / mSeconds : Double.NaN);
++        number(b, "fps_low1", low > 0 ? 1000.0 / (low + BUCKET_MS / 2) : Double.NaN);
++        number(b, "missed", mMissed);
++        number(b, "worst_ms", mWorstMs);
++        number(b, "page_fps", mPageSeconds > 0 ? mPageFrames / mPageSeconds : Double.NaN);
++        number(b, "cpu", mCpu.value());
++        number(b, "gpu", mGpu.value());
++        number(b, "app_cpu_ms", mAppCpu.value());
++        number(b, "app_gpu_ms", mAppGpu.value());
++        number(b, "level_cpu", mLevelCpu);
++        number(b, "level_gpu", mLevelGpu);
++        number(b, "avail_min_mb", mAvailMin);
++        number(b, "pss_peak_mb", mPssPeak);
++        b.append("\"low_memory\":").append(mLowMemory).append(',');
++        number(b, "thermal", mThermalWorst);
++        number(b, "headroom", mHeadroomMax);
++        number(b, "battery_temp_c", mBatteryTempMax);
++        number(b, "battery_pct", mBatteryPct);
++        number(b, "cost_us", mCost.value());
++        number(b, "cost_max_us", mCostMax);
++        number(b, "java_cost_max_us", mJavaCostMax);
++        number(b, "samples", mSamples);
++        b.setLength(b.length() - 1);
++        return b.append('}').toString();
++    }
++
++    private static final class Mean {
++        double total;
++        int count;
++
++        void add(double v) {
++            if (!Double.isNaN(v)) {
++                total += v;
++                count++;
++            }
++        }
++
++        double value() {
++            return count > 0 ? total / count : Double.NaN;
++        }
++    }
++
++    private static double max(double a, double b) {
++        return Double.isNaN(a) ? b : Double.isNaN(b) ? a : Math.max(a, b);
++    }
++
++    private static double min(double a, double b) {
++        return Double.isNaN(a) ? b : Double.isNaN(b) ? a : Math.min(a, b);
++    }
++
++    static String round(double v) {
++        if (v == Math.rint(v) && Math.abs(v) < 1e15) {
++            return Long.toString((long) v);
++        }
++        return String.format(Locale.US, "%.1f", v);
++    }
++
++    private static void number(StringBuilder b, String name, double v) {
++        b.append('"').append(name).append("\":");
++        b.append(Double.isNaN(v) || Double.isInfinite(v) ? "null" : round(v)).append(',');
++    }
++
++    private static void string(StringBuilder b, String name, @Nullable String v) {
++        b.append('"').append(name).append("\":");
++        if (v == null) {
++            b.append("null,");
++            return;
++        }
++        b.append('"');
++        for (int i = 0; i < v.length(); i++) {
++            char c = v.charAt(i);
++            switch (c) {
++                case '"': b.append("\\\""); break;
++                case '\\': b.append("\\\\"); break;
++                case '\n': b.append("\\n"); break;
++                case '\r': b.append("\\r"); break;
++                case '\t': b.append("\\t"); break;
++                default:
++                    if (c < 0x20 || c == 0x2028 || c == 0x2029) {
++                        b.append(String.format(Locale.US, "\\u%04x", (int) c));
++                    } else {
++                        b.append(c);
++                    }
++            }
++        }
++        b.append("\",");
++    }
++}
+diff --git a/app/src/main/cpp/BitBrowserPerf.cpp b/app/src/main/cpp/BitBrowserPerf.cpp
+new file mode 100644
+index 0000000..63eaadc
+--- /dev/null
++++ b/app/src/main/cpp/BitBrowserPerf.cpp
+@@ -0,0 +1,228 @@
++// SPDX-License-Identifier: MIT
++// BitBrowser: the headset's frame rate and load, sampled for the debug log (2026-12-15).
++
++#include "BitBrowserPerf.h"
++
++#include <jni.h>
++#include <atomic>
++#include <cmath>
++#include <mutex>
++#include <time.h>
++
++namespace crow {
++namespace BitBrowserPerf {
++
++const char* const kMetricPaths[kMetrics] = {
++    "/perfmetrics_meta/device/cpu_utilization_average",
++    "/perfmetrics_meta/device/gpu_utilization",
++    "/perfmetrics_meta/app/cpu_frametime",
++    "/perfmetrics_meta/app/gpu_frametime",
++    "/perfmetrics_meta/compositor/dropped_frame_count",
++    "/perfmetrics_meta/compositor/stale_frame_count",
++};
++
++namespace {
++
++std::atomic<bool> sWanted{false};
++std::atomic<bool> sMetricsOn{false};
++std::mutex sLock;
++std::string sPaths;
++
++struct Window {
++  int64_t start = 0;
++  int64_t lastDisplayTime = 0;
++  double displayFrames = 0;
++  double missed = 0;
++  double worstMs = 0;
++  double periodMs = NAN;
++  double pageFrames = 0;
++  uint64_t lastPageFrame = 0;
++  bool presenting = false;
++  double metrics[kMetrics];
++  double levelCpu = NAN;
++  double levelGpu = NAN;
++  double costTotal = 0;
++  double costCount = 0;
++  double costMax = 0;
++  int64_t lastMetrics = 0;
++  uint32_t buckets[kBuckets];
++
++  Window() {
++    for (double& m: metrics) {
++      m = NAN;
++    }
++    Reset(Now());
++  }
++
++  void Reset(int64_t aNow) {
++    start = aNow;
++    displayFrames = missed = worstMs = pageFrames = 0;
++    costTotal = costCount = costMax = 0;
++    // The metrics are the latest the headset gave (once a second): they carry over.
++    for (uint32_t& b: buckets) {
++      b = 0;
++    }
++  }
++};
++
++Window sWindow;
++
++} // namespace
++
++int64_t Now() {
++  timespec t{};
++  clock_gettime(CLOCK_MONOTONIC, &t);
++  return int64_t(t.tv_sec) * 1000000000LL + t.tv_nsec;
++}
++
++bool Wanted() { return sWanted.load(std::memory_order_relaxed); }
++void SetWanted(bool aWanted) { sWanted.store(aWanted); }
++bool MetricsOn() { return sMetricsOn.load(); }
++void SetMetricsOn(bool aOn) { sMetricsOn.store(aOn); }
++
++void OnDisplayFrame(int64_t aPredictedDisplayTime, int64_t aPeriod) {
++  std::lock_guard<std::mutex> lock(sLock);
++  Window& w = sWindow;
++  w.displayFrames++;
++  w.periodMs = double(aPeriod) / 1e6;
++  if (w.lastDisplayTime > 0 && aPredictedDisplayTime > w.lastDisplayTime) {
++    const double ms = double(aPredictedDisplayTime - w.lastDisplayTime) / 1e6;
++    if (aPeriod > 0 && ms > 1.5 * w.periodMs) {
++      w.missed += std::floor(ms / w.periodMs + 0.5) - 1;
++    }
++    if (ms > w.worstMs) {
++      w.worstMs = ms;
++    }
++    int bucket = int(ms / kBucketMs);
++    w.buckets[bucket < kBuckets ? bucket : kBuckets - 1]++;
++  }
++  w.lastDisplayTime = aPredictedDisplayTime;
++}
++
++void OnPageFrame(uint64_t aFrameId, bool aPresenting) {
++  std::lock_guard<std::mutex> lock(sLock);
++  Window& w = sWindow;
++  w.presenting = w.presenting || aPresenting;
++  if (aPresenting && aFrameId != w.lastPageFrame) {
++    w.pageFrames++;
++  }
++  w.lastPageFrame = aFrameId;
++}
++
++bool MetricsDue() {
++  if (!MetricsOn()) {
++    return false;
++  }
++  const int64_t now = Now();
++  std::lock_guard<std::mutex> lock(sLock);
++  if (now - sWindow.lastMetrics < 1000000000LL) {
++    return false;
++  }
++  sWindow.lastMetrics = now;
++  return true;
++}
++
++void SetMetric(int aMetric, double aValue) {
++  if (aMetric < 0 || aMetric >= kMetrics) {
++    return;
++  }
++  std::lock_guard<std::mutex> lock(sLock);
++  sWindow.metrics[aMetric] = aValue;
++}
++
++void AddCost(int64_t aNanos) {
++  std::lock_guard<std::mutex> lock(sLock);
++  const double us = double(aNanos) / 1e3;
++  sWindow.costTotal += us;
++  sWindow.costCount++;
++  if (us > sWindow.costMax) {
++    sWindow.costMax = us;
++  }
++}
++
++void SetPerfLevel(bool aGpu, int aLevel) {
++  std::lock_guard<std::mutex> lock(sLock);
++  double& level = aGpu ? sWindow.levelGpu : sWindow.levelCpu;
++  // The level stands until the runtime says otherwise: it isn't cleared with the window.
++  level = aLevel;
++}
++
++void SetCounterPaths(const std::string& aPaths) {
++  std::lock_guard<std::mutex> lock(sLock);
++  sPaths = aPaths;
++}
++
++std::string CounterPaths() {
++  std::lock_guard<std::mutex> lock(sLock);
++  return sPaths;
++}
++
++bool Take(double* aOut) {
++  const int64_t now = Now();
++  std::lock_guard<std::mutex> lock(sLock);
++  Window& w = sWindow;
++  aOut[kVersion] = 1;
++  aOut[kSeconds] = double(now - w.start) / 1e9;
++  aOut[kDisplayFrames] = w.displayFrames;
++  aOut[kMissedFrames] = w.missed;
++  aOut[kWorstIntervalMs] = w.worstMs;
++  aOut[kPeriodMs] = w.periodMs;
++  aOut[kPageFrames] = w.pageFrames;
++  aOut[kPresenting] = w.presenting ? 1 : 0;
++  aOut[kCpuUtil] = w.metrics[kMetricCpuUtil];
++  aOut[kGpuUtil] = w.metrics[kMetricGpuUtil];
++  aOut[kAppCpuMs] = w.metrics[kMetricAppCpu];
++  aOut[kAppGpuMs] = w.metrics[kMetricAppGpu];
++  aOut[kCompositorDropped] = w.metrics[kMetricDropped];
++  aOut[kCompositorStale] = w.metrics[kMetricStale];
++  aOut[kLevelCpu] = w.levelCpu;
++  aOut[kLevelGpu] = w.levelGpu;
++  aOut[kCostAvgUs] = w.costCount > 0 ? w.costTotal / w.costCount : 0;
++  aOut[kCostMaxUs] = w.costMax;
++  for (int i = 0; i < kBuckets; i++) {
++    aOut[kHistogram + i] = w.buckets[i];
++  }
++  const int64_t lastDisplayTime = w.lastDisplayTime;
++  const uint64_t lastPageFrame = w.lastPageFrame;
++  const int64_t lastMetrics = w.lastMetrics;
++  w.Reset(now);
++  w.presenting = false;
++  // A gap that spans two windows still counts as one gap.
++  w.lastDisplayTime = lastDisplayTime;
++  w.lastPageFrame = lastPageFrame;
++  w.lastMetrics = lastMetrics;
++  return true;
++}
++
++} // namespace BitBrowserPerf
++} // namespace crow
++
++extern "C" {
++
++JNIEXPORT void JNICALL
++Java_com_igalia_wolvic_utils_BitBrowserPerf_nativeSetWanted(JNIEnv*, jclass, jboolean aWanted) {
++  crow::BitBrowserPerf::SetWanted(aWanted == JNI_TRUE);
++}
++
++JNIEXPORT jboolean JNICALL
++Java_com_igalia_wolvic_utils_BitBrowserPerf_nativeTake(JNIEnv* aEnv, jclass, jdoubleArray aOut) {
++  if (!aOut || aEnv->GetArrayLength(aOut) < crow::BitBrowserPerf::kSlots) {
++    return JNI_FALSE;
++  }
++  double window[crow::BitBrowserPerf::kSlots];
++  crow::BitBrowserPerf::Take(window);
++  aEnv->SetDoubleArrayRegion(aOut, 0, crow::BitBrowserPerf::kSlots, window);
++  return JNI_TRUE;
++}
++
++JNIEXPORT jstring JNICALL
++Java_com_igalia_wolvic_utils_BitBrowserPerf_nativeCounterPaths(JNIEnv* aEnv, jclass) {
++  return aEnv->NewStringUTF(crow::BitBrowserPerf::CounterPaths().c_str());
++}
++
++JNIEXPORT jboolean JNICALL
++Java_com_igalia_wolvic_utils_BitBrowserPerf_nativeMetricsOn(JNIEnv*, jclass) {
++  return crow::BitBrowserPerf::MetricsOn() ? JNI_TRUE : JNI_FALSE;
++}
++
++} // extern "C"
+diff --git a/app/src/main/cpp/BitBrowserPerf.h b/app/src/main/cpp/BitBrowserPerf.h
+new file mode 100644
+index 0000000..5e8fc6d
+--- /dev/null
++++ b/app/src/main/cpp/BitBrowserPerf.h
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: MIT
++// BitBrowser: the headset's frame rate and load, sampled for the debug log (2026-12-15).
++//
++// Off unless the debug log goes to a laptop: Java sets "wanted" before OpenXR starts, and
++// XR_META_performance_metrics is only turned on when it is, so a plain install's frame path is
++// unchanged. The render thread adds to a one-second window; Java takes the window once a second.
++
++#ifndef BITBROWSER_PERF_H
++#define BITBROWSER_PERF_H
++
++#include <cstdint>
++#include <string>
++
++namespace crow {
++namespace BitBrowserPerf {
++
++// Slots in the window Java reads (BitBrowserPerf.java has the same numbers).
++enum Slot {
++  kVersion = 0,
++  kSeconds,          // how long the window ran
++  kDisplayFrames,    // frames the runtime gave us (xrWaitFrame)
++  kMissedFrames,     // gaps over 1.5 display periods
++  kWorstIntervalMs,
++  kPeriodMs,
++  kPageFrames,       // new frames from the page while it presents WebXR
++  kPresenting,
++  kCpuUtil,          // XR_META_performance_metrics, NaN where the headset has no such counter
++  kGpuUtil,
++  kAppCpuMs,
++  kAppGpuMs,
++  kCompositorDropped,
++  kCompositorStale,
++  kLevelCpu,         // XR_EXT_performance_settings: worst notification level (0, 25, 75)
++  kLevelGpu,
++  kCostAvgUs,        // this sampler's own time on the render thread, per frame
++  kCostMaxUs,
++  kHistogram,        // then kBuckets frame intervals, kBucketMs wide
++  kSlots = kHistogram + 200
++};
++constexpr int kBuckets = 200;
++constexpr double kBucketMs = 0.5;
++
++// The metrics Java reads, in the order DeviceDelegateOpenXR queries them.
++enum Metric { kMetricCpuUtil = 0, kMetricGpuUtil, kMetricAppCpu, kMetricAppGpu,
++              kMetricDropped, kMetricStale, kMetrics };
++extern const char* const kMetricPaths[kMetrics];
++
++bool Wanted();
++void SetWanted(bool aWanted);
++
++// Render thread.
++void OnDisplayFrame(int64_t aPredictedDisplayTime, int64_t aPeriod);
++void OnPageFrame(uint64_t aFrameId, bool aPresenting);
++bool MetricsDue();
++void SetMetric(int aMetric, double aValue);
++void AddCost(int64_t aNanos);
++
++// Event thread (the render thread too, in Wolvic).
++void SetPerfLevel(bool aGpu, int aLevel);
++void SetCounterPaths(const std::string& aPaths);
++void SetMetricsOn(bool aOn);
++
++// Java's thread: copies the window into aOut (kSlots) and starts a new one.
++bool Take(double* aOut);
++std::string CounterPaths();
++bool MetricsOn();
++
++int64_t Now();
++
++} // namespace BitBrowserPerf
++} // namespace crow
++
++#endif
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 8b06122..4f4c95d 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -11,6 +11,7 @@
+ #include "DeviceDelegate.h"
+ #include "EngineSurfaceTexture.h"
+ #include "ExternalBlitter.h"
++#include "BitBrowserPerf.h"
+ #include "ExternalVR.h"
+ #include "Skybox.h"
+ #include "SplashAnimation.h"
+@@ -1377,6 +1378,10 @@ BrowserWorld::StartFrame() {
+ 
+   const uint64_t frameId = m.externalVR->GetFrameId();
+   m.controllers->SetFrameId(frameId);
++  // BitBrowser: the page's own WebXR frame rate, for the debug log (BitBrowserPerf.h).
++  if (BitBrowserPerf::Wanted()) {
++    BitBrowserPerf::OnPageFrame(frameId, m.externalVR->IsPresenting());
++  }
+   m.CheckExitImmersive();
+ 
+   auto createPassthroughLayerIfNeeded = [this]() {
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 5d8aa45..d2f1079 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "DeviceDelegateOpenXR.h"
++#include "BitBrowserPerf.h"
+ #include "DeviceUtils.h"
+ #include "ElbowModel.h"
+ #include "BrowserEGLContext.h"
+@@ -65,6 +66,11 @@ struct DeviceDelegateOpenXR::State {
+   bool vrReady = false;
+   XrGraphicsBindingOpenGLESAndroidKHR graphicsBinding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
+   XrSystemProperties systemProperties{XR_TYPE_SYSTEM_PROPERTIES};
++  // BitBrowser: XR_META_performance_metrics, only when the debug log goes to a laptop (BitBrowserPerf.h).
++  bool perfMetrics = false;
++  PFN_xrQueryPerformanceMetricsCounterMETA perfQuery = nullptr;
++  XrPath perfPaths[BitBrowserPerf::kMetrics] = {};
++  int perfLevels[2][4] = {};
+   XrEventDataBuffer eventBuffer;
+   XrViewConfigurationType viewConfigType{XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO};
+   std::vector<XrViewConfigurationView> viewConfig;
+@@ -181,6 +187,13 @@ struct DeviceDelegateOpenXR::State {
+     if (OpenXRExtensions::IsExtensionSupported(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME)) {
+         extensions.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
+     }
++    // BitBrowser: the headset's CPU and GPU load, only while the debug log goes to a laptop, so a
++    // plain install asks the runtime for nothing new (2026-12-15).
++    if (BitBrowserPerf::Wanted() &&
++        OpenXRExtensions::IsExtensionSupported(XR_META_PERFORMANCE_METRICS_EXTENSION_NAME)) {
++        extensions.push_back(XR_META_PERFORMANCE_METRICS_EXTENSION_NAME);
++        perfMetrics = true;
++    }
+     if (OpenXRExtensions::IsExtensionSupported(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) {
+         extensions.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+     }
+@@ -722,6 +735,79 @@ struct DeviceDelegateOpenXR::State {
+     }
+   }
+ 
++  // BitBrowser: turns on the headset's counters and notes which of ours it has. Any failure just
++  // leaves the counters off; it never stops the session.
++  void StartPerfMetrics() {
++    if (!perfMetrics || session == XR_NULL_HANDLE) {
++      return;
++    }
++    PFN_xrSetPerformanceMetricsStateMETA setState = nullptr;
++    PFN_xrEnumeratePerformanceMetricsCounterPathsMETA enumerate = nullptr;
++    if (XR_FAILED(xrGetInstanceProcAddr(instance, "xrSetPerformanceMetricsStateMETA", (PFN_xrVoidFunction*)&setState)) ||
++        XR_FAILED(xrGetInstanceProcAddr(instance, "xrEnumeratePerformanceMetricsCounterPathsMETA", (PFN_xrVoidFunction*)&enumerate)) ||
++        XR_FAILED(xrGetInstanceProcAddr(instance, "xrQueryPerformanceMetricsCounterMETA", (PFN_xrVoidFunction*)&perfQuery)) ||
++        !setState || !enumerate || !perfQuery) {
++      VRB_LOG("BitBrowser perf: the headset's counters aren't there");
++      perfQuery = nullptr;
++      return;
++    }
++    XrPerformanceMetricsStateMETA state{XR_TYPE_PERFORMANCE_METRICS_STATE_META};
++    state.enabled = XR_TRUE;
++    if (XR_FAILED(setState(session, &state))) {
++      VRB_LOG("BitBrowser perf: the headset's counters didn't turn on");
++      perfQuery = nullptr;
++      return;
++    }
++    uint32_t count = 0;
++    std::vector<XrPath> paths;
++    if (XR_SUCCEEDED(enumerate(instance, 0, &count, nullptr)) && count > 0) {
++      paths.resize(count);
++      if (XR_FAILED(enumerate(instance, count, &count, paths.data()))) {
++        paths.clear();
++      }
++    }
++    std::string names;
++    for (XrPath path: paths) {
++      char name[XR_MAX_PATH_LENGTH];
++      uint32_t length = 0;
++      if (XR_SUCCEEDED(xrPathToString(instance, path, sizeof(name), &length, name))) {
++        names += (names.empty() ? "" : " ") + std::string(name);
++      }
++    }
++    for (int i = 0; i < BitBrowserPerf::kMetrics; i++) {
++      XrPath path = XR_NULL_PATH;
++      perfPaths[i] = XR_NULL_PATH;
++      if (XR_SUCCEEDED(xrStringToPath(instance, BitBrowserPerf::kMetricPaths[i], &path)) &&
++          std::find(paths.begin(), paths.end(), path) != paths.end()) {
++        perfPaths[i] = path;
++      }
++    }
++    BitBrowserPerf::SetCounterPaths(names);
++    BitBrowserPerf::SetMetricsOn(true);
++    VRB_LOG("BitBrowser perf: the headset's counters are on: %s", names.c_str());
++  }
++
++  void QueryPerfMetrics() {
++    if (!perfQuery || session == XR_NULL_HANDLE) {
++      return;
++    }
++    for (int i = 0; i < BitBrowserPerf::kMetrics; i++) {
++      if (perfPaths[i] == XR_NULL_PATH) {
++        continue;
++      }
++      XrPerformanceMetricsCounterMETA counter{XR_TYPE_PERFORMANCE_METRICS_COUNTER_META};
++      if (XR_FAILED(perfQuery(session, perfPaths[i], &counter)) ||
++          !(counter.counterFlags & XR_PERFORMANCE_METRICS_COUNTER_ANY_VALUE_VALID_BIT_META)) {
++        continue;
++      }
++      if (counter.counterFlags & XR_PERFORMANCE_METRICS_COUNTER_FLOAT_VALUE_VALID_BIT_META) {
++        BitBrowserPerf::SetMetric(i, counter.floatValue);
++      } else if (counter.counterFlags & XR_PERFORMANCE_METRICS_COUNTER_UINT_VALUE_VALID_BIT_META) {
++        BitBrowserPerf::SetMetric(i, counter.uintValue);
++      }
++    }
++  }
++
+   void UpdateClockLevels() {
+       if (!OpenXRExtensions::IsExtensionSupported(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME))
+           return;
+@@ -1051,6 +1137,25 @@ DeviceDelegateOpenXR::ProcessEvents() {
+         }
+         break;
+       }
++      case XR_TYPE_EVENT_DATA_PERF_SETTINGS_EXT: {
++        // BitBrowser: the runtime warns before it throttles (thermal, compositing, rendering).
++        const auto& event = *reinterpret_cast<const XrEventDataPerfSettingsEXT*>(ev);
++        if (BitBrowserPerf::Wanted()) {
++          const bool gpu = event.domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT;
++          const int sub = int(event.subDomain) & 3;
++          m.perfLevels[gpu ? 1 : 0][sub] = int(event.toLevel);
++          int worst = 0;
++          for (int level: m.perfLevels[gpu ? 1 : 0]) {
++            worst = std::max(worst, level);
++          }
++          BitBrowserPerf::SetPerfLevel(gpu, worst);
++          VRB_LOG("BitBrowser perf: %s %s level %d -> %d", gpu ? "GPU" : "CPU",
++                  event.subDomain == XR_PERF_SETTINGS_SUB_DOMAIN_THERMAL_EXT ? "thermal" :
++                  event.subDomain == XR_PERF_SETTINGS_SUB_DOMAIN_COMPOSITING_EXT ? "compositing" : "rendering",
++                  int(event.fromLevel), int(event.toLevel));
++        }
++        break;
++      }
+       case XR_TYPE_EVENT_DATA_MAIN_SESSION_VISIBILITY_CHANGED_EXTX: {
+         assert(OpenXRExtensions::IsExtensionSupported(XR_EXTX_OVERLAY_EXTENSION_NAME));
+         const auto &event = *reinterpret_cast<const XrEventDataMainSessionVisibilityChangedEXTX *>(ev);
+@@ -1092,6 +1197,16 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+   XrFrameState frameState{XR_TYPE_FRAME_STATE};
+   CHECK_XRCMD(xrWaitFrame(m.session, &frameWaitInfo, &frameState));
+ 
++  // BitBrowser: the frame rate as the runtime sees it, for the debug log (BitBrowserPerf.h).
++  if (BitBrowserPerf::Wanted()) {
++    const int64_t perfStart = BitBrowserPerf::Now();
++    BitBrowserPerf::OnDisplayFrame(frameState.predictedDisplayTime, frameState.predictedDisplayPeriod);
++    if (BitBrowserPerf::MetricsDue()) {
++      m.QueryPerfMetrics();
++    }
++    BitBrowserPerf::AddCost(BitBrowserPerf::Now() - perfStart);
++  }
++
+   // Begin frame and select the predicted display time
+   XrFrameBeginInfo frameBeginInfo{XR_TYPE_FRAME_BEGIN_INFO};
+   CHECK_XRCMD(xrBeginFrame(m.session, &frameBeginInfo));
+@@ -1655,6 +1770,7 @@ DeviceDelegateOpenXR::EnterVR(const crow::BrowserEGLContext& aEGLContext) {
+   CHECK_XRCMD(xrCreateSession(m.instance, &createInfo, &m.session));
+   CHECK(m.session != XR_NULL_HANDLE);
+   VRB_LOG("OpenXR session created succesfully");
++  m.StartPerfMetrics();
+ 
+   m.UpdateSpaces();
+   m.InitializeViews();
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPerfWorldTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPerfWorldTest.java
+new file mode 100644
+index 0000000..a8d30ee
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPerfWorldTest.java
+@@ -0,0 +1,97 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++/** BitBrowser: one world's frame rate and load, summed from the once-a-second windows (wolvic 0046). */
++public class BitBrowserPerfWorldTest {
++
++    private static double[] window(double seconds, int frames, double intervalMs, int slow, double slowMs) {
++        double[] w = new double[BitBrowserPerfWorld.SLOTS];
++        w[BitBrowserPerfWorld.VERSION] = 1;
++        w[BitBrowserPerfWorld.SECONDS] = seconds;
++        w[BitBrowserPerfWorld.DISPLAY_FRAMES] = frames;
++        w[BitBrowserPerfWorld.PERIOD_MS] = 13.9;
++        w[BitBrowserPerfWorld.WORST_MS] = slow > 0 ? slowMs : intervalMs;
++        w[BitBrowserPerfWorld.MISSED] = slow;
++        for (int i = BitBrowserPerfWorld.CPU; i <= BitBrowserPerfWorld.LEVEL_GPU; i++) {
++            w[i] = Double.NaN;
++        }
++        w[BitBrowserPerfWorld.HISTOGRAM + (int) (intervalMs / BitBrowserPerfWorld.BUCKET_MS)] = frames - slow;
++        if (slow > 0) {
++            w[BitBrowserPerfWorld.HISTOGRAM + (int) (slowMs / BitBrowserPerfWorld.BUCKET_MS)] = slow;
++        }
++        return w;
++    }
++
++    @Test
++    public void aSmoothSecondReadsItsFrameRate() {
++        BitBrowserPerfWorld.Second s = BitBrowserPerfWorld.Second.fromNative(window(1.0, 72, 13.9, 0, 0));
++        assertEquals(72.0, s.fps(), 0.01);
++        assertTrue(Double.isNaN(s.pageFps()));
++        String line = s.line();
++        assertTrue(line, line.startsWith("fps=72 missed=0"));
++        // What the headset didn't say isn't written as a number.
++        assertFalse(line, line.contains("cpu="));
++        assertFalse(line, line.contains("NaN"));
++    }
++
++    @Test
++    public void theWorstOnePercentComesFromTheSlowFrames() {
++        long[] buckets = new long[BitBrowserPerfWorld.BUCKETS];
++        buckets[27] = 990;  // 13.5 ms
++        buckets[83] = 10;   // 41.5 ms: 1 % of frames
++        assertEquals(41.5, BitBrowserPerfWorld.slowestMs(buckets, 0.01), 0.001);
++        assertEquals(13.5, BitBrowserPerfWorld.slowestMs(buckets, 0.5), 0.001);
++        assertTrue(Double.isNaN(BitBrowserPerfWorld.slowestMs(new long[BitBrowserPerfWorld.BUCKETS], 0.01)));
++    }
++
++    @Test
++    public void aWorldSumsItsSeconds() {
++        BitBrowserPerfWorld world = new BitBrowserPerfWorld("https://example.org/w", "", 1000);
++        for (int i = 0; i < 99; i++) {
++            BitBrowserPerfWorld.Second s = BitBrowserPerfWorld.Second.fromNative(window(1.0, 72, 13.9, 0, 0));
++            s.gpu = 80;
++            world.add(s, i == 50 ? "The Gallery" : "");
++        }
++        BitBrowserPerfWorld.Second slow = BitBrowserPerfWorld.Second.fromNative(window(1.0, 60, 13.9, 12, 41.7));
++        slow.memAvailMb = 2048;
++        slow.pssMb = 900;
++        slow.batteryTempC = 36.5;
++        world.add(slow, "");
++        assertTrue(world.isWorld("https://example.org/w"));
++        assertFalse(world.isWorld("https://example.org/other"));
++        String json = world.summary(101000);
++        assertTrue(json, json.contains("\"title\":\"The Gallery\""));
++        assertTrue(json, json.contains("\"seconds\":100,"));
++        assertTrue(json, json.contains("\"fps\":71.9,"));
++        assertTrue(json, json.contains("\"missed\":12,"));
++        assertTrue(json, json.contains("\"gpu\":80,"));
++        assertTrue(json, json.contains("\"cpu\":null,"));
++        assertTrue(json, json.contains("\"pss_peak_mb\":900,"));
++        assertTrue(json, json.contains("\"battery_temp_c\":36.5,"));
++        assertTrue(json, json.contains("\"samples\":100}"));
++    }
++
++    @Test
++    public void aTitleCanNotBreakTheLine() {
++        BitBrowserPerfWorld world = new BitBrowserPerfWorld("https://x.test/a\"b", "say \"hi\"\n\\ \u0001", 0);
++        world.add(BitBrowserPerfWorld.Second.fromNative(window(1.0, 72, 13.9, 0, 0)), null);
++        String json = world.summary(1000);
++        assertTrue(json, json.contains("\"url\":\"https://x.test/a\\\"b\""));
++        assertTrue(json, json.contains("\"title\":\"say \\\"hi\\\"\\n\\\\ \\u0001\""));
++        assertFalse(json, json.contains("\n"));
++    }
++
++    @Test
++    public void theWorldsNostrAddressIsReadFromItsLink() {
++        String naddr = "naddr1qqxnzdesxqmnxvpexqunzvpcqyt8wumn8ghj7un9d3shjtnwdaehgu3wvfskueqzyp";
++        assertEquals(naddr, BitBrowserPerfWorld.naddr("https://worlds.example/#/" + naddr + "?x=1"));
++        assertNull(BitBrowserPerfWorld.naddr("https://worlds.example/naddr1short"));
++        assertNull(BitBrowserPerfWorld.naddr(null));
++    }
++}
+-- 
+2.43.0
+
