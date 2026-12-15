@@ -36,6 +36,8 @@ builds never ask a drop page.
 2026-12-15, after pressing OK looked like a crash):
 
 1. "Downloading BitBrowser dev-…": a bar, the share and megabytes, and Cancel.
+   At the first Install press the headset may ask about notifications; the
+   panel says why ("so BitBrowser can tell you when it's ready to open").
 2. "Checking the file…": size, sha256 and the signer.
 3. "Ready to install": BitBrowser will close for a few seconds and reopen by
    itself. Cancel / Install. Then the headset's own confirm.

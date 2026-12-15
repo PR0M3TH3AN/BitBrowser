@@ -1,4 +1,4 @@
-From 25fe3e9cf766263e4593451eb372b2595e7d2f52 Mon Sep 17 00:00:00 2001
+From 2e8fe59e73159cb64143fc572671778227f3d4a4 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 01:00:18 -0500
 Subject: [PATCH] BitBrowser: an update shows its progress, says it will close,
@@ -8,6 +8,10 @@ Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
 
 The owner, 2026-12-15: pressing OK on the update looked like a crash. Now:
+- Install: the updates notification channel is made, and if BitBrowser
+  can't post notifications yet the headset asks (by itself for the Quest
+  build, which targets 32; by POST_NOTIFICATIONS for 33+). The panel says
+  why: so BitBrowser can tell you when it's ready to open.
 - Downloading: a panel with a bar, the share and megabytes, and Cancel; then
   "Checking the file…".
 - Ready to install: "BitBrowser will close for a few seconds and reopen by
@@ -25,12 +29,12 @@ The owner, 2026-12-15: pressing OK on the update looked like a crash. Now:
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../wolvic/utils/BitBrowserDebugLog.java      | 103 +++--
- .../wolvic/utils/BitBrowserDevUpdate.java     | 355 +++++++++++++++---
- .../utils/BitBrowserUpdateReceiver.java       |  45 +++
- app/src/main/AndroidManifest.xml              |   9 +
+ .../wolvic/utils/BitBrowserDebugLog.java      | 103 ++++-
+ .../wolvic/utils/BitBrowserDevUpdate.java     | 384 +++++++++++++++---
+ .../utils/BitBrowserUpdateReceiver.java       |  45 ++
+ app/src/main/AndroidManifest.xml              |  11 +
  .../wolvic/utils/BitBrowserDevUpdateTest.java |  29 ++
- 5 files changed, 476 insertions(+), 65 deletions(-)
+ 5 files changed, 504 insertions(+), 68 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserUpdateReceiver.java
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
@@ -166,7 +170,7 @@ index f652970..eeb6c1f 100644
                  // Put the batch back, oldest first, and wait before trying again.
                  synchronized (sPending) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
-index b698fe1..d306eec 100644
+index b698fe1..7776235 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
 @@ -2,10 +2,8 @@ package com.igalia.wolvic.utils;
@@ -220,12 +224,12 @@ index b698fe1..d306eec 100644
          if (!available(activity) || sScheduled
                  || !SettingsStore.getInstance(activity).isBitBrowserUpdateCheckEnabled()) {
              return;
-@@ -338,30 +344,173 @@ public final class BitBrowserDevUpdate {
+@@ -338,30 +344,174 @@ public final class BitBrowserDevUpdate {
              }
              return;
          }
 -        say(activity, "Getting the update", info.name + ". The headset will ask you to confirm the install.");
-+        notificationChannel(activity);
++        boolean askNotifications = askNotifications(activity);
 +        sActivity = new java.lang.ref.WeakReference<>(activity);
          Context app = activity.getApplicationContext();
          File dir = new File(app.getFilesDir(), DIR);
@@ -233,7 +237,8 @@ index b698fe1..d306eec 100644
 +        final boolean[] cancelled = {false};
 +        Panel panel = new Panel(activity);
 +        String label = label(info.name);
-+        panel.set("Downloading " + label + "…", progressText(0, info.size), new String[]{"Cancel"}, (index, checked) -> {
++        String why = askNotifications ? "\n\nIf the headset asks about notifications, allow them, so BitBrowser can tell you when it's ready to open." : "";
++        panel.set("Downloading " + label + "…", progressText(0, info.size) + why, new String[]{"Cancel"}, (index, checked) -> {
 +            cancelled[0] = true;
 +            panel.close();
 +            log("install: cancelled while downloading");
@@ -248,6 +253,9 @@ index b698fe1..d306eec 100644
                      throw new IOException("can't make " + dir);
                  }
 -                sFetcher.file(info.url, apk, info.size);
+-                String why = verify(app, apk, info);
+-                if (why != null) {
+-                    throw new IOException(why);
 +                long started = System.currentTimeMillis();
 +                sFetcher.file(info.url, apk, info.size, done -> {
 +                    long now = System.currentTimeMillis();
@@ -255,7 +263,7 @@ index b698fe1..d306eec 100644
 +                        shown[0] = now;
 +                        sMain.post(() -> {
 +                            if (!cancelled[0]) {
-+                                panel.body(progressText(done, info.size));
++                                panel.body(progressText(done, info.size) + why);
 +                            }
 +                        });
 +                    }
@@ -269,9 +277,9 @@ index b698fe1..d306eec 100644
 +                                new String[0], null);
 +                    }
 +                });
-                 String why = verify(app, apk, info);
-                 if (why != null) {
-                     throw new IOException(why);
++                String wrong = verify(app, apk, info);
++                if (wrong != null) {
++                    throw new IOException(wrong);
                  }
 -                commit(app, apk);
 -            } catch (Exception e) {
@@ -401,7 +409,7 @@ index b698fe1..d306eec 100644
      /** Null if the file is the one the page described and is this app, signed as this one is. */
      @VisibleForTesting
      static String verify(@NonNull Context context, @NonNull File apk, @NonNull Info info) throws IOException {
-@@ -417,8 +566,7 @@ public final class BitBrowserDevUpdate {
+@@ -417,8 +567,7 @@ public final class BitBrowserDevUpdate {
                  copy(in, out);
                  session.fsync(out);
              }
@@ -411,7 +419,7 @@ index b698fe1..d306eec 100644
              int flags = PendingIntent.FLAG_UPDATE_CURRENT
                      | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
              session.commit(PendingIntent.getBroadcast(context, id, status, flags).getIntentSender());
-@@ -426,35 +574,6 @@ public final class BitBrowserDevUpdate {
+@@ -426,35 +575,6 @@ public final class BitBrowserDevUpdate {
          }
      }
  
@@ -447,7 +455,7 @@ index b698fe1..d306eec 100644
      /** This build's own APK's sha256, worked out once per install. */
      @Nullable
      private static String ownSha256(@NonNull Context context) {
-@@ -529,7 +648,152 @@ public final class BitBrowserDevUpdate {
+@@ -529,7 +649,174 @@ public final class BitBrowserDevUpdate {
          }
      }
  
@@ -473,6 +481,28 @@ index b698fe1..d306eec 100644
 +            nm.createNotificationChannel(new android.app.NotificationChannel(CHANNEL, "BitBrowser updates",
 +                    android.app.NotificationManager.IMPORTANCE_HIGH));
 +        }
++    }
++
++    /**
++     * At the first Install press: the updates channel, and the headset's notifications question if
++     * BitBrowser can't post yet. Android 13+ asks by itself when an app targeting 32 or lower (the
++     * Quest build) makes its first channel; an app targeting 33+ asks for POST_NOTIFICATIONS. True
++     * if the question may be up now, so the panel says why.
++     */
++    private static boolean askNotifications(@NonNull Activity activity) {
++        notificationChannel(activity);
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
++            return false;
++        }
++        android.app.NotificationManager nm = activity.getSystemService(android.app.NotificationManager.class);
++        if (nm == null || nm.areNotificationsEnabled()) {
++            return false;
++        }
++        if (activity.getApplicationInfo().targetSdkVersion >= Build.VERSION_CODES.TIRAMISU) {
++            activity.requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, NOTIFICATION_ID);
++        }
++        log("install: asked about notifications");
++        return true;
 +    }
 +
 +    /**
@@ -601,7 +631,7 @@ index b698fe1..d306eec 100644
          Log.i(TAG, text);
          BitBrowserDebugLog.record("devupdate", text);
      }
-@@ -556,7 +820,7 @@ public final class BitBrowserDevUpdate {
+@@ -556,7 +843,7 @@ public final class BitBrowserDevUpdate {
          }
  
          @Override
@@ -610,7 +640,7 @@ index b698fe1..d306eec 100644
              HttpURLConnection c = open(url);
              try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(to)) {
                  byte[] buffer = new byte[1 << 16];
-@@ -568,6 +832,9 @@ public final class BitBrowserDevUpdate {
+@@ -568,6 +855,9 @@ public final class BitBrowserDevUpdate {
                          throw new IOException("the download is bigger than the drop page said");
                      }
                      out.write(buffer, 0, n);
@@ -672,10 +702,19 @@ index 0000000..616f174
 +    }
 +}
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index d3cc7cf..391c85e 100644
+index d3cc7cf..681dc0a 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
-@@ -65,5 +65,14 @@
+@@ -12,6 +12,8 @@
+     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE"/>
+     <uses-permission android:name="android.permission.INTERNET" />
+     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
++    <!-- BitBrowser: "BitBrowser is updated. Press to open it." after an update (wolvic 0048). -->
++    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ 
+     <!-- Requested by GeckoView but not needed in VR -->
+     <uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove"/>
+@@ -65,5 +67,14 @@
                  android:name="android.support.FILE_PROVIDER_PATHS"
                  android:resource="@xml/downloads_provider"/>
          </provider>
