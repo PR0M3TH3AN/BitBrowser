@@ -20,8 +20,17 @@ signing key** and **publishing releases**. The key matters most; see
 6. BitBrowser restarts as the new version, with the same tabs, settings and
    site data.
 
-A setting turns the checking off. Test builds (the ones with the debug log)
-never check; they're installed from the test page.
+A setting turns the checking off.
+
+**Test builds update themselves another way** (wolvic 0039, the owner's ask of
+2026-12-14). A BitBrowser Dev build asks its laptop's drop page
+(`/newest.json`, on the private network only) at launch and from Developer
+options. If the drop page has a newer build, a BitBrowser panel offers
+Install / Not now. The download must match the page's size and sha256 and be
+this app signed with the same debug key; the headset's installer asks the
+visitor to confirm. There's no signed manifest: the drop page is the
+owner's own laptop, and Android's same-signer rule is the trust. Release
+builds never ask a drop page.
 
 ## Where it checks
 
@@ -134,7 +143,8 @@ in Settings, Privacy.
 
 If BitBrowser is ever in Meta's Horizon Store (on hold), the store updates it
 and store rules don't allow an app to update itself. A store build turns this
-off. This is for sideloaded BitBrowser (the debug-key test builds don't count).
+off. This is for sideloaded BitBrowser. The debug-key test builds have their own
+updater, from the drop page (above).
 
 ## Building it
 
