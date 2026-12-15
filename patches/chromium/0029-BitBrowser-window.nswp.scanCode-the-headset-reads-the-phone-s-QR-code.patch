@@ -1,0 +1,478 @@
+From 6a902021f1a5256c123d125fcb7708cbc5a9e02a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:09:33 -0500
+Subject: [PATCH] BitBrowser: window.nswp.scanCode, the headset reads the
+ phone's QR code
+
+BitLogin's headset sign-in page (the top-level document of
+https://bitlogin.network or https://login.bitportal.network, at a path
+starting /headset/) gets window.nswp.scanCode(): a promise of the QR code's
+text, or null. Defined only on that page; the browser checks the committed
+address again, the page being shown, and the visitor's press before the app
+is asked. One scan at a time: a new one settles the old null. The app answers
+with Tab.nswpScanResult; only whether a code was read is logged, never the
+code (docs/qr-scan.md, step 2).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                               |  2 +
+ wolvic/bitbrowser/nswp.mojom                  |  7 +++
+ wolvic/bitbrowser/nswp_host.cc                | 58 +++++++++++++++++++
+ wolvic/bitbrowser/nswp_host.h                 |  9 +++
+ wolvic/bitbrowser/nswp_scan.cc                | 27 +++++++++
+ wolvic/bitbrowser/nswp_scan.h                 | 28 +++++++++
+ wolvic/browser/tab_jni.cc                     | 13 +++++
+ .../browser/wolvic_web_contents_delegate.cc   | 18 ++++++
+ wolvic/browser/wolvic_web_contents_delegate.h |  5 ++
+ wolvic/java/org/chromium/wolvic/Tab.java      | 10 ++++
+ .../wolvic/WolvicWebContentsDelegate.java     | 23 ++++++++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     | 52 +++++++++++++++++
+ 12 files changed, 252 insertions(+)
+ create mode 100644 wolvic/bitbrowser/nswp_scan.cc
+ create mode 100644 wolvic/bitbrowser/nswp_scan.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index db3a093eca..464e0176d4 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -119,6 +119,8 @@ shared_library("libcontent_native") {
+     "bitbrowser/nswp_host.h",
+     "bitbrowser/nswp_meter.cc",
+     "bitbrowser/nswp_meter.h",
++    "bitbrowser/nswp_scan.cc",
++    "bitbrowser/nswp_scan.h",
+     "renderer/bitbrowser_nswp_bridge.cc",
+     "renderer/bitbrowser_nswp_bridge.h",
+     "renderer/browser_exposed_renderer_interfaces.cc",
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index f163886355..c2dc877c08 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -24,6 +24,13 @@ interface NswpHost {
+   // false if it didn't arrive that way, already took VR, or isn't the page
+   // being shown.
+   ShowArrival() => (bool shown);
++
++  // chromium 0029: BitLogin's headset sign-in page asks the headset to read
++  // the phone's QR code (docs/qr-scan.md). Only that page (nswp_scan.h), only
++  // at the visitor's press, one scan at a time. The code's text, at most
++  // 4096 characters, or null if the scan was cancelled, timed out, the camera
++  // was refused, or another scan replaced it. Never an image.
++  ScanCode() => (string? text);
+ };
+ 
+ // The kit meter's summary of a visit (NSWP @nswp/core, "nswp-meter-visit/1"),
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index e652e6dbab..174a579847 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -14,6 +14,7 @@
+ #include "content/public/browser/xr_integration_client.h"
+ #include "wolvic/bitbrowser/nswp_carried.h"
+ #include "wolvic/bitbrowser/nswp_destination.h"
++#include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/wolvic_contents.h"
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+@@ -30,6 +31,9 @@ std::map<content::GlobalRenderFrameHostId, NswpHostImpl*>& Hosts() {
+   return *hosts;
+ }
+ 
++// The page whose scan is running: one at a time, in the whole browser.
++NswpHostImpl* g_scanning = nullptr;
++
+ // The kit refuses an arrival longer than this; a destination is far smaller.
+ constexpr size_t kMaxDestinationJson = 16 * 1024;
+ 
+@@ -68,6 +72,14 @@ NswpHostImpl::NswpHostImpl(content::RenderFrameHost& render_frame_host,
+ 
+ NswpHostImpl::~NswpHostImpl() {
+   Hosts().erase(id_);
++  if (g_scanning == this) {
++    g_scanning = nullptr;
++    // The page asking went away: the app stops the camera now.
++    wolvic::WolvicWebContentsDelegate::OnNswpScanGone();
++  }
++  if (scan_pending_) {
++    std::move(scan_pending_).Run(std::nullopt);
++  }
+   // The document is gone (the visitor left, or the tab closed). Answered only
+   // so the reply isn't dropped; no script of that page runs any more.
+   if (pending_) {
+@@ -118,6 +130,52 @@ void NswpHostImpl::ShowArrival(ShowArrivalCallback callback) {
+   std::move(callback).Run(shown);
+ }
+ 
++void NswpHostImpl::ScanCode(ScanCodeCallback callback) {
++  // Checked again here, before the camera: BitLogin's own headset page, the
++  // page being shown, at the visitor's press.
++  if (!IsScanPage(render_frame_host().GetLastCommittedURL()) ||
++      !MayAsk("scanCode")) {
++    LOG(WARNING) << "BitBrowser nswp.scanCode: refused";
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++  wolvic::WolvicWebContentsDelegate* delegate = DelegateFor(render_frame_host());
++  if (!delegate) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++  // A new scan replaces the one in progress, which settles null.
++  if (g_scanning && g_scanning->scan_pending_) {
++    std::move(g_scanning->scan_pending_).Run(std::nullopt);
++  }
++  g_scanning = this;
++  scan_pending_ = std::move(callback);
++  LOG(INFO) << "BitBrowser nswp.scanCode: asked";
++  delegate->OnNswpScanCode(
++      content::WebContents::FromRenderFrameHost(&render_frame_host()));
++}
++
++// static
++void NswpHostImpl::ScanResult(content::WebContents* web_contents,
++                              std::optional<std::string> text) {
++  if (!web_contents) {
++    return;
++  }
++  auto it = Hosts().find(web_contents->GetPrimaryMainFrame()->GetGlobalId());
++  if (it == Hosts().end() || !it->second->scan_pending_) {
++    return;
++  }
++  if (text && (text->empty() || text->size() > kMaxScanText * 4)) {
++    text.reset();
++  }
++  // Only whether it was read; the code itself is never logged.
++  LOG(INFO) << "BitBrowser nswp.scanCode: " << (text ? "read" : "no code");
++  if (g_scanning == it->second) {
++    g_scanning = nullptr;
++  }
++  std::move(it->second->scan_pending_).Run(std::move(text));
++}
++
+ void NswpHostImpl::Navigate(const std::string& destination_json,
+                             const std::string& carried_json,
+                             NavigateCallback callback) {
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 0c982f60ea..19ed50a904 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -4,6 +4,7 @@
+ #ifndef WOLVIC_BITBROWSER_NSWP_HOST_H_
+ #define WOLVIC_BITBROWSER_NSWP_HOST_H_
+ 
++#include <optional>
+ #include <string>
+ 
+ #include "content/public/browser/global_routing_id.h"
+@@ -33,11 +34,17 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+                 NavigateCallback callback) override;
+   void Home() override;
+   void ShowArrival(ShowArrivalCallback callback) override;
++  void ScanCode(ScanCodeCallback callback) override;
+ 
+   // The browser says the door the shown page asked for won't open: the page's
+   // nswp.navigate settles false.
+   static void Decline(content::WebContents* web_contents);
+ 
++  // chromium 0029: the app's answer to the scan this tab's page asked for:
++  // the code's text, or nullopt. Ignored if that page has gone.
++  static void ScanResult(content::WebContents* web_contents,
++                         std::optional<std::string> text);
++
+  private:
+   NswpHostImpl(content::RenderFrameHost& render_frame_host,
+                mojo::PendingReceiver<mojom::NswpHost> receiver);
+@@ -48,6 +55,8 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+ 
+   // The last door asked for, until it is declined or the page goes.
+   NavigateCallback pending_;
++  // The scan this page asked for, until the app answers or the page goes.
++  ScanCodeCallback scan_pending_;
+   content::GlobalRenderFrameHostId id_;
+ };
+ 
+diff --git a/wolvic/bitbrowser/nswp_scan.cc b/wolvic/bitbrowser/nswp_scan.cc
+new file mode 100644
+index 0000000000..5dc14d3f97
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_scan.cc
+@@ -0,0 +1,27 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "wolvic/bitbrowser/nswp_scan.h"
++
++#include <string_view>
++
++#include "base/strings/string_util.h"
++#include "url/gurl.h"
++#include "url/url_constants.h"
++
++namespace bitbrowser {
++
++bool IsScanPage(const GURL& url) {
++  if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) ||
++      url.has_username() || url.has_password() || url.has_port()) {
++    return false;
++  }
++  const std::string_view host = url.host();
++  if (host != "bitlogin.network" && host != "login.bitportal.network") {
++    return false;
++  }
++  return base::StartsWith(url.path(), "/headset/");
++}
++
++}  // namespace bitbrowser
+diff --git a/wolvic/bitbrowser/nswp_scan.h b/wolvic/bitbrowser/nswp_scan.h
+new file mode 100644
+index 0000000000..f4185b04b4
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_scan.h
+@@ -0,0 +1,28 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0029): which pages may ask the headset to read a QR
++// code (window.nswp.scanCode, docs/qr-scan.md). Only BitLogin's own headset
++// sign-in page: the top-level document of https://bitlogin.network or
++// https://login.bitportal.network, at a path starting /headset/. Checked in
++// the renderer (the function is defined only there) and again in the browser
++// before the camera is opened.
++
++#ifndef WOLVIC_BITBROWSER_NSWP_SCAN_H_
++#define WOLVIC_BITBROWSER_NSWP_SCAN_H_
++
++#include <cstddef>
++
++class GURL;
++
++namespace bitbrowser {
++
++// The longest code text handed to the page; a longer read is refused.
++inline constexpr size_t kMaxScanText = 4096;
++
++bool IsScanPage(const GURL& url);
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_SCAN_H_
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 82fbf4b4df..63ca2dcaeb 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -73,6 +73,19 @@ void JNI_Tab_NswpDoorDeclined(JNIEnv* env,
+       WebContents::FromJavaWebContents(jweb_contents));
+ }
+ 
++// BitBrowser (chromium 0029): the app's answer to the tab page's scanCode():
++// the QR code's text, or null.
++void JNI_Tab_NswpScanResult(JNIEnv* env,
++                            const JavaRef<jobject>& jweb_contents,
++                            const JavaRef<jstring>& text) {
++  std::optional<std::string> read;
++  if (!text.is_null()) {
++    read = base::android::ConvertJavaStringToUTF8(env, text);
++  }
++  bitbrowser::NswpHostImpl::ScanResult(
++      WebContents::FromJavaWebContents(jweb_contents), std::move(read));
++}
++
+ // BitBrowser: one of the browser's panels is up over a world in VR, or gone.
+ void JNI_Tab_SetBrowserPanelUp(JNIEnv* env, jboolean up) {
+   WvrDevice::SetBrowserPanelUp(up);
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index a49d217a84..e5aca4e4c4 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -5,6 +5,7 @@
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+ 
+ #include "base/logging.h"
++#include "wolvic/bitbrowser/nswp_host.h"
+ #include "base/android/jni_android.h"
+ #include "base/android/jni_string.h"
+ #include "base/android/scoped_java_ref.h"
+@@ -102,6 +103,23 @@ void WolvicWebContentsDelegate::OnNswpMeter(content::WebContents* web_contents,
+       base::android::ConvertUTF8ToJavaString(env, visit_json));
+ }
+ 
++void WolvicWebContentsDelegate::OnNswpScanCode(
++    content::WebContents* web_contents) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    bitbrowser::NswpHostImpl::ScanResult(web_contents, std::nullopt);
++    return;
++  }
++  Java_WolvicWebContentsDelegate_onNswpScanCode(env, java_delegate);
++}
++
++// static
++void WolvicWebContentsDelegate::OnNswpScanGone() {
++  Java_WolvicWebContentsDelegate_onNswpScanGone(
++      base::android::AttachCurrentThread());
++}
++
+ void WolvicWebContentsDelegate::OnImmersiveDoorFailed(
+     content::WebContents* web_contents,
+     const std::string& url,
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 33be5b9417..692bed311e 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -47,6 +47,11 @@ class WolvicWebContentsDelegate
+   // line of checked JSON, for the test log.
+   void OnNswpMeter(content::WebContents* web_contents,
+                    const std::string& visit_json);
++  // BitBrowser (chromium 0029): BitLogin's headset page asked for the phone's
++  // QR code; the app answers with Tab.nswpScanResult.
++  void OnNswpScanCode(content::WebContents* web_contents);
++  // The page whose scan was running has gone: the app stops the camera.
++  static void OnNswpScanGone();
+   // BitBrowser: a door taken in VR failed, or the world stopped. VR is held;
+   // the browser shows its own panel there, and the visitor chooses.
+   // BitBrowser (chromium 0026): the page that arrived through a crossing is
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index d68459446f..a923c44f34 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -270,6 +270,15 @@ public class Tab {
+         TabJni.get().nswpDoorDeclined(webContents);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0029): the answer to the scan this tab's page asked for
++     * (WolvicWebContentsDelegate.onNswpScanCode): the QR code's text, or null. Ignored if the
++     * page has gone.
++     */
++    public static void nswpScanResult(WebContents webContents, String text) {
++        TabJni.get().nswpScanResult(webContents, text);
++    }
++
+     /**
+      * BitBrowser: one of the browser's own panels is up over a world in VR (or gone). The page's
+      * XR session is "visible-blurred" meanwhile.
+@@ -287,6 +296,7 @@ public class Tab {
+         void setDoorAddress(String door);
+         void setMeterOn(boolean on);
+         void nswpDoorDeclined(WebContents webContents);
++        void nswpScanResult(WebContents webContents, String text);
+         void endImmersiveHold();
+         void carryNextNavigation();
+         void attachWebContents(WebContents webContents);
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index 48c37e1688..f21f397e3e 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -57,6 +57,29 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+     @CalledByNative
+     protected void onNswpMeter(String visit) {}
+ 
++    /**
++     * BitBrowser (chromium 0029): BitLogin's headset sign-in page asked for the phone's QR code
++     * (window.nswp.scanCode), at the visitor's press. Answer with
++     * {@link Tab#nswpScanResult(org.chromium.content_public.browser.WebContents, String)}: the
++     * code's text, or null. Unless overridden, the scan is answered null at once.
++     */
++    @CalledByNative
++    protected void onNswpScanCode() {}
++
++    private static Runnable sScanGone;
++
++    /** BitBrowser (chromium 0029): run when the page whose scan is running goes away. */
++    public static void setScanGoneListener(Runnable listener) {
++        sScanGone = listener;
++    }
++
++    @CalledByNative
++    private static void onNswpScanGone() {
++        if (sScanGone != null) {
++            sScanGone.run();
++        }
++    }
++
+     /**
+      * BitBrowser: a door taken in VR failed to open, or the world stopped ({@code crashed}).
+      * VR is held; the browser shows its own panel there and the visitor chooses: go back, try
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index ba2dbcb86e..52c9569965 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -23,6 +23,9 @@
+ #include "v8/include/v8-primitive.h"
+ #include "wolvic/bitbrowser/nswp.mojom.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
++#include "wolvic/bitbrowser/nswp_scan.h"
++#include "third_party/blink/public/web/web_document.h"
++#include "url/gurl.h"
+ 
+ namespace wolvic {
+ 
+@@ -189,6 +192,51 @@ void ShowArrival(const v8::FunctionCallbackInfo<v8::Value>& info) {
+       v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
++// scanCode() (chromium 0029): BitLogin's headset sign-in page asks for the
++// phone's QR code. Resolves with its text, or null. Defined only on that page.
++void ScanCode(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Promise::Resolver> resolver;
++  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
++    return;
++  }
++  info.GetReturnValue().Set(resolver->GetPromise());
++  content::RenderFrame* render_frame = FrameFor(info);
++  if (!render_frame ||
++      !bitbrowser::IsScanPage(GURL(render_frame->GetWebFrame()->GetDocument().Url()))) {
++    resolver->Resolve(context, v8::Null(isolate)).FromMaybe(false);
++    return;
++  }
++  BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
++      info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
++  bridge->Host()->ScanCode(base::BindOnce(
++      [](v8::Isolate* isolate, v8::Global<v8::Context> context_handle,
++         v8::Global<v8::Promise::Resolver> resolver_handle,
++         const std::optional<std::string>& text) {
++        if (context_handle.IsEmpty() || resolver_handle.IsEmpty()) {
++          return;
++        }
++        v8::HandleScope handle_scope(isolate);
++        v8::Local<v8::Context> context = context_handle.Get(isolate);
++        v8::Context::Scope context_scope(context);
++        v8::MicrotasksScope microtasks(context,
++                                       v8::MicrotasksScope::kRunMicrotasks);
++        v8::Local<v8::Value> value = v8::Null(isolate);
++        v8::Local<v8::String> string;
++        if (text && text->size() <= bitbrowser::kMaxScanText * 4 &&
++            v8::String::NewFromUtf8(isolate, text->data(),
++                                    v8::NewStringType::kNormal,
++                                    static_cast<int>(text->size()))
++                .ToLocal(&string)) {
++          value = string;
++        }
++        resolver_handle.Get(isolate)->Resolve(context, value).FromMaybe(false);
++      },
++      isolate, v8::Global<v8::Context>(isolate, context),
++      v8::Global<v8::Promise::Resolver>(isolate, resolver)));
++}
++
+ // meter(line): the kit meter's summary of this visit (NSWP @nswp/core,
+ // "nswp-meter-visit/1"), handed as the page is hidden or left. Nothing is
+ // answered; the browser checks it again and writes it to the test log.
+@@ -277,6 +325,10 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   if (MeterOn()) {
+     AddMethod(context, nswp, "meter", &Meter, this);
+   }
++  // chromium 0029: only on BitLogin's headset sign-in page.
++  if (bitbrowser::IsScanPage(GURL(frame->GetDocument().Url()))) {
++    AddMethod(context, nswp, "scanCode", &ScanCode, this);
++  }
+   context->Global()
+       ->Set(context, v8::String::NewFromUtf8Literal(isolate, "nswp"), nswp)
+       .Check();
+-- 
+2.43.0
+

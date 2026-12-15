@@ -1,0 +1,647 @@
+From 268f0d8ced7310e84625160cf372ad22852712dc Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:12:02 -0500
+Subject: [PATCH] BitBrowser: the headset reads the phone's QR code for
+ BitLogin's headset page
+
+window.nswp.scanCode() (chromium 0029) reaches BitBrowserQrScan: the address
+is checked a third time, the headset's camera is asked for the first time a
+scan is (never at launch, a no kept until Settings, Privacy, Forget answers),
+the room is shown (passthrough) with "Hold your phone's code in front of you",
+and the passthrough camera's grey plane is decoded on the headset frame by
+frame. Back cancels; it ends by itself after 60 s or when the page goes. No
+frame is kept, saved or sent; the log says only whether a code was read.
+
+The decoder is a slot (BitBrowserQrScan.Decoder): none yet, so every scan
+answers null and logs why, until the owner chooses one (docs/qr-scan.md).
+HEADSET_CAMERA moves to the main manifest, optional.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |   3 +
+ .../api/impl/TabWebContentsDelegate.java      |   9 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   1 +
+ .../wolvic/browser/BitBrowserPlace.java       |   2 +
+ .../igalia/wolvic/utils/BitBrowserQrScan.java | 456 ++++++++++++++++++
+ app/src/main/AndroidManifest.xml              |   5 +
+ .../wolvic/utils/BitBrowserQrScanTest.java    |  70 +++
+ 7 files changed, 546 insertions(+)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 395d0ff..94de822 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -81,6 +81,9 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+             return;
+         }
+         com.igalia.wolvic.browser.BitBrowserPlace.addListener(SessionImpl::tellEngineThePlace);
++        // BitBrowser (wolvic 0057): the page whose scan is running went away: stop the camera.
++        org.chromium.wolvic.WolvicWebContentsDelegate.setScanGoneListener(
++                () -> com.igalia.wolvic.utils.BitBrowserQrScan.cancel("the page went away"));
+         final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
+         sDoorListener = (prefs, changed) -> {
+             if (key.equals(changed)) {
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 76a7cbb..63914e4 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -229,6 +229,15 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         BitBrowserDebugLog.record("perfmeter", visit);
+     }
+ 
++    @Override
++    protected void onNswpScanCode() {
++        // BitBrowser (wolvic 0057): BitLogin's headset page asked for the phone's QR code, at
++        // the visitor's press (checked in the engine; the address is checked again here).
++        com.igalia.wolvic.utils.BitBrowserQrScan.start(mSession.mRuntime.getContext(),
++                mWebContents.getLastCommittedUrl().getSpec(),
++                text -> org.chromium.wolvic.Tab.nswpScanResult(mWebContents, text));
++    }
++
+     @Override
+     protected void onNswpHome(String fromOrigin) {
+         String home = SettingsStore.getInstance(mSession.mRuntime.getContext()).getHomepage();
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 01cdd79..955ad86 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2339,6 +2339,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void onRequestPermissionsResult(int requestCode, @NonNull  String[] permissions, @NonNull int[] grantResults) {
+         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+         com.igalia.wolvic.utils.BitBrowserCameraSpike.onPermissionResult(this, requestCode, permissions, grantResults);
++        com.igalia.wolvic.utils.BitBrowserQrScan.onPermissionResult(this, requestCode, permissions, grantResults);
+         if (requestCode == 7301) {
+             askCameraSpikeOnce();
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index 21ba19a..c7b825e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -474,6 +474,8 @@ public final class BitBrowserPlace {
+                 .remove(PREF_PLACE_MIC_FOR)
+                 .remove(PREF_SITE_ANSWERS)
+                 .putStringSet(PREF_SIGNIN_FORGOTTEN, forgotten)
++                // wolvic 0057: a refused camera is asked again at the next scan.
++                .remove(com.igalia.wolvic.utils.BitBrowserQrScan.PREF_REFUSED)
+                 .apply();
+         Log.i(LOGTAG, "microphone, saved-data and sign-in answers forgotten");
+         changed();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+new file mode 100644
+index 0000000..d604519
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+@@ -0,0 +1,456 @@
++package com.igalia.wolvic.utils;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.content.pm.PackageManager;
++import android.graphics.ImageFormat;
++import android.hardware.camera2.CameraCaptureSession;
++import android.hardware.camera2.CameraCharacteristics;
++import android.hardware.camera2.CameraDevice;
++import android.hardware.camera2.CameraManager;
++import android.hardware.camera2.CaptureRequest;
++import android.hardware.camera2.params.StreamConfigurationMap;
++import android.media.Image;
++import android.media.ImageReader;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.Looper;
++import android.util.Log;
++import android.util.Size;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++import androidx.preference.PreferenceManager;
++
++import com.igalia.wolvic.ui.widgets.NotificationManager;
++import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
++
++import java.nio.ByteBuffer;
++import java.util.Collections;
++import java.util.Locale;
++
++/**
++ * BitBrowser (wolvic 0057): the headset reads the phone's QR code for BitLogin's headset sign-in
++ * page ({@code window.nswp.scanCode()}, chromium 0029, docs/qr-scan.md step 2, on the flat
++ * browser).
++ *
++ * <p>Only that page asks (checked in the renderer, the browser process and here again), only at
++ * the visitor's press, one scan at a time. The headset's camera question is asked the first time
++ * a scan is asked for, never at launch; a no is kept, and later scans answer null until Settings,
++ * Privacy, Forget answers. While scanning, the room is shown (passthrough) with "Hold your phone's
++ * code in front of you"; Back cancels, and it ends by itself after 60 seconds.
++ *
++ * <p>Frames stay in memory: each is read for its grey plane, decoded on the headset and closed at
++ * once. No frame is kept, saved or sent; only the code's text goes to the page, and the log says
++ * only whether a code was read, never what it says.
++ */
++public final class BitBrowserQrScan {
++    private static final String TAG = "BitBrowserQr";
++    public static final String PERMISSION = "horizonos.permission.HEADSET_CAMERA";
++    public static final int REQUEST = 7303;
++    public static final String PREF_REFUSED = "bitbrowser_camera_refused";
++    static final long TIMEOUT_MS = 60_000;
++    static final int MAX_TEXT = 4096;
++    private static final int NOTICE_ID = 0x5143;
++
++    /** Reads a QR code from a grey picture: its text, or null. */
++    public interface Decoder {
++        @Nullable String decode(@NonNull byte[] grey, int width, int height);
++    }
++
++    /** The page's answer: the code's text, or null. Called once, on the main thread. */
++    public interface Answer {
++        void answer(@Nullable String text);
++    }
++
++    /**
++     * The decoder. None yet: which one goes in waits for the owner (docs/qr-scan.md, "Decoding
++     * the QR code"). Until then every scan answers null, and the log says why.
++     */
++    private static volatile @Nullable Decoder sDecoder;
++
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++    private static @Nullable Answer sAnswer;
++    private static @Nullable Activity sActivity;
++    private static volatile int sGeneration;
++    private static boolean sPassthroughOurs;
++    private static final Runnable sBack = () -> cancel("Back");
++    private static final Runnable sTimeout = () -> cancel("no code in 60 s");
++
++    private static @Nullable HandlerThread sThread;
++    private static @Nullable CameraDevice sCamera;
++    private static @Nullable ImageReader sReader;
++    private static volatile boolean sDecoding;
++
++    private BitBrowserQrScan() {}
++
++    // ---- Pure rules (tested in BitBrowserQrScanTest) ----
++
++    /**
++     * BitLogin's headset sign-in page: https, bitlogin.network or login.bitportal.network, no
++     * port or user, path starting /headset/. The engine checks the same (nswp_scan.cc).
++     */
++    public static boolean isScanPage(@Nullable String url) {
++        if (url == null) {
++            return false;
++        }
++        Uri uri = Uri.parse(url);
++        String host = uri.getHost();
++        String path = uri.getPath();
++        return "https".equals(uri.getScheme()) && host != null && uri.getPort() == -1
++                && uri.getUserInfo() == null
++                && (host.equals("bitlogin.network") || host.equals("login.bitportal.network"))
++                && path != null && path.startsWith("/headset/");
++    }
++
++    /** What the page may be given: null for nothing, an empty read or one over MAX_TEXT. */
++    public static @Nullable String cleanText(@Nullable String text) {
++        if (text == null || text.isEmpty() || text.length() > MAX_TEXT) {
++            return null;
++        }
++        return text;
++    }
++
++    @VisibleForTesting
++    public static void setDecoder(@Nullable Decoder decoder) {
++        sDecoder = decoder;
++    }
++
++    private static void log(String text) {
++        Log.i(TAG, text);
++        BitBrowserDebugLog.record("scan", text);
++    }
++
++    // ---- A scan ----
++
++    /** The page at {@code pageUrl} asked; {@code answer} is called once. Main thread. */
++    public static void start(@NonNull Context context, @Nullable String pageUrl, @NonNull Answer answer) {
++        // A new scan replaces the one in progress.
++        if (sAnswer != null) {
++            finish(null, "replaced by a new scan");
++        }
++        if (!isScanPage(pageUrl)) {
++            log("refused: not BitLogin's headset page");
++            answer.answer(null);
++            return;
++        }
++        if (!(context instanceof Activity)) {
++            log("refused: no window to ask from");
++            answer.answer(null);
++            return;
++        }
++        if (sDecoder == null) {
++            log("no code reader in this build yet; answered null");
++            answer.answer(null);
++            return;
++        }
++        Activity activity = (Activity) context;
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
++        boolean granted = activity.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED;
++        if (!granted && prefs.getBoolean(PREF_REFUSED, false)) {
++            log("the camera was refused before; answered null (Settings, Privacy, Forget answers asks again)");
++            answer.answer(null);
++            return;
++        }
++        sAnswer = answer;
++        sActivity = activity;
++        sGeneration++;
++        log("asked; camera " + (granted ? "allowed" : "not yet allowed, asking"));
++        showScanning(activity);
++        sMain.postDelayed(sTimeout, TIMEOUT_MS);
++        if (granted) {
++            open(activity.getApplicationContext(), sGeneration);
++        } else {
++            activity.requestPermissions(new String[]{PERMISSION}, REQUEST);
++        }
++    }
++
++    /** The answer to the camera question. */
++    public static void onPermissionResult(@NonNull Activity activity, int requestCode,
++                                          @NonNull String[] permissions, @NonNull int[] results) {
++        if (requestCode != REQUEST) {
++            return;
++        }
++        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
++        PreferenceManager.getDefaultSharedPreferences(activity).edit()
++                .putBoolean(PREF_REFUSED, !granted).apply();
++        if (sAnswer == null) {
++            return;
++        }
++        if (granted) {
++            open(activity.getApplicationContext(), sGeneration);
++        } else {
++            finish(null, "camera refused");
++        }
++    }
++
++    /** Back, the timeout, or the page going away. */
++    public static void cancel(@NonNull String why) {
++        if (Looper.myLooper() != Looper.getMainLooper()) {
++            sMain.post(() -> cancel(why));
++            return;
++        }
++        if (sAnswer != null) {
++            finish(null, why);
++        }
++    }
++
++    private static void showScanning(@NonNull Activity activity) {
++        if (!(activity instanceof WidgetManagerDelegate)) {
++            return;
++        }
++        WidgetManagerDelegate widgets = (WidgetManagerDelegate) activity;
++        widgets.pushBackHandler(sBack);
++        if (widgets.isPassthroughSupported() && !widgets.isPassthroughEnabled()) {
++            widgets.togglePassthrough();
++            sPassthroughOurs = true;
++        }
++        WindowWidget window = widgets.getFocusedWindow();
++        if (window != null) {
++            NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
++                    .withString("Hold your phone's code in front of you. Back to cancel.")
++                    .withPosition(NotificationManager.Notification.MIDDLE)
++                    .withDuration((int) TIMEOUT_MS)
++                    .build());
++        }
++    }
++
++    private static void hideScanning() {
++        Activity activity = sActivity;
++        if (activity instanceof WidgetManagerDelegate) {
++            WidgetManagerDelegate widgets = (WidgetManagerDelegate) activity;
++            widgets.popBackHandler(sBack);
++            if (sPassthroughOurs && widgets.isPassthroughEnabled()) {
++                widgets.togglePassthrough();
++            }
++        }
++        sPassthroughOurs = false;
++        NotificationManager.hide(NOTICE_ID);
++    }
++
++    /** Ends the scan: camera closed, the room hidden again, the page answered. Main thread. */
++    private static void finish(@Nullable String text, @NonNull String why) {
++        Answer answer = sAnswer;
++        if (answer == null) {
++            return;
++        }
++        sAnswer = null;
++        sGeneration++;
++        sMain.removeCallbacks(sTimeout);
++        closeCamera();
++        hideScanning();
++        sActivity = null;
++        String clean = cleanText(text);
++        log(clean != null ? "read a code (" + clean.length() + " characters)" : "ended: " + why);
++        answer.answer(clean);
++    }
++
++    // ---- The camera ----
++
++    private static synchronized Handler cameraHandler() {
++        if (sThread == null) {
++            sThread = new HandlerThread("BitBrowserQrScan");
++            sThread.start();
++        }
++        return new Handler(sThread.getLooper());
++    }
++
++    private static void open(@NonNull Context context, int generation) {
++        CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
++        String chosen = null;
++        Size size = null;
++        boolean chosenPassthrough = false;
++        try {
++            for (String id : manager.getCameraIdList()) {
++                CameraCharacteristics c = manager.getCameraCharacteristics(id);
++                Integer source = null;
++                for (CameraCharacteristics.Key<?> key : c.getKeys()) {
++                    if (key.getName().startsWith("com.meta") && key.getName().endsWith("camera_source")
++                            && c.get(key) instanceof Integer) {
++                        source = (Integer) c.get(key);
++                    }
++                }
++                StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
++                Size[] yuv = map == null ? new Size[0] : map.getOutputSizes(ImageFormat.YUV_420_888);
++                boolean passthrough = source != null && source == 0;
++                if (yuv.length > 0 && (chosen == null || (passthrough && !chosenPassthrough))) {
++                    chosen = id;
++                    size = pick(yuv);
++                    chosenPassthrough = passthrough;
++                }
++            }
++        } catch (Throwable e) {
++            log("camera list failed: " + e);
++        }
++        if (chosen == null) {
++            cancel("no usable camera");
++            return;
++        }
++        final Size frame = size;
++        final String id = chosen;
++        log("camera " + id + (chosenPassthrough ? " (passthrough)" : "") + ", "
++                + frame.getWidth() + "x" + frame.getHeight());
++        Handler h = cameraHandler();
++        ImageReader reader = ImageReader.newInstance(frame.getWidth(), frame.getHeight(), ImageFormat.YUV_420_888, 2);
++        reader.setOnImageAvailableListener(r -> onFrame(r, generation), h);
++        sReader = reader;
++        try {
++            manager.openCamera(id, new CameraDevice.StateCallback() {
++                @Override
++                public void onOpened(@NonNull CameraDevice camera) {
++                    if (generation != sGeneration) {
++                        camera.close();
++                        return;
++                    }
++                    sCamera = camera;
++                    try {
++                        camera.createCaptureSession(Collections.singletonList(reader.getSurface()),
++                                new CameraCaptureSession.StateCallback() {
++                                    @Override
++                                    public void onConfigured(@NonNull CameraCaptureSession session) {
++                                        try {
++                                            CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
++                                            b.addTarget(reader.getSurface());
++                                            session.setRepeatingRequest(b.build(), null, h);
++                                        } catch (Throwable e) {
++                                            cancel("capture failed: " + e);
++                                        }
++                                    }
++
++                                    @Override
++                                    public void onConfigureFailed(@NonNull CameraCaptureSession session) {
++                                        cancel("the camera session failed");
++                                    }
++                                }, h);
++                    } catch (Throwable e) {
++                        cancel("camera session: " + e);
++                    }
++                }
++
++                @Override
++                public void onDisconnected(@NonNull CameraDevice camera) {
++                    camera.close();
++                    cancel("camera taken by the system");
++                }
++
++                @Override
++                public void onError(@NonNull CameraDevice camera, int error) {
++                    camera.close();
++                    cancel(String.format(Locale.US, "camera error %d", error));
++                }
++            }, h);
++        } catch (Throwable e) {
++            cancel("camera refused: " + e);
++        }
++    }
++
++    /** The largest size up to 1280 wide: enough for a phone's code, no more. */
++    private static Size pick(Size[] sizes) {
++        Size best = null;
++        for (Size s : sizes) {
++            if (s.getWidth() <= 1280 && (best == null || s.getWidth() * s.getHeight() > best.getWidth() * best.getHeight())) {
++                best = s;
++            }
++        }
++        return best != null ? best : sizes[0];
++    }
++
++    /** On the camera thread: the newest frame's grey plane, decoded, then closed. */
++    private static void onFrame(@NonNull ImageReader reader, int generation) {
++        Image image = reader.acquireLatestImage();
++        if (image == null) {
++            return;
++        }
++        byte[] grey;
++        int width;
++        int height;
++        try {
++            if (sDecoding || generation != sGeneration) {
++                return;
++            }
++            width = image.getWidth();
++            height = image.getHeight();
++            grey = greyOf(image.getPlanes()[0], width, height);
++        } finally {
++            image.close();
++        }
++        Decoder decoder = sDecoder;
++        if (decoder == null || grey == null) {
++            return;
++        }
++        sDecoding = true;
++        String text = null;
++        try {
++            text = decoder.decode(grey, width, height);
++        } catch (Throwable e) {
++            Log.w(TAG, "decode: " + e);
++        } finally {
++            sDecoding = false;
++        }
++        if (text != null) {
++            final String read = text;
++            sMain.post(() -> {
++                if (generation == sGeneration) {
++                    finish(read, "read");
++                }
++            });
++        }
++    }
++
++    /** The Y plane as width*height bytes, whatever its row and pixel strides. */
++    @VisibleForTesting
++    static @Nullable byte[] greyOf(@NonNull Image.Plane plane, int width, int height) {
++        return greyOf(plane.getBuffer(), plane.getRowStride(), plane.getPixelStride(), width, height);
++    }
++
++    @VisibleForTesting
++    static @Nullable byte[] greyOf(@NonNull ByteBuffer buffer, int rowStride, int pixelStride, int width, int height) {
++        if (width <= 0 || height <= 0 || pixelStride <= 0 || rowStride < width * pixelStride - (pixelStride - 1)) {
++            return null;
++        }
++        byte[] grey = new byte[width * height];
++        ByteBuffer b = buffer.duplicate();
++        for (int y = 0; y < height; y++) {
++            int row = y * rowStride;
++            if (pixelStride == 1) {
++                if (row + width > b.limit()) {
++                    return null;
++                }
++                b.position(row);
++                b.get(grey, y * width, width);
++            } else {
++                for (int x = 0; x < width; x++) {
++                    int i = row + x * pixelStride;
++                    if (i >= b.limit()) {
++                        return null;
++                    }
++                    grey[y * width + x] = b.get(i);
++                }
++            }
++        }
++        return grey;
++    }
++
++    private static void closeCamera() {
++        CameraDevice camera = sCamera;
++        sCamera = null;
++        ImageReader reader = sReader;
++        sReader = null;
++        Handler h = cameraHandler();
++        h.post(() -> {
++            try {
++                if (camera != null) {
++                    camera.close();
++                }
++            } catch (Throwable ignored) {
++            }
++            if (reader != null) {
++                reader.close();
++            }
++        });
++    }
++}
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 681dc0a..196b39d 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -5,6 +5,11 @@
+ 
+     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+     <uses-permission android:name="android.permission.CAMERA"/>
++    <!-- BitBrowser (wolvic 0057): the headset's passthrough cameras, to read the phone's QR code
++         for BitLogin's headset sign-in (BitBrowserQrScan, docs/qr-scan.md). Asked for the first
++         time a scan is asked for, never at launch. Optional, so a headset without them installs. -->
++    <uses-permission android:name="horizonos.permission.HEADSET_CAMERA"/>
++    <uses-feature android:name="horizonos.feature.HEADSET_CAMERA" android:required="false"/>
+     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+new file mode 100644
+index 0000000..0548e3e
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+@@ -0,0 +1,70 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertArrayEquals;
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.nio.ByteBuffer;
++
++/** BitBrowser (wolvic 0057): the headset reads the phone's QR code (BitBrowserQrScan). */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserQrScanTest {
++
++    @Test
++    public void onlyBitLoginsHeadsetPageMayAsk() {
++        assertTrue(BitBrowserQrScan.isScanPage("https://bitlogin.network/headset/"));
++        assertTrue(BitBrowserQrScan.isScanPage("https://bitlogin.network/headset/pair?x=1#y"));
++        assertTrue(BitBrowserQrScan.isScanPage("https://login.bitportal.network/headset/"));
++    }
++
++    @Test
++    public void anyOtherPageMayNot() {
++        assertFalse(BitBrowserQrScan.isScanPage(null));
++        assertFalse(BitBrowserQrScan.isScanPage("http://bitlogin.network/headset/"));
++        assertFalse(BitBrowserQrScan.isScanPage("https://bitlogin.network/headset"));
++        assertFalse(BitBrowserQrScan.isScanPage("https://bitlogin.network/"));
++        assertFalse(BitBrowserQrScan.isScanPage("https://bitlogin.network:8443/headset/"));
++        assertFalse(BitBrowserQrScan.isScanPage("https://user@bitlogin.network/headset/"));
++        assertFalse(BitBrowserQrScan.isScanPage("https://bitlogin.network.example/headset/"));
++        assertFalse(BitBrowserQrScan.isScanPage("https://evil.bitlogin.network/headset/"));
++        assertFalse(BitBrowserQrScan.isScanPage("https://bitportal.network/headset/"));
++        assertFalse(BitBrowserQrScan.isScanPage("https://world.example/headset/"));
++    }
++
++    @Test
++    public void thePageGetsTextOrNothing() {
++        assertNull(BitBrowserQrScan.cleanText(null));
++        assertNull(BitBrowserQrScan.cleanText(""));
++        assertEquals("bitlogin:pair?c=abc", BitBrowserQrScan.cleanText("bitlogin:pair?c=abc"));
++        StringBuilder max = new StringBuilder();
++        for (int i = 0; i < BitBrowserQrScan.MAX_TEXT; i++) {
++            max.append('a');
++        }
++        assertEquals(max.toString(), BitBrowserQrScan.cleanText(max.toString()));
++        assertNull(BitBrowserQrScan.cleanText(max.append('a').toString()));
++    }
++
++    @Test
++    public void theGreyPlaneIsReadWhateverItsStrides() {
++        // 3x2 picture, rows padded to 5 bytes.
++        byte[] padded = {1, 2, 3, 0, 0, 4, 5, 6, 0, 0};
++        assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6},
++                BitBrowserQrScan.greyOf(ByteBuffer.wrap(padded), 5, 1, 3, 2));
++        // The same, two bytes a pixel.
++        byte[] wide = {1, 9, 2, 9, 3, 9, 4, 9, 5, 9, 6, 9};
++        assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6},
++                BitBrowserQrScan.greyOf(ByteBuffer.wrap(wide), 6, 2, 3, 2));
++        // Too short a buffer: nothing.
++        assertNull(BitBrowserQrScan.greyOf(ByteBuffer.wrap(new byte[4]), 3, 1, 3, 2));
++    }
++}
+-- 
+2.43.0
+

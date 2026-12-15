@@ -103,6 +103,14 @@ if (window.nswp?.can?.("showArrival")) {
   - it's written again as one line of JSON, nothing of the page's text kept as it was.
   - It goes to the test log as `perfmeter {…}`, beside the visit's `perfworld`. The drop page keeps each one in `logs/perfmeter.jsonl` too, with its session's file name.
 
+### `nswp.scanCode()`: the headset reads the phone's QR code, for BitLogin's headset page (chromium 0029, wolvic 0057, 2026-12-15)
+
+- **Only on BitLogin's headset sign-in page:** the top-level document of `https://bitlogin.network` or `https://login.bitportal.network`, at a path starting `/headset/`. Everywhere else, frames of that page included, `nswp.scanCode` is `undefined`. Test with `typeof window.nswp?.scanCode === "function"`; `nswp.can` doesn't list it.
+- **The call:** `await nswp.scanCode()` from the visitor's press. It resolves with the code's text (at most 4096 characters), or `null`: cancelled with Back, no code in 60 s, the camera refused, the page left, or a newer scan replaced it. Never an image, never an event or a message.
+- **Checked three times:** in the renderer (the function is defined only there), in the browser process (the committed address, the page being shown, the press) and in the app before the camera opens.
+- **The camera** is asked about the first time a scan is asked for. A no is kept, and later scans answer `null` at once, until Settings, Privacy, Forget answers.
+- **Now (2026-12-15) every scan answers `null`:** the decoder isn't in yet ([docs/qr-scan.md](qr-scan.md)). BitLogin's page should offer its typed code whenever the scan answers `null`.
+
 ## Not in milestone 1
 
 - **No arrival context.** The next page gets a plain visit: nothing the
