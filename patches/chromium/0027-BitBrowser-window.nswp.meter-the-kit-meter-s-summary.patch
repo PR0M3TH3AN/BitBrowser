@@ -1,0 +1,569 @@
+From 30f652f4c5d58d78d6c0a818f84555ab21ffe5b9 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 15:59:02 -0500
+Subject: [PATCH] BitBrowser: window.nswp.meter, the kit meter's summary of
+ each visit, for the test log
+
+From the Performance session's lines (2026-12-15). The NSWP kit, when a
+browser offers nswp.can("meter"), meters every visit with nothing on screen
+and hands one JSON line ("nswp-meter-visit/1", at most 60,000 bytes) to
+nswp.meter(line) on pagehide or when hidden.
+
+- NswpMeter, its own interface on its own pipe: bound by the renderer as
+  each secure top-level document's script context begins, and held in the
+  browser by a self-owned receiver, not a DocumentService. A line sent from
+  a leaving page's pagehide still arrives after the next document commits.
+- The browser checks each line again (JSON, a dict, the format), takes at
+  most 32 lines a pipe of 64 KiB each, writes it again as one line of JSON,
+  and hands it to Java (WolvicWebContentsDelegate.onNswpMeter).
+- Offered only while the app's test log is on (the orchestrator's
+  decision): Tab.setMeterOn(on) from Java; renderers started while it is on
+  get --bitbrowser-nswp-meter, and only those offer nswp.meter and answer
+  can("meter") true. An ordinary visitor's page never meters.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                               |   2 +
+ wolvic/bitbrowser/nswp.mojom                  |  10 ++
+ wolvic/bitbrowser/nswp_meter.cc               | 102 ++++++++++++++++++
+ wolvic/bitbrowser/nswp_meter.h                |  62 +++++++++++
+ wolvic/browser/tab_jni.cc                     |   7 ++
+ .../wolvic_browser_interface_binders.cc       |   4 +
+ .../browser/wolvic_web_contents_delegate.cc   |  12 +++
+ wolvic/browser/wolvic_web_contents_delegate.h |   4 +
+ wolvic/java/org/chromium/wolvic/Tab.java      |  10 ++
+ .../wolvic/WolvicWebContentsDelegate.java     |   8 ++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |  50 ++++++++-
+ wolvic/renderer/bitbrowser_nswp_bridge.h      |   7 ++
+ wolvic/wolvic_content_browser_client.cc       |   7 ++
+ wolvic/wolvic_content_browser_client.h        |   5 +
+ 14 files changed, 289 insertions(+), 1 deletion(-)
+ create mode 100644 wolvic/bitbrowser/nswp_meter.cc
+ create mode 100644 wolvic/bitbrowser/nswp_meter.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 61be91ba01..db3a093eca 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -117,6 +117,8 @@ shared_library("libcontent_native") {
+     "bitbrowser/nswp_destination.h",
+     "bitbrowser/nswp_host.cc",
+     "bitbrowser/nswp_host.h",
++    "bitbrowser/nswp_meter.cc",
++    "bitbrowser/nswp_meter.h",
+     "renderer/bitbrowser_nswp_bridge.cc",
+     "renderer/bitbrowser_nswp_bridge.h",
+     "renderer/browser_exposed_renderer_interfaces.cc",
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 2626ef2c41..f163886355 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -25,3 +25,13 @@ interface NswpHost {
+   // being shown.
+   ShowArrival() => (bool shown);
+ };
++
++// The kit meter's summary of a visit (NSWP @nswp/core, "nswp-meter-visit/1"),
++// handed by `window.nswp.meter` as the page is hidden or left. Its own pipe,
++// bound when the document begins and held by the browser apart from the
++// document, so a line sent from a leaving page's pagehide still arrives.
++// BitBrowser offers it only while its test log is on (chromium 0027).
++interface NswpMeter {
++  // At most 64 KiB of JSON. No reply. Written to the test log while it is on.
++  Visit(string visit_json);
++};
+diff --git a/wolvic/bitbrowser/nswp_meter.cc b/wolvic/bitbrowser/nswp_meter.cc
+new file mode 100644
+index 0000000000..dc15c53c73
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_meter.cc
+@@ -0,0 +1,102 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "wolvic/bitbrowser/nswp_meter.h"
++
++#include <atomic>
++#include <memory>
++#include <optional>
++#include <utility>
++
++#include "base/command_line.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/values.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/common/content_switches.h"
++#include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#include "wolvic/browser/wolvic_contents.h"
++#include "wolvic/browser/wolvic_web_contents_delegate.h"
++
++namespace bitbrowser {
++
++const char kNswpMeterSwitch[] = "bitbrowser-nswp-meter";
++
++namespace {
++
++// The kit keeps a visit's line to 60,000 bytes; this is the drop page's limit.
++constexpr size_t kMaxMeterJson = 64 * 1024;
++// One line a hiding or a leaving: a page that hands more isn't the kit's meter.
++constexpr int kMostLines = 32;
++constexpr char kVisitFormat[] = "nswp-meter-visit/1";
++
++std::atomic<bool> g_on{false};
++
++}  // namespace
++
++// static
++void NswpMeterImpl::SetOn(bool on) {
++  g_on = on;
++}
++
++// static
++bool NswpMeterImpl::IsOn() {
++  return g_on;
++}
++
++// static
++void NswpMeterImpl::AppendSwitch(base::CommandLine* command_line) {
++  if (g_on && command_line->GetSwitchValueASCII(switches::kProcessType) ==
++                  switches::kRendererProcess) {
++    command_line->AppendSwitch(kNswpMeterSwitch);
++  }
++}
++
++// static
++void NswpMeterImpl::Create(content::RenderFrameHost* render_frame_host,
++                           mojo::PendingReceiver<mojom::NswpMeter> receiver) {
++  if (!g_on || render_frame_host->GetParentOrOuterDocument()) {
++    return;
++  }
++  content::WebContents* web_contents =
++      content::WebContents::FromRenderFrameHost(render_frame_host);
++  // Only a tab Wolvic made has a WolvicWebContentsDelegate to hand it to.
++  if (!web_contents || !wolvic::WolvicContents::FromWebContents(web_contents)) {
++    return;
++  }
++  mojo::MakeSelfOwnedReceiver(
++      std::make_unique<NswpMeterImpl>(web_contents->GetWeakPtr()),
++      std::move(receiver));
++}
++
++NswpMeterImpl::NswpMeterImpl(base::WeakPtr<content::WebContents> web_contents)
++    : web_contents_(std::move(web_contents)) {}
++
++NswpMeterImpl::~NswpMeterImpl() = default;
++
++void NswpMeterImpl::Visit(const std::string& visit_json) {
++  if (!g_on || ++lines_ > kMostLines || visit_json.size() > kMaxMeterJson ||
++      !web_contents_ || !web_contents_->GetDelegate()) {
++    return;
++  }
++  std::optional<base::Value> value =
++      base::JSONReader::Read(visit_json, base::JSON_PARSE_RFC);
++  if (!value || !value->is_dict()) {
++    return;
++  }
++  const std::string* format = value->GetDict().FindString("format");
++  if (!format || *format != kVisitFormat) {
++    return;
++  }
++  // Written again here: one line of JSON, nothing of the page's own text.
++  std::optional<std::string> line = base::WriteJson(*value);
++  if (!line || line->size() > kMaxMeterJson) {
++    return;
++  }
++  static_cast<wolvic::WolvicWebContentsDelegate*>(web_contents_->GetDelegate())
++      ->OnNswpMeter(web_contents_.get(), *line);
++}
++
++}  // namespace bitbrowser
+diff --git a/wolvic/bitbrowser/nswp_meter.h b/wolvic/bitbrowser/nswp_meter.h
+new file mode 100644
+index 0000000000..7ac3dea237
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_meter.h
+@@ -0,0 +1,62 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser: the kit meter's summary of a visit, handed by window.nswp.meter,
++// for the test log (a "perfmeter" line beside the visit's "perfworld").
++
++#ifndef WOLVIC_BITBROWSER_NSWP_METER_H_
++#define WOLVIC_BITBROWSER_NSWP_METER_H_
++
++#include <string>
++
++#include "base/memory/weak_ptr.h"
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "wolvic/bitbrowser/nswp.mojom.h"
++
++namespace base {
++class CommandLine;
++}  // namespace base
++
++namespace content {
++class RenderFrameHost;
++class WebContents;
++}  // namespace content
++
++namespace bitbrowser {
++
++// The renderer switch that offers window.nswp.meter (and can("meter")).
++extern const char kNswpMeterSwitch[];
++
++// Not a DocumentService: it outlives the document that bound it, so a line
++// sent from a leaving page's pagehide is still taken. It goes when the page's
++// renderer closes the pipe.
++class NswpMeterImpl final : public mojom::NswpMeter {
++ public:
++  static void Create(content::RenderFrameHost* render_frame_host,
++                     mojo::PendingReceiver<mojom::NswpMeter> receiver);
++
++  // Whether the meter is offered: only while the app's test log is on (the
++  // orchestrator, 2026-12-15), so an ordinary visitor's page never meters.
++  // Set from Java; a renderer started after a change sees it.
++  static void SetOn(bool on);
++  static bool IsOn();
++  // Adds kNswpMeterSwitch to a renderer's command line while it is on.
++  static void AppendSwitch(base::CommandLine* command_line);
++
++  explicit NswpMeterImpl(base::WeakPtr<content::WebContents> web_contents);
++  NswpMeterImpl(const NswpMeterImpl&) = delete;
++  NswpMeterImpl& operator=(const NswpMeterImpl&) = delete;
++  ~NswpMeterImpl() override;
++
++  // mojom::NswpMeter:
++  void Visit(const std::string& visit_json) override;
++
++ private:
++  base::WeakPtr<content::WebContents> web_contents_;
++  int lines_ = 0;
++};
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_METER_H_
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 9ba3ea9cf2..23e0bb88ab 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -17,6 +17,7 @@
+ #include "third_party/blink/public/common/page/page_zoom.h"
+ #include "url/gurl.h"
+ #include "wolvic/bitbrowser/nswp_host.h"
++#include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/browser/autocomplete/wolvic_autofill_client.h"
+ #include "wolvic/browser/autocomplete/wolvic_password_manager_client.h"
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+@@ -85,6 +86,12 @@ jboolean JNI_Tab_GrantImmersiveSession(JNIEnv* env,
+       WebContents::FromJavaWebContents(jweb_contents));
+ }
+ 
++// BitBrowser (chromium 0027): pages are offered window.nswp.meter only while
++// the app's test log is on.
++void JNI_Tab_SetMeterOn(JNIEnv* env, jboolean on) {
++  bitbrowser::NswpMeterImpl::SetOn(on);
++}
++
+ // BitBrowser: where the home page's door leads, the visitor's setting.
+ void JNI_Tab_SetDoorAddress(JNIEnv* env,
+                             const jni_zero::JavaRef<jstring>& door) {
+diff --git a/wolvic/browser/wolvic_browser_interface_binders.cc b/wolvic/browser/wolvic_browser_interface_binders.cc
+index 1bcd024c44..16ed1afd6b 100644
+--- a/wolvic/browser/wolvic_browser_interface_binders.cc
++++ b/wolvic/browser/wolvic_browser_interface_binders.cc
+@@ -10,6 +10,7 @@
+ #include "third_party/blink/public/mojom/payments/payment_request.mojom.h"
+ #include "wolvic/bitbrowser/nswp.mojom.h"
+ #include "wolvic/bitbrowser/nswp_host.h"
++#include "wolvic/bitbrowser/nswp_meter.h"
+ 
+ namespace wolvic::internal {
+ 
+@@ -60,6 +61,9 @@ void PopulateWolvicFrameBinders(
+   // BitBrowser: window.nswp's browser side.
+   map->Add<bitbrowser::mojom::NswpHost>(
+       base::BindRepeating(&bitbrowser::NswpHostImpl::Create));
++  // BitBrowser: the kit meter's summary of a visit, for the test log.
++  map->Add<bitbrowser::mojom::NswpMeter>(
++      base::BindRepeating(&bitbrowser::NswpMeterImpl::Create));
+   // BitBrowser: see NoOnDeviceSpeechRecognition.
+   map->Add<media::mojom::OnDeviceSpeechRecognition>(
+       base::BindRepeating(&NoOnDeviceSpeechRecognition::Create));
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 2aaea04ab0..a49d217a84 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -90,6 +90,18 @@ void WolvicWebContentsDelegate::OnNswpHome(content::WebContents* web_contents,
+       base::android::ConvertUTF8ToJavaString(env, from_origin));
+ }
+ 
++void WolvicWebContentsDelegate::OnNswpMeter(content::WebContents* web_contents,
++                                            const std::string& visit_json) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    return;
++  }
++  Java_WolvicWebContentsDelegate_onNswpMeter(
++      env, java_delegate,
++      base::android::ConvertUTF8ToJavaString(env, visit_json));
++}
++
+ void WolvicWebContentsDelegate::OnImmersiveDoorFailed(
+     content::WebContents* web_contents,
+     const std::string& url,
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 9166a5b122..33be5b9417 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -43,6 +43,10 @@ class WolvicWebContentsDelegate
+                       bool pressed);
+   void OnNswpHome(content::WebContents* web_contents,
+                   const std::string& from_origin);
++  // BitBrowser: the kit meter's summary of a visit (window.nswp.meter), one
++  // line of checked JSON, for the test log.
++  void OnNswpMeter(content::WebContents* web_contents,
++                   const std::string& visit_json);
+   // BitBrowser: a door taken in VR failed, or the world stopped. VR is held;
+   // the browser shows its own panel there, and the visitor chooses.
+   // BitBrowser (chromium 0026): the page that arrived through a crossing is
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index ccc97bec79..7a682abf4f 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -228,6 +228,15 @@ public class Tab {
+         TabJni.get().setDoorAddress(door);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0027): whether pages are offered window.nswp.meter, the kit meter's
++     * summary of each visit: only while the test log is on. Pages in renderers started after a
++     * change see it.
++     */
++    public static void setMeterOn(boolean on) {
++        TabJni.get().setMeterOn(on);
++    }
++
+     /**
+      * BitBrowser: the worlds that are one place (https origins, from the door's site's list).
+      * A frame of the place inside a page of the place has its saved data (storage access) without
+@@ -265,6 +274,7 @@ public class Tab {
+         boolean grantImmersiveSession(WebContents webContents);
+         void setPlace(String[] origins);
+         void setDoorAddress(String door);
++        void setMeterOn(boolean on);
+         void nswpDoorDeclined(WebContents webContents);
+         void endImmersiveHold();
+         void carryNextNavigation();
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index fbc615b1b8..48c37e1688 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -49,6 +49,14 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+     @CalledByNative
+     protected void onNswpHome(String fromOrigin) {}
+ 
++    /**
++     * BitBrowser (chromium 0027): the kit meter's summary of a visit (window.nswp.meter,
++     * "nswp-meter-visit/1"), checked and written again as one line of JSON, for the test log.
++     * Offered only while the test log is on (Tab.setMeterOn). Does nothing unless overridden.
++     */
++    @CalledByNative
++    protected void onNswpMeter(String visit) {}
++
+     /**
+      * BitBrowser: a door taken in VR failed to open, or the world stopped ({@code crashed}).
+      * VR is held; the browser shows its own panel there and the visitor chooses: go back, try
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index a309f7e8f2..ba2dbcb86e 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -3,6 +3,7 @@
+ #include <memory>
+ #include <string>
+ 
++#include "base/command_line.h"
+ #include "base/functional/bind.h"
+ #include "v8/include/v8-external.h"
+ #include "v8/include/v8-microtask-queue.h"
+@@ -21,11 +22,20 @@
+ #include "v8/include/v8-object.h"
+ #include "v8/include/v8-primitive.h"
+ #include "wolvic/bitbrowser/nswp.mojom.h"
++#include "wolvic/bitbrowser/nswp_meter.h"
+ 
+ namespace wolvic {
+ 
+ namespace {
+ 
++// chromium 0027: "meter", the kit meter's summary of each visit, is offered
++// only while the app's test log is on (the browser starts this renderer with
++// the switch), so an ordinary visitor's page never meters.
++bool MeterOn() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++      bitbrowser::kNswpMeterSwitch);
++}
++
+ // What this browser offers, by the names agreed in NSWP browser/spec.md
+ // section 4. "windows": a window a page opens in VR is shown as a panel over
+ // the world, with its address drawn by the browser above it, and stays the
+@@ -33,10 +43,12 @@ namespace {
+ // payments above all, is no.
+ bool Offers(const std::string& name) {
+   return name == "navigate" || name == "airlock" || name == "windows" ||
+-         name == "showArrival";
++         name == "showArrival" || (name == "meter" && MeterOn());
+ }
+ 
+ constexpr int kMaxDestinationJson = 16 * 1024;
++// The kit keeps a visit's line to 60,000 bytes; the drop page takes 64 KiB.
++constexpr int kMaxMeterJson = 64 * 1024;
+ 
+ content::RenderFrame* FrameFor(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   blink::WebLocalFrame* frame = blink::WebLocalFrame::FrameForContext(
+@@ -177,6 +189,24 @@ void ShowArrival(const v8::FunctionCallbackInfo<v8::Value>& info) {
+       v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
++// meter(line): the kit meter's summary of this visit (NSWP @nswp/core,
++// "nswp-meter-visit/1"), handed as the page is hidden or left. Nothing is
++// answered; the browser checks it again and writes it to the test log.
++void Meter(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  if (info.Length() < 1 || !info[0]->IsString() ||
++      info[0].As<v8::String>()->Length() > kMaxMeterJson) {
++    return;
++  }
++  v8::String::Utf8Value utf8(isolate, info[0]);
++  if (!*utf8 || utf8.length() > kMaxMeterJson) {
++    return;
++  }
++  BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
++      info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
++  bridge->SendMeter(std::string(*utf8, utf8.length()));
++}
++
+ void Home(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   if (content::RenderFrame* render_frame = FrameFor(info)) {
+     HostFor(render_frame)->Home();
+@@ -227,6 +257,15 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+     return;
+   }
+ 
++  // chromium 0027: a pipe of its own for the meter, bound now while the
++  // document is the frame's current one: a line sent from its pagehide still
++  // arrives after the next document commits (the old pipe closes after it).
++  meter_.reset();
++  if (MeterOn()) {
++    render_frame()->GetBrowserInterfaceBroker().GetInterface(
++        meter_.BindNewPipeAndPassReceiver());
++  }
++
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+   v8::HandleScope handle_scope(isolate);
+   v8::Context::Scope context_scope(context);
+@@ -235,6 +274,9 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   AddMethod(context, nswp, "navigate", &Navigate, this);
+   AddMethod(context, nswp, "home", &Home);
+   AddMethod(context, nswp, "showArrival", &ShowArrival, this);
++  if (MeterOn()) {
++    AddMethod(context, nswp, "meter", &Meter, this);
++  }
+   context->Global()
+       ->Set(context, v8::String::NewFromUtf8Literal(isolate, "nswp"), nswp)
+       .Check();
+@@ -249,6 +291,12 @@ bitbrowser::mojom::NswpHost* BitBrowserNswpBridge::Host() {
+   return host_.get();
+ }
+ 
++void BitBrowserNswpBridge::SendMeter(const std::string& visit_json) {
++  if (meter_.is_bound()) {
++    meter_->Visit(visit_json);
++  }
++}
++
+ void BitBrowserNswpBridge::OnDestruct() {
+   delete this;
+ }
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.h b/wolvic/renderer/bitbrowser_nswp_bridge.h
+index 17ac4efa78..fc8a29b560 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.h
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.h
+@@ -8,6 +8,8 @@
+ 
+ #include <stdint.h>
+ 
++#include <string>
++
+ #include "content/public/renderer/render_frame_observer.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "v8/include/v8-forward.h"
+@@ -26,6 +28,10 @@ class BitBrowserNswpBridge : public content::RenderFrameObserver {
+   // the document changes).
+   bitbrowser::mojom::NswpHost* Host();
+ 
++  // Hands the kit meter's summary of this visit to the browser, on the pipe
++  // bound when the document began (chromium 0027).
++  void SendMeter(const std::string& visit_json);
++
+  private:
+   // content::RenderFrameObserver:
+   void DidCreateScriptContext(v8::Local<v8::Context> context,
+@@ -33,6 +39,7 @@ class BitBrowserNswpBridge : public content::RenderFrameObserver {
+   void OnDestruct() override;
+ 
+   mojo::Remote<bitbrowser::mojom::NswpHost> host_;
++  mojo::Remote<bitbrowser::mojom::NswpMeter> meter_;
+ };
+ 
+ }  // namespace wolvic
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index bfbad829dc..378bed66a3 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -21,6 +21,7 @@
+ #include "wolvic/browser/dialogs/http_auth_manager.h"
+ #include "wolvic/browser/service_tab_launcher.h"
+ #include "wolvic/browser/session_settings.h"
++#include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/browser/wolvic_browser_interface_binders.h"
+ #include "wolvic/wolvic_browser_context.h"
+ #include "wolvic/wolvic_content_main_delegate.h"
+@@ -78,6 +79,12 @@ WolvicContentBrowserClient::~WolvicContentBrowserClient() {
+   g_instance = nullptr;
+ }
+ 
++void WolvicContentBrowserClient::AppendExtraCommandLineSwitches(
++    base::CommandLine* command_line,
++    int child_process_id) {
++  bitbrowser::NswpMeterImpl::AppendSwitch(command_line);
++}
++
+ // static
+ WolvicContentBrowserClient* WolvicContentBrowserClient::Get() {
+   return g_instance;
+diff --git a/wolvic/wolvic_content_browser_client.h b/wolvic/wolvic_content_browser_client.h
+index 2a1ca21782..23ac509a79 100644
+--- a/wolvic/wolvic_content_browser_client.h
++++ b/wolvic/wolvic_content_browser_client.h
+@@ -27,6 +27,11 @@ class WolvicContentBrowserClient : public content::ContentBrowserClient {
+ 
+   ~WolvicContentBrowserClient() override;
+ 
++  // BitBrowser (chromium 0027): renderers are told whether to offer
++  // window.nswp.meter.
++  void AppendExtraCommandLineSwitches(base::CommandLine* command_line,
++                                      int child_process_id) override;
++
+   // Returns the single instance.
+   static WolvicContentBrowserClient* Get();
+ 
+-- 
+2.43.0
+

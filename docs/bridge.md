@@ -88,6 +88,21 @@ if (window.nswp?.can?.("showArrival")) {
   instead (`sessiongranted`, or `requestSession` straight away), before its
   heavy loading, so the visitor never waits outside it.
 
+### `nswp.meter(line)`: the kit meter's summary of a visit, for the test log (chromium 0027, wolvic 0055, 2026-12-15)
+
+- **Offered only while BitBrowser's test log is on.** That means a test build (`BITBROWSER_TEST_LOG`) with a laptop set in Developer options; the orchestrator's decision. Then `nswp.can("meter")` is `true` and `nswp.meter` is a function.
+  - Otherwise `can("meter")` is `false`, `nswp.meter` is undefined, and the kit never meters an ordinary visitor's page.
+  - The app tells the engine as each tab is made, and only pages in renderers started after that see it. After switching the log on, open a new tab or restart.
+- **The kit** (NSWP `@nswp/core`, branch `perf-meter-to-bitbrowser`) then meters every visit with nothing on screen. On `pagehide`, or when hidden, it calls `nswp.meter(line)` once.
+  - `line` is one JSON string, format `nswp-meter-visit/1`, at most 60,000 bytes.
+  - Nothing is answered.
+- **Its own pipe** (`NswpMeter`): bound when each secure top-level document begins, and held by the browser apart from the document. A line sent from a leaving page's `pagehide` still arrives after the next page commits.
+- **The browser checks each line again:**
+  - it must be JSON, a dict, with that format;
+  - at most 32 lines a page, of at most 64 KiB each;
+  - it's written again as one line of JSON, nothing of the page's text kept as it was.
+  - It goes to the test log as `perfmeter {…}`, beside the visit's `perfworld`. The drop page keeps each one in `logs/perfmeter.jsonl` too, with its session's file name.
+
 ## Not in milestone 1
 
 - **No arrival context.** The next page gets a plain visit: nothing the

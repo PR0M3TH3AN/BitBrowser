@@ -43,6 +43,8 @@ MAX_BODY = 8 * 1024 * 1024
 MAX_FILE = 256 * 1024 * 1024
 INBOX = os.path.join(os.path.dirname(os.path.abspath(OUT)), "inbox")
 PERF = os.path.join(os.path.dirname(os.path.abspath(OUT)), "perf.jsonl")
+# The kit meter's summary of each visit (chromium 0027, wolvic 0055).
+METER_VISITS = os.path.join(os.path.dirname(os.path.abspath(OUT)), "perfmeter.jsonl")
 PERF_ROWS = 300
 
 PAGE = """<!DOCTYPE html>
@@ -381,6 +383,25 @@ def perf_worlds(body):
     return worlds
 
 
+def meter_visits(body):
+    """The kit meter's visit summaries in a pushed batch ("perfmeter",
+    nswp-meter-visit/1): only the browser's own events ("E ")."""
+    visits = []
+    for line in body.splitlines():
+        if not line.startswith("E "):
+            continue
+        at = line.find(" perfmeter {")
+        if at < 0:
+            continue
+        try:
+            visit = json.loads(line[at + len(" perfmeter "):])
+        except ValueError:
+            continue
+        if isinstance(visit, dict) and visit.get("format") == "nswp-meter-visit/1":
+            visits.append(visit)
+    return visits
+
+
 def _place(url):
     """Where a world is, without its query or fragment (which can carry anything)."""
     if not isinstance(url, str):
@@ -709,6 +730,12 @@ class Handler(BaseHTTPRequestHandler):
                     # Which session's log has this world's lines.
                     world["session"] = session_name()
                     f.write(json.dumps(world, ensure_ascii=False) + "\n")
+        visits = meter_visits(body)
+        if visits:
+            with open(METER_VISITS, "a", encoding="utf-8") as f:
+                for visit in visits:
+                    visit["session"] = session_name()
+                    f.write(json.dumps(visit, ensure_ascii=False) + "\n")
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
