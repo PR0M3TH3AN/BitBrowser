@@ -1,0 +1,289 @@
+From 0c1bcd924081f91614acd9ecbbd797a8071aeae6 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 15:48:45 -0500
+Subject: [PATCH] BitBrowser: the picker lists the headset's clips, newest
+ first, with their length
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+For short headset clips sent to the laptop (NSWP docs/backlog/
+headset-clips-for-astra.md). The Quest records to Oculus/VideoShots.
+
+- One list, newest first, whether the media library or the folders found
+  it. A recording the library hadn't indexed yet was listed after
+  everything else.
+- A video's row shows its length beside its size ("1:05 · 84 MB"): from
+  the media library, or read from the file once and kept.
+- The picker's log line counts videos and says whether Oculus/VideoShots
+  is readable, how many files it holds, and which is newest. It's written
+  once per change, not three times per opening.
+
+And the drop page follows the laptop from any old address of it: a tab
+restored at the same port on another host of the visitor's own network, at
+one of the drop page's own pages (2026-12-15: a tab at 192.168.68.85 with the
+laptop at .82). It used to follow only from the address the build was made
+with, which today's builds don't have. The log says "drop: a tab at <old>
+follows the laptop to <new>".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/ui/adapters/FileUploadItem.java    | 35 ++++++++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 25 +++++-
+ .../ui/widgets/prompts/FilePromptWidget.java  | 77 +++++++++++++++++--
+ .../igalia/wolvic/utils/BitBrowserLaptop.java |  9 +++
+ .../wolvic/utils/BitBrowserLaptopTest.java    | 10 +++
+ 5 files changed, 149 insertions(+), 7 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadItem.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadItem.java
+index f438c21..d89510d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadItem.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadItem.java
+@@ -16,6 +16,10 @@ public class FileUploadItem {
+     private final Uri mUri;
+     private final String mMimeType;
+     private final long mSizeBytes;
++    // BitBrowser (wolvic 0054): when it was made (ms since 1970, 0 unknown), and a video's length
++    // (ms, 0 unknown), shown beside its size so a clip can be told from another.
++    private long mDateMs;
++    private long mDurationMs;
+ 
+     public FileUploadItem(@NonNull String filename, @NonNull Uri uri, @NonNull String mimeType, long sizeBytes) {
+         mFilename = filename;
+@@ -56,7 +60,36 @@ public class FileUploadItem {
+     }
+ 
+     public String getSizeString(Context context) {
+-        return Formatter.formatFileSize(context, mSizeBytes);
++        String size = Formatter.formatFileSize(context, mSizeBytes);
++        return mDurationMs > 0 ? lengthString(mDurationMs) + " \u00b7 " + size : size;
++    }
++
++    public FileUploadItem withDate(long dateMs) {
++        mDateMs = dateMs;
++        return this;
++    }
++
++    public FileUploadItem withDuration(long durationMs) {
++        mDurationMs = durationMs;
++        return this;
++    }
++
++    public long getDateMs() {
++        return mDateMs;
++    }
++
++    public long getDurationMs() {
++        return mDurationMs;
++    }
++
++    /** 0:42, 1:05, 1:02:03. */
++    public static String lengthString(long ms) {
++        long s = Math.max(0, (ms + 500) / 1000);
++        long h = s / 3600;
++        long m = (s / 60) % 60;
++        long sec = s % 60;
++        return h > 0 ? String.format(java.util.Locale.ROOT, "%d:%02d:%02d", h, m, sec)
++                : String.format(java.util.Locale.ROOT, "%d:%02d", m, sec);
+     }
+ 
+     @Override
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 7cb72c2..9dcfc76 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -907,9 +907,12 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 centerTwoWindows();
+                 return;
+             }
+-            if (uri != null && !old.isEmpty() && !old.equals(base) && uri.startsWith(old)) {
++            boolean oldBuilt = uri != null && !old.isEmpty() && !old.equals(base) && uri.startsWith(old);
++            if (oldBuilt || isOldDropPage(uri, base)) {
+                 session.loadUri(drop);
+                 Log.i(LOGTAG, "BitBrowser dev: the drop page follows the laptop to " + base);
++                com.igalia.wolvic.utils.BitBrowserDebugLog.record("drop", "a tab at " + uri
++                        + " follows the laptop to " + drop);
+                 centerTwoWindows();
+                 return;
+             }
+@@ -940,6 +943,26 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         centerTwoWindows();
+     }
+ 
++    /**
++     * BitBrowser (wolvic 0054): a tab left on the drop page at an address the laptop had before
++     * (2026-12-15: a restored tab at 192.168.68.85 when the laptop is .82): the same port and
++     * scheme on another host of the visitor's own network, at the drop page or one of its pages.
++     */
++    static boolean isOldDropPage(@androidx.annotation.Nullable String uri, @NonNull String base) {
++        if (uri == null) {
++            return false;
++        }
++        android.net.Uri u = android.net.Uri.parse(uri);
++        android.net.Uri b = android.net.Uri.parse(base);
++        if (u.getHost() == null || b.getHost() == null || u.getHost().equals(b.getHost())
++                || u.getPort() != b.getPort() || !String.valueOf(u.getScheme()).equals(b.getScheme())
++                || !com.igalia.wolvic.utils.BitBrowserLaptop.isPrivateHost(u.getHost())) {
++            return false;
++        }
++        String path = u.getPath() == null || u.getPath().isEmpty() ? "/" : u.getPath();
++        return com.igalia.wolvic.utils.BitBrowserLaptop.isDropPagePath(path);
++    }
++
+     /**
+      * BitBrowser, dev builds: two windows sit evenly either side of straight ahead (the owner:
+      * "side by side"), not one ahead and one to its left. Wolvic places the second window to the left of
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index 2d7018c..b07f9a1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -227,14 +227,70 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+             if (items.size() >= MEDIA_LIMIT) {
+                 break;
+             }
+-            items.add(new FileUploadItem(f.getName(), Uri.fromFile(f), mimeFor(f), f.length()));
++            String mime = mimeFor(f);
++            FileUploadItem item = new FileUploadItem(f.getName(), Uri.fromFile(f), mime, f.length())
++                    .withDate(f.lastModified());
++            if (mime.startsWith("video/")) {
++                item.withDuration(videoLength(f));
++            }
++            items.add(item);
++        }
++        // wolvic 0054: one list, newest first, whichever way each was found (the folders find a
++        // recording the media library hasn't indexed yet; it was listed after all the others).
++        items.sort((a, b) -> Long.compare(b.getDateMs(), a.getDateMs()));
++        int videos = 0;
++        for (FileUploadItem item : items) {
++            if (item.getMimeType().startsWith("video/")) {
++                videos++;
++            }
+         }
+-        com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "photos allowed=" + canReadMedia()
++        File shots = new File(root, "Oculus/VideoShots");
++        String[] inShots = shots.list();
++        String newest = items.isEmpty() ? "" : ", newest " + items.get(0).getFilename()
++                + (items.get(0).getDurationMs() > 0 ? " (" + FileUploadItem.lengthString(items.get(0).getDurationMs()) + ")" : "");
++        String line = "photos allowed=" + canReadMedia()
+                 + ", from the media library " + fromLibrary + ", from the folders " + (items.size() - fromLibrary)
+-                + ", Oculus/Screenshots readable=" + new File(root, "Oculus/Screenshots").canRead());
++                + ", videos " + videos
++                + ", Oculus/Screenshots readable=" + new File(root, "Oculus/Screenshots").canRead()
++                + ", Oculus/VideoShots readable=" + shots.canRead()
++                + " (" + (inShots == null ? "-" : String.valueOf(inShots.length)) + " files)" + newest;
++        // Once per change: the picker lists three times as it opens.
++        if (!line.equals(sLastLine)) {
++            sLastLine = line;
++            com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", line);
++        }
+         return items;
+     }
+ 
++    private static String sLastLine;
++
++    // A video's length, read from the file once and kept (by path, size and time).
++    private static final java.util.Map<String, Long> sLengths = new java.util.HashMap<>();
++
++    private static long videoLength(@NonNull File f) {
++        String key = f.getAbsolutePath() + "|" + f.length() + "|" + f.lastModified();
++        Long known = sLengths.get(key);
++        if (known != null) {
++            return known;
++        }
++        long ms = 0;
++        android.media.MediaMetadataRetriever r = new android.media.MediaMetadataRetriever();
++        try {
++            r.setDataSource(f.getAbsolutePath());
++            String d = r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
++            ms = d == null ? 0 : Long.parseLong(d);
++        } catch (Exception e) {
++            ms = 0;
++        } finally {
++            try {
++                r.release();
++            } catch (Exception ignored) {
++            }
++        }
++        sLengths.put(key, ms);
++        return ms;
++    }
++
+     private static @androidx.annotation.Nullable String mimeFor(@NonNull File f) {
+         String ext = android.webkit.MimeTypeMap.getFileExtensionFromUrl(Uri.fromFile(f).toString());
+         String mime = ext == null ? null
+@@ -253,12 +309,17 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+                 android.provider.MediaStore.MediaColumns.DISPLAY_NAME,
+                 android.provider.MediaStore.MediaColumns.MIME_TYPE,
+                 android.provider.MediaStore.MediaColumns.SIZE,
++                android.provider.MediaStore.MediaColumns.DATE_MODIFIED,
++                // wolvic 0054: a video's length (API 29; the Quest is 32 and up).
++                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
++                        ? android.provider.MediaStore.MediaColumns.DURATION
++                        : android.provider.MediaStore.MediaColumns.SIZE,
+         };
+         String where = android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE + " IN ("
+                 + android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + ","
+                 + android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
+         try (android.database.Cursor c = getContext().getContentResolver().query(files, columns, where, null,
+-                android.provider.MediaStore.MediaColumns.DATE_ADDED + " DESC")) {
++                android.provider.MediaStore.MediaColumns.DATE_MODIFIED + " DESC")) {
+             if (c == null) {
+                 return items;
+             }
+@@ -269,7 +330,13 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+                 }
+                 String name = c.getString(1) != null ? c.getString(1) : new File(path).getName();
+                 String mime = c.getString(2) != null ? c.getString(2) : "application/octet-stream";
+-                items.add(new FileUploadItem(name, Uri.fromFile(new File(path)), mime, c.getLong(3)));
++                FileUploadItem item = new FileUploadItem(name, Uri.fromFile(new File(path)), mime, c.getLong(3))
++                        .withDate(c.getLong(4) * 1000L);
++                if (mime.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                    long ms = c.getLong(5);
++                    item.withDuration(ms > 0 ? ms : videoLength(new File(path)));
++                }
++                items.add(item);
+             }
+         } catch (Exception e) {
+             Log.w(LOGTAG, "the headset's photos couldn't be listed: " + e);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
+index bb5b696..87e5f7c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
+@@ -64,6 +64,15 @@ public final class BitBrowserLaptop {
+         return n[0] == 10 || (n[0] == 172 && n[1] >= 16 && n[1] <= 31) || (n[0] == 192 && n[1] == 168);
+     }
+ 
++    /** wolvic 0054: the drop page's own pages (tools/log-collector.py). */
++    public static boolean isDropPagePath(@Nullable String path) {
++        if (path == null) {
++            return false;
++        }
++        return path.equals("/") || path.equals("/builds") || path.equals("/perf") || path.equals("/meter")
++                || path.equals("/apk") || path.startsWith("/apk/");
++    }
++
+     /**
+      * Whether this is a unit test on a computer (Robolectric), where the app must reach no
+      * network: no test log sent to a laptop, no place list fetched from the door's site.
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
+index 484ddcd..9a4cfa1 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
+@@ -39,4 +39,14 @@ public class BitBrowserLaptopTest {
+         assertEquals("not a valid laptop: off", "", BitBrowserLaptop.resolve(true, true, false, "https://example.com", LAPTOP));
+         assertEquals("a release or -PbitbrowserNoLog build: never", "", BitBrowserLaptop.resolve(false, true, true, LAPTOP, LAPTOP));
+     }
++
++    @org.junit.Test
++    public void theDropPagesOwnPagesAreKnown() {
++        assertTrue(BitBrowserLaptop.isDropPagePath("/"));
++        assertTrue(BitBrowserLaptop.isDropPagePath("/builds"));
++        assertTrue(BitBrowserLaptop.isDropPagePath("/apk/bitbrowser-dev-2026-12-18w.apk"));
++        org.junit.Assert.assertFalse(BitBrowserLaptop.isDropPagePath("/push"));
++        org.junit.Assert.assertFalse(BitBrowserLaptop.isDropPagePath("/somewhere/else"));
++        org.junit.Assert.assertFalse(BitBrowserLaptop.isDropPagePath(null));
++    }
+ }
+-- 
+2.43.0
+

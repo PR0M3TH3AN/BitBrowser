@@ -53,6 +53,9 @@ h1{font-size:30px;margin:0 0 18px}
 textarea{width:100%;height:180px;font:22px system-ui;padding:12px;box-sizing:border-box;border-radius:10px;border:0}
 button,label.b{display:inline-block;font:24px system-ui;padding:18px 28px;margin:14px 12px 0 0;border:0;border-radius:12px;background:#f7931a;color:#111;cursor:pointer}
 input[type=file]{display:none}
+#prog{margin-top:18px;display:none}
+#prog progress{width:100%;height:26px}
+#prog div{font-size:20px;color:#c8d0dc;margin-top:6px}
 #log{margin-top:22px;white-space:pre-wrap;color:#9fd29f}
 p.h{color:#9aa4b2;font-size:18px}
 section.t{margin-top:34px;border-top:2px solid #2a3140;padding-top:18px}
@@ -69,7 +72,9 @@ section.t a{color:#f7931a}
 <textarea id="t" placeholder="A note, a link, what happened..."></textarea><br>
 <button id="send">Send text</button>
 <button id="pick">Send screenshots</button><input id="f" type="file" accept="image/*,video/*" multiple>
-<p class="h">Quest screenshots are in Oculus / Screenshots. They're saved on the laptop only.</p>
+<button id="clip">Send a clip</button><input id="v" type="file" accept="video/*">
+<div id="prog"><progress id="bar" max="1" value="0"></progress><div id="pt"></div></div>
+<p class="h">Quest screenshots are in Oculus / Screenshots; clips (Meta button, Camera, Record video) in Oculus / VideoShots, newest first. Up to 256 MB, about three minutes. They're saved on the laptop only.</p>
 <p><a href="/apk" style="color:#f7931a">Download the newest test build</a> &middot; <a href="/builds" style="color:#f7931a">All test builds</a> &middot; <a href="/perf" style="color:#f7931a">Frame rate per world</a></p>
 <div id="log"></div>
 <!--TESTS-->
@@ -89,14 +94,47 @@ document.getElementById('pick').onclick = () => {
   document.activeElement && document.activeElement.blur();
   document.getElementById('f').click();
 };
-document.getElementById('f').onchange = async e => {
-  for (const file of e.target.files) {
-    log('Sending ' + file.name + '...');
-    const r = await fetch('/drop/file?name=' + encodeURIComponent(file.name), {method: 'POST', body: file});
-    log(r.ok ? 'Sent ' + file.name : file.name + ' not sent (' + r.status + ')');
-  }
+document.getElementById('clip').onclick = () => {
+  document.activeElement && document.activeElement.blur();
+  document.getElementById('v').click();
+};
+// One file at a time, with its progress: a clip is 50-100 MB over Wi-Fi.
+// XMLHttpRequest, not fetch: only it reports an upload's progress. The page
+// stays usable meanwhile (the browser streams the file; nothing here waits).
+const MB = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0);
+const send = file => new Promise(done => {
+  const prog = document.getElementById('prog'), bar = document.getElementById('bar'), pt = document.getElementById('pt');
+  const x = new XMLHttpRequest();
+  const t0 = performance.now();
+  let shown = 0;
+  prog.style.display = 'block';
+  bar.value = 0;
+  pt.textContent = 'Sending ' + file.name + ' (' + MB(file.size) + ' MB)...';
+  x.upload.onprogress = e => {
+    const now = performance.now();
+    if (now - shown < 250 && e.loaded < e.total) return;
+    shown = now;
+    const s = (now - t0) / 1000, rate = e.loaded / Math.max(s, 0.001);
+    const left = rate > 0 ? Math.round((e.total - e.loaded) / rate) : 0;
+    bar.value = e.total ? e.loaded / e.total : 0;
+    pt.textContent = file.name + ': ' + Math.floor(100 * e.loaded / (e.total || 1)) + '%, ' + MB(e.loaded) + ' of ' + MB(e.total) +
+      ' MB, ' + MB(rate) + ' MB/s' + (e.loaded < e.total ? ', about ' + left + ' s left' : ', finishing...');
+  };
+  const end = m => { pt.textContent = m; log(m); done(); };
+  x.onload = () => end(x.status === 200
+    ? 'Sent ' + file.name + ' (' + MB(file.size) + ' MB in ' + Math.round((performance.now() - t0) / 1000) + ' s)'
+    : file.name + ' not sent (' + x.status + (x.status === 413 ? ': over 256 MB' : '') + ')');
+  x.onerror = () => end(file.name + ' not sent: the connection to the laptop broke. Try again.');
+  x.ontimeout = () => end(file.name + ' not sent: the laptop stopped answering. Try again.');
+  x.open('POST', '/drop/file?name=' + encodeURIComponent(file.name));
+  x.send(file);
+});
+const sendAll = async e => {
+  for (const file of e.target.files) await send(file);
   e.target.value = '';
 };
+document.getElementById('f').onchange = sendAll;
+document.getElementById('v').onchange = sendAll;
 </script></body></html>
 """
 
@@ -510,14 +548,30 @@ class Handler(BaseHTTPRequestHandler):
             k += 1
             path = os.path.join(INBOX, f"{k}-{name}")
         name = os.path.basename(path)
-        with open(path, "wb") as f:
-            left = n
-            while left > 0:
-                chunk = self.rfile.read(min(left, 1 << 20))
-                if not chunk:
-                    break
-                f.write(chunk)
-                left -= len(chunk)
+        left = n
+        try:
+            with open(path, "wb") as f:
+                while left > 0:
+                    chunk = self.rfile.read(min(left, 1 << 20))
+                    if not chunk:
+                        break
+                    f.write(chunk)
+                    left -= len(chunk)
+        except OSError:
+            pass  # a timeout or a reset: counted as short below
+        if left > 0:
+            # A broken send (Wi-Fi dropped, the page closed): nothing half-written
+            # stays in the inbox, and the page is told.
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+            note("not saved: " + name + " stopped after " + str(n - left) + " of " + str(n) + " bytes")
+            self.close_connection = True
+            try:
+                return self.reply(400)
+            except OSError:
+                return None  # the page is gone already
         note("saved inbox/" + name + " (" + str(n) + " bytes)")
         print("drop: inbox/" + name, flush=True)
         self.reply(200)
@@ -541,6 +595,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    # A send that stops (Wi-Fi gone) frees its thread after this many seconds
+    # without a byte, rather than holding it for ever.
+    timeout = 60
 
     def log_message(self, *args):
         pass
