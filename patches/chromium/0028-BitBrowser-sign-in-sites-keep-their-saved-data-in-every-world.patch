@@ -1,0 +1,166 @@
+From e4356f7d522c57accc000fae7ca7e29fb1a9cd36 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:03:32 -0500
+Subject: [PATCH] BitBrowser: sign-in sites keep their saved data in every
+ world
+
+The app tells the engine its sign-in sites (Tab.setSignInSites): the site
+the door's site names for signing in (BitLogin), and each site the visitor
+answered Allow for its saved data. A frame of one has its own saved data
+inside any https page with no question: permissions.query and
+requestStorageAccess() answer granted, after a restart too. Never in a
+private window. The owner, 2026-12-09: "No press".
+
+The browser holds no key: signing, paying and messages are still asked at
+first use, in the sign-in site itself.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/browser/tab_jni.cc                |  9 +++++
+ wolvic/java/org/chromium/wolvic/Tab.java | 11 ++++++
+ wolvic/wolvic_permission_manager.cc      | 45 ++++++++++++++++++++----
+ wolvic/wolvic_permission_manager.h       |  7 ++++
+ 4 files changed, 66 insertions(+), 6 deletions(-)
+
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 23e0bb88ab..82fbf4b4df 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -107,6 +107,15 @@ void JNI_Tab_SetPlace(JNIEnv* env,
+   WolvicPermissionManager::SetPlace(list);
+ }
+ 
++// BitBrowser: the sign-in sites, whose frames have their own saved data in
++// every https page (BitLogin's sign-in, known in every world).
++void JNI_Tab_SetSignInSites(JNIEnv* env,
++                            const jni_zero::JavaRef<jobjectArray>& origins) {
++  std::vector<std::string> list;
++  base::android::AppendJavaStringArrayToStringVector(env, origins, &list);
++  WolvicPermissionManager::SetSignInSites(list);
++}
++
+ // BitBrowser: the visitor chose Go back on the browser's panel in VR.
+ void JNI_Tab_CarryNextNavigation(JNIEnv* env) {
+   WolvicXrIntegrationClient::CarryNextNavigation();
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 7a682abf4f..d68459446f 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -247,6 +247,16 @@ public class Tab {
+         TabJni.get().setPlace(origins);
+     }
+ 
++    /**
++     * BitBrowser: the sign-in sites (https origins): the one the door's site names for signing in
++     * (BitLogin), and each site the visitor answered Allow for its saved data. A frame of one has
++     * its own saved data inside any https page, with no question, after a restart too; never in a
++     * private window. Empty: none.
++     */
++    public static void setSignInSites(String[] origins) {
++        TabJni.get().setSignInSites(origins);
++    }
++
+     /** BitBrowser: the tab's next page load, chosen by the visitor in VR, is carried into VR. */
+     public static void carryNextNavigation() {
+         TabJni.get().carryNextNavigation();
+@@ -273,6 +283,7 @@ public class Tab {
+         void setBrowserPanelUp(boolean up);
+         boolean grantImmersiveSession(WebContents webContents);
+         void setPlace(String[] origins);
++        void setSignInSites(String[] origins);
+         void setDoorAddress(String door);
+         void setMeterOn(boolean on);
+         void nswpDoorDeclined(WebContents webContents);
+diff --git a/wolvic/wolvic_permission_manager.cc b/wolvic/wolvic_permission_manager.cc
+index 47db2608d4..48e26575a1 100644
+--- a/wolvic/wolvic_permission_manager.cc
++++ b/wolvic/wolvic_permission_manager.cc
+@@ -490,21 +490,46 @@ base::flat_set<url::Origin>& Place() {
+   static base::NoDestructor<base::flat_set<url::Origin>> place;
+   return *place;
+ }
+-}  // namespace
+ 
+-// static
+-void WolvicPermissionManager::SetPlace(const std::vector<std::string>& origins) {
+-  base::flat_set<url::Origin> place;
+-  for (const std::string& spec : origins) {
++base::flat_set<url::Origin>& SignInSites() {
++  static base::NoDestructor<base::flat_set<url::Origin>> sites;
++  return *sites;
++}
++
++base::flat_set<url::Origin> HttpsOrigins(
++    const std::vector<std::string>& specs) {
++  base::flat_set<url::Origin> origins;
++  for (const std::string& spec : specs) {
+     GURL url(spec);
+     if (url.is_valid() && url.SchemeIs(url::kHttpsScheme)) {
+-      place.insert(url::Origin::Create(url));
++      origins.insert(url::Origin::Create(url));
+     }
+   }
++  return origins;
++}
++}  // namespace
++
++// static
++void WolvicPermissionManager::SetPlace(const std::vector<std::string>& origins) {
++  base::flat_set<url::Origin> place = HttpsOrigins(origins);
+   LOG(WARNING) << "BitBrowser place: " << place.size() << " origin(s)";
+   Place() = std::move(place);
+ }
+ 
++// static
++void WolvicPermissionManager::SetSignInSites(
++    const std::vector<std::string>& origins) {
++  base::flat_set<url::Origin> sites = HttpsOrigins(origins);
++  LOG(WARNING) << "BitBrowser sign-in sites: " << sites.size();
++  SignInSites() = std::move(sites);
++}
++
++// static
++bool WolvicPermissionManager::IsSignInSite(const GURL& url) {
++  return url.is_valid() && url.SchemeIs(url::kHttpsScheme) &&
++         SignInSites().contains(url::Origin::Create(url));
++}
++
+ // static
+ bool WolvicPermissionManager::InPlace(const url::Origin& origin) {
+   return !origin.opaque() && Place().contains(origin);
+@@ -523,6 +548,14 @@ bool WolvicPermissionManager::StorageAccessAllowed(const GURL& embedded,
+   if (!off_the_record_ && InPlace(embedded) && InPlace(top)) {
+     return true;
+   }
++  // A sign-in site (BitLogin) has its own saved data in every https page: the
++  // visitor is known in every world, with nothing pressed (the owner,
++  // 2026-12-09: "No press"). Signing, paying and messages are still asked, in
++  // the sign-in site itself; the browser holds no key.
++  if (!off_the_record_ && top.SchemeIs(url::kHttpsScheme) &&
++      IsSignInSite(embedded)) {
++    return true;
++  }
+   return storage_access_grants_.contains(
+       {net::SchemefulSite(embedded), net::SchemefulSite(top)});
+ }
+diff --git a/wolvic/wolvic_permission_manager.h b/wolvic/wolvic_permission_manager.h
+index a21ab55792..b682a4abc5 100644
+--- a/wolvic/wolvic_permission_manager.h
++++ b/wolvic/wolvic_permission_manager.h
+@@ -125,6 +125,13 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+   static bool InPlace(const url::Origin& origin);
+   static bool InPlace(const GURL& url);
+ 
++  // BitBrowser: the sign-in sites (the app's list: the site the door's site
++  // names for signing in, and each site the visitor answered Allow for its
++  // saved data). A frame of one has its own saved data inside any https page
++  // without a question, after a restart too; never off the record.
++  static void SetSignInSites(const std::vector<std::string>& origins);
++  static bool IsSignInSite(const GURL& url);
++
+  private:
+   void CompleteRequest(InProgressRequest* in_progress_request);
+   void RequestContentPermissions(JNIEnv* env,
+-- 
+2.43.0
+

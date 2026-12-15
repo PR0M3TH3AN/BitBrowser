@@ -1,0 +1,313 @@
+From ac8a46c409be9470660fcca0e493d9e292c91d6e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 17:04:46 -0500
+Subject: [PATCH] BitBrowser: signed in once, known in every world
+
+The door's place file may name the site it signs in with:
+"signin": "https://bitlogin.network" (or a list). The engine is told the
+sign-in sites (chromium 0028): that site, and each site the visitor answered
+Allow for its saved data. Their frames have their own saved data in every
+https page with nothing pressed, after a restart too; never in a private
+window (the owner, 2026-12-09: "No press").
+
+Settings, Privacy, Forget answers forgets the file's sign-in site too, until
+it asks again and is allowed. "Ask before..." leaves the file's out. The
+browser holds no key: signing, paying and messages are asked in the sign-in
+site itself.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |   4 +
+ .../wolvic/browser/BitBrowserPlace.java       | 124 ++++++++++++++++--
+ app/src/main/res/values/strings.xml           |   2 +-
+ .../wolvic/browser/BitBrowserPlaceTest.java   |  43 ++++++
+ 4 files changed, 163 insertions(+), 10 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 31dd8ae..395d0ff 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -95,6 +95,10 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+     private static void tellEngineThePlace() {
+         org.chromium.wolvic.Tab.setPlace(
+                 com.igalia.wolvic.browser.BitBrowserPlace.origins().toArray(new String[0]));
++        // BitBrowser (wolvic 0056): the sign-in sites, whose frames (BitLogin's) have their own
++        // saved data in every world, so the visitor is known everywhere with nothing pressed.
++        org.chromium.wolvic.Tab.setSignInSites(
++                com.igalia.wolvic.browser.BitBrowserPlace.signInSites().toArray(new String[0]));
+     }
+ 
+     private class ReadyCallback implements RuntimeImpl.Callback {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index 01a4750..21ba19a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -56,6 +56,14 @@ import java.util.concurrent.CopyOnWriteArrayList;
+  * of it until the visitor forgets it in Settings, Privacy; frames of the place embedded in pages of
+  * the place get their own saved data (BitLogin's sign-in) without a question. Any other site is
+  * asked once, and its answer kept for that site.
++ *
++ * <p>The sign-in sites (wolvic 0056): the file may name the site it signs in with,
++ * {@code "signin": "https://bitlogin.network"} (or a list). That site's frames, and those of each
++ * site the visitor answered Allow for its saved data, have their own saved data inside every https
++ * page with no question, so the visitor is known in every world with nothing pressed (the owner,
++ * 2026-12-09: "No press"). Never in a private window. Settings, Privacy, Forget answers forgets
++ * the file's sign-in site too, until that site asks again and the visitor allows it. The browser
++ * holds no key: signing, paying and messages are asked in the sign-in site itself.
+  */
+ public final class BitBrowserPlace {
+     private static final String LOGTAG = "BitBrowserPlace";
+@@ -71,6 +79,8 @@ public final class BitBrowserPlace {
+     private static final String PREF_PLACE_MIC = "bitbrowser_place_mic";
+     private static final String PREF_PLACE_MIC_FOR = "bitbrowser_place_mic_for";
+     private static final String PREF_SITE_ANSWERS = "bitbrowser_site_answers";
++    private static final String PREF_SIGNIN_FORGOTTEN = "bitbrowser_signin_forgotten";
++    private static final int MAX_SIGNIN = 8;
+ 
+     public static final String ALLOW = "allow";
+     public static final String DENY = "deny";
+@@ -79,6 +89,8 @@ public final class BitBrowserPlace {
+     public enum Decision { GRANT, REJECT, ASK_PLACE, ASK_SITE }
+ 
+     private static volatile Set<String> sOrigins = Collections.emptySet();
++    private static volatile Set<String> sSignIn = Collections.emptySet();
++    private static volatile @Nullable Context sApp;
+     private static final CopyOnWriteArrayList<Runnable> sListeners = new CopyOnWriteArrayList<>();
+     private static volatile boolean sFetching;
+ 
+@@ -153,6 +165,61 @@ public final class BitBrowserPlace {
+         return inPlace ? Decision.ASK_PLACE : Decision.ASK_SITE;
+     }
+ 
++    /**
++     * The sign-in sites a place file names: {@code "signin"}, one https origin or a list of them
++     * (at most MAX_SIGNIN). Pages, other schemes and other versions name none.
++     */
++    public static @NonNull Set<String> parseSignIn(@Nullable String json) {
++        Set<String> sites = new HashSet<>();
++        if (json == null || json.isEmpty()) {
++            return sites;
++        }
++        try {
++            JSONObject o = new JSONObject(json);
++            if (o.optInt("version", 0) != VERSION || !o.has("signin")) {
++                return sites;
++            }
++            JSONArray list = o.optJSONArray("signin");
++            if (list == null) {
++                list = new JSONArray().put(o.optString("signin", ""));
++            }
++            for (int i = 0; i < list.length() && sites.size() < MAX_SIGNIN; i++) {
++                String entry = list.optString(i, "");
++                String origin = originOf(entry);
++                String path = Uri.parse(entry).getPath();
++                if (origin != null && (path == null || path.isEmpty() || path.equals("/"))) {
++                    sites.add(origin);
++                }
++            }
++        } catch (Exception e) {
++            Log.w(LOGTAG, "the place file's sign-in couldn't be read: " + e);
++        }
++        return sites;
++    }
++
++    /**
++     * The sign-in sites the engine is told: the file's (less those forgotten, or answered Deny for
++     * saved data), and every site answered Allow for its saved data.
++     */
++    public static @NonNull Set<String> signInSites(@NonNull Set<String> fromFile,
++                                                   @NonNull Set<String> answers,
++                                                   @NonNull Set<String> forgotten) {
++        Set<String> sites = new HashSet<>();
++        for (String origin : fromFile) {
++            if (!forgotten.contains(origin) && !answers.contains("storage " + origin + " " + DENY)) {
++                sites.add(origin);
++            }
++        }
++        for (String answer : answers) {
++            String[] parts = answer.split(" ");
++            if (parts.length == 3 && parts[0].equals("storage") && parts[2].equals(ALLOW)
++                    && originOf(parts[1]) != null) {
++                sites.add(parts[1]);
++            }
++        }
++        return sites;
++    }
++
+     // ---- The place now ----
+ 
+     /** The origins of the place now; empty when the visitor asked to be asked about everything. */
+@@ -160,6 +227,18 @@ public final class BitBrowserPlace {
+         return sOrigins;
+     }
+ 
++    /** The sign-in sites now (signInSites), for the engine. */
++    public static @NonNull Set<String> signInSites() {
++        Context context = sApp;
++        if (context == null) {
++            return Collections.emptySet();
++        }
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        return signInSites(sSignIn,
++                prefs.getStringSet(PREF_SITE_ANSWERS, Collections.emptySet()),
++                prefs.getStringSet(PREF_SIGNIN_FORGOTTEN, Collections.emptySet()));
++    }
++
+     public static boolean contains(@Nullable String url) {
+         String origin = originOf(url);
+         return origin != null && sOrigins.contains(origin);
+@@ -176,24 +255,32 @@ public final class BitBrowserPlace {
+      */
+     public static void load(@NonNull Context aContext) {
+         final Context context = aContext.getApplicationContext();
++        sApp = context;
+         final SettingsStore settings = SettingsStore.getInstance(context);
+         final String door = originOf(settings.getBitBrowserDoor());
+         if (settings.isBitBrowserAskMedia()) {
+-            set(Collections.emptySet());
++            set(Collections.emptySet(), Collections.emptySet());
+             return;
+         }
+         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+         boolean sameDoor = door != null && door.equals(prefs.getString(PREF_FROM, null));
+-        set(parse(sameDoor ? readCache(context) : null, door));
++        String kept = sameDoor ? readCache(context) : null;
++        set(parse(kept, door), parseSignIn(kept));
+         long fetched = sameDoor ? prefs.getLong(PREF_FETCHED, 0) : 0;
+         if (door != null && System.currentTimeMillis() - fetched > REFRESH_AFTER_MS) {
+             fetch(context, door);
+         }
+     }
+ 
+-    private static void set(@NonNull Set<String> origins) {
++    private static void set(@NonNull Set<String> origins, @NonNull Set<String> signIn) {
+         sOrigins = Collections.unmodifiableSet(origins);
+-        Log.i(LOGTAG, "the place: " + origins.size() + " origin(s)");
++        sSignIn = Collections.unmodifiableSet(signIn);
++        Log.i(LOGTAG, "the place: " + origins.size() + " origin(s), " + signIn.size() + " sign-in site(s)");
++        changed();
++    }
++
++    /** Tells the listeners (the engine) the place or the sign-in sites changed. */
++    private static void changed() {
+         new Handler(Looper.getMainLooper()).post(() -> {
+             for (Runnable listener : sListeners) {
+                 listener.run();
+@@ -229,7 +316,7 @@ public final class BitBrowserPlace {
+                 // The door may have changed meanwhile.
+                 if (door.equals(originOf(SettingsStore.getInstance(context).getBitBrowserDoor()))
+                         && !SettingsStore.getInstance(context).isBitBrowserAskMedia()) {
+-                    set(parse(body, door));
++                    set(parse(body, door), parseSignIn(body));
+                 }
+             } finally {
+                 sFetching = false;
+@@ -360,17 +447,36 @@ public final class BitBrowserPlace {
+         answers.remove(kind + " " + origin + " " + ALLOW);
+         answers.remove(kind + " " + origin + " " + DENY);
+         answers.add(kind + " " + origin + " " + (allowed ? ALLOW : DENY));
+-        prefs.edit().putStringSet(PREF_SITE_ANSWERS, answers).apply();
++        SharedPreferences.Editor edit = prefs.edit().putStringSet(PREF_SITE_ANSWERS, answers);
++        if ("storage".equals(kind) && allowed) {
++            // Allowed again after Forget answers: the file's sign-in site is back too.
++            Set<String> forgotten = new HashSet<>(prefs.getStringSet(PREF_SIGNIN_FORGOTTEN, Collections.emptySet()));
++            if (forgotten.remove(origin)) {
++                edit.putStringSet(PREF_SIGNIN_FORGOTTEN, forgotten);
++            }
++        }
++        edit.apply();
++        if ("storage".equals(kind)) {
++            changed();
++        }
+     }
+ 
+-    /** Settings, Privacy: forget every microphone and saved-data answer, the place's and each site's. */
++    /**
++     * Settings, Privacy: forget every microphone and saved-data answer, the place's and each
++     * site's, and the file's sign-in site, which then asks again like any other site.
++     */
+     public static void forgetAnswers(@NonNull Context context) {
+-        PreferenceManager.getDefaultSharedPreferences(context).edit()
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        Set<String> forgotten = new HashSet<>(prefs.getStringSet(PREF_SIGNIN_FORGOTTEN, Collections.emptySet()));
++        forgotten.addAll(sSignIn);
++        prefs.edit()
+                 .remove(PREF_PLACE_MIC)
+                 .remove(PREF_PLACE_MIC_FOR)
+                 .remove(PREF_SITE_ANSWERS)
++                .putStringSet(PREF_SIGNIN_FORGOTTEN, forgotten)
+                 .apply();
+-        Log.i(LOGTAG, "microphone and saved-data answers forgotten");
++        Log.i(LOGTAG, "microphone, saved-data and sign-in answers forgotten");
++        changed();
+     }
+ 
+     @VisibleForTesting
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index eb6a9f2..bc02d70 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2785,7 +2785,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_dev_update_button" translatable="false">Check</string>
+     <string name="bitbrowser_place_mic_title" translatable="false">Use your microphone in these worlds?</string>
+     <string name="bitbrowser_place_mic_body" translatable="false">%1$s, where your home page door leads, says its worlds are one place. Your answer counts for all of them, until you change it in Settings, Privacy.</string>
+-    <string name="bitbrowser_forget_answers" translatable="false">Microphone and saved sign-in answers (for the worlds of your door\'s place, and for each other site)</string>
++    <string name="bitbrowser_forget_answers" translatable="false">Microphone and saved sign-in answers (for the worlds of your door\'s place, and for each other site). Your sign-in site is then asked again before it knows you in other worlds</string>
+     <string name="bitbrowser_forget_answers_button" translatable="false">Forget</string>
+     <string name="bitbrowser_menu_show_toolbar" translatable="false">Show toolbar</string>
+     <string name="bitbrowser_menu_hide_toolbar" translatable="false">Hide toolbar</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
+index 75c4858..e26793d 100644
+--- a/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
++++ b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
+@@ -92,4 +92,47 @@ public class BitBrowserPlaceTest {
+         assertFalse(BitBrowserPlace.contains("https://kit-world.example/"));
+         assertFalse(BitBrowserPlace.contains("https://worlds.example.attacker.example/"));
+     }
++
++    // ---- The sign-in sites (wolvic 0056) ----
++
++    @Test
++    public void theFileNamesItsSignInSiteOrAList() {
++        assertEquals(java.util.Collections.singleton("https://bitlogin.example"),
++                BitBrowserPlace.parseSignIn("{\"version\":1,\"origins\":[],\"signin\":\"https://bitlogin.example/\"}"));
++        Set<String> list = BitBrowserPlace.parseSignIn("{\"version\":1,\"signin\":["
++                + "\"https://a.example\",\"http://plain.example\",\"https://b.example/page\",\"https://c.example:8443\"]}");
++        assertEquals(new java.util.HashSet<>(java.util.Arrays.asList("https://a.example", "https://c.example:8443")), list);
++    }
++
++    @Test
++    public void noSignInWithoutTheEntryOrInAnotherVersion() {
++        assertTrue(BitBrowserPlace.parseSignIn(null).isEmpty());
++        assertTrue(BitBrowserPlace.parseSignIn(FILE).isEmpty());
++        assertTrue(BitBrowserPlace.parseSignIn("{\"version\":2,\"signin\":\"https://a.example\"}").isEmpty());
++        assertTrue(BitBrowserPlace.parseSignIn("not json").isEmpty());
++    }
++
++    @Test
++    public void signInSitesAreTheFilesAndEachAllowedSite() {
++        Set<String> file = java.util.Collections.singleton("https://bitlogin.example");
++        Set<String> none = java.util.Collections.emptySet();
++        Set<String> answers = new java.util.HashSet<>(java.util.Arrays.asList(
++                "storage https://other.example allow", "storage https://no.example deny",
++                "mic https://mic.example allow", "storage junk allow"));
++        Set<String> sites = BitBrowserPlace.signInSites(file, answers, none);
++        assertEquals(new java.util.HashSet<>(java.util.Arrays.asList(
++                "https://bitlogin.example", "https://other.example")), sites);
++    }
++
++    @Test
++    public void forgottenOrDeniedTheFilesSiteIsLeftOut() {
++        Set<String> file = java.util.Collections.singleton("https://bitlogin.example");
++        Set<String> none = java.util.Collections.emptySet();
++        assertTrue(BitBrowserPlace.signInSites(file, none, file).isEmpty());
++        assertTrue(BitBrowserPlace.signInSites(file,
++                java.util.Collections.singleton("storage https://bitlogin.example deny"), none).isEmpty());
++        // Allowed again after Forget: back.
++        assertEquals(file, BitBrowserPlace.signInSites(file,
++                java.util.Collections.singleton("storage https://bitlogin.example allow"), file));
++    }
+ }
+-- 
+2.43.0
+
