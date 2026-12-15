@@ -13,3 +13,15 @@ scripts or images loaded from anywhere. Its look is the home page's
   and source with it (NSWP `docs/backlog/bitbrowser-landing.md`).
 - When the download comes, BitBrowser's changes must be published with it:
   this repository is private today.
+
+## The dev build and its update file
+
+- The Download section links the newest dev release's APK, with its size and
+  SHA-256. Change all three together at each dev release.
+- `updates/dev.json` is what testers' dev builds (wolvic 0040) ask once a day
+  to find an update: `version`, `name`, `url` (this repository's GitHub
+  release asset, nothing else is accepted), `size`, `sha256`, `built` (the
+  asset's upload time) and a one-line `notes`. See
+  [../docs/updates.md](../docs/updates.md).
+- `vercel.json` serves `updates/` with `Cache-Control: no-store`, so a new
+  release is seen at the next check.
