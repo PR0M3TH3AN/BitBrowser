@@ -92,7 +92,8 @@ dev build asks browser.bitblocks.network/updates/dev.json once a day, for this
 repository's GitHub releases; Settings › Privacy turns it off (wolvic 0040).
 The debug log, the drop window and the laptop are switched on at run time, in
 Developer options › "Debug log to a laptop"; off for strangers
-(wolvic 0041; 0042 gives the row room to type in).
+(wolvic 0041; 0042 gives the row room to type in). With it on, each world's
+frame rate, load, memory and heat go in too (wolvic 0047, [docs/debug-log.md](../docs/debug-log.md)).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

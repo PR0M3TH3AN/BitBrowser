@@ -46,6 +46,33 @@ nothing unless `BuildConfig.DEBUG`. Never give a debug build to anyone else.
 Up to 5,000 events in memory, gone when the app closes. Also the app's own
 system log (logcat). Android shows an app only its own lines.
 
+## Frame rate, load, memory and heat, per world (wolvic 0047, 2026-12-15)
+
+While the log goes to a laptop, BitBrowser also writes how each world runs.
+Nothing new leaves the headset: these lines go only where the log goes.
+
+- **`perf`, once a second:**
+  - the runtime's real frame rate (`fps`), missed frames (gaps over 1.5 display periods), the worst frame
+    interval and the display period;
+  - the page's own WebXR rate while it presents (`page_fps`);
+  - the headset's counters, where it has them: `cpu` and `gpu` use (%), the app's CPU and GPU frame times,
+    the compositor's dropped and stale frames;
+  - every five seconds, Android's numbers: free memory (`avail`, and `low`), the browser process's memory
+    (`pss`), the thermal status (0 none … 6 shutdown) and headroom (1.0 is where throttling starts), and
+    the battery's level and temperature. The chip's own temperature isn't open to apps.
+  - `cost` and `cost_max`: the sampler's own time per frame on the render thread, in µs.
+- **`perfworld`, one line of JSON when the address changes or the headset stops drawing:** the visit's
+  address, title and naddr (when its link has one), seconds, average fps, `fps_low1` (the worst 1 % of
+  frames), missed frames, page fps, average CPU/GPU, the worst throttle levels, lowest free memory, peak
+  memory, worst thermal status, highest battery temperature, and the sampler's cost.
+- **On the laptop:** the collector keeps each `perfworld` in `perf.jsonl` beside the log, and the drop
+  page's **Frame rate per world** link (`/perf`) shows them, newest first. It shows each world's host and
+  path, never its query.
+- **The headset's counters** (XR_META_performance_metrics) are asked for only when the log was on when
+  BitBrowser started: turning the log on later gives the frame rate and Android's numbers at once, and the
+  counters after a restart. The first `perf counters …` line lists every counter the headset offers.
+- **Not yet:** a counter on screen (from the "..." menu), and the engine's page processes' memory.
+
 ## Sending it out (the Quest blocks the server)
 
 The Quest refuses connections from other machines to an app's port, so the

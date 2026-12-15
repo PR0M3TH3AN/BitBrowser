@@ -19,6 +19,10 @@ sha256, build time) for BitBrowser Dev's own update check (wolvic 0039).
 side-by-side trials. A tests.json in that folder
 adds a "Tests to run" section to the main page: each test's build, steps and
 links (https or /apk/ only), every value escaped (see tests_section).
+Each "perfworld" line in the log (a world's frame rate, load, memory and
+heat, wolvic 0047) is also kept in perf.jsonl next to the log, and /perf
+shows them, newest first: one row per visit, with the world's host and path
+(never its query), title and naddr.
 """
 import os
 import re
@@ -36,6 +40,8 @@ PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 8898
 MAX_BODY = 8 * 1024 * 1024
 MAX_FILE = 256 * 1024 * 1024
 INBOX = os.path.join(os.path.dirname(os.path.abspath(OUT)), "inbox")
+PERF = os.path.join(os.path.dirname(os.path.abspath(OUT)), "perf.jsonl")
+PERF_ROWS = 300
 
 PAGE = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -63,7 +69,7 @@ section.t a{color:#f7931a}
 <button id="send">Send text</button>
 <button id="pick">Send screenshots</button><input id="f" type="file" accept="image/*,video/*" multiple>
 <p class="h">Quest screenshots are in Oculus / Screenshots. They're saved on the laptop only.</p>
-<p><a href="/apk" style="color:#f7931a">Download the newest test build</a> &middot; <a href="/builds" style="color:#f7931a">All test builds</a></p>
+<p><a href="/apk" style="color:#f7931a">Download the newest test build</a> &middot; <a href="/builds" style="color:#f7931a">All test builds</a> &middot; <a href="/perf" style="color:#f7931a">Frame rate per world</a></p>
 <div id="log"></div>
 <!--TESTS-->
 <script>
@@ -186,6 +192,107 @@ def tests_section(apks):
 
 
 _SHA = {}
+
+
+def perf_worlds(body):
+    """The worlds' summaries in a pushed batch: only the browser's own events ("E "), never the
+    system log's copy of them."""
+    worlds = []
+    for line in body.splitlines():
+        if not line.startswith("E "):
+            continue
+        at = line.find(" perfworld {")
+        if at < 0:
+            continue
+        try:
+            world = json.loads(line[at + len(" perfworld "):])
+        except ValueError:
+            continue
+        if isinstance(world, dict):
+            worlds.append(world)
+    return worlds
+
+
+def _place(url):
+    """Where a world is, without its query or fragment (which can carry anything)."""
+    if not isinstance(url, str):
+        return ""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https"):
+        return parts.scheme + ":" if parts.scheme else ""
+    return (parts.hostname or "") + parts.path
+
+
+def _num(world, key, unit="", digits=0):
+    v = world.get(key)
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return ""
+    return f"{v:.{digits}f}{unit}"
+
+
+PERF_COLUMNS = (
+    ("When", lambda w: datetime.datetime.fromtimestamp(w["end"] / 1000).strftime("%m-%d %H:%M")
+        if isinstance(w.get("end"), (int, float)) and not isinstance(w.get("end"), bool) else ""),
+    ("World", lambda w: str(w.get("title") or "")),
+    ("Where", lambda w: _place(w.get("url"))),
+    ("naddr", lambda w: (str(w.get("naddr"))[:16] + "…") if w.get("naddr") else ""),
+    ("Secs", lambda w: _num(w, "seconds")),
+    ("FPS", lambda w: _num(w, "fps", digits=1)),
+    ("1% low", lambda w: _num(w, "fps_low1", digits=1)),
+    ("Missed", lambda w: _num(w, "missed")),
+    ("Page FPS", lambda w: _num(w, "page_fps", digits=1)),
+    ("CPU", lambda w: _num(w, "cpu", "%")),
+    ("GPU", lambda w: _num(w, "gpu", "%")),
+    ("App CPU", lambda w: _num(w, "app_cpu_ms", " ms", 1)),
+    ("App GPU", lambda w: _num(w, "app_gpu_ms", " ms", 1)),
+    ("Our memory", lambda w: _num(w, "pss_peak_mb", " MB")),
+    ("Free memory", lambda w: _num(w, "avail_min_mb", " MB")),
+    ("Thermal", lambda w: _num(w, "thermal")),
+    ("Battery", lambda w: _num(w, "battery_temp_c", " °C", 1)),
+    ("Our cost", lambda w: _num(w, "cost_max_us", " µs")),
+)
+
+
+def perf_page(worlds):
+    """The /perf page: every value escaped."""
+    head = "".join(f"<th>{html.escape(name)}</th>" for name, _ in PERF_COLUMNS)
+    rows = []
+    for world in reversed(worlds[-PERF_ROWS:]):
+        cells = []
+        for _, value in PERF_COLUMNS:
+            try:
+                text = value(world)
+            except (KeyError, TypeError, ValueError, OverflowError, OSError):
+                text = ""
+            cells.append(f"<td>{html.escape(text)}</td>")
+        rows.append("<tr>" + "".join(cells) + "</tr>")
+    body = "".join(rows) or f'<tr><td colspan="{len(PERF_COLUMNS)}">No worlds yet. Turn on "Debug log to a laptop" in BitBrowser\'s Developer options and visit one.</td></tr>'
+    return ("<!DOCTYPE html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">"
+            "<title>Frame rate per world</title><style>"
+            "body{font:18px system-ui,sans-serif;background:#10141c;color:#e8ecf2;margin:0;padding:24px}"
+            "h1{font-size:28px;margin:0 0 6px}p{color:#9aa4b2;margin:0 0 16px}"
+            "table{border-collapse:collapse}th,td{padding:6px 10px;border-bottom:1px solid #2a3140;text-align:left;white-space:nowrap}"
+            "th{color:#f7931a;position:sticky;top:0;background:#10141c}a{color:#f7931a}"
+            "</style></head><body><h1>Frame rate per world</h1>"
+            "<p>One row per visit, newest first. The headset's real frame rate, the page's own WebXR rate, "
+            "and its load, memory and heat. <a href=\"/\">Back</a></p>"
+            f"<table><tr>{head}</tr>{body}</table></body></html>")
+
+
+def read_perf():
+    worlds = []
+    try:
+        with open(PERF, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    world = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(world, dict):
+                    worlds.append(world)
+    except OSError:
+        pass
+    return worlds
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -352,6 +459,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.builds_page()
         if self.path == "/newest.json":
             return self.newest_json()
+        if self.path == "/perf":
+            return self.reply(200, perf_page(read_perf()).encode(), "text/html; charset=utf-8")
         if self.path == "/meter":
             note("meter page opened from " + self.client_address[0])
             return self.reply(200, METER_PAGE.encode(), "text/html; charset=utf-8")
@@ -405,6 +514,11 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(n).decode("utf-8", "replace")
         with open(OUT, "a", encoding="utf-8") as f:
             f.write(body)
+        worlds = perf_worlds(body)
+        if worlds:
+            with open(PERF, "a", encoding="utf-8") as f:
+                for world in worlds:
+                    f.write(json.dumps(world, ensure_ascii=False) + "\n")
         self.send_response(200)
         self.send_header("Content-Length", "0")
         self.end_headers()
