@@ -121,6 +121,9 @@ Headset clips: BitBrowser's picker lists the headset's recordings
 (Oculus/VideoShots) with everything else, newest first, each video with its
 length; and a drop page tab left at an old address of the laptop follows it to
 the current one (wolvic 0054, [docs/headset-clips.md](../docs/headset-clips.md)).
+`window.nswp.meter`, the NSWP kit meter's summary of each visit, goes to the
+test log as a "perfmeter" line and to the drop page's perfmeter.jsonl; offered
+only while the test log is on (chromium 0027, wolvic 0055, [docs/bridge.md](../docs/bridge.md)).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

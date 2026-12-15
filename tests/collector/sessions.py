@@ -82,8 +82,21 @@ with tempfile.TemporaryDirectory() as folder:
     body = ("E " + time.strftime("%H:%M:%S") + ".000 perfworld " + world + "\n").encode()
     urllib.request.urlopen(urllib.request.Request(
         f"http://127.0.0.1:{server.server_address[1]}/push", data=body, method="POST")).read()
+    # The kit meter's visit line lands in perfmeter.jsonl, with its session; a line of another
+    # format, or the system log's copy, doesn't.
+    c.METER_VISITS = os.path.join(folder, "perfmeter.jsonl")
+    visit = json.dumps({"format": "nswp-meter-visit/1", "label": "W", "runs": [{"fps": 72}]})
+    stamp = time.strftime("%H:%M:%S")
+    body = ("E " + stamp + ".100 perfmeter " + visit + "\n"
+            + "E " + stamp + ".200 perfmeter " + json.dumps({"format": "other/1"}) + "\n"
+            + "L 12-15 " + stamp + ".300 1 1 I x: perfmeter " + visit + "\n").encode()
+    urllib.request.urlopen(urllib.request.Request(
+        f"http://127.0.0.1:{server.server_address[1]}/push", data=body, method="POST")).read()
+    meter = [json.loads(x) for x in open(c.METER_VISITS).read().splitlines()]
+    if len(meter) != 1 or meter[0].get("label") != "W" or meter[0].get("session") != c.session_name():
+        problems.append("perfmeter.jsonl: " + str(meter))
     server.shutdown()
-    rec = json.loads(open(c.PERF).read().splitlines()[-1])
+    rec = json.loads(open(c.PERF).read().splitlines()[0])
     if rec.get("session") != c.session_name() or rec.get("fps") != 72:
         problems.append("perf record: " + str(rec))
     if "perfworld" not in open(out).read():
@@ -92,4 +105,4 @@ with tempfile.TemporaryDirectory() as folder:
 if problems:
     print("FAIL:\n  " + "\n  ".join(problems))
     sys.exit(1)
-print("ok: the old log kept; sessions split on a start and on 10 minutes' silence; lines dated; perf names its session")
+print("ok: the old log kept; sessions split on a start and on 10 minutes' silence; lines dated; perf and perfmeter name their session")
