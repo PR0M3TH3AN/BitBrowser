@@ -99,6 +99,7 @@ a payment, never learns what BitLogin is.
   - wolvic 0035's -O2 for Wolvic's native code in test builds. Backed out by wolvic 0044 (the tag and NoLog stay).
   - The frame-rate builds A–D and their measurements (the Cathedral `?meter`), and the immediate-copy toggle: after the above are back.
   - Also: the 8899 log server should close its socket when the log is turned off (it answers nothing, but stays bound until a restart).
+  - Also: when the app dies on an uncaught exception, push the debug log's pending lines first (a guard around the default handler). 2026-12-15 00:43: the app process ended half a second into an in-app update, and its last lines never reached the laptop (that time it was the owner installing 18 from the site, which replaces the running app; a real crash would hide the same way).
 - [ ] **Every one of our worlds, once per kit release.** Arcade, cathedral, foundry, gallery, grove, library, observatory, playground, portal, starter, tour, workshop: loads, Enter VR on the first press, hands show, a door out keeps VR; results to the Orchestrator (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Measure against the Quest's own browser.** The Cathedral (does the tab stay), Cyberspace's Feed, the Grove: frame time, memory, arrival time; then a design note only on caching the kit's shared files, its privacy and Meta's terms (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Twenty doors in a row.** Is the crossing stable over many doors, and does Wolvic's interface look right afterwards.
