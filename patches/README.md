@@ -102,7 +102,8 @@ time (BuildConfig, and assets/bitbrowser-build.json, which the drop page gives
 as built_ms), so reinstalling an older build no longer hides a newer one (wolvic 0049).
 Only the focused window's page runs: a shown window that isn't focused keeps
 its page hidden (no animation frames, slow timers, no media, no WebXR) until
-you point at it, so a game beside you can't take a world's frames (wolvic 0050).
+you point at it, so a game beside you can't take a world's frames. A window
+playing media with sound keeps running until its media stops (wolvic 0050).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

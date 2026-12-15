@@ -1,0 +1,266 @@
+From 6dd451ecab203b1505c27db096ac734b3317143e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:11:41 -0500
+Subject: [PATCH] BitBrowser: only the focused window's page runs, unless it
+ plays sound
+
+2026-12-15: a COMBATRIG mission restored in a side window kept running at
+full rate behind Cyberspace, which fell from 72 fps to 4. Wolvic hid a page
+only when its window was hidden, never when it lost focus, and entering
+WebXR paused the windows' compositors but not their pages.
+
+Now a shown window that isn't focused keeps its page hidden (Chromium: no
+requestAnimationFrame, timers at most once a second, media paused, muted),
+and it can't start WebXR. Pointing at a window or clicking it focuses it and
+wakes its page. Wolvic's VR video mode keeps its page running.
+
+A window playing media with sound when it loses focus keeps running (a
+video or music beside you while you browse, or behind a world; the owner's
+ask). It's checked every 5 s and goes hidden once its media stops. The
+Chromium backend counts the page's media players playing with sound
+(WebContentsObserver.mediaStartedPlaying/mediaStoppedPlaying).
+
+At launch, restored windows other than the focused one load hidden. The
+debug log says "background: <host>", "foreground: <host>", "kept running:
+<host> (playing media)" and "background: <host> (its media stopped)".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  5 ++
+ .../wolvic/browser/api/impl/TabImpl.java      |  5 ++
+ .../api/impl/TabWebContentsObserver.java      | 20 ++++++
+ .../igalia/wolvic/browser/api/WSession.java   |  8 +++
+ .../igalia/wolvic/browser/engine/Session.java |  5 ++
+ .../wolvic/ui/widgets/WindowWidget.java       | 64 ++++++++++++++++++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  5 ++
+ 7 files changed, 109 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 29f3bb9..3afb7ad 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -208,6 +208,11 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         org.chromium.wolvic.Tab.carryNextNavigation();
+     }
+ 
++    @Override
++    public boolean isPlayingAudio() {
++        return mTab != null && mTab.isPlayingAudio();
++    }
++
+     @Override
+     public void keepAwakeUnderWindow() {
+         if (mTab == null || mTab.getActiveWebContents() == null)
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabImpl.java
+index 2cb3bf4..3c74eb0 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabImpl.java
+@@ -80,6 +80,11 @@ public class TabImpl extends Tab {
+         return mWebContents;
+     }
+ 
++    // BitBrowser (wolvic 0050)
++    public boolean isPlayingAudio() {
++        return mWebContentsObserver != null && mWebContentsObserver.isPlayingAudio();
++    }
++
+     public WebContents getActiveWebContents() {
+         return mPaymentHandlerWebContents != null ? mPaymentHandlerWebContents : mWebContents;
+     }
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index ec732bd..5c18ba2 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -45,6 +45,25 @@ public class TabWebContentsObserver extends WebContentsObserver {
+         mSession = session;
+     }
+ 
++    // BitBrowser (wolvic 0050): the page's media players now playing with sound.
++    private final java.util.Set<Integer> mPlayingAudio = new java.util.HashSet<>();
++
++    @Override
++    public void mediaStartedPlaying(int id, boolean hasAudio, boolean hasVideo) {
++        if (hasAudio) {
++            mPlayingAudio.add(id);
++        }
++    }
++
++    @Override
++    public void mediaStoppedPlaying(int id) {
++        mPlayingAudio.remove(id);
++    }
++
++    public boolean isPlayingAudio() {
++        return !mPlayingAudio.isEmpty();
++    }
++
+     @Override
+     public void didStartLoading(GURL url) {
+         BitBrowserDebugLog.record("load-start", url.getSpec());
+@@ -57,6 +76,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+ 
+     @Override
+     public void primaryMainFrameRenderProcessGone(@TerminationStatus int terminationStatus) {
++        mPlayingAudio.clear();
+         BitBrowserDebugLog.record("RENDERER-GONE", "termination status " + terminationStatus);
+         @Nullable WSession.ContentDelegate delegate = mSession.getContentDelegate();
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 9ebb6e7..073450d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -2608,6 +2608,14 @@ public interface WSession {
+      * world waiting for its sign-in). It stays visible to itself, so it runs at full speed, but
+      * makes no sound. Its next setActive undoes this.
+      */
++    /**
++     * BitBrowser (wolvic 0050): true while the page plays media with sound, so its window keeps
++     * running when it isn't the focused one.
++     */
++    default boolean isPlayingAudio() {
++        return false;
++    }
++
+     default void keepAwakeUnderWindow() {
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 7e89076..2450abd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -988,6 +988,11 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         return mState.mSession;
+     }
+ 
++    /** BitBrowser (wolvic 0050): the page plays media with sound now. */
++    public boolean isPlayingAudio() {
++        return mState.mSession != null && mState.isActive() && mState.mSession.isPlayingAudio();
++    }
++
+     public String getId() {
+         return mState.mId;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 6637805..a27cb19 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -339,7 +339,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+             clearFocus();
+         }
+ 
+-        mSession.setActive(true);
++        mSession.setActive(runsPage());
+     }
+ 
+     @Override
+@@ -379,7 +379,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     public void onResume() {
+         super.onResume();
+         if (isVisible() || mIsInVRVideoMode) {
+-            mSession.setActive(true);
++            mSession.setActive(runsPage());
+             if (!mSession.hasDisplay()) {
+                 mWidgetManager.checkCompositionLayersSupported((boolean enabled) -> {
+                     if (enabled) {
+@@ -820,8 +820,65 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         return mBorderWidth;
+     }
+ 
++    /**
++     * BitBrowser (wolvic 0050): only the focused window's page runs. A shown window that isn't
++     * focused keeps its page hidden (Chromium: no requestAnimationFrame, timers at most once a
++     * second, media paused, muted), so a game in another window can't take the headset's frames
++     * (2026-12-15: COMBATRIG, restored in a side window, took Cyberspace from 72 fps to 4).
++     * Wolvic's VR video mode keeps its page running, and so does a window playing media with
++     * sound (the owner, 2026-12-15: a video beside you while you browse, or behind a world), until
++     * its media stops; it's checked every MEDIA_CHECK_MS.
++     */
++    private boolean runsPage() {
++        return mActive || mIsInVRVideoMode || mKeptForMedia;
++    }
++
++    private static final long MEDIA_CHECK_MS = 5000;
++    private boolean mKeptForMedia;
++    private final Runnable mMediaCheck = this::checkKeptForMedia;
++
++    private void checkKeptForMedia() {
++        removeCallbacks(mMediaCheck);
++        if (!mKeptForMedia) {
++            return;
++        }
++        if (mActive || mSession == null) {
++            mKeptForMedia = false;
++        } else if (mSession.isPlayingAudio()) {
++            postDelayed(mMediaCheck, MEDIA_CHECK_MS);
++        } else {
++            mKeptForMedia = false;
++            if (mWidgetPlacement.visible && !mIsInVRVideoMode) {
++                mSession.setActive(false);
++                logWindow("background: ", " (its media stopped)");
++            }
++        }
++    }
++
++    private void logWindow(String what, String why) {
++        String uri = mSession != null ? mSession.getCurrentUri() : null;
++        String host = uri == null ? null : android.net.Uri.parse(uri).getHost();
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("windows", what + (host == null ? "-" : host) + why);
++    }
++
+     public void setActiveWindow(boolean active) {
++        boolean was = mActive;
+         mActive = active;
++        if (was != active && mSession != null && (mWidgetPlacement.visible || mIsInVRVideoMode)) {
++            if (active) {
++                mKeptForMedia = false;
++                removeCallbacks(mMediaCheck);
++                mSession.setActive(true);
++                logWindow("foreground: ", "");
++            } else if (mSession.isPlayingAudio()) {
++                mKeptForMedia = true;
++                postDelayed(mMediaCheck, MEDIA_CHECK_MS);
++                logWindow("kept running: ", " (playing media)");
++            } else {
++                mSession.setActive(runsPage());
++                logWindow("background: ", "");
++            }
++        }
+         if (active) {
+             SessionStore.get().setActiveSession(mSession);
+             WSession session = mSession.getWSession();
+@@ -1201,6 +1258,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+ 
+     @Override
+     public void releaseWidget() {
++        removeCallbacks(mMediaCheck);
+         cleanListeners(mSession);
+         WSession session = mSession.getWSession();
+ 
+@@ -1264,7 +1322,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         }
+ 
+         if (!mIsInVRVideoMode) {
+-            mSession.setActive(aVisible);
++            mSession.setActive(aVisible && runsPage());
+             if (aVisible) {
+                 callSurfaceChanged();
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 19512f1..7969ebe 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -828,6 +828,11 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                         Session session = restoredSessions.get(windowState.tabIndex);
+                         targetWindow.setSession(session, WindowWidget.DEACTIVATE_CURRENT_SESSION);
+                         session.setActive(true);
++                        // BitBrowser (wolvic 0050): a restored window that isn't the focused one
++                        // loads hidden, so a game restored beside you doesn't start running.
++                        if (targetWindow != mFocusedWindow) {
++                            session.setActive(false);
++                        }
+                         // Destroy the default blank session
+                         SessionStore.get().destroySession(defaultSession);
+ 
+-- 
+2.43.0
+
