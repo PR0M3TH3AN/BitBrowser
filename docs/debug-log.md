@@ -28,7 +28,15 @@ The Quest refuses connections from other machines to an app's port, so the
 server above is readable only inside the headset (`http://localhost:8899/`).
 A debug build made with `-PbitbrowserLogTo=http://<computer>:8898` therefore
 also **sends** its events and live system log to that computer as they happen
-(Wolvic patch 0008). On the computer:
+(Wolvic patch 0008).
+
+That address is only where a build starts (wolvic 0038). When a test build is
+downloaded from a drop page on the local network (`http://<host>:<port>/apk...`),
+the browser takes that laptop as its own, and the build installed over it
+keeps it. It can also be set in Settings › Developer options › Test laptop. So
+a laptop that changes address only needs the next build fetched from its new
+drop page. Only private-network addresses are learned, since the log carries
+the addresses visited. On the computer:
 
 ```bash
 python3 tools/log-collector.py ~/bitbrowser-build/logs/headset.log 8898

@@ -83,6 +83,9 @@ rectangle kept with the frame it belongs to, when a page scales its viewports
 and [gpu-check.md](../docs/gpu-check.md).
 A passthrough-camera probe for test builds made with -PbitbrowserCameraSpike,
 before the QR sign-in ([qr-scan.md](../docs/qr-scan.md)) (wolvic 0037).
+A test build follows the laptop: its log and drop-page window go to the
+address learned from the drop page it was downloaded from, or set in
+Developer options, never only the one it was built with (wolvic 0038).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

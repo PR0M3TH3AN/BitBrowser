@@ -1,0 +1,374 @@
+From abf23794cea8b4ac15593df5ea46e67a65005fc6 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:11:52 -0500
+Subject: [PATCH] BitBrowser: a test build follows the laptop, never stuck on a
+ baked-in address
+
+A test build's log and its drop-page window used the address it was built
+with, so when the laptop changed (2026-12-14) the owner's build kept sending
+to a gone address, and its drop-page window could only spin.
+
+Now the laptop is a setting (SettingsStore.getBitBrowserLaptop):
+- learned when a test build is downloaded from a drop page,
+  http://<host>:<port>/apk or /apk/bitbrowser-*.apk, on a private network only
+  (10/8, 172.16/12, 192.168/16, .local), since the log carries the addresses
+  visited. Installing that build over this one keeps it;
+- or set by hand in Developer options ("Test laptop"), shown in test
+  builds only;
+- otherwise the build's own address, as before.
+The log sender reads it for every batch, and the drop-page window opens
+there. A restored drop-page tab at the build's old address is moved to the
+new one instead of left spinning. Builds without a test log are unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/browser/SettingsStore.java  | 89 +++++++++++++++++++
+ .../wolvic/downloads/DownloadsManager.java    |  4 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 14 ++-
+ .../settings/DeveloperOptionsView.java        | 17 ++++
+ .../wolvic/utils/BitBrowserDebugLog.java      | 22 ++++-
+ app/src/main/res/layout/options_developer.xml | 12 +++
+ app/src/main/res/values/non_L10n.xml          |  1 +
+ app/src/main/res/values/strings.xml           |  2 +
+ .../wolvic/browser/BitBrowserLaptopTest.java  | 26 ++++++
+ 9 files changed, 182 insertions(+), 5 deletions(-)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/BitBrowserLaptopTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 6b96ead..d545622 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -486,6 +486,95 @@ public class SettingsStore {
+         BitBrowserPlace.load(mContext);
+     }
+ 
++    /**
++     * BitBrowser, test builds: the laptop the test log goes to and whose drop page opens beside
++     * the home page. Learned from the drop page a test build was last downloaded from (see
++     * {@link #learnBitBrowserLaptop}), or set by hand in Developer options; until then, the
++     * address the build was made with. Laptops change address, and a build mustn't be stuck on
++     * a gone one (2026-12-14: the owner's build kept sending to a laptop that was gone).
++     * Empty in builds without a test log.
++     */
++    public @NonNull String getBitBrowserLaptop() {
++        if (BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
++            return "";
++        }
++        String laptop = mPrefs.getString(mContext.getString(R.string.settings_key_bitbrowser_laptop), "");
++        return isBitBrowserLaptopAddress(laptop) ? laptop : BuildConfig.BITBROWSER_LOG_TO;
++    }
++
++    /** Saves the laptop's address (http://host:port, nothing after); empty goes back to the build's. */
++    public void setBitBrowserLaptop(@Nullable String aLaptop) {
++        String laptop = aLaptop == null ? "" : aLaptop.trim();
++        if (laptop.endsWith("/")) {
++            laptop = laptop.substring(0, laptop.length() - 1);
++        }
++        if (!laptop.isEmpty() && !laptop.contains("://")) {
++            laptop = "http://" + laptop;
++        }
++        if (!isBitBrowserLaptopAddress(laptop)) {
++            laptop = "";
++        }
++        mPrefs.edit().putString(mContext.getString(R.string.settings_key_bitbrowser_laptop), laptop).apply();
++    }
++
++    /**
++     * A test build downloaded from a drop page ({@code http://<laptop>:<port>/apk...}) on the
++     * local network: that's the laptop now. Only a private-network address is learned, since the
++     * test log carries the addresses visited.
++     */
++    public void learnBitBrowserLaptop(@Nullable String aDownload) {
++        if (BuildConfig.BITBROWSER_LOG_TO.isEmpty() || aDownload == null) {
++            return;
++        }
++        android.net.Uri uri = android.net.Uri.parse(aDownload);
++        String path = uri.getPath() == null ? "" : uri.getPath();
++        if (!"http".equals(uri.getScheme()) || uri.getPort() <= 0 || !isPrivateHost(uri.getHost())
++                || !(path.equals("/apk") || path.matches("/apk/bitbrowser-[^/]*\\.apk"))) {
++            return;
++        }
++        String laptop = "http://" + uri.getHost() + ":" + uri.getPort();
++        if (!laptop.equals(getBitBrowserLaptop())) {
++            setBitBrowserLaptop(laptop);
++            android.util.Log.i("BitBrowserLaptop", "the laptop is now " + laptop);
++        }
++    }
++
++    public static boolean isBitBrowserLaptopAddress(@Nullable String aLaptop) {
++        if (aLaptop == null || aLaptop.isEmpty()) {
++            return false;
++        }
++        android.net.Uri uri = android.net.Uri.parse(aLaptop);
++        String path = uri.getPath();
++        return "http".equals(uri.getScheme()) && isPrivateHost(uri.getHost())
++                && (path == null || path.isEmpty()) && uri.getQuery() == null;
++    }
++
++    /** 10/8, 172.16/12, 192.168/16, or a .local name: the visitor's own network. */
++    static boolean isPrivateHost(@Nullable String aHost) {
++        if (aHost == null || aHost.isEmpty()) {
++            return false;
++        }
++        if (aHost.endsWith(".local")) {
++            return true;
++        }
++        String[] p = aHost.split("\\.");
++        if (p.length != 4) {
++            return false;
++        }
++        int[] n = new int[4];
++        try {
++            for (int i = 0; i < 4; i++) {
++                n[i] = Integer.parseInt(p[i]);
++                if (n[i] < 0 || n[i] > 255) {
++                    return false;
++                }
++            }
++        } catch (NumberFormatException e) {
++            return false;
++        }
++        return n[0] == 10 || (n[0] == 172 && n[1] >= 16 && n[1] <= 31) || (n[0] == 192 && n[1] == 168);
++    }
++
+     public static boolean isBitBrowserDoorAddress(@Nullable String aDoor) {
+         if (aDoor == null) {
+             return false;
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
+index b42a976..5cb38e8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
+@@ -128,6 +128,10 @@ public class DownloadsManager {
+             return;
+         }
+ 
++        // BitBrowser, test builds: a build fetched from a drop page on this network says where
++        // the laptop is now; the next build installed over this one keeps it.
++        com.igalia.wolvic.browser.SettingsStore.getInstance(mContext).learnBitBrowserLaptop(job.getUri());
++
+         Uri url = Uri.parse(job.getUri());
+         DownloadManager.Request request = new DownloadManager.Request(url);
+         request.setTitle(job.getTitle());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 28c94e1..3bc34fe 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -881,19 +881,29 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+      * it opens in the other window, or in a new one. Never a second drop page.
+      */
+     public void ensureDevWindows() {
+-        String logTo = com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO;
++        String logTo = SettingsStore.getInstance(mContext).getBitBrowserLaptop();
+         if (logTo == null || logTo.isEmpty() || mPrivateMode) {
+             return;
+         }
+         String base = logTo.endsWith("/") ? logTo.substring(0, logTo.length() - 1) : logTo;
++        String drop = base + "/";
++        // The drop page at the address the build was made with, when the laptop has moved since:
++        // that tab follows the laptop, rather than spinning on a gone address.
++        String built = com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO;
++        String old = built.endsWith("/") ? built.substring(0, built.length() - 1) : built;
+         for (Session session : SessionStore.get().getSessions(false)) {
+             String uri = session.getCurrentUri();
+             if (uri != null && uri.startsWith(base)) {
+                 centerTwoWindows();
+                 return;
+             }
++            if (uri != null && !old.equals(base) && uri.startsWith(old)) {
++                session.loadUri(drop);
++                Log.i(LOGTAG, "BitBrowser dev: the drop page follows the laptop to " + base);
++                centerTwoWindows();
++                return;
++            }
+         }
+-        String drop = base + "/";
+         WindowWidget homeWindow = getFocusedWindow();
+         WindowWidget target = null;
+         for (WindowWidget window : getCurrentWindows()) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+index 7203c6c..3bcf6a8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+@@ -50,6 +50,15 @@ class DeveloperOptionsView extends SettingsView {
+         // Footer
+         mBinding.footerLayout.setFooterButtonClickListener(mResetListener);
+ 
++        // BitBrowser, test builds: the laptop's address, learned from the drop page or set here.
++        if (!com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
++            mBinding.bitbrowserLaptopEdit.setVisibility(View.VISIBLE);
++            mBinding.bitbrowserLaptopEdit.setHint1(getContext().getString(R.string.bitbrowser_laptop_hint));
++            mBinding.bitbrowserLaptopEdit.setDefaultFirstValue(com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO);
++            mBinding.bitbrowserLaptopEdit.setFirstText(SettingsStore.getInstance(getContext()).getBitBrowserLaptop());
++            mBinding.bitbrowserLaptopEdit.setOnSaveClickedListener(mLaptopListener);
++        }
++
+         // Switches
+         mBinding.remoteDebuggingSwitch.setOnCheckedChangeListener(mRemoteDebuggingListener);
+         setRemoteDebugging(SettingsStore.getInstance(getContext()).isRemoteDebuggingEnabled(), false);
+@@ -107,6 +116,14 @@ class DeveloperOptionsView extends SettingsView {
+         setLocalAddon(value, doApply);
+     };
+ 
++    private OnClickListener mLaptopListener = (view) -> {
++        SettingsStore settings = SettingsStore.getInstance(getContext());
++        settings.setBitBrowserLaptop(mBinding.bitbrowserLaptopEdit.getFirstText());
++        mBinding.bitbrowserLaptopEdit.setOnSaveClickedListener(null);
++        mBinding.bitbrowserLaptopEdit.setFirstText(settings.getBitBrowserLaptop());
++        mBinding.bitbrowserLaptopEdit.setOnSaveClickedListener(mLaptopListener);
++    };
++
+     private OnClickListener mResetListener = (view) -> {
+         boolean restart = false;
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+index df56972..8d3243e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -59,6 +59,8 @@ public final class BitBrowserDebugLog {
+     private static final ArrayDeque<String> sEvents = new ArrayDeque<>();
+     private static final SimpleDateFormat sTime = new SimpleDateFormat("HH:mm:ss.SSS", Locale.US);
+     private static volatile boolean sStarted;
++    /** For the laptop's address, which can change while the app runs (SettingsStore). */
++    private static volatile android.content.Context sContext;
+     /** Lines waiting to be sent to BuildConfig.BITBROWSER_LOG_TO; the newest MAX_PENDING. */
+     private static final ArrayDeque<String> sPending = new ArrayDeque<>();
+     private static final int MAX_PENDING = 20000;
+@@ -134,6 +136,7 @@ public final class BitBrowserDebugLog {
+             return;
+         }
+         sStarted = true;
++        sContext = context.getApplicationContext();
+         if (!BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
+             Thread push = new Thread(BitBrowserDebugLog::push, "BitBrowserDebugLog-push");
+             push.setDaemon(true);
+@@ -143,7 +146,7 @@ public final class BitBrowserDebugLog {
+             follow.start();
+         }
+         record("debuglog", "started, pid " + android.os.Process.myPid() + ", sending to '"
+-                + BuildConfig.BITBROWSER_LOG_TO + "'");
++                + laptop() + "'");
+         Thread thread = new Thread(BitBrowserDebugLog::serve, "BitBrowserDebugLog");
+         thread.setDaemon(true);
+         thread.start();
+@@ -231,9 +234,8 @@ public final class BitBrowserDebugLog {
+         out.flush();
+     }
+ 
+-    /** Sends what's waiting, about once a second, to BuildConfig.BITBROWSER_LOG_TO + "/push". */
++    /** Sends what's waiting, about once a second, to the laptop's "/push" (SettingsStore.getBitBrowserLaptop). */
+     private static void push() {
+-        String to = BuildConfig.BITBROWSER_LOG_TO + "/push";
+         while (true) {
+             List<String> batch = new ArrayList<>();
+             synchronized (sPending) {
+@@ -253,6 +255,7 @@ public final class BitBrowserDebugLog {
+                 body.append(line).append('\n');
+             }
+             boolean sent = false;
++            String to = laptop() + "/push";
+             try {
+                 HttpURLConnection c = (HttpURLConnection) new URL(to).openConnection();
+                 c.setConnectTimeout(3000);
+@@ -287,6 +290,19 @@ public final class BitBrowserDebugLog {
+         }
+     }
+ 
++    /** The laptop's address now: learned, set, or the build's own. */
++    private static String laptop() {
++        android.content.Context context = sContext;
++        if (context == null) {
++            return BuildConfig.BITBROWSER_LOG_TO;
++        }
++        try {
++            return com.igalia.wolvic.browser.SettingsStore.getInstance(context).getBitBrowserLaptop();
++        } catch (RuntimeException e) {
++            return BuildConfig.BITBROWSER_LOG_TO;
++        }
++    }
++
+     /** Follows this app's live system log and queues every line to be sent. */
+     private static void followLogcat() {
+         try {
+diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
+index 76f137b..fc577d8 100644
+--- a/app/src/main/res/layout/options_developer.xml
++++ b/app/src/main/res/layout/options_developer.xml
+@@ -37,6 +37,18 @@
+                 android:layout_height="wrap_content"
+                 android:orientation="vertical">
+ 
++                <!-- BitBrowser, test builds: the laptop the test log goes to (SettingsStore). -->
++                <com.igalia.wolvic.ui.views.settings.SingleEditSetting
++                    android:id="@+id/bitbrowser_laptop_edit"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:width="300dp"
++                    android:inputType="textUri"
++                    android:visibility="gone"
++                    app:description="@string/bitbrowser_laptop"
++                    app:highlightedTextColor="@color/fog"
++                    app:hintTextColor="@color/iron_blur" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/remote_debugging_switch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index e0f56b6..e72323d 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -23,6 +23,7 @@
+     <string name="settings_key_bitbrowser_ask_at_doors" translatable="false">settings_bitbrowser_ask_at_doors</string>
+     <string name="settings_key_bitbrowser_ask_media" translatable="false">settings_bitbrowser_ask_media</string>
+     <string name="settings_key_bitbrowser_door" translatable="false">settings_bitbrowser_door</string>
++    <string name="settings_key_bitbrowser_laptop" translatable="false">settings_bitbrowser_laptop</string>
+     <string name="settings_key_bitbrowser_door_note_shown" translatable="false">settings_bitbrowser_door_note_shown</string>
+     <string name="settings_key_bitbrowser_body_turn" translatable="false">settings_bitbrowser_body_turn</string>
+     <string name="settings_key_bitbrowser_body_hand" translatable="false">settings_bitbrowser_body_hand</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index a222c6a..8ebaaab 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2776,6 +2776,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_menu_tabs" translatable="false">Tabs</string>
+     <string name="bitbrowser_door" translatable="false">Home page door leads to</string>
+     <string name="bitbrowser_door_hint" translatable="false">Cyberspace (default)</string>
++    <string name="bitbrowser_laptop" translatable="false">Test laptop (log and drop page)</string>
++    <string name="bitbrowser_laptop_hint" translatable="false">http://192.168.x.x:8898</string>
+     <string name="bitbrowser_place_mic_title" translatable="false">Use your microphone in these worlds?</string>
+     <string name="bitbrowser_place_mic_body" translatable="false">%1$s, where your home page door leads, says its worlds are one place. Your answer counts for all of them, until you change it in Settings, Privacy.</string>
+     <string name="bitbrowser_forget_answers" translatable="false">Microphone and saved sign-in answers (for the worlds of your door\'s place, and for each other site)</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/BitBrowserLaptopTest.java b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserLaptopTest.java
+new file mode 100644
+index 0000000..9e8a783
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserLaptopTest.java
+@@ -0,0 +1,26 @@
++package com.igalia.wolvic.browser;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++/** BitBrowser: only an address on the visitor's own network is learned as the test laptop. */
++public class BitBrowserLaptopTest {
++    @Test
++    public void privateNetworksOnly() {
++        assertTrue(SettingsStore.isPrivateHost("192.168.68.82"));
++        assertTrue(SettingsStore.isPrivateHost("10.0.0.5"));
++        assertTrue(SettingsStore.isPrivateHost("172.16.1.1"));
++        assertTrue(SettingsStore.isPrivateHost("172.31.255.255"));
++        assertTrue(SettingsStore.isPrivateHost("framework.local"));
++        assertFalse(SettingsStore.isPrivateHost("172.32.0.1"));
++        assertFalse(SettingsStore.isPrivateHost("8.8.8.8"));
++        assertFalse(SettingsStore.isPrivateHost("192.169.1.1"));
++        assertFalse(SettingsStore.isPrivateHost("example.com"));
++        assertFalse(SettingsStore.isPrivateHost("192.168.1"));
++        assertFalse(SettingsStore.isPrivateHost("192.168.1.300"));
++        assertFalse(SettingsStore.isPrivateHost(""));
++        assertFalse(SettingsStore.isPrivateHost(null));
++    }
++}
+-- 
+2.43.0
+
