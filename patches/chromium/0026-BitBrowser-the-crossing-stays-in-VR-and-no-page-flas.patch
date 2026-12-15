@@ -1,0 +1,560 @@
+From 03f2ad7fa9ef207ec73355c3fceb8c82ff84fca9 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:33:34 -0500
+Subject: [PATCH] BitBrowser: the crossing stays in VR, and no page flashes
+ white
+
+2026-12-15, the owner: "moving from site to site kicks me out of VR and i
+see the white screens then it pulls me back in by its self". COMBATRIG,
+arriving from Cyberspace, loaded in 0.4 s and asked for VR at 4.3 s; chromium
+0007 showed a carried arrival that hadn't asked within 3 s in the flat
+window, so the shell dropped out of VR and back.
+
+- A carried arrival that loads and doesn't ask for VR within 3 s is now
+  shown in VR (a new phase, kShowArrival): the shell stays immersive and
+  the embedder shows the page as its panel, where an airlock can be read
+  and pressed. It keeps its grant, so it still goes straight into VR when
+  it asks.
+- window.nswp.showArrival(): a page that arrived that way and needs the
+  visitor asks to be shown at once. Resolves true if shown (or already
+  was), false otherwise. nswp.can("showArrival") is true here; an older
+  BitBrowser has neither, and does what it always did.
+- The give-up is 15 s after the page arrives (was 45): a page that hasn't
+  asked for VR by then is shown in the flat window. A page that asked to be
+  shown waits for the visitor instead (Menu leaves VR).
+- The log: "BitBrowser crossing: <from host> -> <to host>, back in VR after
+  N ms", "page shown in VR after N ms", or "shown flat after N ms (no VR
+  asked)".
+- Until a new page first paints, its base background is dark, not white;
+  its own colours (and the default for a page with none) come back with its
+  first paint.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../browser/xr/service/xr_navigation_carry.cc | 30 ++++++-
+ .../browser/xr/service/xr_navigation_carry.h  |  4 +
+ .../public/browser/xr_integration_client.h    | 11 +++
+ wolvic/bitbrowser/nswp.mojom                  |  7 ++
+ wolvic/bitbrowser/nswp_host.cc                | 17 ++++
+ wolvic/bitbrowser/nswp_host.h                 |  1 +
+ .../vr/wolvic_xr_integration_client.cc        | 85 ++++++++++++++++++-
+ .../browser/vr/wolvic_xr_integration_client.h |  3 +
+ wolvic/browser/wolvic_contents.cc             | 27 ++++++
+ wolvic/browser/wolvic_contents.h              |  3 +
+ .../browser/wolvic_web_contents_delegate.cc   | 11 +++
+ wolvic/browser/wolvic_web_contents_delegate.h |  3 +
+ .../wolvic/WolvicWebContentsDelegate.java     |  9 ++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     | 48 ++++++++++-
+ 14 files changed, 256 insertions(+), 3 deletions(-)
+
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+index 19cf778c7f..5be7036191 100644
+--- a/content/browser/xr/service/xr_navigation_carry.cc
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -162,8 +162,36 @@ void XrNavigationCarry::OnSettled() {
+     return;  // It took VR, or went on.
+   }
+   // It loaded and did not ask for VR: show it, so it can be read and pressed.
++  // In VR (chromium 0026): the shell keeps the visitor there.
+   DVLOG(1) << "BitBrowser: the arriving page did not take VR; showing it";
+-  Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCancelled);
++  Notify(*web_contents(), ImmersiveNavigationCarryPhase::kShowArrival);
++}
++
++bool XrNavigationCarry::ShowNow(RenderFrameHost* rfh) {
++  if (!HasGrant(rfh) || pending_navigation_id_) {
++    return false;
++  }
++  if (granted_frame_.is_null()) {
++    return true;  // Already shown.
++  }
++  if (rfh->GetFrameTreeNodeId() != granted_frame_) {
++    return false;
++  }
++  settle_timer_.Stop();
++  granted_frame_ = FrameTreeNodeId();
++  DVLOG(1) << "BitBrowser: the arriving page asked to be shown";
++  Notify(*web_contents(), ImmersiveNavigationCarryPhase::kShowArrival);
++  return true;
++}
++
++bool ShowImmersiveArrivalNow(RenderFrameHost* rfh) {
++  if (!rfh || !rfh->GetPage().IsPrimary()) {
++    return false;
++  }
++  WebContents* contents = WebContents::FromRenderFrameHost(rfh);
++  XrNavigationCarry* carry =
++      contents ? XrNavigationCarry::FromWebContents(contents) : nullptr;
++  return carry && carry->ShowNow(rfh);
+ }
+ 
+ void XrNavigationCarry::PrimaryMainFrameRenderProcessGone(
+diff --git a/content/browser/xr/service/xr_navigation_carry.h b/content/browser/xr/service/xr_navigation_carry.h
+index 2aaee9fed7..3dc0c75b17 100644
+--- a/content/browser/xr/service/xr_navigation_carry.h
++++ b/content/browser/xr/service/xr_navigation_carry.h
+@@ -78,6 +78,10 @@ class XrNavigationCarry : public WebContentsObserver,
+   // How long a grant may be carried on by its document's own navigation.
+   static constexpr base::TimeDelta kChainWindow = base::Minutes(3);
+ 
++  // chromium 0026: `rfh`'s document, arrived with a grant, asks to be shown in
++  // VR now rather than after kSettle. True if shown, or already shown.
++  bool ShowNow(RenderFrameHost* rfh);
++
+   // Whether `rfh`'s current document holds an unused grant.
+   static bool HasGrant(RenderFrameHost* rfh);
+ 
+diff --git a/content/public/browser/xr_integration_client.h b/content/public/browser/xr_integration_client.h
+index 4c8aa935de..0282862861 100644
+--- a/content/public/browser/xr_integration_client.h
++++ b/content/public/browser/xr_integration_client.h
+@@ -22,6 +22,7 @@ class VRDeviceProvider;
+ 
+ namespace content {
+ class NavigationHandle;
++class RenderFrameHost;
+ class WebContents;
+ class XrInstallHelper;
+ 
+@@ -36,8 +37,18 @@ enum class ImmersiveNavigationCarryPhase {
+   kCancelled,
+   // The new document has used its grant to request a session.
+   kGrantUsed,
++  // BitBrowser (chromium 0026): the new document has loaded and not asked for
++  // VR within kSettle (an airlock, a question, a flat page), or asked to be
++  // shown (window.nswp.showArrival()). The shell shows it in VR, where it can
++  // be read and pressed, instead of dropping to its flat windows.
++  kShowArrival,
+ };
+ 
++// BitBrowser (chromium 0026): a document that arrived through a carried
++// crossing asks to be shown in VR now (window.nswp.showArrival()). True if it
++// holds an unused grant and is now shown, or already was.
++CONTENT_EXPORT bool ShowImmersiveArrivalNow(RenderFrameHost* rfh);
++
+ using XRProviderList = std::vector<std::unique_ptr<device::VRDeviceProvider>>;
+ 
+ // This class is intended to provide implementers a means of accessing the
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 0ce779ea38..2626ef2c41 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -17,4 +17,11 @@ interface NswpHost {
+ 
+   // Go to the visitor's home, through the same Airlock.
+   Home();
++
++  // chromium 0026: a page that arrived through a crossing in VR and needs the
++  // visitor (an airlock, a question) asks to be shown now, in VR, rather than
++  // after the browser's 3-second wait. True if it is shown (or already was);
++  // false if it didn't arrive that way, already took VR, or isn't the page
++  // being shown.
++  ShowArrival() => (bool shown);
+ };
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 845bc13eb2..e652e6dbab 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -11,9 +11,11 @@
+ #include "base/values.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
++#include "content/public/browser/xr_integration_client.h"
+ #include "wolvic/bitbrowser/nswp_carried.h"
+ #include "wolvic/bitbrowser/nswp_destination.h"
+ #include "wolvic/browser/wolvic_contents.h"
++#include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+ 
+ namespace bitbrowser {
+@@ -101,6 +103,21 @@ bool NswpHostImpl::MayAsk(const char* what, bool need_press) {
+   return true;
+ }
+ 
++void NswpHostImpl::ShowArrival(ShowArrivalCallback callback) {
++  if (!MayAsk("showArrival", /*need_press=*/false)) {
++    std::move(callback).Run(false);
++    return;
++  }
++  // Set first: the arrival is shown synchronously, and the shell reads it.
++  wolvic::WolvicXrIntegrationClient::ArrivalAsked(true);
++  const bool shown = content::ShowImmersiveArrivalNow(&render_frame_host());
++  if (!shown) {
++    wolvic::WolvicXrIntegrationClient::ArrivalAsked(false);
++  }
++  LOG(INFO) << "BitBrowser nswp.showArrival: " << (shown ? "shown" : "not a VR arrival");
++  std::move(callback).Run(shown);
++}
++
+ void NswpHostImpl::Navigate(const std::string& destination_json,
+                             const std::string& carried_json,
+                             NavigateCallback callback) {
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 4fb40feab6..0c982f60ea 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -32,6 +32,7 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+                 const std::string& carried_json,
+                 NavigateCallback callback) override;
+   void Home() override;
++  void ShowArrival(ShowArrivalCallback callback) override;
+ 
+   // The browser says the door the shown page asked for won't open: the page's
+   // nswp.navigate settles false.
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.cc b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+index 492b420c44..e03c689458 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.cc
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+@@ -49,7 +49,10 @@ class WolvicInstallHelper : public content::XrInstallHelper {
+ // is upstream's behaviour: every page asks for a press.
+ constexpr char kCarrySwitch[] = "bitbrowser-xr-carry";
+ 
+-constexpr base::TimeDelta kTransitionAfterCommit = base::Seconds(45);
++// chromium 0026: 15 s (was 45), the owner's give-up: a page that hasn't asked
++// for VR by then is shown in the flat window. One that asked to be shown
++// (window.nswp.showArrival()) waits for the visitor instead.
++constexpr base::TimeDelta kTransitionAfterCommit = base::Seconds(15);
+ // Once the page has asked, how long its session may take to start before the
+ // shell gives up on it (the request may have failed).
+ constexpr base::TimeDelta kTransitionAfterRequest = base::Seconds(15);
+@@ -67,6 +70,41 @@ base::TimeTicks g_failure_at;
+ base::TimeTicks g_carry_next_at;
+ // When the current crossing began, for the log's timings.
+ base::TimeTicks g_crossing_at;
++// chromium 0026: where the crossing goes from and to, for the log; the tab whose
++// arriving page is shown in VR; and whether that page asked to be shown.
++std::string& CrossingFrom() {
++  static base::NoDestructor<std::string> host;
++  return *host;
++}
++std::string& CrossingTo() {
++  static base::NoDestructor<std::string> host;
++  return *host;
++}
++base::WeakPtr<content::WebContents>& ArrivalContents() {
++  static base::NoDestructor<base::WeakPtr<content::WebContents>> contents;
++  return *contents;
++}
++bool g_arrival_asked = false;
++
++void TellArrival(content::WebContents* contents, bool shown) {
++  if (!contents || !WolvicContents::FromWebContents(contents) ||
++      !contents->GetDelegate()) {
++    return;
++  }
++  static_cast<WolvicWebContentsDelegate*>(contents->GetDelegate())
++      ->OnImmersiveArrival(contents, shown);
++}
++
++// The arriving page shown in VR is no longer needed there: VR goes on with a
++// session, or the shell's windows come back.
++void EndArrival() {
++  g_arrival_asked = false;
++  content::WebContents* contents = ArrivalContents().get();
++  ArrivalContents().reset();
++  if (contents) {
++    TellArrival(contents, false);
++  }
++}
+ constexpr base::TimeDelta kCarryNextWindow = base::Seconds(5);
+ GURL& FailureUrl() {
+   static base::NoDestructor<GURL> url;
+@@ -204,6 +242,9 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
+   switch (phase) {
+     case content::ImmersiveNavigationCarryPhase::kStarted:
+       g_crossing_at = base::TimeTicks::Now();
++      CrossingFrom() = contents.GetLastCommittedURL().host();
++      CrossingTo().clear();
++      EndArrival();
+       LOG(WARNING) << "BitBrowser crossing: started";
+       transition_timer_.Stop();
+       WvrApi::SetNavigationTransition(true);
+@@ -212,6 +253,7 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
+       }
+       break;
+     case content::ImmersiveNavigationCarryPhase::kCommitted:
++      CrossingTo() = contents.GetLastCommittedURL().host();
+       LOG(WARNING) << "BitBrowser crossing: page arrived after "
+                    << (base::TimeTicks::Now() - g_crossing_at).InMilliseconds() << " ms";
+       transition_timer_.Start(
+@@ -230,6 +272,11 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
+     case content::ImmersiveNavigationCarryPhase::kGrantUsed:
+       LOG(WARNING) << "BitBrowser crossing: world asked for VR after "
+                    << (base::TimeTicks::Now() - g_crossing_at).InMilliseconds() << " ms";
++      LOG(WARNING) << "BitBrowser crossing: " << CrossingFrom() << " -> "
++                   << CrossingTo() << ", back in VR after "
++                   << (base::TimeTicks::Now() - g_crossing_at).InMilliseconds()
++                   << " ms" << (ArrivalContents() ? " (from the page shown in VR)" : "");
++      EndArrival();
+       // A page took VR again: the failure is over.
+       g_failure_hold = false;
+       FailureContents().reset();
+@@ -240,6 +287,35 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
+           base::BindOnce(&WolvicXrIntegrationClient::OnTransitionTimeout,
+                          base::Unretained(this)));
+       break;
++    case content::ImmersiveNavigationCarryPhase::kShowArrival:
++      // chromium 0026: the arriving page didn't take VR (or asked to be
++      // shown). The shell stays immersive and the page is shown there, as
++      // the browser's panel; it can still take VR with its grant.
++      LOG(WARNING) << "BitBrowser crossing: page shown in VR after "
++                   << (base::TimeTicks::Now() - g_crossing_at).InMilliseconds()
++                   << " ms" << (g_arrival_asked ? " (it asked)" : "");
++      if (g_failure_hold) {
++        ShowFailure(&contents);
++        break;
++      }
++      ArrivalContents() = contents.GetWeakPtr();
++      WvrApi::SetNavigationTransition(true);
++      if (g_arrival_asked) {
++        // It asked to be shown (an airlock): the visitor decides, and Menu
++        // leaves VR as ever.
++        transition_timer_.Stop();
++      }
++      TellArrival(&contents, true);
++      break;
++  }
++}
++
++// static
++void WolvicXrIntegrationClient::ArrivalAsked(bool asked) {
++  g_arrival_asked = asked;
++  if (asked && g_client && ArrivalContents()) {
++    // Shown already (after the wait): it needs the visitor, so no give-up.
++    g_client->transition_timer_.Stop();
+   }
+ }
+ 
+@@ -256,6 +332,13 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationArrived(
+ }
+ 
+ void WolvicXrIntegrationClient::EndNavigationTransition() {
++  if (ArrivalContents()) {
++    LOG(WARNING) << "BitBrowser crossing: " << CrossingFrom() << " -> "
++                 << CrossingTo() << ", shown flat after "
++                 << (base::TimeTicks::Now() - g_crossing_at).InMilliseconds()
++                 << " ms (no VR asked)";
++  }
++  EndArrival();
+   transition_timer_.Stop();
+   WvrApi::SetNavigationTransition(false);
+ }
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.h b/wolvic/browser/vr/wolvic_xr_integration_client.h
+index 304fc53967..0613aebfc7 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.h
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.h
+@@ -58,6 +58,9 @@ class WolvicXrIntegrationClient : public content::XrIntegrationClient {
+   // back): the tab's next page load, starting within a few seconds, is
+   // carried into VR.
+   static void CarryNextNavigation();
++  // chromium 0026: the arriving page asked to be shown in VR
++  // (window.nswp.showArrival()), so its give-up timer doesn't apply.
++  static void ArrivalAsked(bool asked);
+   // Whether the tab's page load starting now should be carried into VR (a
+   // failure hold, or the visitor's choice just made). Uses up the choice.
+   static bool TakeCarryNextNavigation();
+diff --git a/wolvic/browser/wolvic_contents.cc b/wolvic/browser/wolvic_contents.cc
+index 85f5093cf6..4465138602 100644
+--- a/wolvic/browser/wolvic_contents.cc
++++ b/wolvic/browser/wolvic_contents.cc
+@@ -19,6 +19,7 @@
+ #include "url/url_constants.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/blink/public/common/manifest/manifest_util.h"
+ #include "wolvic/browser/webapps/manifest_builder.h"
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+@@ -75,6 +76,13 @@ WolvicContents::~WolvicContents() {
+ 
+ void
+ WolvicContents::DidFinishNavigation(content::NavigationHandle* navigation_handle) {
++  // BitBrowser (chromium 0026): a navigation that didn't commit (a download, a
++  // 204) leaves the page as it was: its background too.
++  if (dark_until_paint_ && navigation_handle->IsInPrimaryMainFrame() &&
++      !navigation_handle->IsSameDocument() && !navigation_handle->HasCommitted()) {
++    dark_until_paint_ = false;
++    web_contents()->SetPageBaseBackgroundColor(std::nullopt);
++  }
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+   if (!navigation_handle->HasCommitted())
+     return;
+@@ -120,7 +128,26 @@ void WolvicContents::SetDoorAddress(const GURL& door) {
+ // two worlds. Only from the home page, only the visitor's own press, and only
+ // to where the door leads (the visitor's setting, Cyberspace unless changed);
+ // any other address opens as usual.
++namespace {
++// BitBrowser (chromium 0026): until a new page first paints, its background is
++// dark, not white, so a page loading never flashes white (in a window, or in
++// VR's panel). Its own colours, and the default for a page with none, come
++// back with its first paint.
++constexpr SkColor kLoadingBackground = SkColorSetRGB(0x14, 0x15, 0x1a);
++}  // namespace
++
++void WolvicContents::DidFirstVisuallyNonEmptyPaint() {
++  if (dark_until_paint_) {
++    dark_until_paint_ = false;
++    web_contents()->SetPageBaseBackgroundColor(std::nullopt);
++  }
++}
++
+ void WolvicContents::DidStartNavigation(content::NavigationHandle* handle) {
++  if (handle->IsInPrimaryMainFrame() && !handle->IsSameDocument()) {
++    dark_until_paint_ = true;
++    web_contents()->SetPageBaseBackgroundColor(kLoadingBackground);
++  }
+   // BitBrowser: held in VR after a failed door or a crash, the tab's next page
+   // load (a reload, Go back, Try again) is carried into VR, whoever starts it;
+   // so is a load the visitor chose on the browser's own panel in VR (Go back).
+diff --git a/wolvic/browser/wolvic_contents.h b/wolvic/browser/wolvic_contents.h
+index cb13597e29..091c6639a7 100644
+--- a/wolvic/browser/wolvic_contents.h
++++ b/wolvic/browser/wolvic_contents.h
+@@ -31,12 +31,15 @@ class WolvicContents : public content::WebContentsObserver {
+   ~WolvicContents() override;
+ 
+   void DidStartNavigation(content::NavigationHandle*) override;
++  void DidFirstVisuallyNonEmptyPaint() override;
+   void DidFinishNavigation(content::NavigationHandle*) override;
+   void DidFinishLoad(content::RenderFrameHost* render_frame_host,
+                      const GURL& url) override;
+   void SetDelegate(std::unique_ptr<WolvicWebContentsDelegate>);
+ 
+  private:
++  // BitBrowser (chromium 0026): the page's background is dark until it paints.
++  bool dark_until_paint_ = false;
+   // Called once the installable data has been fetched.
+   void OnDidGetInstallableData(const webapps::InstallableData& data);
+ 
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index f9093a4403..2aaea04ab0 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -104,6 +104,17 @@ void WolvicWebContentsDelegate::OnImmersiveDoorFailed(
+       crashed);
+ }
+ 
++void WolvicWebContentsDelegate::OnImmersiveArrival(
++    content::WebContents* web_contents,
++    bool shown) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    return;
++  }
++  Java_WolvicWebContentsDelegate_onImmersiveArrival(env, java_delegate, shown);
++}
++
+ // Called by web_contents_impl.cc whenever a navigation requires the creation
+ // of a new window (for example a link with target=_blank and window.open)
+ content::WebContents* WolvicWebContentsDelegate::AddNewContents(
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 82465616ef..9166a5b122 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -45,6 +45,9 @@ class WolvicWebContentsDelegate
+                   const std::string& from_origin);
+   // BitBrowser: a door taken in VR failed, or the world stopped. VR is held;
+   // the browser shows its own panel there, and the visitor chooses.
++  // BitBrowser (chromium 0026): the page that arrived through a crossing is
++  // shown in VR as the browser's panel (`shown`), or no longer needs to be.
++  void OnImmersiveArrival(content::WebContents* web_contents, bool shown);
+   void OnImmersiveDoorFailed(content::WebContents* web_contents,
+                              const std::string& url,
+                              bool crashed);
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index 9110bf226b..fbc615b1b8 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -57,6 +57,15 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+     @CalledByNative
+     protected void onImmersiveDoorFailed(String url, boolean crashed) {}
+ 
++    /**
++     * BitBrowser (chromium 0026): the page that arrived through a crossing in VR didn't take VR
++     * (or asked to be shown): show it in VR, as the browser's panel (`shown`). Or it no longer
++     * needs to be: it took VR, the visitor went on, or the shell's windows came back. Does
++     * nothing unless overridden.
++     */
++    @CalledByNative
++    protected void onImmersiveArrival(boolean shown) {}
++
+     // Find in page callback methods.
+     @CalledByNative
+     protected abstract void onFindResultAvailable(FindNotificationDetails result);
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index fd9d1f6970..a309f7e8f2 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -32,7 +32,8 @@ namespace {
+ // opener's real window (2026-12-10). "panels" for later; anything else,
+ // payments above all, is no.
+ bool Offers(const std::string& name) {
+-  return name == "navigate" || name == "airlock" || name == "windows";
++  return name == "navigate" || name == "airlock" || name == "windows" ||
++         name == "showArrival";
+ }
+ 
+ constexpr int kMaxDestinationJson = 16 * 1024;
+@@ -132,6 +133,50 @@ void Navigate(const v8::FunctionCallbackInfo<v8::Value>& info) {
+           v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
++// Settles the page's promise with `value`.
++void Settle(v8::Isolate* isolate,
++            v8::Global<v8::Context> context_handle,
++            v8::Global<v8::Promise::Resolver> resolver_handle,
++            bool value) {
++  if (context_handle.IsEmpty() || resolver_handle.IsEmpty()) {
++    return;
++  }
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = context_handle.Get(isolate);
++  v8::Context::Scope context_scope(context);
++  v8::MicrotasksScope microtasks(context,
++                                 v8::MicrotasksScope::kRunMicrotasks);
++  resolver_handle.Get(isolate)
++      ->Resolve(context, v8::Boolean::New(isolate, value))
++      .FromMaybe(false);
++}
++
++// showArrival() (chromium 0026): a page that arrived through a crossing in VR
++// and needs the visitor (an airlock, a question) asks to be shown in VR now.
++// Resolves true if shown (or already), false otherwise.
++void ShowArrival(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Promise::Resolver> resolver;
++  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
++    return;
++  }
++  info.GetReturnValue().Set(resolver->GetPromise());
++  if (!FrameFor(info)) {
++    resolver->Resolve(context, v8::False(isolate)).FromMaybe(false);
++    return;
++  }
++  BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
++      info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
++  bridge->Host()->ShowArrival(base::BindOnce(
++      [](v8::Isolate* isolate, v8::Global<v8::Context> context,
++         v8::Global<v8::Promise::Resolver> resolver, bool shown) {
++        Settle(isolate, std::move(context), std::move(resolver), shown);
++      },
++      isolate, v8::Global<v8::Context>(isolate, context),
++      v8::Global<v8::Promise::Resolver>(isolate, resolver)));
++}
++
+ void Home(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   if (content::RenderFrame* render_frame = FrameFor(info)) {
+     HostFor(render_frame)->Home();
+@@ -189,6 +234,7 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   AddMethod(context, nswp, "can", &Can);
+   AddMethod(context, nswp, "navigate", &Navigate, this);
+   AddMethod(context, nswp, "home", &Home);
++  AddMethod(context, nswp, "showArrival", &ShowArrival, this);
+   context->Global()
+       ->Set(context, v8::String::NewFromUtf8Literal(isolate, "nswp"), nswp)
+       .Check();
+-- 
+2.43.0
+
