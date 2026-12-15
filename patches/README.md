@@ -124,6 +124,11 @@ the current one (wolvic 0054, [docs/headset-clips.md](../docs/headset-clips.md))
 `window.nswp.meter`, the NSWP kit meter's summary of each visit, goes to the
 test log as a "perfmeter" line and to the drop page's perfmeter.jsonl; offered
 only while the test log is on (chromium 0027, wolvic 0055, [docs/bridge.md](../docs/bridge.md)).
+Signed in once, known in every world: the place file may name its sign-in site
+(`"signin"`), and that site's frames (BitLogin's), and those of each site
+allowed its saved data, have their own saved data in every https page with
+nothing pressed; never in a private window; Settings' Forget forgets it
+(chromium 0028, wolvic 0056, [docs/place.md](../docs/place.md)).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
