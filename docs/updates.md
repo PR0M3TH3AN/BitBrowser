@@ -32,6 +32,25 @@ visitor to confirm. There's no signed manifest: the drop page is the
 owner's own laptop, and Android's same-signer rule is the trust. Release
 builds never ask a drop page.
 
+**What the visitor sees during a dev update** (wolvic 0048, the owner's ask of
+2026-12-15, after pressing OK looked like a crash):
+
+1. "Downloading BitBrowser dev-…": a bar, the share and megabytes, and Cancel.
+2. "Checking the file…": size, sha256 and the signer.
+3. "Ready to install": BitBrowser will close for a few seconds and reopen by
+   itself. Cancel / Install. Then the headset's own confirm.
+4. The headset replaces the app, which closes it. The new version opens
+   BitBrowser again: from MY_PACKAGE_REPLACED, or the installer's success
+   status, whichever the headset lets start an activity from the background.
+   A notification, "BitBrowser is updated. Press to open it.", is the
+   fallback either way. This only follows an Install press made here in the
+   last 30 minutes, never an install from elsewhere.
+5. The new version says "BitBrowser is updated" for a few seconds, once.
+
+The debug log names the path that reopened it (`reopen (package-replaced)`,
+`reopen (installer-status)`, or `opened by notification`) and how long after
+Install, so one real update shows what the Quest allows.
+
 **Testers' dev builds update themselves from the site** (wolvic 0040, the
 owner's ask of 2026-12-15). A dev build made without a laptop (the testers'
 builds on GitHub Releases, built with `-PbitbrowserNoLog`) asks

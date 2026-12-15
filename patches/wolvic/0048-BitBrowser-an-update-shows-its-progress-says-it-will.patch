@@ -1,0 +1,733 @@
+From 25fe3e9cf766263e4593451eb372b2595e7d2f52 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:00:18 -0500
+Subject: [PATCH] BitBrowser: an update shows its progress, says it will close,
+ and reopens
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The owner, 2026-12-15: pressing OK on the update looked like a crash. Now:
+- Downloading: a panel with a bar, the share and megabytes, and Cancel; then
+  "Checking the file…".
+- Ready to install: "BitBrowser will close for a few seconds and reopen by
+  itself", Cancel / Install, before the headset's own confirm.
+- After the replace, the new version opens BitBrowser again, from
+  MY_PACKAGE_REPLACED and from the installer's success status (a manifest
+  receiver, so the new version hears them), and posts a notification that
+  opens it with one press if the headset refuses a background start. Only
+  after an Install press here, within 30 minutes. The log says which path
+  opened it and how long after Install.
+- The first launch of a new version says "BitBrowser is updated" for 5 s,
+  and clears the notification.
+- The debug log sends its pending lines (up to 2 s) before an uncaught
+  exception ends the app, with the exception's first lines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/utils/BitBrowserDebugLog.java      | 103 +++--
+ .../wolvic/utils/BitBrowserDevUpdate.java     | 355 +++++++++++++++---
+ .../utils/BitBrowserUpdateReceiver.java       |  45 +++
+ app/src/main/AndroidManifest.xml              |   9 +
+ .../wolvic/utils/BitBrowserDevUpdateTest.java |  29 ++
+ 5 files changed, 476 insertions(+), 65 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserUpdateReceiver.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+index f652970..eeb6c1f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -177,6 +177,7 @@ public final class BitBrowserDebugLog {
+             return;
+         }
+         sStarted = true;
++        guardCrashes();
+         {
+             Thread push = new Thread(BitBrowserDebugLog::push, "BitBrowserDebugLog-push");
+             push.setDaemon(true);
+@@ -278,6 +279,86 @@ public final class BitBrowserDebugLog {
+     }
+ 
+     /** Sends what's waiting, about once a second, to the laptop's "/push" (SettingsStore.getBitBrowserLaptop). */
++    /** Posts one batch to the laptop; true if it took it. */
++    private static boolean send(@NonNull String at, @NonNull List<String> batch, int timeoutMs) {
++        StringBuilder body = new StringBuilder();
++        for (String line : batch) {
++            body.append(line).append('\n');
++        }
++        try {
++            HttpURLConnection c = (HttpURLConnection) new URL(at + "/push").openConnection();
++            c.setConnectTimeout(timeoutMs);
++            c.setReadTimeout(timeoutMs);
++            c.setDoOutput(true);
++            c.setRequestMethod("POST");
++            c.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
++            try (OutputStream out = c.getOutputStream()) {
++                out.write(body.toString().getBytes(StandardCharsets.UTF_8));
++            }
++            boolean sent = c.getResponseCode() == 200;
++            c.disconnect();
++            return sent;
++        } catch (Exception e) {
++            Log.w(LOGTAG, "push: " + e);
++            return false;
++        }
++    }
++
++    /**
++     * Before an uncaught exception ends the app: notes it and sends what's waiting, for up to
++     * FLUSH_MS, so the last lines reach the laptop (2026-12-15: the last half-second before the
++     * app ended was lost, because the pusher goes with the process).
++     */
++    private static final long FLUSH_MS = 2000;
++
++    private static void guardCrashes() {
++        final Thread.UncaughtExceptionHandler previous = Thread.getDefaultUncaughtExceptionHandler();
++        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
++            try {
++                StringBuilder text = new StringBuilder("uncaught in " + thread.getName() + ": " + error);
++                StackTraceElement[] trace = error.getStackTrace();
++                for (int i = 0; i < Math.min(trace.length, 12); i++) {
++                    text.append(" | at ").append(trace[i]);
++                }
++                Throwable cause = error.getCause();
++                if (cause != null) {
++                    text.append(" | caused by ").append(cause);
++                }
++                record("crash", text.toString());
++                flushNow(FLUSH_MS);
++            } catch (Throwable ignored) {
++                // Never stand between the app and its own crash handling.
++            }
++            if (previous != null) {
++                previous.uncaughtException(thread, error);
++            }
++        });
++    }
++
++    /** Sends everything waiting now, on a thread of its own (the crash may be on the main thread). */
++    private static void flushNow(long waitMs) {
++        final String at = laptop();
++        if (at.isEmpty() || !enabled()) {
++            return;
++        }
++        final List<String> batch = new ArrayList<>();
++        synchronized (sPending) {
++            batch.addAll(sPending);
++            sPending.clear();
++        }
++        if (batch.isEmpty()) {
++            return;
++        }
++        Thread flush = new Thread(() -> send(at, batch, (int) waitMs), "BitBrowserDebugLog-flush");
++        flush.setDaemon(true);
++        flush.start();
++        try {
++            flush.join(waitMs);
++        } catch (InterruptedException ignored) {
++            Thread.currentThread().interrupt();
++        }
++    }
++
+     private static void push() {
+         while (true) {
+             List<String> batch = new ArrayList<>();
+@@ -293,31 +374,11 @@ public final class BitBrowserDebugLog {
+                     batch.add(sPending.removeFirst());
+                 }
+             }
+-            StringBuilder body = new StringBuilder();
+-            for (String line : batch) {
+-                body.append(line).append('\n');
+-            }
+-            boolean sent = false;
+             String at = laptop();
+             if (at.isEmpty() || !enabled()) {
+                 continue;  // Turned off since: the batch is dropped, never sent.
+             }
+-            String to = at + "/push";
+-            try {
+-                HttpURLConnection c = (HttpURLConnection) new URL(to).openConnection();
+-                c.setConnectTimeout(3000);
+-                c.setReadTimeout(3000);
+-                c.setDoOutput(true);
+-                c.setRequestMethod("POST");
+-                c.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
+-                try (OutputStream out = c.getOutputStream()) {
+-                    out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+-                }
+-                sent = c.getResponseCode() == 200;
+-                c.disconnect();
+-            } catch (Exception e) {
+-                Log.w(LOGTAG, "push: " + e);
+-            }
++            boolean sent = send(at, batch, 3000);
+             if (!sent) {
+                 // Put the batch back, oldest first, and wait before trying again.
+                 synchronized (sPending) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+index b698fe1..d306eec 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+@@ -2,10 +2,8 @@ package com.igalia.wolvic.utils;
+ 
+ import android.app.Activity;
+ import android.app.PendingIntent;
+-import android.content.BroadcastReceiver;
+ import android.content.Context;
+ import android.content.Intent;
+-import android.content.IntentFilter;
+ import android.content.SharedPreferences;
+ import android.content.pm.PackageInfo;
+ import android.content.pm.PackageInstaller;
+@@ -26,6 +24,8 @@ import com.igalia.wolvic.BuildConfig;
+ import com.igalia.wolvic.browser.SettingsStore;
+ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+ import com.igalia.wolvic.ui.widgets.WindowWidget;
++import com.igalia.wolvic.ui.widgets.UIWidget;
++import com.igalia.wolvic.ui.widgets.dialogs.PromptDialogWidget;
+ 
+ import org.json.JSONObject;
+ 
+@@ -71,7 +71,7 @@ import java.util.concurrent.Executors;
+ public final class BitBrowserDevUpdate {
+     private static final String TAG = "BitBrowserDevUpdate";
+     private static final String DIR = "devupdate";
+-    private static final String ACTION = "network.bitblocks.bitbrowser.DEV_UPDATE_STATUS";
++    static final String ACTION = "network.bitblocks.bitbrowser.DEV_UPDATE_STATUS";
+     private static final long MAX_JSON = 64 * 1024;
+     private static final long FIRST_CHECK_MS = 20000;
+     private static final long WORLD_RETRY_MS = 60000;
+@@ -88,7 +88,12 @@ public final class BitBrowserDevUpdate {
+     /** Reads the drop page. Unit tests give a fake: they reach no network. */
+     public interface Fetcher {
+         String text(@NonNull String url, long max) throws IOException;
+-        void file(@NonNull String url, @NonNull File to, long size) throws IOException;
++        void file(@NonNull String url, @NonNull File to, long size, @NonNull Progress progress) throws IOException;
++    }
++
++    /** Bytes so far; false stops the download (Cancel). */
++    public interface Progress {
++        boolean onBytes(long done);
+     }
+ 
+     /** What the drop page says its newest test build is. */
+@@ -155,6 +160,7 @@ public final class BitBrowserDevUpdate {
+ 
+     /** At launch: clears an old download, then checks once, 20 s in, if the setting allows. */
+     public static void checkSoon(@NonNull Activity activity) {
++        launched(activity);
+         if (!available(activity) || sScheduled
+                 || !SettingsStore.getInstance(activity).isBitBrowserUpdateCheckEnabled()) {
+             return;
+@@ -338,30 +344,173 @@ public final class BitBrowserDevUpdate {
+             }
+             return;
+         }
+-        say(activity, "Getting the update", info.name + ". The headset will ask you to confirm the install.");
++        notificationChannel(activity);
++        sActivity = new java.lang.ref.WeakReference<>(activity);
+         Context app = activity.getApplicationContext();
+         File dir = new File(app.getFilesDir(), DIR);
++        File apk = new File(dir, info.name);
++        final boolean[] cancelled = {false};
++        Panel panel = new Panel(activity);
++        String label = label(info.name);
++        panel.set("Downloading " + label + "…", progressText(0, info.size), new String[]{"Cancel"}, (index, checked) -> {
++            cancelled[0] = true;
++            panel.close();
++            log("install: cancelled while downloading");
++        });
++        panel.show();
++        final long[] shown = {0};
+         sWork.execute(() -> {
+-            File apk = new File(dir, info.name);
+             try {
+                 deleteAll(dir);
+                 if (!dir.isDirectory() && !dir.mkdirs()) {
+                     throw new IOException("can't make " + dir);
+                 }
+-                sFetcher.file(info.url, apk, info.size);
++                long started = System.currentTimeMillis();
++                sFetcher.file(info.url, apk, info.size, done -> {
++                    long now = System.currentTimeMillis();
++                    if (now - shown[0] >= PROGRESS_MS || done == info.size) {
++                        shown[0] = now;
++                        sMain.post(() -> {
++                            if (!cancelled[0]) {
++                                panel.body(progressText(done, info.size));
++                            }
++                        });
++                    }
++                    return !cancelled[0];
++                });
++                log("install: downloaded " + info.name + " in " + (System.currentTimeMillis() - started) + " ms");
++                sMain.post(() -> {
++                    if (!cancelled[0]) {
++                        panel.set("Checking the file…", label
++                                + ": its size, its fingerprint, and that it's BitBrowser signed with the same key.",
++                                new String[0], null);
++                    }
++                });
+                 String why = verify(app, apk, info);
+                 if (why != null) {
+                     throw new IOException(why);
+                 }
+-                commit(app, apk);
+-            } catch (Exception e) {
+-                log("install: " + e);
++                sMain.post(() -> {
++                    if (cancelled[0]) {
++                        sWork.execute(apk::delete);
++                        return;
++                    }
++                    panel.set("Ready to install " + label,
++                            "BitBrowser will close for a few seconds and reopen by itself. If it doesn't, press the "
++                                    + "BitBrowser notification, or open BitBrowser from your apps.\n\n"
++                                    + "The headset asks you to confirm next.",
++                            new String[]{"Cancel", "Install"}, (index, checked) -> {
++                                panel.close();
++                                if (index != PromptDialogWidget.POSITIVE) {
++                                    log("install: cancelled when ready");
++                                    sWork.execute(apk::delete);
++                                    return;
++                                }
++                                prefs(app).edit().putString("pending_name", info.name)
++                                        .putLong("pending_at", System.currentTimeMillis()).apply();
++                                sWork.execute(() -> {
++                                    try {
++                                        commit(app, apk);
++                                    } catch (Exception e) {
++                                        failed(activity, apk, e);
++                                    }
++                                });
++                            });
++                });
++            } catch (Cancelled e) {
+                 apk.delete();
+-                sMain.post(() -> say(activity, "The update wasn't installed", String.valueOf(e.getMessage())));
++            } catch (Exception e) {
++                sMain.post(panel::close);
++                failed(activity, apk, e);
+             }
+         });
+     }
+ 
++    private static final long PROGRESS_MS = 250;
++
++    private static final class Cancelled extends IOException {
++        private static final long serialVersionUID = 1L;
++
++        Cancelled() {
++            super("cancelled");
++        }
++    }
++
++    private static void failed(@NonNull Activity activity, @NonNull File apk, @NonNull Exception e) {
++        log("install: " + e);
++        apk.delete();
++        sMain.post(() -> say(activity, "The update wasn't installed", String.valueOf(e.getMessage())));
++    }
++
++    /** "bitbrowser-dev-2026-12-18q.apk" reads as "BitBrowser dev-2026-12-18q". */
++    @VisibleForTesting
++    static String label(@NonNull String name) {
++        String core = name;
++        if (core.startsWith("bitbrowser-")) {
++            core = core.substring("bitbrowser-".length());
++        }
++        if (core.endsWith(".apk")) {
++            core = core.substring(0, core.length() - 4);
++        }
++        return "BitBrowser " + core;
++    }
++
++    /** A bar in text, the share, and megabytes: "█████░░░ 62%" then "110 of 178 MB". */
++    @VisibleForTesting
++    static String progressText(long done, long total) {
++        final int cells = 24;
++        int percent = total > 0 ? (int) Math.max(0, Math.min(100, done * 100 / total)) : 0;
++        int full = percent * cells / 100;
++        StringBuilder b = new StringBuilder();
++        for (int i = 0; i < cells; i++) {
++            b.append(i < full ? '\u2588' : '\u2591');
++        }
++        return b + " " + percent + "%\n" + (done / 1000000) + " of " + (total / 1000000) + " MB";
++    }
++
++    /** A BitBrowser panel that can change while it's up (the window's prompt is one-shot). */
++    private static final class Panel {
++        private final PromptDialogWidget mWidget;
++        private boolean mClosed;
++
++        Panel(@NonNull Activity activity) {
++            mWidget = new PromptDialogWidget(activity);
++            mWidget.setCheckboxVisible(false);
++            mWidget.setDescriptionVisible(false);
++        }
++
++        void set(String title, String body, String[] buttons, @Nullable PromptDialogWidget.Delegate delegate) {
++            if (mClosed) {
++                return;
++            }
++            mWidget.setTitle(title);
++            mWidget.setBody(body);
++            mWidget.setButtons(buttons);
++            mWidget.setButtonsDelegate(delegate);
++        }
++
++        void body(String body) {
++            if (!mClosed) {
++                mWidget.setBody(body);
++            }
++        }
++
++        void show() {
++            if (!mClosed) {
++                mWidget.show(UIWidget.REQUEST_FOCUS);
++            }
++        }
++
++        void close() {
++            if (mClosed) {
++                return;
++            }
++            mClosed = true;
++            mWidget.hide(UIWidget.REMOVE_WIDGET);
++            mWidget.releaseWidget();
++        }
++    }
++
+     /** Null if the file is the one the page described and is this app, signed as this one is. */
+     @VisibleForTesting
+     static String verify(@NonNull Context context, @NonNull File apk, @NonNull Info info) throws IOException {
+@@ -417,8 +566,7 @@ public final class BitBrowserDevUpdate {
+                 copy(in, out);
+                 session.fsync(out);
+             }
+-            listen(context);
+-            Intent status = new Intent(ACTION).setPackage(context.getPackageName());
++            Intent status = new Intent(ACTION).setClass(context, BitBrowserUpdateReceiver.class);
+             int flags = PendingIntent.FLAG_UPDATE_CURRENT
+                     | (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? PendingIntent.FLAG_MUTABLE : 0);
+             session.commit(PendingIntent.getBroadcast(context, id, status, flags).getIntentSender());
+@@ -426,35 +574,6 @@ public final class BitBrowserDevUpdate {
+         }
+     }
+ 
+-    private static boolean sListening;
+-
+-    private static synchronized void listen(@NonNull Context context) {
+-        if (sListening) {
+-            return;
+-        }
+-        sListening = true;
+-        BroadcastReceiver receiver = new BroadcastReceiver() {
+-            @Override
+-            public void onReceive(Context c, Intent intent) {
+-                int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+-                log("installer status " + status + ": " + intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE));
+-                if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+-                    Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+-                    if (confirm != null) {
+-                        confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+-                        c.startActivity(confirm);
+-                    }
+-                }
+-            }
+-        };
+-        IntentFilter filter = new IntentFilter(ACTION);
+-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
+-        } else {
+-            context.registerReceiver(receiver, filter);
+-        }
+-    }
+-
+     /** This build's own APK's sha256, worked out once per install. */
+     @Nullable
+     private static String ownSha256(@NonNull Context context) {
+@@ -529,7 +648,152 @@ public final class BitBrowserDevUpdate {
+         }
+     }
+ 
+-    private static void log(String text) {
++    static final String CHANNEL = "bitbrowser_updates";
++    static final int NOTIFICATION_ID = 4801;
++    static final String EXTRA_OPENED_BY = "bitbrowser_opened_by";
++    /** An Install press counts for reopening for this long (a confirm left waiting, then pressed). */
++    private static final long PENDING_MS = 30L * 60 * 1000;
++    private static java.lang.ref.WeakReference<Activity> sActivity = new java.lang.ref.WeakReference<>(null);
++    private static boolean sLaunched;
++
++    /**
++     * The updates channel, made while BitBrowser is in front (Install), so the headset asks about
++     * notifications then, once, not later when the update needs one.
++     */
++    private static void notificationChannel(@NonNull Context context) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            return;
++        }
++        android.app.NotificationManager nm = context.getSystemService(android.app.NotificationManager.class);
++        if (nm != null) {
++            nm.createNotificationChannel(new android.app.NotificationChannel(CHANNEL, "BitBrowser updates",
++                    android.app.NotificationManager.IMPORTANCE_HIGH));
++        }
++    }
++
++    /**
++     * In the new version, just after the headset replaced the old one (BitBrowserUpdateReceiver):
++     * opens BitBrowser again, and leaves a notification that opens it with one press in case the
++     * headset doesn't let an app start itself from the background. Only after an Install press here.
++     */
++    static void reopen(@NonNull Context context, @NonNull String how) {
++        SharedPreferences prefs = prefs(context);
++        long at = prefs.getLong("pending_at", 0);
++        long since = System.currentTimeMillis() - at;
++        String version = BuildConfig.VERSION_NAME;
++        if (at <= 0 || since < 0 || since > PENDING_MS) {
++            log("reopen (" + how + "): no Install press here, left closed");
++            return;
++        }
++        if (version.equals(prefs.getString("reopened_for", null))) {
++            log("reopen (" + how + "): already asked for " + version + ", " + since + " ms after Install");
++            return;
++        }
++        prefs.edit().putString("reopened_for", version).commit();
++        log("reopen (" + how + "): " + version + ", " + since + " ms after Install");
++        Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
++        if (launch == null) {
++            log("reopen: no launcher entry");
++            return;
++        }
++        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++        try {
++            context.startActivity(new Intent(launch).putExtra(EXTRA_OPENED_BY, how));
++            log("reopen: asked the headset to open BitBrowser");
++        } catch (Exception e) {
++            log("reopen: the headset refused: " + e);
++        }
++        notifyUpdated(context, launch, version);
++    }
++
++    private static void notifyUpdated(@NonNull Context context, @NonNull Intent launch, @NonNull String version) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
++            return;
++        }
++        try {
++            notificationChannel(context);
++            PendingIntent open = PendingIntent.getActivity(context, NOTIFICATION_ID,
++                    new Intent(launch).putExtra(EXTRA_OPENED_BY, "notification"),
++                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
++            android.app.Notification n = new android.app.Notification.Builder(context, CHANNEL)
++                    .setSmallIcon(context.getApplicationInfo().icon)
++                    .setContentTitle("BitBrowser is updated")
++                    .setContentText("Now " + version + ". Press to open it.")
++                    .setContentIntent(open)
++                    .setAutoCancel(true)
++                    .build();
++            android.app.NotificationManager nm = context.getSystemService(android.app.NotificationManager.class);
++            if (nm != null) {
++                nm.notify(NOTIFICATION_ID, n);
++                log("reopen: notification posted" + (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
++                        && !nm.areNotificationsEnabled() ? " (but notifications are off for BitBrowser)" : ""));
++            }
++        } catch (Exception e) {
++            log("reopen: no notification: " + e);
++        }
++    }
++
++    /** The installer's answer, in BitBrowserUpdateReceiver: a failure is said in the panel. */
++    static void installerFailed(@NonNull String message) {
++        Activity activity = sActivity.get();
++        if (activity != null) {
++            sMain.post(() -> say(activity, "The update wasn't installed", message));
++        }
++    }
++
++    /**
++     * Each launch: clears the "updated" notification, notes how BitBrowser was opened after an
++     * update, and says once that this version is new.
++     */
++    private static void launched(@NonNull Activity activity) {
++        if (sLaunched) {
++            return;
++        }
++        sLaunched = true;
++        Context app = activity.getApplicationContext();
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
++            android.app.NotificationManager nm = app.getSystemService(android.app.NotificationManager.class);
++            if (nm != null) {
++                nm.cancel(NOTIFICATION_ID);
++            }
++        }
++        SharedPreferences prefs = prefs(app);
++        String last = prefs.getString("last_version", null);
++        String now = BuildConfig.VERSION_NAME;
++        long at = prefs.getLong("pending_at", 0);
++        SharedPreferences.Editor edit = prefs.edit().putString("last_version", now);
++        if (updatedFrom(last, now)) {
++            Intent intent = activity.getIntent();
++            String by = intent != null ? intent.getStringExtra(EXTRA_OPENED_BY) : null;
++            log("updated from " + last + " to " + now + (at > 0
++                    ? ", opened by " + (by == null ? "the visitor" : by) + " " + (System.currentTimeMillis() - at) + " ms after Install"
++                    : ""));
++            edit.remove("pending_at").remove("pending_name");
++            sMain.postDelayed(() -> notice(activity, "BitBrowser is updated", "Now " + now + "."), UPDATED_NOTICE_DELAY_MS);
++        } else if (at > 0 && System.currentTimeMillis() - at > PENDING_MS) {
++            edit.remove("pending_at").remove("pending_name");
++        }
++        edit.apply();
++    }
++
++    private static final long UPDATED_NOTICE_DELAY_MS = 3000;
++    private static final long NOTICE_MS = 5000;
++
++    /** A new version name, after a known one. */
++    @VisibleForTesting
++    static boolean updatedFrom(@Nullable String last, @NonNull String now) {
++        return last != null && !last.isEmpty() && !last.equals(now);
++    }
++
++    /** A panel that goes by itself, like a toast. */
++    private static void notice(@NonNull Activity activity, @NonNull String title, @NonNull String body) {
++        Panel panel = new Panel(activity);
++        panel.set(title, body, new String[0], null);
++        panel.show();
++        sMain.postDelayed(panel::close, NOTICE_MS);
++    }
++
++    static void log(String text) {
+         Log.i(TAG, text);
+         BitBrowserDebugLog.record("devupdate", text);
+     }
+@@ -556,7 +820,7 @@ public final class BitBrowserDevUpdate {
+         }
+ 
+         @Override
+-        public void file(@NonNull String url, @NonNull File to, long size) throws IOException {
++        public void file(@NonNull String url, @NonNull File to, long size, @NonNull Progress progress) throws IOException {
+             HttpURLConnection c = open(url);
+             try (InputStream in = c.getInputStream(); OutputStream out = new FileOutputStream(to)) {
+                 byte[] buffer = new byte[1 << 16];
+@@ -568,6 +832,9 @@ public final class BitBrowserDevUpdate {
+                         throw new IOException("the download is bigger than the drop page said");
+                     }
+                     out.write(buffer, 0, n);
++                    if (!progress.onBytes(total)) {
++                        throw new Cancelled();
++                    }
+                 }
+             } finally {
+                 c.disconnect();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserUpdateReceiver.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserUpdateReceiver.java
+new file mode 100644
+index 0000000..616f174
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserUpdateReceiver.java
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import android.content.BroadcastReceiver;
++import android.content.Context;
++import android.content.Intent;
++import android.content.pm.PackageInstaller;
++
++/**
++ * BitBrowser: the headset's answers about an update (2026-12-15). The installer's status for the
++ * session BitBrowserDevUpdate handed over (confirm, done, failed), and MY_PACKAGE_REPLACED, which
++ * the new version gets once it's in place. In a manifest receiver, so the new version, not the
++ * closed old one, hears them, and can open BitBrowser again.
++ */
++public class BitBrowserUpdateReceiver extends BroadcastReceiver {
++    @Override
++    public void onReceive(Context context, Intent intent) {
++        String action = intent.getAction();
++        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)) {
++            BitBrowserDevUpdate.reopen(context, "package-replaced");
++            return;
++        }
++        if (!BitBrowserDevUpdate.ACTION.equals(action)) {
++            return;
++        }
++        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
++        String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
++        BitBrowserDevUpdate.log("installer status " + status + ": " + message);
++        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
++            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
++            if (confirm != null) {
++                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
++                try {
++                    context.startActivity(confirm);
++                } catch (Exception e) {
++                    BitBrowserDevUpdate.log("installer confirm: " + e);
++                }
++            }
++        } else if (status == PackageInstaller.STATUS_SUCCESS) {
++            BitBrowserDevUpdate.reopen(context, "installer-status");
++        } else {
++            BitBrowserDevUpdate.installerFailed(message == null ? "The headset's installer said no (" + status + ")." : message);
++        }
++    }
++}
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index d3cc7cf..391c85e 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -65,5 +65,14 @@
+                 android:name="android.support.FILE_PROVIDER_PATHS"
+                 android:resource="@xml/downloads_provider"/>
+         </provider>
++        <!-- BitBrowser: the installer's answers about an update, and MY_PACKAGE_REPLACED for the new
++             version, which opens BitBrowser again (BitBrowserUpdateReceiver, 2026-12-15). -->
++        <receiver
++            android:name="com.igalia.wolvic.utils.BitBrowserUpdateReceiver"
++            android:exported="false">
++            <intent-filter>
++                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
++            </intent-filter>
++        </receiver>
+     </application>
+ </manifest>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+index 6a893e6..a42fec9 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+@@ -135,4 +135,33 @@ public class BitBrowserDevUpdateTest {
+             assertThrows(url, Exception.class, () -> BitBrowserDevUpdate.parseSite(site(url, null)));
+         }
+     }
++
++    @Test
++    public void downloadProgressReadsAsABarAShareAndMegabytes() {
++        String none = BitBrowserDevUpdate.progressText(0, 178544117);
++        assertTrue(none, none.startsWith("\u2591\u2591"));
++        assertTrue(none, none.endsWith(" 0%\n0 of 178 MB"));
++        String part = BitBrowserDevUpdate.progressText(110000000, 178544117);
++        assertTrue(part, part.contains(" 61%\n110 of 178 MB"));
++        assertEquals("bar cells", 24, part.indexOf(' '));
++        String all = BitBrowserDevUpdate.progressText(178544117, 178544117);
++        assertTrue(all, all.startsWith("\u2588".repeat(24) + " 100%"));
++        // Never past 100%, and no divide by zero.
++        assertTrue(BitBrowserDevUpdate.progressText(200, 100).contains(" 100%"));
++        assertTrue(BitBrowserDevUpdate.progressText(5, 0).contains(" 0%"));
++    }
++
++    @Test
++    public void anUpdatesNameReadsPlainly() {
++        assertEquals("BitBrowser dev-2026-12-18q", BitBrowserDevUpdate.label("bitbrowser-dev-2026-12-18q.apk"));
++        assertEquals("BitBrowser other", BitBrowserDevUpdate.label("other"));
++    }
++
++    @Test
++    public void updatedOnlyFromAKnownOtherVersion() {
++        assertTrue(BitBrowserDevUpdate.updatedFrom("1.5-2026-12-18p", "1.5-2026-12-18q"));
++        assertFalse("first launch ever", BitBrowserDevUpdate.updatedFrom(null, "1.5-2026-12-18q"));
++        assertFalse(BitBrowserDevUpdate.updatedFrom("", "1.5-2026-12-18q"));
++        assertFalse("same version", BitBrowserDevUpdate.updatedFrom("1.5-2026-12-18q", "1.5-2026-12-18q"));
++    }
+ }
+-- 
+2.43.0
+
