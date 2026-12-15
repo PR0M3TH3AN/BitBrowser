@@ -105,8 +105,9 @@ its page hidden (no animation frames, slow timers, no media, no WebXR) until
 you point at it, so a game beside you can't take a world's frames. A window
 playing media with sound keeps running until its media stops (wolvic 0050).
 Only a press on another window rests a window, never the pointer passing over
-one; a window pressed in the last 5 s, or any while a world is open, keeps
-running (wolvic 0051).
+one; a window pressed in the last 5 s keeps running. When a world opens, the
+window whose page opened it keeps running and the others rest, except one
+playing sound (wolvic 0051).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
