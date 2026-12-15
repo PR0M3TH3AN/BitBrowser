@@ -132,7 +132,8 @@ nothing pressed; never in a private window; Settings' Forget forgets it
 `window.nswp.scanCode()`: BitLogin's headset sign-in page asks the headset to
 read the phone's QR code; only that page, at a press, one scan at a time, with
 the room shown and Back to cancel; the decoder is a slot, empty until the owner
-chooses one (chromium 0029, wolvic 0057, [docs/qr-scan.md](../docs/qr-scan.md)).
+chooses one (chromium 0029, wolvic 0057, [docs/qr-scan.md](../docs/qr-scan.md));
+BitLogin's top-level `/connect/` page may ask too (chromium 0030, wolvic 0058).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

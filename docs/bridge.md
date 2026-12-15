@@ -105,7 +105,7 @@ if (window.nswp?.can?.("showArrival")) {
 
 ### `nswp.scanCode()`: the headset reads the phone's QR code, for BitLogin's headset page (chromium 0029, wolvic 0057, 2026-12-15)
 
-- **Only on BitLogin's headset sign-in page:** the top-level document of `https://bitlogin.network` or `https://login.bitportal.network`, at a path starting `/headset/`. Everywhere else, frames of that page included, `nswp.scanCode` is `undefined`. Test with `typeof window.nswp?.scanCode === "function"`; `nswp.can` doesn't list it.
+- **Only on BitLogin's sign-in pages:** the top-level document of `https://bitlogin.network` or `https://login.bitportal.network`, at a path starting `/headset/` or `/connect/` (`/connect/` from chromium 0030 and wolvic 0058, BitLogin's PR 195). Everywhere else, frames of that page included, `nswp.scanCode` is `undefined`. Test with `typeof window.nswp?.scanCode === "function"`; `nswp.can` doesn't list it.
 - **The call:** `await nswp.scanCode()` from the visitor's press. It resolves with the code's text (at most 4096 characters), or `null`: cancelled with Back, no code in 60 s, the camera refused, the page left, or a newer scan replaced it. Never an image, never an event or a message.
 - **Checked three times:** in the renderer (the function is defined only there), in the browser process (the committed address, the page being shown, the press) and in the app before the camera opens.
 - **The camera** is asked about the first time a scan is asked for. A no is kept, and later scans answer `null` at once, until Settings, Privacy, Forget answers.
