@@ -117,6 +117,10 @@ hidden like any other (no animation frames, so a world beside you stops
 drawing; slow timers), with its players neither paused nor muted, as a
 background tab in Chrome. Only a playing video in view (no world open) keeps
 its window fully running (wolvic 0053).
+Headset clips: BitBrowser's picker lists the headset's recordings
+(Oculus/VideoShots) with everything else, newest first, each video with its
+length; and a drop page tab left at an old address of the laptop follows it to
+the current one (wolvic 0054, [docs/headset-clips.md](../docs/headset-clips.md)).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
