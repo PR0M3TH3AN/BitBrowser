@@ -93,6 +93,15 @@ The headset's address is in its Wi-Fi settings (it was 192.168.68.51).
 the addresses you visit.** That is the trade the owner accepted for test
 builds. Use it on a home network you trust.
 
+**A test build also follows whichever laptop it was last installed from**
+(wolvic 0038). Downloading `/apk` or `/apk/bitbrowser-*.apk` from a
+private-network address (http, 192.168.x.x, 10.x, 172.16–31.x) makes that
+address the test laptop: the log is sent there from then on. So someone on the
+same network who gets the visitor to download a test build from their machine
+would receive the log. Test builds only, the same home-network trade as above;
+the address is shown, and can be set back, in Settings › Developer options ›
+Test laptop. Release builds have no log and no laptop.
+
 ## Not covered
 
 The Java side sees navigations of the page itself, not of its frames. Frames
