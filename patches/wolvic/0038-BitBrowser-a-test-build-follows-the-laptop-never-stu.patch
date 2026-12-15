@@ -1,4 +1,4 @@
-From 79536505dfbc86e8939efe80132baeacbd6177d8 Mon Sep 17 00:00:00 2001
+From 808c41f2a9633a3d4aae191f05687ca3adc4e834 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 23:11:52 -0500
 Subject: [PATCH] BitBrowser: a test build follows the laptop, never stuck on a
@@ -19,26 +19,67 @@ Now the laptop is a setting (SettingsStore.getBitBrowserLaptop):
 The log sender reads it for every batch, and the drop-page window opens
 there. A restored drop-page tab at the build's old address is moved to the
 new one instead of left spinning. Builds without a test log are unchanged.
+Unit tests reach no network: under Robolectric the test log isn't started
+and the place list isn't fetched (BitBrowserLaptop.underUnitTest), and the
+test JVM's sockets go to a dead proxy. The private-network rule lives in
+BitBrowserLaptop, with no Android statics, so a plain test can run it.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- .../igalia/wolvic/browser/SettingsStore.java  | 89 +++++++++++++++++++
- .../wolvic/downloads/DownloadsManager.java    |  4 +
- .../com/igalia/wolvic/ui/widgets/Windows.java | 14 ++-
- .../settings/DeveloperOptionsView.java        | 19 ++++
- .../wolvic/utils/BitBrowserDebugLog.java      | 22 ++++-
- app/src/main/res/layout/options_developer.xml | 12 +++
+ app/build.gradle                              |  7 ++
+ .../wolvic/browser/BitBrowserPlace.java       |  4 ++
+ .../igalia/wolvic/browser/SettingsStore.java  | 67 +++++++++++++++++++
+ .../wolvic/downloads/DownloadsManager.java    |  4 ++
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 14 +++-
+ .../settings/DeveloperOptionsView.java        | 19 ++++++
+ .../wolvic/utils/BitBrowserDebugLog.java      | 24 +++++--
+ .../igalia/wolvic/utils/BitBrowserLaptop.java | 45 +++++++++++++
+ app/src/main/res/layout/options_developer.xml | 12 ++++
  app/src/main/res/values/non_L10n.xml          |  1 +
  app/src/main/res/values/strings.xml           |  2 +
- .../wolvic/browser/BitBrowserLaptopTest.java  | 26 ++++++
- 9 files changed, 184 insertions(+), 5 deletions(-)
- create mode 100644 app/src/test/java/com/igalia/wolvic/browser/BitBrowserLaptopTest.java
+ .../wolvic/utils/BitBrowserLaptopTest.java    | 26 +++++++
+ 12 files changed, 219 insertions(+), 6 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
 
+diff --git a/app/build.gradle b/app/build.gradle
+index 56e08c3..811a75a 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -626,6 +626,13 @@ android {
+ 
+     testOptions {
+         unitTests.includeAndroidResources = true
++        // BitBrowser: unit tests reach no network. The app's own network starts are skipped under
++        // Robolectric (BitBrowserLaptop.underUnitTest), and anything else that opens a Java socket
++        // meets a dead proxy (2026-12-14: a test run had reached the owner's drop page and a host).
++        unitTests.all {
++            systemProperty 'socksProxyHost', '127.0.0.1'
++            systemProperty 'socksProxyPort', '9'
++        }
+     }
+ 
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index 4e075d9..3671367 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -202,6 +202,10 @@ public final class BitBrowserPlace {
+     }
+ 
+     private static void fetch(@NonNull Context context, @NonNull String door) {
++        // Never from a unit test on a computer: it must reach no network.
++        if (com.igalia.wolvic.utils.BitBrowserLaptop.underUnitTest()) {
++            return;
++        }
+         if (sFetching) {
+             return;
+         }
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
-index 6b96ead..d545622 100644
+index 6b96ead..5b577f7 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
 +++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
-@@ -486,6 +486,95 @@ public class SettingsStore {
+@@ -486,6 +486,73 @@ public class SettingsStore {
          BitBrowserPlace.load(mContext);
      }
  
@@ -105,30 +146,8 @@ index 6b96ead..d545622 100644
 +                && (path == null || path.isEmpty()) && uri.getQuery() == null;
 +    }
 +
-+    /** 10/8, 172.16/12, 192.168/16, or a .local name: the visitor's own network. */
-+    static boolean isPrivateHost(@Nullable String aHost) {
-+        if (aHost == null || aHost.isEmpty()) {
-+            return false;
-+        }
-+        if (aHost.endsWith(".local")) {
-+            return true;
-+        }
-+        String[] p = aHost.split("\\.");
-+        if (p.length != 4) {
-+            return false;
-+        }
-+        int[] n = new int[4];
-+        try {
-+            for (int i = 0; i < 4; i++) {
-+                n[i] = Integer.parseInt(p[i]);
-+                if (n[i] < 0 || n[i] > 255) {
-+                    return false;
-+                }
-+            }
-+        } catch (NumberFormatException e) {
-+            return false;
-+        }
-+        return n[0] == 10 || (n[0] == 172 && n[1] >= 16 && n[1] <= 31) || (n[0] == 192 && n[1] == 168);
++    private static boolean isPrivateHost(@Nullable String aHost) {
++        return com.igalia.wolvic.utils.BitBrowserLaptop.isPrivateHost(aHost);
 +    }
 +
      public static boolean isBitBrowserDoorAddress(@Nullable String aDoor) {
@@ -223,7 +242,7 @@ index 7203c6c..f08fc4f 100644
          boolean restart = false;
  
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
-index df56972..8d3243e 100644
+index df56972..27bd13c 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
 @@ -59,6 +59,8 @@ public final class BitBrowserDebugLog {
@@ -235,6 +254,15 @@ index df56972..8d3243e 100644
      /** Lines waiting to be sent to BuildConfig.BITBROWSER_LOG_TO; the newest MAX_PENDING. */
      private static final ArrayDeque<String> sPending = new ArrayDeque<>();
      private static final int MAX_PENDING = 20000;
+@@ -126,7 +128,7 @@ public final class BitBrowserDebugLog {
+      * Application too, and a second copy sent every logcat line twice.
+      */
+     public static synchronized void start(@NonNull android.content.Context context) {
+-        if (!enabled() || sStarted) {
++        if (!enabled() || sStarted || BitBrowserLaptop.underUnitTest()) {
+             return;
+         }
+         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
 @@ -134,6 +136,7 @@ public final class BitBrowserDebugLog {
              return;
          }
@@ -291,6 +319,57 @@ index df56972..8d3243e 100644
      /** Follows this app's live system log and queues every line to be sent. */
      private static void followLogcat() {
          try {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
+new file mode 100644
+index 0000000..e3812d2
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
+@@ -0,0 +1,45 @@
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser: plain rules about the test laptop and the network, kept apart from Android classes
++ * so a plain unit test can run them.
++ */
++public final class BitBrowserLaptop {
++    private BitBrowserLaptop() {}
++
++    /** 10/8, 172.16/12, 192.168/16, or a .local name: the visitor's own network. */
++    public static boolean isPrivateHost(@Nullable String aHost) {
++        if (aHost == null || aHost.isEmpty()) {
++            return false;
++        }
++        if (aHost.endsWith(".local")) {
++            return true;
++        }
++        String[] p = aHost.split("\\.");
++        if (p.length != 4) {
++            return false;
++        }
++        int[] n = new int[4];
++        try {
++            for (int i = 0; i < 4; i++) {
++                n[i] = Integer.parseInt(p[i]);
++                if (n[i] < 0 || n[i] > 255) {
++                    return false;
++                }
++            }
++        } catch (NumberFormatException e) {
++            return false;
++        }
++        return n[0] == 10 || (n[0] == 172 && n[1] >= 16 && n[1] <= 31) || (n[0] == 192 && n[1] == 168);
++    }
++
++    /**
++     * Whether this is a unit test on a computer (Robolectric), where the app must reach no
++     * network: no test log sent to a laptop, no place list fetched from the door's site.
++     */
++    public static boolean underUnitTest() {
++        return "robolectric".equals(android.os.Build.FINGERPRINT);
++    }
++}
 diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
 index 76f137b..fc577d8 100644
 --- a/app/src/main/res/layout/options_developer.xml
@@ -339,13 +418,13 @@ index a222c6a..8ebaaab 100644
      <string name="bitbrowser_place_mic_title" translatable="false">Use your microphone in these worlds?</string>
      <string name="bitbrowser_place_mic_body" translatable="false">%1$s, where your home page door leads, says its worlds are one place. Your answer counts for all of them, until you change it in Settings, Privacy.</string>
      <string name="bitbrowser_forget_answers" translatable="false">Microphone and saved sign-in answers (for the worlds of your door\'s place, and for each other site)</string>
-diff --git a/app/src/test/java/com/igalia/wolvic/browser/BitBrowserLaptopTest.java b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserLaptopTest.java
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
 new file mode 100644
-index 0000000..9e8a783
+index 0000000..916b91c
 --- /dev/null
-+++ b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserLaptopTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
 @@ -0,0 +1,26 @@
-+package com.igalia.wolvic.browser;
++package com.igalia.wolvic.utils;
 +
 +import static org.junit.Assert.assertFalse;
 +import static org.junit.Assert.assertTrue;
@@ -356,19 +435,19 @@ index 0000000..9e8a783
 +public class BitBrowserLaptopTest {
 +    @Test
 +    public void privateNetworksOnly() {
-+        assertTrue(SettingsStore.isPrivateHost("192.168.68.82"));
-+        assertTrue(SettingsStore.isPrivateHost("10.0.0.5"));
-+        assertTrue(SettingsStore.isPrivateHost("172.16.1.1"));
-+        assertTrue(SettingsStore.isPrivateHost("172.31.255.255"));
-+        assertTrue(SettingsStore.isPrivateHost("framework.local"));
-+        assertFalse(SettingsStore.isPrivateHost("172.32.0.1"));
-+        assertFalse(SettingsStore.isPrivateHost("8.8.8.8"));
-+        assertFalse(SettingsStore.isPrivateHost("192.169.1.1"));
-+        assertFalse(SettingsStore.isPrivateHost("example.com"));
-+        assertFalse(SettingsStore.isPrivateHost("192.168.1"));
-+        assertFalse(SettingsStore.isPrivateHost("192.168.1.300"));
-+        assertFalse(SettingsStore.isPrivateHost(""));
-+        assertFalse(SettingsStore.isPrivateHost(null));
++        assertTrue(BitBrowserLaptop.isPrivateHost("192.168.68.82"));
++        assertTrue(BitBrowserLaptop.isPrivateHost("10.0.0.5"));
++        assertTrue(BitBrowserLaptop.isPrivateHost("172.16.1.1"));
++        assertTrue(BitBrowserLaptop.isPrivateHost("172.31.255.255"));
++        assertTrue(BitBrowserLaptop.isPrivateHost("framework.local"));
++        assertFalse(BitBrowserLaptop.isPrivateHost("172.32.0.1"));
++        assertFalse(BitBrowserLaptop.isPrivateHost("8.8.8.8"));
++        assertFalse(BitBrowserLaptop.isPrivateHost("192.169.1.1"));
++        assertFalse(BitBrowserLaptop.isPrivateHost("example.com"));
++        assertFalse(BitBrowserLaptop.isPrivateHost("192.168.1"));
++        assertFalse(BitBrowserLaptop.isPrivateHost("192.168.1.300"));
++        assertFalse(BitBrowserLaptop.isPrivateHost(""));
++        assertFalse(BitBrowserLaptop.isPrivateHost(null));
 +    }
 +}
 -- 
