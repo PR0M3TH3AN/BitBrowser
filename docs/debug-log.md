@@ -7,6 +7,29 @@ feature. As much data as you need to figure out whats going on"), to find why
 APK: `~/bitbrowser-build/apks/bitbrowser-debuglog-2026-12-07.apk` (SHA-256
 begins `a706a6283fd2a533`). It's brand2 plus this (Wolvic patch 0007).
 
+## Turning it on (wolvic 0041, 2026-12-15)
+
+Every dev build, including the testers' builds on GitHub Releases, has
+Settings › Developer options › **"Send my debug log to a laptop"**. It's off
+and empty unless the build was made with `-PbitbrowserLogTo`, which only
+pre-fills it. Type the laptop's address (`http://192.168.x.x:8898`; a private
+address and a port) and save:
+
+- the log is kept, sent to that laptop's `/push`, and served on port 8899;
+- the drop page opens beside the home page;
+- the laptop follows the drop page a build is downloaded from (0038);
+- updates come from that laptop's `/newest.json` (0039).
+
+The engine's own log (Chromium's stderr and the message log) is set when the
+app starts, so it follows at the next launch. Clear the row and all of it
+stops, what was kept is forgotten, and updates come from
+browser.bitblocks.network again (0040). A build made with `-PbitbrowserNoLog`
+or a release build has no row and no log.
+
+The owner's way, since his headset's own browser won't download from the
+plain-http drop page: install the dev build from browser.bitblocks.network,
+then set the row to the laptop's address.
+
 ## What it keeps
 
 **Debug (test) builds only.** `BitBrowserDebugLog.start()` and `record()` do
@@ -93,7 +116,7 @@ The headset's address is in its Wi-Fi settings (it was 192.168.68.51).
 the addresses you visit.** That is the trade the owner accepted for test
 builds. Use it on a home network you trust.
 
-**A test build also follows whichever laptop it was last installed from**
+**While the log is on, a build also follows whichever laptop it was last installed from**
 (wolvic 0038). Downloading `/apk` or `/apk/bitbrowser-*.apk` from a
 private-network address (http, 192.168.x.x, 10.x, 172.16–31.x) makes that
 address the test laptop: the log is sent there from then on. So someone on the

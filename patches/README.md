@@ -90,6 +90,9 @@ A test build updates itself from its laptop's drop page (/newest.json):
 Install / Not now, then the headset's installer (wolvic 0039). Every other
 dev build asks browser.bitblocks.network/updates/dev.json once a day, for this
 repository's GitHub releases; Settings › Privacy turns it off (wolvic 0040).
+The debug log, the drop window and the laptop are switched on at run time, in
+Developer options › "Send my debug log to a laptop"; off for strangers
+(wolvic 0041).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

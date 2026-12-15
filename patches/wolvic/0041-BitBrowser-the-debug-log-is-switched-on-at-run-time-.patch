@@ -1,0 +1,419 @@
+From 023d692ccacdf4fab569948477369ec190cd6da8 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:53:14 -0500
+Subject: [PATCH] BitBrowser: the debug log is switched on at run time, in
+ Developer options
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The owner, 2026-12-15: his Quest Browser can't download from the plain-http
+drop page, so he installs from the site, and wants his log anyway. One kind of
+dev build for everyone, with the laptop turned on at run time.
+
+Developer options › "Send my debug log to a laptop" (every dev build; off
+and empty unless the build was made with -PbitbrowserLogTo, which only
+pre-fills it). Saved (http, a private address, a port), it turns on all a
+LogTo build did: the log sent to the laptop and served on 8899, the drop
+window beside home, laptop-follows (0038, now only while on, so a stranger's
+build never learns one) and updates from the laptop (0039). Cleared, all of
+it stops, what was kept is forgotten, and updates come from the site again
+(0040). The engine's own log and message log are command-line switches, so
+those follow at the next launch.
+
+-PbitbrowserNoLog still makes a build that can never have the log.
+
+Also: ensureDevWindows no longer moves every tab when the build has no
+baked-in address (its stale-address check matched "").
+
+BitBrowserLaptop.resolve is the rule, tested plainly: off for strangers,
+pre-filled, cleared, moved, invalid, never in a NoLog or release build.
+sourceFor follows the setting. No unit test reaches a network.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/RuntimeImpl.java  | 12 ++--
+ .../igalia/wolvic/browser/SettingsStore.java  | 24 +++++---
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  4 +-
+ .../settings/DeveloperOptionsView.java        |  9 ++-
+ .../wolvic/utils/BitBrowserDebugLog.java      | 59 ++++++++++++++++---
+ .../wolvic/utils/BitBrowserDevUpdate.java     | 10 ++--
+ .../igalia/wolvic/utils/BitBrowserLaptop.java | 29 +++++++++
+ app/src/main/res/values/strings.xml           |  2 +-
+ .../wolvic/utils/BitBrowserDevUpdateTest.java | 10 ++--
+ .../wolvic/utils/BitBrowserLaptopTest.java    | 16 +++++
+ 10 files changed, 138 insertions(+), 37 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index c8d8d59..32e27b1 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -186,12 +186,14 @@ public class RuntimeImpl implements WRuntime {
+         PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
+ 
+         CommandLine.init(new String[] {});
+-        // BitBrowser: not in a test build made without the test log (-PbitbrowserNoLog).
+-        if (BuildConfig.DEBUG && com.igalia.wolvic.BuildConfig.BITBROWSER_TEST_LOG)
++        // BitBrowser: the engine's own log, only while the debug log is on (Developer options ›
++        // "Send my debug log to a laptop", wolvic 0041). Read once here, so a change applies at
++        // the next launch.
++        if (com.igalia.wolvic.utils.BitBrowserDebugLog.enabled())
+             CommandLine.getInstance().appendSwitchWithValue("enable-logging", "stderr");
+-        // BitBrowser: a test build logs each message between windows and frames (who to whom,
+-        // its "t" and "nonce" only). Never in a release build: it shows the addresses visited.
+-        if (!com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO.isEmpty())
++        // BitBrowser: each message between windows and frames (who to whom, its "t" and "nonce"
++        // only), the same way. Never in a release build: it shows the addresses visited.
++        if (com.igalia.wolvic.utils.BitBrowserDebugLog.enabled())
+             CommandLine.getInstance().appendSwitch("bitbrowser-log-messages");
+ 
+         // Disable AndroidUseCorrectWindowBounds (enabled by the field-trial testing config in
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index eece3e8..6617d28 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -492,17 +492,20 @@ public class SettingsStore {
+      * {@link #learnBitBrowserLaptop}), or set by hand in Developer options; until then, the
+      * address the build was made with. Laptops change address, and a build mustn't be stuck on
+      * a gone one (2026-12-14: the owner's build kept sending to a laptop that was gone).
+-     * Empty in builds without a test log.
++     * Since wolvic 0041 it's switched at run time: Developer options › "Send my debug log to a
++     * laptop". Empty means off: no log, no drop window, updates from the site.
+      */
+     public @NonNull String getBitBrowserLaptop() {
+-        if (BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
+-            return "";
+-        }
+-        String laptop = mPrefs.getString(mContext.getString(R.string.settings_key_bitbrowser_laptop), "");
+-        return isBitBrowserLaptopAddress(laptop) ? laptop : BuildConfig.BITBROWSER_LOG_TO;
++        String key = mContext.getString(R.string.settings_key_bitbrowser_laptop);
++        String saved = mPrefs.getString(key, "");
++        String laptop = com.igalia.wolvic.utils.BitBrowserLaptop.resolve(
++                BuildConfig.DEBUG && BuildConfig.BITBROWSER_TEST_LOG, mPrefs.contains(key),
++                isBitBrowserLaptopAddress(saved), saved, BuildConfig.BITBROWSER_LOG_TO);
++        com.igalia.wolvic.utils.BitBrowserLaptop.use(laptop);
++        return laptop;
+     }
+ 
+-    /** Saves the laptop's address (http://host:port, nothing after); empty goes back to the build's. */
++    /** Saves the laptop's address (http://host:port, nothing after); empty, or not one, turns it off. */
+     public void setBitBrowserLaptop(@Nullable String aLaptop) {
+         String laptop = aLaptop == null ? "" : aLaptop.trim();
+         if (laptop.endsWith("/")) {
+@@ -514,7 +517,9 @@ public class SettingsStore {
+         if (!isBitBrowserLaptopAddress(laptop)) {
+             laptop = "";
+         }
+-        mPrefs.edit().putString(mContext.getString(R.string.settings_key_bitbrowser_laptop), laptop).apply();
++        mPrefs.edit().putString(mContext.getString(R.string.settings_key_bitbrowser_laptop), laptop).commit();
++        getBitBrowserLaptop();
++        com.igalia.wolvic.utils.BitBrowserDebugLog.changed(mContext);
+     }
+ 
+     /**
+@@ -523,7 +528,8 @@ public class SettingsStore {
+      * test log carries the addresses visited.
+      */
+     public void learnBitBrowserLaptop(@Nullable String aDownload) {
+-        if (BuildConfig.BITBROWSER_LOG_TO.isEmpty() || aDownload == null) {
++        // Only while the log is on: a build whose visitor hasn't turned it on never learns one.
++        if (aDownload == null || getBitBrowserLaptop().isEmpty()) {
+             return;
+         }
+         android.net.Uri uri = android.net.Uri.parse(aDownload);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 3bc34fe..19512f1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -897,7 +897,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 centerTwoWindows();
+                 return;
+             }
+-            if (uri != null && !old.equals(base) && uri.startsWith(old)) {
++            if (uri != null && !old.isEmpty() && !old.equals(base) && uri.startsWith(old)) {
+                 session.loadUri(drop);
+                 Log.i(LOGTAG, "BitBrowser dev: the drop page follows the laptop to " + base);
+                 centerTwoWindows();
+@@ -937,7 +937,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+      * centres. Recentering the view undoes it, as it does any turn.
+      */
+     public void centerTwoWindows() {
+-        String logTo = com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO;
++        String logTo = SettingsStore.getInstance(mContext).getBitBrowserLaptop();
+         if (logTo == null || logTo.isEmpty()) {
+             return;
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+index c94583e..5f2e52f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+@@ -50,13 +50,16 @@ class DeveloperOptionsView extends SettingsView {
+         // Footer
+         mBinding.footerLayout.setFooterButtonClickListener(mResetListener);
+ 
+-        // BitBrowser, test builds: the laptop's address, learned from the drop page or set here.
+-        if (!com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
++        // BitBrowser, dev builds: "Send my debug log to a laptop" (wolvic 0041). Empty is off;
++        // learned from the drop page while on, or typed here.
++        if (com.igalia.wolvic.utils.BitBrowserDebugLog.allowed()) {
+             mBinding.bitbrowserLaptopEdit.setVisibility(View.VISIBLE);
+             mBinding.bitbrowserLaptopEdit.setHint1(getContext().getString(R.string.bitbrowser_laptop_hint));
+-            mBinding.bitbrowserLaptopEdit.setDefaultFirstValue(com.igalia.wolvic.BuildConfig.BITBROWSER_LOG_TO);
++            mBinding.bitbrowserLaptopEdit.setDefaultFirstValue("");
+             mBinding.bitbrowserLaptopEdit.setFirstText(SettingsStore.getInstance(getContext()).getBitBrowserLaptop());
+             mBinding.bitbrowserLaptopEdit.setOnSaveClickedListener(mLaptopListener);
++        }
++        if (!SettingsStore.getInstance(getContext()).getBitBrowserLaptop().isEmpty()) {
+             mBinding.bitbrowserDevUpdateButton.setVisibility(View.VISIBLE);
+             mBinding.bitbrowserDevUpdateButton.setOnClickListener(v -> {
+                 if (getContext() instanceof android.app.Activity) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+index 27bd13c..ec350f3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -67,11 +67,16 @@ public final class BitBrowserDebugLog {
+ 
+     private BitBrowserDebugLog() {}
+ 
+-    /** Whether events are kept: a debug build only, unless built with -PbitbrowserNoLog. */
+-    public static boolean enabled() {
++    /** Whether this build can have the log at all: a debug build, unless built with -PbitbrowserNoLog. */
++    public static boolean allowed() {
+         return BuildConfig.DEBUG && BuildConfig.BITBROWSER_TEST_LOG;
+     }
+ 
++    /** Whether events are kept and sent now: allowed, and a laptop set in Developer options (wolvic 0041). */
++    public static boolean enabled() {
++        return allowed() && !BitBrowserLaptop.current().isEmpty();
++    }
++
+     /** Keeps one event (and writes it to the system log, tag BitBrowserDebugLog). */
+     public static void record(@NonNull String kind, @NonNull String text) {
+         if (!enabled()) {
+@@ -92,7 +97,7 @@ public final class BitBrowserDebugLog {
+     }
+ 
+     private static void queue(@NonNull String line) {
+-        if (BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
++        if (!enabled()) {
+             return;
+         }
+         synchronized (sPending) {
+@@ -128,16 +133,49 @@ public final class BitBrowserDebugLog {
+      * Application too, and a second copy sent every logcat line twice.
+      */
+     public static synchronized void start(@NonNull android.content.Context context) {
+-        if (!enabled() || sStarted || BitBrowserLaptop.underUnitTest()) {
++        if (!allowed() || sStarted || BitBrowserLaptop.underUnitTest()) {
+             return;
+         }
+         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
+                 && !context.getPackageName().equals(android.app.Application.getProcessName())) {
+             return;
+         }
+-        sStarted = true;
+         sContext = context.getApplicationContext();
+-        if (!BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
++        // Reads the setting, which also keeps BitBrowserLaptop.current() for enabled().
++        com.igalia.wolvic.browser.SettingsStore.getInstance(sContext).getBitBrowserLaptop();
++        if (enabled()) {
++            begin();
++        }
++    }
++
++    /**
++     * The laptop was set or cleared in Developer options (wolvic 0041): starts the log if it's on
++     * now; if it's off, forgets what was kept, and the threads already running send and serve
++     * nothing more.
++     */
++    public static synchronized void changed(@NonNull android.content.Context context) {
++        if (!allowed() || BitBrowserLaptop.underUnitTest() || sContext == null) {
++            return;
++        }
++        if (enabled()) {
++            begin();
++            record("debuglog", "sending to '" + laptop() + "'");
++        } else {
++            synchronized (sEvents) {
++                sEvents.clear();
++            }
++            synchronized (sPending) {
++                sPending.clear();
++            }
++        }
++    }
++
++    private static synchronized void begin() {
++        if (sStarted) {
++            return;
++        }
++        sStarted = true;
++        {
+             Thread push = new Thread(BitBrowserDebugLog::push, "BitBrowserDebugLog-push");
+             push.setDaemon(true);
+             push.start();
+@@ -170,6 +208,9 @@ public final class BitBrowserDebugLog {
+ 
+     private static void answer(@NonNull Socket socket) {
+         try (Socket s = socket) {
++            if (!enabled()) {
++                return;  // Turned off since: nothing is served.
++            }
+             s.setSoTimeout(10000);
+             BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.US_ASCII));
+             String request = in.readLine();
+@@ -255,7 +296,11 @@ public final class BitBrowserDebugLog {
+                 body.append(line).append('\n');
+             }
+             boolean sent = false;
+-            String to = laptop() + "/push";
++            String at = laptop();
++            if (at.isEmpty() || !enabled()) {
++                continue;  // Turned off since: the batch is dropped, never sent.
++            }
++            String to = at + "/push";
+             try {
+                 HttpURLConnection c = (HttpURLConnection) new URL(to).openConnection();
+                 c.setConnectTimeout(3000);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+index 9cfb3e3..b698fe1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+@@ -49,7 +49,7 @@ import java.util.concurrent.Executors;
+  * BitBrowser updates itself (the owner, 2026-12-14 and 2026-12-15). One updater, two sources:
+  *
+  * <ul>
+- * <li>A test build with a laptop (built with a log address) asks the laptop's drop page,
++ * <li>A dev build with a laptop set (Developer options, wolvic 0041) asks the laptop's drop page,
+  *     {@code <laptop>/newest.json}, at every launch (wolvic 0039).</li>
+  * <li>Every other dev build (debug-signed, such as the testers' build on GitHub Releases) asks
+  *     {@link #SITE}, at most once a day (wolvic 0040). Its file is a GitHub release asset.</li>
+@@ -125,16 +125,16 @@ public final class BitBrowserDevUpdate {
+      * build asks neither (its signed-manifest check, docs/updates.md, isn't built yet).
+      */
+     @VisibleForTesting
+-    static Source sourceFor(boolean debug, @NonNull String builtLogTo, @NonNull String laptop) {
++    static Source sourceFor(boolean debug, @NonNull String laptop) {
+         if (!debug) {
+             return Source.NONE;
+         }
+-        return !builtLogTo.isEmpty() && !laptop.isEmpty() ? Source.LAPTOP : Source.SITE;
++        return !laptop.isEmpty() ? Source.LAPTOP : Source.SITE;
+     }
+ 
++    /** Since wolvic 0041 the laptop is switched at run time: set means LAPTOP, empty means SITE. */
+     private static Source source(@NonNull Context context) {
+-        return sourceFor(BuildConfig.DEBUG, BuildConfig.BITBROWSER_LOG_TO,
+-                SettingsStore.getInstance(context).getBitBrowserLaptop());
++        return sourceFor(BuildConfig.DEBUG, SettingsStore.getInstance(context).getBitBrowserLaptop());
+     }
+ 
+     /** Whether this build can check at all; the Privacy setting is separate. Never under unit tests. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
+index e3812d2..bb5b696 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLaptop.java
+@@ -9,6 +9,35 @@ import androidx.annotation.Nullable;
+ public final class BitBrowserLaptop {
+     private BitBrowserLaptop() {}
+ 
++    /** The laptop now, or "" when the debug log is off (wolvic 0041). Kept by SettingsStore. */
++    private static volatile String sLaptop = "";
++
++    public static String current() {
++        return sLaptop;
++    }
++
++    public static void use(@Nullable String aLaptop) {
++        sLaptop = aLaptop == null ? "" : aLaptop;
++    }
++
++    /**
++     * Which laptop a build sends its debug log to (wolvic 0041: switched at run time, in
++     * Developer options). Nothing in a build that can't have the log (release, or
++     * -PbitbrowserNoLog). Otherwise what the visitor saved, where an empty or invalid one means
++     * off; and until they've saved anything, the address the build was made with
++     * (-PbitbrowserLogTo), which is "" for the site's dev builds: off for strangers.
++     */
++    public static String resolve(boolean allowed, boolean saved, boolean savedValid, @Nullable String savedValue,
++                                 @Nullable String builtLogTo) {
++        if (!allowed) {
++            return "";
++        }
++        if (saved) {
++            return savedValid && savedValue != null ? savedValue : "";
++        }
++        return builtLogTo == null ? "" : builtLogTo;
++    }
++
+     /** 10/8, 172.16/12, 192.168/16, or a .local name: the visitor's own network. */
+     public static boolean isPrivateHost(@Nullable String aHost) {
+         if (aHost == null || aHost.isEmpty()) {
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index f27c0bb..29f7b42 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2776,7 +2776,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_menu_tabs" translatable="false">Tabs</string>
+     <string name="bitbrowser_door" translatable="false">Home page door leads to</string>
+     <string name="bitbrowser_door_hint" translatable="false">Cyberspace (default)</string>
+-    <string name="bitbrowser_laptop" translatable="false">Test laptop (log and drop page)</string>
++    <string name="bitbrowser_laptop" translatable="false">Send my debug log to a laptop (it includes every address you visit; empty is off; restart BitBrowser for the engine\'s own log)</string>
+     <string name="bitbrowser_laptop_hint" translatable="false">http://192.168.x.x:8898</string>
+     <string name="bitbrowser_dev_update" translatable="false">Check for a newer test build</string>
+     <string name="bitbrowser_update_check" translatable="false">Check for updates (at launch, once a day; sends nothing but the request)</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+index cfa0335..6a893e6 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+@@ -94,11 +94,11 @@ public class BitBrowserDevUpdateTest {
+ 
+     @Test
+     public void aLaptopBuildAsksItsLaptopEveryOtherDevBuildTheSiteAReleaseNeither() {
+-        assertEquals(BitBrowserDevUpdate.Source.LAPTOP, BitBrowserDevUpdate.sourceFor(true, LAPTOP, LAPTOP));
+-        assertEquals(BitBrowserDevUpdate.Source.SITE, BitBrowserDevUpdate.sourceFor(true, "", ""));
+-        assertEquals(BitBrowserDevUpdate.Source.SITE, BitBrowserDevUpdate.sourceFor(true, LAPTOP, ""));
+-        assertEquals(BitBrowserDevUpdate.Source.NONE, BitBrowserDevUpdate.sourceFor(false, "", ""));
+-        assertEquals(BitBrowserDevUpdate.Source.NONE, BitBrowserDevUpdate.sourceFor(false, LAPTOP, LAPTOP));
++        // wolvic 0041: the laptop is the run-time setting, so a set laptop means LAPTOP, empty SITE.
++        assertEquals(BitBrowserDevUpdate.Source.LAPTOP, BitBrowserDevUpdate.sourceFor(true, LAPTOP));
++        assertEquals(BitBrowserDevUpdate.Source.SITE, BitBrowserDevUpdate.sourceFor(true, ""));
++        assertEquals(BitBrowserDevUpdate.Source.NONE, BitBrowserDevUpdate.sourceFor(false, ""));
++        assertEquals(BitBrowserDevUpdate.Source.NONE, BitBrowserDevUpdate.sourceFor(false, LAPTOP));
+         assertTrue(BitBrowserDevUpdate.SITE.startsWith("https://browser.bitblocks.network/"));
+     }
+ 
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
+index 916b91c..484ddcd 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLaptopTest.java
+@@ -1,5 +1,6 @@
+ package com.igalia.wolvic.utils;
+ 
++import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
+@@ -23,4 +24,19 @@ public class BitBrowserLaptopTest {
+         assertFalse(BitBrowserLaptop.isPrivateHost(""));
+         assertFalse(BitBrowserLaptop.isPrivateHost(null));
+     }
++
++    private static final String LAPTOP = "http://192.168.68.82:8898";
++
++    @Test
++    public void theLogIsOnlyWhereTheVisitorTurnedItOn() {
++        // wolvic 0041: resolve(allowed, saved, savedValid, savedValue, builtLogTo)
++        assertEquals("a site build, nothing saved: off for strangers", "", BitBrowserLaptop.resolve(true, false, false, null, ""));
++        assertEquals("a site build, turned on", LAPTOP, BitBrowserLaptop.resolve(true, true, true, LAPTOP, ""));
++        assertEquals("turned on, then cleared", "", BitBrowserLaptop.resolve(true, true, false, "", ""));
++        assertEquals("a laptop build, nothing saved: pre-filled", LAPTOP, BitBrowserLaptop.resolve(true, false, false, null, LAPTOP));
++        assertEquals("a laptop build, cleared: off", "", BitBrowserLaptop.resolve(true, true, false, "", LAPTOP));
++        assertEquals("a laptop build, moved", "http://10.0.0.5:8898", BitBrowserLaptop.resolve(true, true, true, "http://10.0.0.5:8898", LAPTOP));
++        assertEquals("not a valid laptop: off", "", BitBrowserLaptop.resolve(true, true, false, "https://example.com", LAPTOP));
++        assertEquals("a release or -PbitbrowserNoLog build: never", "", BitBrowserLaptop.resolve(false, true, true, LAPTOP, LAPTOP));
++    }
+ }
+-- 
+2.43.0
+
