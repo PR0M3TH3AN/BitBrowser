@@ -1,0 +1,420 @@
+From 4ffeb38137c69189ba1041ce6ef97a4d32b79867 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 22:25:23 -0500
+Subject: [PATCH] BitBrowser: a passthrough-camera probe for test builds
+
+Before the QR sign-in is built (docs/qr-scan.md), one question: does
+Horizon OS give BitBrowser the headset's passthrough camera while its
+OpenXR session runs, in the browser and during a world?
+
+A debug build made with -PbitbrowserCameraSpike asks for
+horizonos.permission.HEADSET_CAMERA once per launch (after the microphone's
+question, since two at once cancel one), then probes 5 s later in the
+browser and 6 s into each world. The probe lists the cameras and Meta's tags
+on them, opens one (a passthrough one if marked), reads frames for 3 s, and
+logs only numbers: sizes, the count, timings and one brightness value. Each
+frame is closed as soon as it's measured; nothing is kept, saved or sent.
+Each probe ends with a RESULT line.
+
+The permission and an optional camera feature (required=false) are declared
+in the debug manifest only. Other builds don't ask.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              |   5 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  25 +-
+ .../wolvic/utils/BitBrowserCameraSpike.java   | 277 ++++++++++++++++++
+ app/src/debug/AndroidManifest.xml             |   6 +
+ 4 files changed, 310 insertions(+), 3 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserCameraSpike.java
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 540ee04..56e08c3 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -124,6 +124,9 @@ android {
+         // BitBrowser: the test log (events kept and served in the headset, engine logging to
+         // stderr). Debug builds only, and not with -PbitbrowserNoLog.
+         buildConfigField "boolean", "BITBROWSER_TEST_LOG", "false"
++        // BitBrowser: the passthrough-camera probe (BitBrowserCameraSpike), only in a debug build
++        // made with -PbitbrowserCameraSpike.
++        buildConfigField "boolean", "BITBROWSER_CAMERA_SPIKE", "false"
+         buildConfigField "Boolean", "CN_FIRST_RUN_IN_PHONE_UI", "false"
+         buildConfigField "Boolean", "FXA_USE_CHINA_SERVER", "false"
+         buildConfigField "String[]", "SPEECH_SERVICES", "{ com.igalia.wolvic.speech.SpeechServices.VOSK }"
+@@ -213,6 +216,8 @@ android {
+             def logTo = noLog ? '' : (project.findProperty('bitbrowserLogTo') ?: '')
+             buildConfigField "String", "BITBROWSER_LOG_TO", "\"${logTo}\""
+             buildConfigField "boolean", "BITBROWSER_TEST_LOG", noLog ? "false" : "true"
++            buildConfigField "boolean", "BITBROWSER_CAMERA_SPIKE",
++                    project.hasProperty('bitbrowserCameraSpike') ? "true" : "false"
+             // BitBrowser: a build with a debug-log address is a dev build, and says so in the
+             // headset's library (the owner, 2026-12-11). Release builds keep "BitBrowser".
+             // -PbitbrowserBuildTag=<tag> names a test build apart from the others ("BitBrowser
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 4a0ed0a..dcc6bbc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -702,23 +702,37 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         super.onResume();
+         ((VRBrowserApplication)getApplication()).setCurrentActivity(this);
+         getLifecycleRegistry().setCurrentState(Lifecycle.State.RESUMED);
+-        askForMicrophoneOnce();
++        // The camera probe's question waits for the microphone's answer: two at once cancel one.
++        if (!askForMicrophoneOnce()) {
++            askCameraSpikeOnce();
++        }
++    }
++
++    // BitBrowser: the camera probe asks once per launch, in test builds made for it only.
++    private boolean mCameraSpikeAsked;
++
++    private void askCameraSpikeOnce() {
++        if (!mCameraSpikeAsked) {
++            mCameraSpikeAsked = true;
++            com.igalia.wolvic.utils.BitBrowserCameraSpike.askAtStart(this);
++        }
+     }
+ 
+     // BitBrowser: the headset's own microphone question, asked once at the start rather than
+     // in the middle of a world (where it pulls the visitor out). Declining is remembered by the
+     // system; a world then gets no microphone until it's allowed in the headset's settings.
+-    private void askForMicrophoneOnce() {
++    private boolean askForMicrophoneOnce() {
+         String key = "bitbrowser_mic_asked";
+         android.content.SharedPreferences prefs =
+                 androidx.preference.PreferenceManager.getDefaultSharedPreferences(this);
+         if (prefs.getBoolean(key, false)
+                 || checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                         == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+-            return;
++            return false;
+         }
+         prefs.edit().putBoolean(key, true).apply();
+         requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 7301);
++        return true;
+     }
+ 
+     @Override
+@@ -1402,6 +1416,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             }
+         });
+         mImmersiveStartMs = SystemClock.elapsedRealtime();
++        com.igalia.wolvic.utils.BitBrowserCameraSpike.onEnterWorld(this);
+ 
+         PauseCompositorRunnable runnable = new PauseCompositorRunnable();
+ 
+@@ -2277,6 +2292,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Deprecated
+     public void onRequestPermissionsResult(int requestCode, @NonNull  String[] permissions, @NonNull int[] grantResults) {
+         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
++        com.igalia.wolvic.utils.BitBrowserCameraSpike.onPermissionResult(this, requestCode, permissions, grantResults);
++        if (requestCode == 7301) {
++            askCameraSpikeOnce();
++        }
+ 
+         runOnUiThread(() -> {
+             for (PermissionListener listener : mPermissionListeners) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserCameraSpike.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserCameraSpike.java
+new file mode 100644
+index 0000000..bd05c05
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserCameraSpike.java
+@@ -0,0 +1,277 @@
++package com.igalia.wolvic.utils;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.pm.PackageManager;
++import android.graphics.ImageFormat;
++import android.hardware.camera2.CameraCaptureSession;
++import android.hardware.camera2.CameraCharacteristics;
++import android.hardware.camera2.CameraDevice;
++import android.hardware.camera2.CameraManager;
++import android.hardware.camera2.CaptureRequest;
++import android.hardware.camera2.params.StreamConfigurationMap;
++import android.media.Image;
++import android.media.ImageReader;
++import android.os.Handler;
++import android.os.HandlerThread;
++import android.os.SystemClock;
++import android.util.Log;
++import android.util.Size;
++
++import androidx.annotation.NonNull;
++
++import com.igalia.wolvic.BuildConfig;
++
++import java.nio.ByteBuffer;
++import java.util.Arrays;
++import java.util.Collections;
++
++/**
++ * BitBrowser: a test-build-only probe (built with -PbitbrowserCameraSpike) that answers one
++ * question before the QR sign-in is built (docs/qr-scan.md): does Horizon OS give BitBrowser
++ * the headset's passthrough camera while its OpenXR session runs, in the browser and during a
++ * world? It asks for the camera, lists the cameras and Meta's tags on them, opens one, reads
++ * frames for three seconds and logs only numbers: sizes, a count, timings and one brightness
++ * value. No frame is kept, saved or sent; each is closed as soon as it's measured.
++ */
++public final class BitBrowserCameraSpike {
++    private static final String TAG = "BitBrowserCamera";
++    public static final String PERMISSION = "horizonos.permission.HEADSET_CAMERA";
++    public static final int REQUEST = 7302;
++    private static final long READ_MS = 3000;
++
++    private static HandlerThread sThread;
++    private static boolean sBusy;
++
++    private BitBrowserCameraSpike() {}
++
++    public static boolean enabled() {
++        return BuildConfig.DEBUG && BuildConfig.BITBROWSER_CAMERA_SPIKE;
++    }
++
++    private static void log(String text) {
++        Log.i(TAG, text);
++        BitBrowserDebugLog.record("camera", text);
++    }
++
++    /** At start: ask for the camera once (the headset's own question), then probe in the browser. */
++    public static void askAtStart(@NonNull Activity activity) {
++        if (!enabled()) {
++            return;
++        }
++        int state = activity.checkSelfPermission(PERMISSION);
++        log("spike on; " + PERMISSION + " "
++                + (state == PackageManager.PERMISSION_GRANTED ? "already granted" : "not granted, asking"));
++        if (state == PackageManager.PERMISSION_GRANTED) {
++            probeLater(activity, "browser", 8000);
++        } else {
++            activity.requestPermissions(new String[]{PERMISSION}, REQUEST);
++        }
++    }
++
++    /** The answer to askAtStart's question. */
++    public static void onPermissionResult(@NonNull Activity activity, int requestCode,
++                                          @NonNull String[] permissions, @NonNull int[] results) {
++        if (!enabled() || requestCode != REQUEST) {
++            return;
++        }
++        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
++        log("permission answer: " + Arrays.toString(permissions) + " -> " + (granted ? "granted" : "refused"));
++        if (granted) {
++            probeLater(activity, "browser", 5000);
++        }
++    }
++
++    /** On entering a world (WebXR): probe again while it runs. */
++    public static void onEnterWorld(@NonNull Context context) {
++        if (enabled()) {
++            probeLater(context, "world", 6000);
++        }
++    }
++
++    private static synchronized Handler handler() {
++        if (sThread == null) {
++            sThread = new HandlerThread("BitBrowserCameraSpike");
++            sThread.start();
++        }
++        return new Handler(sThread.getLooper());
++    }
++
++    private static void probeLater(Context context, String where, long delayMs) {
++        Context app = context.getApplicationContext();
++        handler().postDelayed(() -> probe(app, where), delayMs);
++    }
++
++    private static synchronized void probe(Context context, String where) {
++        if (sBusy) {
++            log(where + ": a probe is already running; skipped");
++            return;
++        }
++        if (context.checkSelfPermission(PERMISSION) != PackageManager.PERMISSION_GRANTED) {
++            log(where + ": no camera permission; not probed");
++            return;
++        }
++        CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
++        String chosen = null;
++        Size size = null;
++        boolean chosenPassthrough = false;
++        try {
++            String[] ids = manager.getCameraIdList();
++            log(where + ": " + ids.length + " cameras: " + Arrays.toString(ids));
++            for (String id : ids) {
++                CameraCharacteristics c = manager.getCameraCharacteristics(id);
++                StringBuilder tags = new StringBuilder();
++                Integer source = null;
++                for (CameraCharacteristics.Key<?> key : c.getKeys()) {
++                    if (key.getName().startsWith("com.meta")) {
++                        Object value = c.get(key);
++                        tags.append(' ').append(key.getName()).append('=').append(value);
++                        if (key.getName().endsWith("camera_source") && value instanceof Integer) {
++                            source = (Integer) value;
++                        }
++                    }
++                }
++                StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
++                Size[] yuv = map == null ? new Size[0] : map.getOutputSizes(ImageFormat.YUV_420_888);
++                log(where + ": camera " + id + " facing=" + c.get(CameraCharacteristics.LENS_FACING)
++                        + tags + " yuv=" + Arrays.toString(yuv));
++                // Meta marks a passthrough camera with camera_source 0: the first such; otherwise
++                // the first camera with sizes at all.
++                boolean passthrough = source != null && source == 0;
++                if (yuv.length > 0 && (chosen == null || (passthrough && !chosenPassthrough))) {
++                    chosen = id;
++                    size = pick(yuv);
++                    chosenPassthrough = passthrough;
++                }
++            }
++        } catch (Throwable e) {
++            log(where + ": listing failed: " + e);
++            return;
++        }
++        if (chosen == null) {
++            log(where + ": RESULT no usable camera listed");
++            return;
++        }
++        read(manager, chosen, size, where);
++    }
++
++    /** The largest size up to 1280 wide: enough for a phone's code, no more. */
++    private static Size pick(Size[] sizes) {
++        Size best = null;
++        for (Size s : sizes) {
++            if (s.getWidth() <= 1280 && (best == null || s.getWidth() * s.getHeight() > best.getWidth() * best.getHeight())) {
++                best = s;
++            }
++        }
++        return best != null ? best : sizes[0];
++    }
++
++    private static void read(CameraManager manager, String id, Size size, String where) {
++        sBusy = true;
++        Handler h = handler();
++        long opened = SystemClock.elapsedRealtime();
++        ImageReader reader = ImageReader.newInstance(size.getWidth(), size.getHeight(), ImageFormat.YUV_420_888, 2);
++        final int[] frames = {0};
++        final long[] first = {0};
++        reader.setOnImageAvailableListener(r -> {
++            Image image = r.acquireLatestImage();
++            if (image == null) {
++                return;
++            }
++            try {
++                frames[0]++;
++                if (frames[0] == 1) {
++                    first[0] = SystemClock.elapsedRealtime() - opened;
++                    log(where + ": first frame " + image.getWidth() + "x" + image.getHeight()
++                            + " after " + first[0] + " ms, mean brightness " + meanLuma(image) + "/255");
++                }
++            } finally {
++                image.close();
++            }
++        }, h);
++        try {
++            manager.openCamera(id, new CameraDevice.StateCallback() {
++                @Override
++                public void onOpened(@NonNull CameraDevice camera) {
++                    log(where + ": camera " + id + " opened in " + (SystemClock.elapsedRealtime() - opened)
++                            + " ms, asking " + size.getWidth() + "x" + size.getHeight());
++                    try {
++                        camera.createCaptureSession(Collections.singletonList(reader.getSurface()),
++                                new CameraCaptureSession.StateCallback() {
++                                    @Override
++                                    public void onConfigured(@NonNull CameraCaptureSession session) {
++                                        try {
++                                            CaptureRequest.Builder b = camera.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
++                                            b.addTarget(reader.getSurface());
++                                            session.setRepeatingRequest(b.build(), null, h);
++                                        } catch (Throwable e) {
++                                            log(where + ": RESULT capture failed: " + e);
++                                        }
++                                        h.postDelayed(() -> {
++                                            log(where + ": RESULT " + (frames[0] > 0 ? "yes" : "no")
++                                                    + ", " + frames[0] + " frames in " + READ_MS + " ms"
++                                                    + (frames[0] > 0 ? " (about " + (frames[0] * 1000 / READ_MS) + " a second)" : ""));
++                                            finish(camera, reader);
++                                        }, READ_MS);
++                                    }
++
++                                    @Override
++                                    public void onConfigureFailed(@NonNull CameraCaptureSession session) {
++                                        log(where + ": RESULT no, the capture session failed to configure");
++                                        finish(camera, reader);
++                                    }
++                                }, h);
++                    } catch (Throwable e) {
++                        log(where + ": RESULT no, session: " + e);
++                        finish(camera, reader);
++                    }
++                }
++
++                @Override
++                public void onDisconnected(@NonNull CameraDevice camera) {
++                    log(where + ": camera disconnected (taken by the system or another app)");
++                    finish(camera, reader);
++                }
++
++                @Override
++                public void onError(@NonNull CameraDevice camera, int error) {
++                    log(where + ": RESULT no, camera error " + error
++                            + " (1 in use, 2 too many open, 3 disabled by policy, 4 device, 5 service)");
++                    finish(camera, reader);
++                }
++            }, h);
++        } catch (Throwable e) {
++            log(where + ": RESULT no, open refused: " + e);
++            reader.close();
++            sBusy = false;
++        }
++    }
++
++    private static void finish(CameraDevice camera, ImageReader reader) {
++        try {
++            camera.close();
++        } catch (Throwable ignored) {
++        }
++        reader.close();
++        sBusy = false;
++    }
++
++    /** One number from the grey plane: shows the frames hold a picture, not black. Nothing else is read. */
++    private static int meanLuma(Image image) {
++        Image.Plane y = image.getPlanes()[0];
++        ByteBuffer buf = y.getBuffer();
++        int row = y.getRowStride(), step = Math.max(1, y.getPixelStride());
++        long sum = 0;
++        int n = 0;
++        for (int r = 0; r < image.getHeight(); r += 16) {
++            for (int x = 0; x < image.getWidth(); x += 16) {
++                int i = r * row + x * step;
++                if (i < buf.limit()) {
++                    sum += buf.get(i) & 0xff;
++                    n++;
++                }
++            }
++        }
++        return n == 0 ? -1 : (int) (sum / n);
++    }
++}
+diff --git a/app/src/debug/AndroidManifest.xml b/app/src/debug/AndroidManifest.xml
+index 791926c..ec5bcd5 100644
+--- a/app/src/debug/AndroidManifest.xml
++++ b/app/src/debug/AndroidManifest.xml
+@@ -1,6 +1,12 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ 
++    <!-- BitBrowser: the headset's passthrough cameras, for the camera probe in test builds
++         (BitBrowserCameraSpike, docs/qr-scan.md). Optional, so a headset without them still
++         installs the app; asked for only in a build made with -PbitbrowserCameraSpike. -->
++    <uses-permission android:name="horizonos.permission.HEADSET_CAMERA"/>
++    <uses-feature android:name="horizonos.feature.HEADSET_CAMERA" android:required="false"/>
++
+     <application android:name=".VRBrowserApplication">
+         <activity android:name=".VRBrowserActivity">
+             <intent-filter>
+-- 
+2.43.0
+

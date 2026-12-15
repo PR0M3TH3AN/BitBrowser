@@ -77,9 +77,14 @@ BitLogin's own top-level `/headset/` page: never to a world, never to a frame, a
 - The scan ends by itself once the code is read, or by the Menu button. Passthrough goes away and
   the world carries on.
 
-## Order of work, after the owner's yes to the decoder download
+## Order of work
+
+The owner said yes to building this (2026-12-14, via the Orchestrator).
 
 1. A test build that only opens the camera, both flat and during a world, and logs one frame's
-   size. This answers the two unknowns.
+   size. This answers the first unknown. It's wolvic 0037: a debug build made with
+   `-PbitbrowserCameraSpike` asks for the camera once, then probes in the browser and during each
+   world, logging lines tagged `BitBrowserCamera` (and `camera` in the test log) that end in
+   `RESULT yes` or `RESULT no`. Frames are measured and closed at once: only numbers are logged.
 2. Decoding and `nswp.scanCode()` on the flat browser.
 3. The passthrough window inside a world.
