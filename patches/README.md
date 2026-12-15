@@ -131,8 +131,9 @@ nothing pressed; never in a private window; Settings' Forget forgets it
 (chromium 0028, wolvic 0056, [docs/place.md](../docs/place.md)).
 `window.nswp.scanCode()`: BitLogin's headset sign-in page asks the headset to
 read the phone's QR code; only that page, at a press, one scan at a time, with
-the room shown and Back to cancel; the decoder is a slot, empty until the owner
-chooses one (chromium 0029, wolvic 0057, [docs/qr-scan.md](../docs/qr-scan.md));
+the room shown and Back to cancel (chromium 0029, wolvic 0057,
+[docs/qr-scan.md](../docs/qr-scan.md)); ZXing's Java core reads the code
+(wolvic 0061, Apache-2.0);
 BitLogin's top-level `/connect/` page may ask too (chromium 0030, wolvic 0058).
 Build E's camera probe also runs in a dev build with the test log on, once a
 launch on the first world, only once the camera was allowed at a scan (wolvic

@@ -2,8 +2,8 @@
 
 Design note, 2026-12-11. The owner's direction (via the Orchestrator): the phone shows a QR code
 and the headset reads it with its cameras. BitLogin writes the spec for what the code carries. This
-note covers BitBrowser's side only. Step 2 is built except for the decoder (chromium 0029, wolvic
-0057, 2026-12-15): see "Order of work".
+note covers BitBrowser's side only. Step 2 is built (chromium 0029-0031, wolvic 0057-0061,
+2026-12-15), with ZXing as the decoder: see "Order of work".
 
 ## Can BitBrowser use the headset's cameras?
 
@@ -87,8 +87,8 @@ The owner said yes to building this (2026-12-14, via the Orchestrator).
    `-PbitbrowserCameraSpike` asks for the camera once, then probes in the browser and during each
    world, logging lines tagged `BitBrowserCamera` (and `camera` in the test log) that end in
    `RESULT yes` or `RESULT no`. Frames are measured and closed at once: only numbers are logged.
-2. Decoding and `nswp.scanCode()` on the flat browser. **Built, 2026-12-15, except the decoder**
-   (chromium 0029, wolvic 0057):
+2. Decoding and `nswp.scanCode()` on the flat browser. **Built, 2026-12-15** (chromium 0029,
+   wolvic 0057; the decoder in wolvic 0061):
    - **The engine:** `window.nswp.scanCode()` is defined only on BitLogin's headset page
      (`nswp_scan.cc`). The browser process checks the committed address, the page being shown and
      the press again, keeps one scan at a time, and tells the app when the asking page goes.
@@ -99,10 +99,10 @@ The owner said yes to building this (2026-12-14, via the Orchestrator).
      leaving ends it.
    - **What's logged:** only `scan` lines saying whether a code was read and its length, never
      the text. No frame is kept, saved or sent.
-   - **The decoder is a slot** (`BitBrowserQrScan.Decoder`). None is in yet, so every scan
-     answers `null` at once, with the log line "no code reader in this build yet". Which decoder
-     goes in is the owner's choice: ZXing's Java core (a download, so his yes), or one written
-     here (MIT, nothing downloaded, less proven on a wide-angle camera).
+   - **The decoder is ZXing's Java core 3.5.4** (`BitBrowserZxing`, wolvic 0061; Apache-2.0,
+     `com.google.zxing:core`, no runtime dependencies; the owner's yes, 2026-12-15). QR only,
+     dark-mode codes too, trying harder for a small code at an angle. Named in the licences
+     text. `BitBrowserZxingTest` reads real codes made by ZXing's writer.
    - Tests: `BitBrowserQrScanTest` (the page rule, the text rule, reading the grey plane).
    - `/connect/` beside `/headset/` (chromium 0030, wolvic 0058, BitLogin's PR 195).
    - **Check 91 without build E** (wolvic 0059): a dev build with the test log on runs build E's

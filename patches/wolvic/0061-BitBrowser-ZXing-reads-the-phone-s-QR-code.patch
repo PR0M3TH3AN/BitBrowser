@@ -1,0 +1,214 @@
+From f52b7c6a70b76e00c0495eb80da55857d7c22f94 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:39:26 -0500
+Subject: [PATCH] BitBrowser: ZXing reads the phone's QR code
+
+The QR decoder is ZXing's Java core 3.5.4 (Apache-2.0, com.google.zxing:core,
+no runtime dependencies; the owner's yes, 2026-12-15): QR only, dark-mode
+codes too, trying harder for a small code at an angle, a fresh reader each
+frame on the scan's camera thread. Named in the licences text. Tested with
+real codes made by ZXing's writer: plain, dark mode, small in a wide frame,
+and an empty frame.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              |  1 +
+ .../igalia/wolvic/utils/BitBrowserQrScan.java |  7 +--
+ .../igalia/wolvic/utils/BitBrowserZxing.java  | 50 +++++++++++++++
+ app/src/main/res/values/strings.xml           |  2 +-
+ .../wolvic/utils/BitBrowserZxingTest.java     | 61 +++++++++++++++++++
+ gradle/libs.versions.toml                     |  3 +
+ 6 files changed, 118 insertions(+), 6 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserZxing.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserZxingTest.java
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 3cd9068..3ff2567 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -695,6 +695,7 @@ dependencies {
+     implementation libs.support.viewpager2
+     implementation libs.constraintlayout
+     implementation libs.gson
++    implementation libs.zxing.core
+     implementation libs.room.runtime
+     annotationProcessor libs.room.compiler
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+index fee593c..feefe7e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+@@ -67,11 +67,8 @@ public final class BitBrowserQrScan {
+         void answer(@Nullable String text);
+     }
+ 
+-    /**
+-     * The decoder. None yet: which one goes in waits for the owner (docs/qr-scan.md, "Decoding
+-     * the QR code"). Until then every scan answers null, and the log says why.
+-     */
+-    private static volatile @Nullable Decoder sDecoder;
++    /** The decoder: ZXing's Java core (wolvic 0061, the owner's choice, 2026-12-15). */
++    private static volatile @Nullable Decoder sDecoder = new BitBrowserZxing();
+ 
+     private static final Handler sMain = new Handler(Looper.getMainLooper());
+     private static @Nullable Answer sAnswer;
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserZxing.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserZxing.java
+new file mode 100644
+index 0000000..bf7d7e4
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserZxing.java
+@@ -0,0 +1,50 @@
++package com.igalia.wolvic.utils;
++
++import com.google.zxing.BarcodeFormat;
++import com.google.zxing.BinaryBitmap;
++import com.google.zxing.DecodeHintType;
++import com.google.zxing.MultiFormatReader;
++import com.google.zxing.PlanarYUVLuminanceSource;
++import com.google.zxing.ReaderException;
++import com.google.zxing.Result;
++import com.google.zxing.common.HybridBinarizer;
++
++import java.util.Collections;
++import java.util.EnumMap;
++import java.util.Map;
++
++/**
++ * BitBrowser (wolvic 0061): the QR decoder, ZXing's Java core (Apache-2.0; the owner's yes,
++ * 2026-12-15). QR codes only, light-on-dark too (a phone in dark mode), trying harder since a
++ * headset's camera sees the phone small and at an angle. Runs on the scan's camera thread, a
++ * fresh reader each frame. Plain Java, so its test needs no Android.
++ */
++public final class BitBrowserZxing implements BitBrowserQrScan.Decoder {
++    private static final Map<DecodeHintType, Object> HINTS = new EnumMap<>(DecodeHintType.class);
++
++    static {
++        HINTS.put(DecodeHintType.POSSIBLE_FORMATS, Collections.singletonList(BarcodeFormat.QR_CODE));
++        HINTS.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
++        HINTS.put(DecodeHintType.ALSO_INVERTED, Boolean.TRUE);
++        HINTS.put(DecodeHintType.CHARACTER_SET, "UTF-8");
++    }
++
++    @Override
++    public String decode(byte[] grey, int width, int height) {
++        if (grey == null || width <= 0 || height <= 0 || grey.length < width * height) {
++            return null;
++        }
++        PlanarYUVLuminanceSource source =
++                new PlanarYUVLuminanceSource(grey, width, height, 0, 0, width, height, false);
++        MultiFormatReader reader = new MultiFormatReader();
++        reader.setHints(HINTS);
++        try {
++            Result result = reader.decodeWithState(new BinaryBitmap(new HybridBinarizer(source)));
++            return result == null ? null : result.getText();
++        } catch (ReaderException e) {
++            return null;
++        } finally {
++            reader.reset();
++        }
++    }
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index bc02d70..8d742bf 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2618,7 +2618,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_test_build_note">Test build: sends a debug log, including addresses visited, to the computer that built it.</string>
+     <string name="bitbrowser_licences_title">Licences</string>
+     <string name="bitbrowser_licences_body">BitBrowser\'s own code is under the MIT licence.
+-    \n\nIt is built on Wolvic, by Igalia, under the Mozilla Public License 2.0, and on Chromium, under the BSD 3-Clause licence. Those parts keep their own licences, and other open-source parts keep theirs.
++    \n\nIt is built on Wolvic, by Igalia, under the Mozilla Public License 2.0, and on Chromium, under the BSD 3-Clause licence. Those parts keep their own licences, and other open-source parts keep theirs. The QR code reader is ZXing, under the Apache License 2.0.
+     \n\nBitBrowser\'s source, and its changes to Wolvic and Chromium, are at github.com/PR0M3TH3AN/BitBrowser.
+     \n\nBitBrowser comes with no warranty of any kind.</string>
+     <string name="privacy_dialog_title">Privacy</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserZxingTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserZxingTest.java
+new file mode 100644
+index 0000000..e177fc3
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserZxingTest.java
+@@ -0,0 +1,61 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
++
++import com.google.zxing.BarcodeFormat;
++import com.google.zxing.EncodeHintType;
++import com.google.zxing.common.BitMatrix;
++import com.google.zxing.qrcode.QRCodeWriter;
++
++import org.junit.Test;
++
++import java.util.Collections;
++
++/** BitBrowser (wolvic 0061): ZXing reads the phone's code from a camera-like grey frame. */
++public class BitBrowserZxingTest {
++    private static final String TEXT = "bitlogin:pair?v=1&c=K7Q2-M9XD&r=wss%3A%2F%2Frelay.example";
++
++    /** A code drawn grey, at {@code scale} pixels a module, at (x, y) in a width*height frame. */
++    private static byte[] frame(String text, int width, int height, int x, int y, int scale,
++                                boolean darkMode) throws Exception {
++        BitMatrix m = new QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, 0, 0,
++                Collections.singletonMap(EncodeHintType.MARGIN, 4));
++        byte[] grey = new byte[width * height];
++        java.util.Arrays.fill(grey, (byte) (darkMode ? 20 : 200));
++        for (int my = 0; my < m.getHeight(); my++) {
++            for (int mx = 0; mx < m.getWidth(); mx++) {
++                boolean dark = m.get(mx, my) != darkMode;
++                for (int dy = 0; dy < scale; dy++) {
++                    for (int dx = 0; dx < scale; dx++) {
++                        grey[(y + my * scale + dy) * width + x + mx * scale + dx] =
++                                (byte) (dark ? 30 : 220);
++                    }
++                }
++            }
++        }
++        return grey;
++    }
++
++    @Test
++    public void readsAPhonesCode() throws Exception {
++        assertEquals(TEXT, new BitBrowserZxing().decode(frame(TEXT, 640, 480, 100, 60, 6, false), 640, 480));
++    }
++
++    @Test
++    public void readsADarkModeCode() throws Exception {
++        assertEquals(TEXT, new BitBrowserZxing().decode(frame(TEXT, 640, 480, 100, 60, 6, true), 640, 480));
++    }
++
++    @Test
++    public void readsASmallCodeInAWideFrame() throws Exception {
++        assertEquals(TEXT, new BitBrowserZxing().decode(frame(TEXT, 1280, 960, 700, 500, 3, false), 1280, 960));
++    }
++
++    @Test
++    public void nothingInAnEmptyFrameOrABadOne() {
++        assertNull(new BitBrowserZxing().decode(new byte[640 * 480], 640, 480));
++        assertNull(new BitBrowserZxing().decode(new byte[10], 640, 480));
++        assertNull(new BitBrowserZxing().decode(null, 640, 480));
++    }
++}
+diff --git a/gradle/libs.versions.toml b/gradle/libs.versions.toml
+index 450d9c2..2292a93 100644
+--- a/gradle/libs.versions.toml
++++ b/gradle/libs.versions.toml
+@@ -26,6 +26,7 @@ geckoviewNightly = "153.0.20260615093007"
+ geckoviewRelease = "153.0.20260810162159"
+ googleMaterial = "1.9.0"
+ gson = "2.10.1"
++zxing-core = "3.5.4"
+ huaweiAGConnectCore = "1.9.1.301"
+ huaweiAGConnectCoreHarmony = "1.1.0.300"
+ huaweiHmsHiAnalytics = "6.3.2.300"
+@@ -105,6 +106,8 @@ geckoview-release-arm64 = { module = "org.mozilla.geckoview:geckoview-omni-arm64
+ geckoview-release-x64 = { module = "org.mozilla.geckoview:geckoview-omni-x86_64", version.ref = "geckoviewRelease" }
+ # GSON
+ gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
++# BitBrowser (wolvic 0061): ZXing's Java core reads the phone's QR code (Apache-2.0).
++zxing-core = { module = "com.google.zxing:core", version.ref = "zxing-core" }
+ # Huawei
+ huawei-agconnect-core = { module = "com.huawei.agconnect:agconnect-core", version.ref = "huaweiAGConnectCore" }
+ huawei-agconnect-agcp = { module = "com.huawei.agconnect:agcp", version.ref = "huaweiAGConnectCore" }
+-- 
+2.43.0
+
