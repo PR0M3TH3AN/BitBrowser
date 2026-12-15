@@ -104,4 +104,12 @@ The owner said yes to building this (2026-12-14, via the Orchestrator).
      goes in is the owner's choice: ZXing's Java core (a download, so his yes), or one written
      here (MIT, nothing downloaded, less proven on a wide-angle camera).
    - Tests: `BitBrowserQrScanTest` (the page rule, the text rule, reading the grey plane).
+   - `/connect/` beside `/headset/` (chromium 0030, wolvic 0058, BitLogin's PR 195).
+   - **Check 91 without build E** (wolvic 0059): a dev build with the test log on runs build E's
+     probe once a launch, on the first world entered, once the camera was allowed at a scan. The
+     same `camera … RESULT yes/no` lines.
+   - **The trial** (chromium 0031, wolvic 0060): a debug build made with
+     `-PbitbrowserScanTest=<https origin>` lets a stand-in BitLogin served on the test runner
+     (never live) scan from its `/headset/` and `/connect/`, and reads `scan-picture.png` from the
+     app's files in place of the camera. Live BitLogin is checked only by the owner on his Quest.
 3. The passthrough window inside a world.

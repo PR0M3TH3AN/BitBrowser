@@ -1,0 +1,218 @@
+From 118ce3c1ce1ee331edee3975b8e84741f1077282 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:34:44 -0500
+Subject: [PATCH] BitBrowser: a trial build's stand-in BitLogin may scan
+
+For the end-to-end trial on the test runner only: the app may name a
+stand-in BitLogin origin (Tab.setScanTestOrigin, set only by a debug build
+made with -PbitbrowserScanTest), passed to renderers as
+--bitbrowser-scan-test-origin. Its /headset/ and /connect/ pages may then
+scan, under the same rules (top-level, a press, checked in the browser
+process and the app). Unset, the rule is exactly as before: live BitLogin's
+two hosts, no port.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/bitbrowser/nswp_scan.cc           | 58 ++++++++++++++++++++++--
+ wolvic/bitbrowser/nswp_scan.h            | 13 ++++++
+ wolvic/browser/tab_jni.cc                |  8 ++++
+ wolvic/java/org/chromium/wolvic/Tab.java | 10 ++++
+ wolvic/wolvic_content_browser_client.cc  |  2 +
+ 5 files changed, 88 insertions(+), 3 deletions(-)
+
+diff --git a/wolvic/bitbrowser/nswp_scan.cc b/wolvic/bitbrowser/nswp_scan.cc
+index c52b2f1c06..50f2dd2289 100644
+--- a/wolvic/bitbrowser/nswp_scan.cc
++++ b/wolvic/bitbrowser/nswp_scan.cc
+@@ -4,25 +4,77 @@
+ 
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ 
++#include <optional>
+ #include <string_view>
+ 
++#include "base/command_line.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
++#include "content/public/common/content_switches.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ #include "url/url_constants.h"
+ 
+ namespace bitbrowser {
+ 
++namespace {
++
++std::string& TestOrigin() {
++  static base::NoDestructor<std::string> origin;
++  return *origin;
++}
++
++// The stand-in's origin: the app's setting in the browser process, the
++// switch in a renderer. Only an https origin counts.
++std::optional<url::Origin> StandIn() {
++  std::string spec = TestOrigin();
++  if (spec.empty()) {
++    spec = base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++        kScanTestOriginSwitch);
++  }
++  GURL url(spec);
++  if (spec.empty() || !url.is_valid() || !url.SchemeIs(url::kHttpsScheme)) {
++    return std::nullopt;
++  }
++  return url::Origin::Create(url);
++}
++
++bool ScanPath(const GURL& url) {
++  return base::StartsWith(url.path(), "/headset/") ||
++         base::StartsWith(url.path(), "/connect/");
++}
++
++}  // namespace
++
+ bool IsScanPage(const GURL& url) {
+   if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) ||
+-      url.has_username() || url.has_password() || url.has_port()) {
++      url.has_username() || url.has_password()) {
++    return false;
++  }
++  if (std::optional<url::Origin> stand_in = StandIn();
++      stand_in && stand_in->IsSameOriginWith(url)) {
++    return ScanPath(url);
++  }
++  if (url.has_port()) {
+     return false;
+   }
+   const std::string_view host = url.host();
+   if (host != "bitlogin.network" && host != "login.bitportal.network") {
+     return false;
+   }
+-  return base::StartsWith(url.path(), "/headset/") ||
+-         base::StartsWith(url.path(), "/connect/");
++  return ScanPath(url);
++}
++
++void SetScanTestOrigin(const std::string& origin) {
++  TestOrigin() = origin;
++}
++
++void AppendScanSwitch(base::CommandLine* command_line) {
++  if (!TestOrigin().empty() &&
++      command_line->GetSwitchValueASCII(switches::kProcessType) ==
++          switches::kRendererProcess) {
++    command_line->AppendSwitchASCII(kScanTestOriginSwitch, TestOrigin());
++  }
+ }
+ 
+ }  // namespace bitbrowser
+diff --git a/wolvic/bitbrowser/nswp_scan.h b/wolvic/bitbrowser/nswp_scan.h
+index 6823b285b9..4a16b7efb9 100644
+--- a/wolvic/bitbrowser/nswp_scan.h
++++ b/wolvic/bitbrowser/nswp_scan.h
+@@ -14,9 +14,14 @@
+ #define WOLVIC_BITBROWSER_NSWP_SCAN_H_
+ 
+ #include <cstddef>
++#include <string>
+ 
+ class GURL;
+ 
++namespace base {
++class CommandLine;
++}
++
+ namespace bitbrowser {
+ 
+ // The longest code text handed to the page; a longer read is refused.
+@@ -24,6 +29,14 @@ inline constexpr size_t kMaxScanText = 4096;
+ 
+ bool IsScanPage(const GURL& url);
+ 
++// chromium 0031: a trial build's stand-in BitLogin (an https origin served on
++// the test runner, never live), set by the app only in a debug build made
++// with -PbitbrowserScanTest. Its /headset/ and /connect/ pages may scan too,
++// under the same rules. Empty: none. The renderer learns it from a switch.
++inline constexpr char kScanTestOriginSwitch[] = "bitbrowser-scan-test-origin";
++void SetScanTestOrigin(const std::string& origin);
++void AppendScanSwitch(base::CommandLine* command_line);
++
+ }  // namespace bitbrowser
+ 
+ #endif  // WOLVIC_BITBROWSER_NSWP_SCAN_H_
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 63ca2dcaeb..21d43d193a 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -17,6 +17,7 @@
+ #include "third_party/blink/public/common/page/page_zoom.h"
+ #include "url/gurl.h"
+ #include "wolvic/bitbrowser/nswp_host.h"
++#include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/browser/autocomplete/wolvic_autofill_client.h"
+ #include "wolvic/browser/autocomplete/wolvic_password_manager_client.h"
+@@ -105,6 +106,13 @@ void JNI_Tab_SetMeterOn(JNIEnv* env, jboolean on) {
+   bitbrowser::NswpMeterImpl::SetOn(on);
+ }
+ 
++// BitBrowser (chromium 0031): a trial build's stand-in BitLogin may scan.
++void JNI_Tab_SetScanTestOrigin(JNIEnv* env,
++                               const jni_zero::JavaRef<jstring>& origin) {
++  bitbrowser::SetScanTestOrigin(
++      base::android::ConvertJavaStringToUTF8(env, origin));
++}
++
+ // BitBrowser: where the home page's door leads, the visitor's setting.
+ void JNI_Tab_SetDoorAddress(JNIEnv* env,
+                             const jni_zero::JavaRef<jstring>& door) {
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index a923c44f34..12583e559b 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -237,6 +237,15 @@ public class Tab {
+         TabJni.get().setMeterOn(on);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0031): a trial build's stand-in BitLogin (an https origin on the test
++     * runner, never live), whose /headset/ and /connect/ pages may scan too. Set only by a debug
++     * build made for the trial; renderers started after it see it.
++     */
++    public static void setScanTestOrigin(String origin) {
++        TabJni.get().setScanTestOrigin(origin);
++    }
++
+     /**
+      * BitBrowser: the worlds that are one place (https origins, from the door's site's list).
+      * A frame of the place inside a page of the place has its saved data (storage access) without
+@@ -295,6 +304,7 @@ public class Tab {
+         void setSignInSites(String[] origins);
+         void setDoorAddress(String door);
+         void setMeterOn(boolean on);
++        void setScanTestOrigin(String origin);
+         void nswpDoorDeclined(WebContents webContents);
+         void nswpScanResult(WebContents webContents, String text);
+         void endImmersiveHold();
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index 378bed66a3..6baf26d05c 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -22,6 +22,7 @@
+ #include "wolvic/browser/service_tab_launcher.h"
+ #include "wolvic/browser/session_settings.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
++#include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/wolvic_browser_interface_binders.h"
+ #include "wolvic/wolvic_browser_context.h"
+ #include "wolvic/wolvic_content_main_delegate.h"
+@@ -83,6 +84,7 @@ void WolvicContentBrowserClient::AppendExtraCommandLineSwitches(
+     base::CommandLine* command_line,
+     int child_process_id) {
+   bitbrowser::NswpMeterImpl::AppendSwitch(command_line);
++  bitbrowser::AppendScanSwitch(command_line);
+ }
+ 
+ // static
+-- 
+2.43.0
+
