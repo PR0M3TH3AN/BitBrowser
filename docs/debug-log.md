@@ -10,10 +10,11 @@ begins `a706a6283fd2a533`). It's brand2 plus this (Wolvic patch 0007).
 ## Turning it on (wolvic 0041, 2026-12-15)
 
 Every dev build, including the testers' builds on GitHub Releases, has
-Settings › Developer options › **"Send my debug log to a laptop"**. It's off
-and empty unless the build was made with `-PbitbrowserLogTo`, which only
-pre-fills it. Type the laptop's address (`http://192.168.x.x:8898`; a private
-address and a port) and save:
+Settings › Developer options › **"Debug log to a laptop"**, the first row
+(wolvic 0042 gave it a short label; 0041's long one left no room to type). It's
+off and empty unless the build was made with `-PbitbrowserLogTo`, which only
+pre-fills it. Press Edit, type the laptop's address (`192.168.x.x:8898`; a
+private address and a port) and press Save:
 
 - the log is kept, sent to that laptop's `/push`, and served on port 8899;
 - the drop page opens beside the home page;

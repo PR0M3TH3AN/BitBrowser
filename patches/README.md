@@ -91,8 +91,16 @@ Install / Not now, then the headset's installer (wolvic 0039). Every other
 dev build asks browser.bitblocks.network/updates/dev.json once a day, for this
 repository's GitHub releases; Settings › Privacy turns it off (wolvic 0040).
 The debug log, the drop window and the laptop are switched on at run time, in
-Developer options › "Send my debug log to a laptop"; off for strangers
-(wolvic 0041).
+Developer options › "Debug log to a laptop"; off for strangers
+(wolvic 0041; 0042 gives the row room to type in).
+
+**Backed out for now (2026-12-15).** The owner's headset has shown no browser
+window on every build since 2026-12-14 (the bar draws; the window's first
+frame never comes). Until each is cleared on its own with his log on, these
+are backed out by later patches, so the stack still applies in order:
+chromium 0021 and 0023 (by chromium 0024 and 0025), wolvic 0036 (by 0043)
+and 0035's -O2 (by 0044). Wolvic 0045 turns off Android's backup and gives a
+fresh install Wolvic's developer defaults once.
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

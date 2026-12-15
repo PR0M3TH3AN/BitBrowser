@@ -90,6 +90,13 @@ a payment, never learns what BitLogin is.
 - [x] **No false manifest error.** 2026-12-08, wolvic 0013 (next build): Chromium's default manifest for a page without one (BitPortal, the home page) was logged as a parse error; the earlier note blaming BitPortal's manifest was wrong.
 - [ ] **Find the site refusing secure connections.** About one a second in the first never-drop run; the log now names the host (chromium 0008).
 - [ ] **Frame rate in worlds.** 72 Hz on the Quest 3/3S from wolvic 0020 (was 90: 41 to 54 in the Gallery); measure again. 20 to 40 Hz for up to 2 minutes in Cyberspace and the playground; measure again with the quieter log.
+- [ ] **Parked: bring back one at a time, with the owner's log on** (2026-12-15). Every build from 2026-12-14 showed no browser window on his headset (the bar drew; the window's first frame never came), and he won't run more diagnostics, so dev-2026-12-17 backs these out ([frame-rate-plan.md](frame-rate-plan.md), [patches/README.md](../patches/README.md)). Each comes back as its own build, on the site, after he's turned on "Debug log to a laptop"; stop at the first one that blanks the window.
+  - chromium 0021 (WebXR hand-off measuring and the compositor surface trim): the top suspect. Backed out by chromium 0025.
+  - chromium 0023 (WebGL stereo bounds with the frame; the right-eye viewport fix). Backed out by chromium 0024.
+  - wolvic 0036 (the blitter samples the eye bounds; needs 0023). Backed out by wolvic 0043.
+  - wolvic 0035's -O2 for Wolvic's native code in test builds. Backed out by wolvic 0044 (the tag and NoLog stay).
+  - The frame-rate builds A–D and their measurements (the Cathedral `?meter`), and the immediate-copy toggle: after the above are back.
+  - Also: the 8899 log server should close its socket when the log is turned off (it answers nothing, but stays bound until a restart).
 - [ ] **Every one of our worlds, once per kit release.** Arcade, cathedral, foundry, gallery, grove, library, observatory, playground, portal, starter, tour, workshop: loads, Enter VR on the first press, hands show, a door out keeps VR; results to the Orchestrator (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Measure against the Quest's own browser.** The Cathedral (does the tab stay), Cyberspace's Feed, the Grove: frame time, memory, arrival time; then a design note only on caching the kit's shared files, its privacy and Meta's terms (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Twenty doors in a row.** Is the crossing stable over many doors, and does Wolvic's interface look right afterwards.

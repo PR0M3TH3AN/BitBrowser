@@ -1,0 +1,180 @@
+From 491dfc45b296a962279e52e3cbd1db5acba98764 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:10:36 -0500
+Subject: [PATCH 25/25] BitBrowser: back out the WebXR hand-off measuring and
+ surface trim (0021) for now
+
+0021 trims repeated surface work in the compositor; the owner's headset has
+shown no browser window (its first frame never arrives) on every build since
+this engine. Back out until it's cleared with a log.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/browser/vr/wvr_graphics_delegate.cc | 39 ++++------------------
+ wolvic/browser/vr/wvr_graphics_delegate.h  |  1 -
+ wolvic/browser/vr/wvr_manager.cc           |  7 +---
+ 3 files changed, 7 insertions(+), 40 deletions(-)
+
+diff --git a/wolvic/browser/vr/wvr_graphics_delegate.cc b/wolvic/browser/vr/wvr_graphics_delegate.cc
+index 774684c939..2382b93ec8 100644
+--- a/wolvic/browser/vr/wvr_graphics_delegate.cc
++++ b/wolvic/browser/vr/wvr_graphics_delegate.cc
+@@ -8,10 +8,8 @@
+ 
+ #include "base/android/jni_android.h"
+ #include "base/android/scoped_hardware_buffer_handle.h"
+-#include "base/command_line.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+-#include "base/trace_event/trace_event.h"
+ #include "components/viz/common/resources/shared_image_format.h"
+ #include "device/vr/android/mailbox_to_surface_bridge.h"
+ #include "device/vr/android/web_xr_presentation_state.h"
+@@ -24,7 +22,6 @@
+ #include "ui/gfx/frame_data.h"
+ #include "ui/gfx/gpu_fence.h"
+ #include "ui/gfx/gpu_memory_buffer_handle.h"
+-#include "ui/gfx/swap_result.h"
+ #include "ui/gl/android/surface_texture.h"
+ #include "ui/gl/gl_bindings.h"
+ #include "ui/gl/gl_context.h"
+@@ -154,11 +151,6 @@ bool WvrGraphicsDelegate::CreateOrResizeWebXrSurface(
+     return false;
+   }
+ 
+-  // Repeated layer updates do not require a Java buffer resize. Retry if
+-  // the previous attempt could not create the underlying EGL surface.
+-  if (webxr_surface_texture_surface_ && size == webxr_surface_size_) {
+-    return true;
+-  }
+   webxr_surface_texture_->SetDefaultBufferSize(size.width(), size.height());
+   webxr_surface_size_ = size;
+ 
+@@ -294,7 +286,6 @@ void WvrGraphicsDelegate::CreateBlitProgram() {
+   blit_program_ = glCreateProgram();
+   glAttachShader(blit_program_, vert);
+   glAttachShader(blit_program_, frag);
+-  glBindAttribLocation(blit_program_, 0, "a_Position");
+   glLinkProgram(blit_program_);
+   glDeleteShader(vert);
+   glDeleteShader(frag);
+@@ -309,12 +300,7 @@ void WvrGraphicsDelegate::CreateBlitProgram() {
+     LOG(ERROR) << "Blit program link error: " << log;
+     glDeleteProgram(blit_program_);
+     blit_program_ = 0;
+-    return;
+   }
+-
+-  // This private program always samples texture unit zero.
+-  glUseProgram(blit_program_);
+-  glUniform1i(glGetUniformLocation(blit_program_, "u_Texture"), 0);
+ }
+ 
+ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+@@ -331,7 +317,6 @@ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+   if (!blit_program_)
+     return false;
+ 
+-  TRACE_EVENT0("gpu", "BitBrowser.XR.Blit");
+   // Switch to the SurfaceTexture window surface for output.
+   if (!context_->MakeCurrent(webxr_surface_texture_surface_.get())) {
+     LOG(ERROR) << "Failed to make SurfaceTexture surface current for blit";
+@@ -339,20 +324,12 @@ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+     return false;
+   }
+ 
+-  if (!swap_policy_set_) {
+-    // Opt-in trial on the intermediate producer only. Wolvic still paces
+-    // the final display and acknowledges each frame before the next pose.
+-    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+-            "bitbrowser-xr-immediate-copy")) {
+-      webxr_surface_texture_surface_->SetVSyncEnabled(false);
+-    }
+-    swap_policy_set_ = true;
+-  }
+   glViewport(0, 0, webxr_surface_size_.width(), webxr_surface_size_.height());
+   glUseProgram(blit_program_);
+ 
+   glActiveTexture(GL_TEXTURE0);
+   glBindTexture(buffer->local_texture.target, buffer->local_texture.id);
++  glUniform1i(glGetUniformLocation(blit_program_, "u_Texture"), 0);
+ 
+   static const GLfloat kQuadVertices[] = {
+     -1.f, -1.f,
+@@ -362,7 +339,7 @@ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+      1.f, -1.f,
+      1.f,  1.f,
+   };
+-  constexpr GLuint pos_loc = 0;
++  GLint pos_loc = glGetAttribLocation(blit_program_, "a_Position");
+   glVertexAttribPointer(pos_loc, 2, GL_FLOAT, GL_FALSE, 0, kQuadVertices);
+   glEnableVertexAttribArray(pos_loc);
+   glDrawArrays(GL_TRIANGLES, 0, 6);
+@@ -370,16 +347,12 @@ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+ 
+   glBindTexture(buffer->local_texture.target, 0);
+ 
+-  gfx::SwapResult result;
+-  {
+-    TRACE_EVENT0("gpu", "BitBrowser.XR.SurfaceSwap");
+-    result = webxr_surface_texture_surface_->SwapBuffers(base::DoNothing(),
+-                                                         gfx::FrameData());
+-  }
++  webxr_surface_texture_surface_->SwapBuffers(base::DoNothing(),
++                                              gfx::FrameData());
+ 
+-  // Never wait for Wolvic to latch a frame that was not queued.
++  // Restore offscreen surface.
+   context_->MakeCurrent(surface_.get());
+-  return result == gfx::SwapResult::SWAP_ACK;
++  return true;
+ }
+ 
+ }  // namespace wolvic
+diff --git a/wolvic/browser/vr/wvr_graphics_delegate.h b/wolvic/browser/vr/wvr_graphics_delegate.h
+index f2636990cd..369e5b7e14 100644
+--- a/wolvic/browser/vr/wvr_graphics_delegate.h
++++ b/wolvic/browser/vr/wvr_graphics_delegate.h
+@@ -89,7 +89,6 @@ class WvrGraphicsDelegate {
+ 
+   // Fullscreen quad shader for blitting shared buffer → SurfaceTexture.
+   GLuint blit_program_ = 0;
+-  bool swap_policy_set_ = false;
+ 
+   base::WeakPtrFactory<WvrGraphicsDelegate> weak_ptr_factory_{this};
+ };
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index e5c4291e76..3ccc55549e 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -6,7 +6,6 @@
+ 
+ #include "base/containers/span.h"
+ #include "base/task/bind_post_task.h"
+-#include "base/trace_event/trace_event.h"
+ #include "components/webxr/mailbox_to_surface_bridge_impl.h"
+ #include "device/vr/android/web_xr_presentation_state.h"
+ #include "device/vr/util/xr_standard_gamepad_builder.h"
+@@ -745,7 +744,6 @@ bool WvrManager::SubmitFrameInternal(int16_t frame_index) {
+     return false;
+   }
+ 
+-  TRACE_EVENT0("gpu", "BitBrowser.XR.WolvicSync");
+   if (!wvr_api_->SyncState(
+           is_frame_submmitted_, graphics_->webxr_texture_handle(),
+           graphics_->webxr_surface_size(), blend_mode_, session_type_)) {
+@@ -870,10 +868,7 @@ void WvrManager::OnWebXrTokenSignaled(int16_t frame_index,
+   DCHECK(webxr_.HaveProcessingFrame());
+ 
+   // Block the WVR GL context until the renderer has finished writing.
+-  {
+-    TRACE_EVENT0("gpu", "BitBrowser.XR.QueueFenceWait");
+-    graphics_->ServerWaitForGpuFence(std::move(gpu_fence));
+-  }
++  graphics_->ServerWaitForGpuFence(std::move(gpu_fence));
+ 
+   device::WebXrFrame* processing_frame = webxr_.GetProcessingFrame();
+ 
+-- 
+2.43.0
+
