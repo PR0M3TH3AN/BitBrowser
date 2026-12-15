@@ -33,6 +33,7 @@ import datetime
 import hashlib
 import html
 import json
+import threading
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -174,9 +175,124 @@ pre{white-space:pre-wrap;font:16px ui-monospace,monospace;color:#c8d0dc}
 """
 
 
+# One log per play session (the owner, 2026-12-15: one 231 MB file whose lines
+# had no date ran the days together). Each session is a file under sessions/
+# beside OUT, named by when it began (20261215-142254.log); OUT becomes a link
+# to the newest, so whatever reads OUT reads the session going on now. A new
+# session begins when BitBrowser starts ("debuglog started") or after
+# SESSION_GAP seconds without a push.
+SESSION_GAP = 10 * 60
+_session_lock = threading.Lock()
+_session = {"path": None, "last": 0.0}
+
+
+def sessions_dir():
+    return os.path.join(os.path.dirname(os.path.abspath(OUT)), "sessions")
+
+
+def _link_to(path):
+    """OUT now names `path` (a link, relative, swapped in one step)."""
+    tmp = OUT + ".new"
+    try:
+        os.remove(tmp)
+    except FileNotFoundError:
+        pass
+    os.symlink(os.path.relpath(path, os.path.dirname(os.path.abspath(OUT))), tmp)
+    os.replace(tmp, OUT)
+
+
+def _settle_layout():
+    """Find the session going on, once. A plain OUT from before sessions is
+    kept whole in sessions/, named by when it was last written, and the next
+    push begins a new session."""
+    if _session["path"] is not None:
+        return
+    os.makedirs(sessions_dir(), exist_ok=True)
+    if os.path.islink(OUT):
+        target = os.path.realpath(OUT)
+        if os.path.exists(target):
+            _session["path"] = target
+            _session["last"] = os.path.getmtime(target)
+            return
+    if os.path.isfile(OUT):
+        when = time.strftime("%Y%m%d-%H%M%S", time.localtime(os.path.getmtime(OUT)))
+        kept = os.path.join(sessions_dir(), "until-" + when + ".log")
+        os.replace(OUT, kept)
+        _link_to(kept)
+    _session["path"] = ""  # none going on: the next push begins one
+
+
+def _begin_session(now):
+    name = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    path = os.path.join(sessions_dir(), name + ".log")
+    k = 1
+    while os.path.exists(path):
+        k += 1
+        path = os.path.join(sessions_dir(), f"{name}-{k}.log")
+    open(path, "a").close()
+    _link_to(path)
+    _session["path"] = path
+
+
+def session_name():
+    return os.path.basename(_session["path"] or "")
+
+
+_E_TIME = re.compile(r"^E (\d\d):(\d\d):(\d\d)")
+
+
+def date_lines(body, now):
+    """Every line of the browser's own events ("E 14:22:54.471 ...") gets the
+    date it was written ("E 12-15 14:22:54.471 ..."), as the system log's lines
+    and the drop page's own notes have. Times more than an hour ahead of now
+    were written before midnight."""
+    today = datetime.datetime.fromtimestamp(now)
+    out = []
+    for line in body.splitlines(keepends=True):
+        m = _E_TIME.match(line)
+        if m:
+            h, mi, sec = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            day = today
+            if h < 24 and mi < 60 and sec < 60:
+                at = today.replace(hour=h, minute=mi, second=sec, microsecond=0)
+                if (at - today).total_seconds() > 3600:
+                    day = today - datetime.timedelta(days=1)
+            line = "E " + day.strftime("%m-%d") + line[1:]
+        out.append(line)
+    return "".join(out)
+
+
+# BitBrowser's own first line, once dated (not the system log's copy of it).
+_STARTED = re.compile(r"^E \d\d-\d\d \d\d:\d\d:\d\d\.\d+ debuglog started", re.M)
+
+
+def write_log(body, now=None):
+    """A pushed batch, dated, into the session it belongs to."""
+    now = time.time() if now is None else now
+    body = date_lines(body, now)
+    with _session_lock:
+        _settle_layout()
+        if not _session["path"] or now - _session["last"] > SESSION_GAP:
+            _begin_session(now)
+        # BitBrowser started: what came before goes to the session that was
+        # going on; the start begins the next one.
+        m = _STARTED.search(body)
+        if m and os.path.getsize(_session["path"]) > 0:
+            with open(_session["path"], "a", encoding="utf-8") as f:
+                f.write(body[:m.start()])
+            _begin_session(now)
+            body = body[m.start():]
+        with open(_session["path"], "a", encoding="utf-8") as f:
+            f.write(body)
+        _session["last"] = now
+
+
 def note(line):
-    with open(OUT, "a", encoding="utf-8") as f:
-        f.write("E " + time.strftime("%m-%d %H:%M:%S") + " drop: " + line + "\n")
+    with _session_lock:
+        _settle_layout()
+        path = _session["path"] or OUT
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("E " + time.strftime("%m-%d %H:%M:%S") + " drop: " + line + "\n")
 
 
 def safe_name(name):
@@ -585,12 +701,13 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         body = self.rfile.read(n).decode("utf-8", "replace")
-        with open(OUT, "a", encoding="utf-8") as f:
-            f.write(body)
+        write_log(body)
         worlds = perf_worlds(body)
         if worlds:
             with open(PERF, "a", encoding="utf-8") as f:
                 for world in worlds:
+                    # Which session's log has this world's lines.
+                    world["session"] = session_name()
                     f.write(json.dumps(world, ensure_ascii=False) + "\n")
         self.send_response(200)
         self.send_header("Content-Length", "0")

@@ -78,3 +78,25 @@ BitBrowser's own frames need no prompt, and show only BitBrowser.
 - **Memory.** Memory is fixed at about 15 MB plus the encoder's.
 
 **Before building it:** check that the encoder runs alongside a WebXR session on the Quest 3S without dropping the world below its frame rate. That needs one spike build with a fixed test scene.
+
+## The headset log, one file per play session (tools/log-collector.py, 2026-12-15)
+
+`logs/headset.log` was one 231 MB file, and BitBrowser's own lines had a time but no date, so days ran together. Now:
+
+- **One file per play session**, under `logs/sessions/`, named by when the session began (`20261215-142254.log`).
+  - A session begins when BitBrowser starts (its `debuglog started` line), or after 10 minutes without a push.
+  - On a restart, the lines before the start line go to the old session.
+- **`logs/headset.log` is a link to the newest session**, so whatever reads it reads the session going on now.
+  - A follower must follow the name (`tail -F`), not the file (`tail -f`), to cross into the next session.
+- **The old single file** is kept whole the first time, as `sessions/until-<when it was last written>.log`.
+- **Every line carries its date.** BitBrowser's own lines (`E 14:22:54.471 …`) become `E 12-15 14:22:54.471 …`, like the system log's lines and the drop page's notes.
+  - A time more than an hour ahead of the laptop's clock was written before midnight, so it gets the day before.
+  - A reader that matched `E HH:MM:SS` needs to allow the date.
+- **`perf.jsonl` is unchanged**, except that each world now names its session's file (`"session": "20261215-142254.log"`).
+
+`tests/collector/sessions.py` covers:
+- keeping the old file;
+- the split on a start, and on silence;
+- the system log's copy of the start line, which begins nothing;
+- dating across midnight;
+- the session name in perf.jsonl.
