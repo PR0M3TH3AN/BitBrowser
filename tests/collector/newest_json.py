@@ -58,8 +58,32 @@ with tempfile.TemporaryDirectory() as folder:
     got = ask()
     if got["sha256"] != hashlib.sha256(b"aaaaa").hexdigest() or got["size"] != 5:
         problems.append(f"a changed file: {got}")
+
+    # wolvic 0049: a build that carries its own build time gives it as built_ms; a broken one doesn't.
+    import io
+    import zipfile
+    def apk(name, info):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("AndroidManifest.xml", b"x")
+            if info is not None:
+                z.writestr("assets/bitbrowser-build.json", info)
+        with open(os.path.join(folder, name), "wb") as f:
+            f.write(buf.getvalue())
+        with open(os.path.join(folder, "newest.txt"), "w") as f:
+            f.write(name)
+    apk("bitbrowser-d.apk", '{"version": 1, "built_ms": 1765800000000}')
+    got = ask()
+    if got.get("built_ms") != 1765800000000 or "built" not in got:
+        problems.append(f"built_ms from the APK: {got}")
+    for name, info in (("bitbrowser-e.apk", None), ("bitbrowser-f.apk", "not json"),
+                       ("bitbrowser-g.apk", '{"built_ms": "soon"}'), ("bitbrowser-h.apk", '{"built_ms": true}')):
+        apk(name, info)
+        got = ask()
+        if "built_ms" in got or got["name"] != name:
+            problems.append(f"no build time in {name}: {got}")
     server.shutdown()
 
 if problems:
     raise SystemExit("FAIL " + "; ".join(problems))
-print("PASS /newest.json: the build /apk serves, its sha256 fresh when the file changes, pinned by newest.txt")
+print("PASS /newest.json: the build /apk serves, its sha256 fresh when the file changes, pinned by newest.txt, built_ms from inside the APK")

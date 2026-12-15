@@ -33,6 +33,7 @@ import datetime
 import hashlib
 import html
 import json
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "bitbrowser-headset.log"
@@ -192,6 +193,19 @@ def tests_section(apks):
 
 
 _SHA = {}
+
+
+def apk_built_ms(path):
+    """The build's own time, from assets/bitbrowser-build.json inside the APK (wolvic 0049), or
+    None for an older build or anything that isn't one."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            with z.open("assets/bitbrowser-build.json") as f:
+                info = json.loads(f.read(4096))
+        built = info.get("built_ms")
+        return built if isinstance(built, int) and not isinstance(built, bool) and built > 0 else None
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return None
 
 
 def perf_worlds(body):
@@ -436,10 +450,15 @@ class Handler(BaseHTTPRequestHandler):
             with open(apk, "rb") as f:
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     h.update(chunk)
-            _SHA.update(key=key, sha=h.hexdigest())
+            _SHA.update(key=key, sha=h.hexdigest(), built_ms=apk_built_ms(apk))
+        # "built_ms": the build's own time, from inside it (wolvic 0049), which a newer app
+        # compares with its own. "built": the file's time here, for builds before 0049.
         built = datetime.datetime.fromtimestamp(st.st_mtime).astimezone().isoformat(timespec="seconds")
-        body = json.dumps({"version": 1, "name": key[0], "url": "/apk/" + urllib.parse.quote(key[0]),
-                           "size": st.st_size, "sha256": _SHA["sha"], "built": built}).encode()
+        answer = {"version": 1, "name": key[0], "url": "/apk/" + urllib.parse.quote(key[0]),
+                  "size": st.st_size, "sha256": _SHA["sha"], "built": built}
+        if _SHA.get("built_ms"):
+            answer["built_ms"] = _SHA["built_ms"]
+        body = json.dumps(answer).encode()
         note("newest.json asked by " + self.client_address[0] + " ua=" + (self.headers.get("User-Agent") or "-")[:120])
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

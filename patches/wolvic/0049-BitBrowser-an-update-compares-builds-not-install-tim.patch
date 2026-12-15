@@ -1,0 +1,144 @@
+From 97f8d6054303780b3e5469a4e1bbdf0bd6f0ce26 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:08:19 -0500
+Subject: [PATCH] BitBrowser: an update compares builds, not install times
+
+2026-12-15: reinstalling an older build (18, from the site) made 18q look
+older than the install, so it wasn't offered. Now each build carries its own
+build time: BuildConfig.BITBROWSER_BUILT_MS for the app, and
+assets/bitbrowser-build.json for the drop page, which reads it from the APK
+and gives it in /newest.json as built_ms. A build is newer if it's a
+different file built after this one. "built" (the file's time on the laptop)
+is still read when built_ms is missing; with neither, nothing is offered.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              | 12 ++++++++++
+ .../wolvic/utils/BitBrowserDevUpdate.java     | 23 +++++++++++++------
+ .../wolvic/utils/BitBrowserDevUpdateTest.java | 22 +++++++++++++++---
+ 3 files changed, 47 insertions(+), 10 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index d8354a8..77a7ae8 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -104,6 +104,14 @@ def isWebKitAvailable = {
+ def GECKO_VERSION_NAME = '1.11'
+ def CHROMIUM_VERSION_NAME = '1.5'
+ 
++// BitBrowser: when this build was made, so an update compares builds, not install times (wolvic
++// 0049). In BuildConfig for the app, and in assets/bitbrowser-build.json for the drop page, which
++// reads it from the APK for /newest.json.
++def bitbrowserBuiltMs = System.currentTimeMillis()
++def bitbrowserBuildInfo = new File(project.layout.buildDirectory.get().asFile, "generated/bitbrowser-build-info")
++bitbrowserBuildInfo.mkdirs()
++new File(bitbrowserBuildInfo, "bitbrowser-build.json").text = "{\"version\": 1, \"built_ms\": ${bitbrowserBuiltMs}}\n"
++
+ android {
+     namespace = 'com.igalia.wolvic'
+     compileSdk = 36
+@@ -127,6 +135,7 @@ android {
+         // BitBrowser: the passthrough-camera probe (BitBrowserCameraSpike), only in a debug build
+         // made with -PbitbrowserCameraSpike.
+         buildConfigField "boolean", "BITBROWSER_CAMERA_SPIKE", "false"
++        buildConfigField "long", "BITBROWSER_BUILT_MS", "${bitbrowserBuiltMs}L"
+         buildConfigField "Boolean", "CN_FIRST_RUN_IN_PHONE_UI", "false"
+         buildConfigField "Boolean", "FXA_USE_CHINA_SERVER", "false"
+         buildConfigField "String[]", "SPEECH_SERVICES", "{ com.igalia.wolvic.speech.SpeechServices.VOSK }"
+@@ -889,3 +898,6 @@ android.applicationVariants.configureEach { variant ->
+     // value so that this is visible from inside the app.
+     // BitBrowser: the name stays "BitBrowser" in debug builds too.
+ }
++
++// BitBrowser: assets/bitbrowser-build.json (above).
++android.sourceSets.main.assets.srcDirs += bitbrowserBuildInfo
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+index 7776235..b1c2540 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+@@ -212,8 +212,7 @@ public final class BitBrowserDevUpdate {
+                 return;
+             }
+             String own = ownSha256(app);
+-            long installed = installedAt(app);
+-            boolean newer = isNewer(info, own, installed);
++            boolean newer = isNewer(info, own, BuildConfig.BITBROWSER_BUILT_MS);
+             log("check (" + source + "): newest is " + info.name + " (" + info.sha256.substring(0, 12) + "…), this is "
+                     + (own == null ? "?" : own.substring(0, 12) + "…") + ", newer: " + newer);
+             sMain.post(() -> {
+@@ -227,13 +226,17 @@ public final class BitBrowserDevUpdate {
+         });
+     }
+ 
+-    /** Newer: a different file from the one installed, built after this one was installed. */
++    /**
++     * Newer: a different file from the one installed, built after this one was built (wolvic
++     * 0049). Until 0049 it was "built after this one was installed", so reinstalling an older
++     * build hid every newer one (2026-12-15). A page that gives no build time offers nothing.
++     */
+     @VisibleForTesting
+-    static boolean isNewer(@NonNull Info info, @Nullable String ownSha256, long installedAtMs) {
+-        if (info.sha256.equals(ownSha256)) {
++    static boolean isNewer(@NonNull Info info, @Nullable String ownSha256, long ownBuiltMs) {
++        if (info.sha256.equals(ownSha256) || info.builtMs <= 0) {
+             return false;
+         }
+-        return installedAtMs <= 0 || info.builtMs > installedAtMs;
++        return ownBuiltMs <= 0 || info.builtMs > ownBuiltMs;
+     }
+ 
+     /** "Not now": a laptop's build is quiet until the next launch; the site's, until the next day. */
+@@ -290,7 +293,13 @@ public final class BitBrowserDevUpdate {
+         if (notes.length() > MAX_NOTES) {
+             notes = notes.substring(0, MAX_NOTES - 1) + "…";
+         }
+-        return new Info(o.getString("name"), url, size, sha, parseTime(o.optString("built", "")), notes);
++        // "built_ms": the build's own time, from inside the APK (wolvic 0049); "built" is the older
++        // ISO time, the file's on the laptop.
++        long built = o.optLong("built_ms", 0);
++        if (built <= 0) {
++            built = parseTime(o.optString("built", ""));
++        }
++        return new Info(o.getString("name"), url, size, sha, built, notes);
+     }
+ 
+     private static long parseTime(String iso) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+index a42fec9..33fe556 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+@@ -52,12 +52,28 @@ public class BitBrowserDevUpdateTest {
+     }
+ 
+     @Test
+-    public void newerMeansADifferentFileBuiltAfterThisInstall() throws Exception {
++    public void newerMeansADifferentFileBuiltAfterThisBuild() throws Exception {
+         BitBrowserDevUpdate.Info info = BitBrowserDevUpdate.parse(
+                 json("bitbrowser-dev-F.apk", "/apk/bitbrowser-dev-F.apk", SHA), LAPTOP);
+         assertFalse("the same file", BitBrowserDevUpdate.isNewer(info, SHA, 1));
+-        assertTrue("built after this install", BitBrowserDevUpdate.isNewer(info, "0".repeat(64), info.builtMs - 1000));
+-        assertFalse("built before this install", BitBrowserDevUpdate.isNewer(info, "0".repeat(64), info.builtMs + 1000));
++        assertTrue("built after this build", BitBrowserDevUpdate.isNewer(info, "0".repeat(64), info.builtMs - 1000));
++        assertFalse("built before this build", BitBrowserDevUpdate.isNewer(info, "0".repeat(64), info.builtMs + 1000));
++    }
++
++    @Test
++    public void theBuildsOwnTimeWinsOverTheFilesTime() throws Exception {
++        // wolvic 0049: built_ms comes from inside the APK; "built" is only the file's time on the laptop.
++        String withBoth = "{\"version\":1,\"name\":\"bitbrowser-dev-G.apk\",\"url\":\"/apk/bitbrowser-dev-G.apk\",\"size\":5,"
++                + "\"sha256\":\"" + SHA + "\",\"built\":\"2026-12-15T09:00:00-05:00\",\"built_ms\":1765800000000}";
++        assertEquals(1765800000000L, BitBrowserDevUpdate.parse(withBoth, LAPTOP).builtMs);
++        // Reinstalling an older build no longer hides a newer one: its own build time is what counts.
++        BitBrowserDevUpdate.Info newer = BitBrowserDevUpdate.parse(withBoth, LAPTOP);
++        assertTrue(BitBrowserDevUpdate.isNewer(newer, "0".repeat(64), 1765790000000L));
++        assertFalse(BitBrowserDevUpdate.isNewer(newer, "0".repeat(64), 1765810000000L));
++        // No build time at all: nothing is offered.
++        String neither = "{\"version\":1,\"name\":\"bitbrowser-dev-H.apk\",\"url\":\"/apk/bitbrowser-dev-H.apk\",\"size\":5,"
++                + "\"sha256\":\"" + SHA + "\"}";
++        assertFalse(BitBrowserDevUpdate.isNewer(BitBrowserDevUpdate.parse(neither, LAPTOP), "0".repeat(64), 1));
+     }
+ 
+     @Test
+-- 
+2.43.0
+
