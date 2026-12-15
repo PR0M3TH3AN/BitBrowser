@@ -1,0 +1,104 @@
+From 5084bf00b0fe12f62ee649c333312a6dff4622cc Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 00:33:54 -0500
+Subject: [PATCH] BitBrowser: BitBrowser's start-up runs in the browser's own
+ process only
+
+On the owner's headset no page has loaded since 2026-12-14 (dev-2026-12-17
+too): every navigation starts and never commits, and the app zygote's log
+shows each renderer killed (signal 9) 0.1 to 0.15 s after it's forked.
+
+VRBrowserApplication.onCreate runs in every process of the app: the browser,
+the engine's GPU process, and each page's renderer (an isolated process).
+Since 2026-12-14 it calls BitBrowserPlace.load, which in a renderer (no app
+data there, so no cached place file) starts a thread to fetch the place file
+over the network, inside a sandboxed renderer. That is the one start-up
+change common to every build that fails and absent from the 2026-12-11 build
+that worked.
+
+Now the home page copy, the door, the place file, the debug log and the
+developer defaults all run in the browser's own process only, and the place
+file is never fetched from any other process.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/VRBrowserApplication.java   | 31 ++++++++++++++++++-
+ .../wolvic/browser/BitBrowserPlace.java       |  5 +++
+ 2 files changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+index f4ac4ce..534d09f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+@@ -97,8 +97,16 @@ public class VRBrowserApplication extends Application implements AppServicesProv
+     @Override
+     public void onCreate() {
+         super.onCreate();
++        // BitBrowser: this Application also starts in each of the engine's own processes: the GPU
++        // process, and every page's renderer, an isolated process. BitBrowser's start-up is for the
++        // browser's own process only (2026-12-15: the place file's fetch started a network thread in
++        // every renderer, and each renderer was killed within 0.15 s of starting, so no page ever
++        // loaded, on every build since 2026-12-14).
++        final boolean bitbrowserMain = isBitBrowserMainProcess();
+         // BitBrowser: a fresh install's developer settings are Wolvic's defaults, once (2026-12-15).
+-        com.igalia.wolvic.browser.SettingsStore.getInstance(this).bitbrowserDeveloperDefaultsOnce();
++        if (bitbrowserMain) {
++            com.igalia.wolvic.browser.SettingsStore.getInstance(this).bitbrowserDeveloperDefaultsOnce();
++        }
+         // TODO: eventually add .penaltyDeath() to the policies once we have fixed all the issues.
+         if (BuildConfig.DEBUG) {
+             StrictMode.setThreadPolicy(new StrictMode.ThreadPolicy.Builder()
+@@ -114,6 +122,9 @@ public class VRBrowserApplication extends Application implements AppServicesProv
+ 
+         mPublicSuffixes = new PublicSuffixes(this);
+         mPublicSuffixes.prefetch();
++        if (!bitbrowserMain) {
++            return;
++        }
+         // BitBrowser: the built-in home page, copied where the engine can open it.
+         com.igalia.wolvic.browser.BitBrowserHome.install(this);
+         com.igalia.wolvic.browser.BitBrowserHome.installDoor(this);
+@@ -121,6 +132,24 @@ public class VRBrowserApplication extends Application implements AppServicesProv
+         com.igalia.wolvic.utils.BitBrowserDebugLog.start(this);
+     }
+ 
++    /** BitBrowser: whether this is the browser's own process, not one of the engine's. */
++    private boolean isBitBrowserMainProcess() {
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
++            return getPackageName().equals(android.app.Application.getProcessName());
++        }
++        android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
++        if (am != null && am.getRunningAppProcesses() != null) {
++            final int pid = android.os.Process.myPid();
++            for (android.app.ActivityManager.RunningAppProcessInfo info : am.getRunningAppProcesses()) {
++                if (info.pid == pid) {
++                    return getPackageName().equals(info.processName);
++                }
++            }
++        }
++        // An isolated process can't list processes: it isn't the browser's.
++        return false;
++    }
++
+     public Services getServices() {
+         return mServices;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index 3671367..763f974 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -209,6 +209,11 @@ public final class BitBrowserPlace {
+         if (sFetching) {
+             return;
+         }
++        // Only the browser's own process fetches (an engine process must not open the network).
++        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P
++                && !context.getPackageName().equals(android.app.Application.getProcessName())) {
++            return;
++        }
+         sFetching = true;
+         new Thread(() -> {
+             try {
+-- 
+2.43.0
+
