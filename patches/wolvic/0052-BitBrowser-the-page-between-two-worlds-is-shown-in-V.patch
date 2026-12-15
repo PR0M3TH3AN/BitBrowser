@@ -1,0 +1,312 @@
+From a187fb359ca59fa2e48df46c54d0132e7dc58b05 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:33:49 -0500
+Subject: [PATCH] BitBrowser: the page between two worlds is shown in VR
+
+With chromium 0026: a page that arrived through a crossing in VR and didn't
+take VR within 3 s (an airlock, a question), or asked to be shown
+(window.nswp.showArrival()), is shown as the browser's panel while VR is
+held, instead of the shell dropping to the flat windows and back.
+
+The panel borrows the window's own page: it never closes it. Menu, or the
+page closing itself, leaves VR and the flat window shows the page. When the
+page takes VR, or the engine's 15 s give-up ends the hold, the page goes back
+to its window. Leaving VR with a borrowed page up never stacks it into
+another window. The debug log says "crossing: page shown in VR: <host>".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  5 +++
+ .../api/impl/TabWebContentsDelegate.java      | 14 ++++++
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 42 +++++++++++++++++-
+ .../igalia/wolvic/browser/api/WSession.java   | 13 ++++++
+ .../igalia/wolvic/browser/engine/Session.java | 11 +++++
+ .../ui/widgets/ImmersivePanelWidget.java      | 43 +++++++++++++++++++
+ .../ui/widgets/WidgetManagerDelegate.java     |  7 +++
+ .../wolvic/ui/widgets/WindowWidget.java       | 18 ++++++++
+ 8 files changed, 152 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 3afb7ad..d3455d4 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -208,6 +208,11 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         org.chromium.wolvic.Tab.carryNextNavigation();
+     }
+ 
++    @Override
++    public void endImmersiveHold() {
++        org.chromium.wolvic.Tab.endImmersiveHold();
++    }
++
+     @Override
+     public boolean isPlayingAudio() {
+         return mTab != null && mTab.isPlayingAudio();
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 06b8866..2e9ac8a 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -266,6 +266,20 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+                 () -> delegate.onImmersiveDoorFailed(mSession, failure), 0);
+     }
+ 
++    // BitBrowser (chromium 0026): the arriving page is shown in VR, or no longer needs to be.
++    @Override
++    protected void onImmersiveArrival(boolean shown) {
++        WSession.ContentDelegate delegate = mSession.getContentDelegate();
++        if (delegate == null) {
++            if (shown) {
++                org.chromium.wolvic.Tab.endImmersiveHold();
++            }
++            return;
++        }
++        PostTask.postDelayedTask(TaskTraits.UI_DEFAULT,
++                () -> delegate.onImmersiveArrival(mSession, shown), 0);
++    }
++
+     private void loadAsVisitor(@NonNull String url) {
+         LoadUrlParams params = new LoadUrlParams(url);
+         params.setHasUserGesture(true);
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 3ea1c84..01cdd79 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1458,7 +1458,16 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         runOnUiThread(() -> {
+             // BitBrowser: the Airlock belongs to the session that just ended. A
+             // window shown as the panel is kept: the flat browser shows it.
+-            Session handed = mImmersivePanel != null ? mImmersivePanel.handOff() : null;
++            Session handed = null;
++            if (mImmersivePanel != null) {
++                // wolvic 0052: a borrowed page is already its window's; only a page-opened
++                // window is handed to the flat browser.
++                boolean arrival = mImmersivePanel.isArrivalOpen();
++                handed = mImmersivePanel.handOff();
++                if (arrival) {
++                    handed = null;
++                }
++            }
+             if (mAirlock != null) {
+                 mAirlock.close();
+             }
+@@ -2035,6 +2044,37 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         return true;
+     }
+ 
++    // BitBrowser (wolvic 0052): the page that arrived through a crossing, shown in VR while it's
++    // held. It stays its window's page: the panel only borrows it.
++    @Override
++    public boolean showImmersiveArrival(@NonNull Session aSession) {
++        if (!isWebXRPresenting()) {
++            return false;
++        }
++        if (mAirlock != null && mAirlock.isOpen()) {
++            return false;
++        }
++        if (mImmersivePanel == null) {
++            mImmersivePanel = new ImmersivePanelWidget(this);
++        }
++        mImmersivePanel.openArrival(aSession);
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("crossing", "page shown in VR: "
++                + hostOf(aSession.getCurrentUri()));
++        return true;
++    }
++
++    @Override
++    public void hideImmersiveArrival(@NonNull Session aSession) {
++        if (mImmersivePanel != null && mImmersivePanel.isArrival(aSession)) {
++            mImmersivePanel.handOff();
++        }
++    }
++
++    private static String hostOf(@Nullable String uri) {
++        String host = uri == null ? null : android.net.Uri.parse(uri).getHost();
++        return host == null ? "-" : host;
++    }
++
+     // BitBrowser: the browser's own Airlock, over a running session.
+     private com.igalia.wolvic.ui.widgets.AirlockWidget mAirlock;
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 073450d..da1042d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -85,6 +85,15 @@ public interface WSession {
+          * shows its own panel and calls one of the failure's choices. Not shown: leave VR.
+          */
+         @UiThread
++        /**
++         * BitBrowser (chromium 0026, wolvic 0052): the page that arrived through a crossing in VR
++         * didn't take VR, or asked to be shown: show it in VR, as the browser's panel
++         * ({@code shown}). Or it no longer needs to be (it took VR, the visitor went on, or the
++         * shell's windows came back).
++         */
++        default void onImmersiveArrival(@NonNull final WSession session, boolean shown) {
++        }
++
+         default void onImmersiveDoorFailed(@NonNull final WSession session, @NonNull final DoorFailure failure) {
+             failure.leave();
+         }
+@@ -2619,6 +2628,10 @@ public interface WSession {
+     default void keepAwakeUnderWindow() {
+     }
+ 
++    /** BitBrowser (wolvic 0052): the visitor leaves the VR held between pages. */
++    default void endImmersiveHold() {
++    }
++
+     /**
+      * BitBrowser: the page shown here may go back into VR once, without a press, for a short
+      * while (a window it opened in VR closed itself after a sign-in). False if it can't.
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 2450abd..39db0ea 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -1425,6 +1425,17 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         }
+     }
+ 
++    // BitBrowser (wolvic 0052)
++    @Override
++    public void onImmersiveArrival(@NonNull WSession aSession, boolean aShown) {
++        if (mState.mSession != aSession) {
++            return;
++        }
++        for (WSession.ContentDelegate listener : mContentListeners) {
++            listener.onImmersiveArrival(aSession, aShown);
++        }
++    }
++
+     @Override
+     public void onFullScreen(@NonNull WSession aSession, boolean aFullScreen) {
+         if (mState.mSession != aSession) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index c722c93..ddf0585 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -42,6 +42,9 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     private static final float PANEL_DISTANCE_METERS = 1.2f;
+ 
+     private Session mSession;
++    // wolvic 0052: the panel shows a window's own page that arrived through a crossing; it borrows
++    // it, and never closes it.
++    private boolean mArrival;
+     // BitBrowser: the window's address, drawn by the browser over the panel.
+     private PanelAddressWidget mAddress;
+     private Surface mSurface;
+@@ -80,6 +83,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         if (mSession != null) {
+             close();
+         }
++        mArrival = false;
+         mSession = aSession;
+         mSession.addContentListener(this);
+         mSession.addNavigationListener(this);
+@@ -100,11 +104,49 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         Log.i(LOGTAG, "panel opened over the immersive session");
+     }
+ 
++    /**
++     * wolvic 0052: shows a window's own page, arrived through a crossing in VR, while VR is held.
++     * The page stays its window's: closing the panel (Menu) leaves VR, and the flat window shows it.
++     */
++    public void openArrival(@NonNull Session aSession) {
++        if (mSession == aSession && mArrival) {
++            return;
++        }
++        if (mSession != null) {
++            if (mArrival) {
++                handOff();
++            } else {
++                close();
++            }
++        }
++        open(aSession);
++        mArrival = true;
++    }
++
++    public boolean isArrivalOpen() {
++        return mArrival && mSession != null;
++    }
++
++    public boolean isArrival(@NonNull Session aSession) {
++        return mArrival && mSession == aSession;
++    }
++
+     /** Closes the panel and the window it shows, as the window's own close would. */
+     public void close() {
+         if (mSession == null) {
+             return;
+         }
++        if (mArrival) {
++            // A borrowed page: Menu, or the page closing itself, leaves VR; the flat window
++            // shows it (the engine ends the hold, which hands the page back here).
++            Session session = mSession;
++            WSession wsession = session.getWSession();
++            handOff();
++            if (wsession != null) {
++                wsession.endImmersiveHold();
++            }
++            return;
++        }
+         Session session = mSession;
+         mSession = null;
+         if (mWidgetManager != null) {
+@@ -138,6 +180,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }
+         Session session = mSession;
+         mSession = null;
++        mArrival = false;
+         if (mWidgetManager != null) {
+             if (mWidgetManager.getKeyboard() != null) {
+                 mWidgetManager.getKeyboard().detachFromPanel();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index b8f5aaf..92a7b62 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -130,6 +130,13 @@ public interface WidgetManagerDelegate {
+     // BitBrowser: a window opened by a page while it is in VR is shown as a
+     // panel in front of the running session. Returns false if it can't be.
+     boolean showImmersivePanel(@NonNull com.igalia.wolvic.browser.engine.Session aSession);
++    // BitBrowser (wolvic 0052): a window's own page, arrived through a crossing in VR, shown as
++    // the panel while VR is held; and taken back to its window.
++    default boolean showImmersiveArrival(@NonNull com.igalia.wolvic.browser.engine.Session aSession) {
++        return false;
++    }
++    default void hideImmersiveArrival(@NonNull com.igalia.wolvic.browser.engine.Session aSession) {
++    }
+     // BitBrowser: tells the native side which widget is the panel (0 for none).
+     void setImmersivePanel(int aHandle);
+     // BitBrowser: a page asked for a door (window.nswp.navigate). Shows the
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 3458e49..6255e67 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -2079,6 +2079,24 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         }
+     }
+ 
++    // BitBrowser (wolvic 0052): this window's page arrived through a crossing in VR and didn't
++    // take VR (an airlock, a question), or asked to be shown. The shell holds VR; the page is shown
++    // there as the browser's panel, where it can be read and pressed. If it can't be, the hold
++    // ends and the flat window shows it.
++    @Override
++    public void onImmersiveArrival(@NonNull WSession aSession, boolean aShown) {
++        if (mSession == null || mSession.getWSession() != aSession) {
++            return;
++        }
++        if (aShown) {
++            if (!mWidgetManager.showImmersiveArrival(mSession)) {
++                aSession.endImmersiveHold();
++            }
++        } else {
++            mWidgetManager.hideImmersiveArrival(mSession);
++        }
++    }
++
+     // BitBrowser: a page asked for a door through window.nswp. In VR the browser's Airlock is
+     // drawn over the running world; on a flat screen it is an ordinary confirm prompt. Either
+     // way only the visitor's Continue opens it.
+-- 
+2.43.0
+

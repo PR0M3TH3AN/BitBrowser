@@ -23,8 +23,44 @@ crossing.
 | `nswp.can(name)` | `true` for `"navigate"` and `"airlock"`; `false` for everything else, `"windows"` and `"panels"` included, and anything about payments |
 | `nswp.navigate(destination, carried)` | Sends `destination` (`{url}` or `{naddr}`) to the browser. **`carried` is not sent:** it stays in the page |
 | `nswp.home()` | Asks for the visitor's home page (Wolvic's homepage setting) |
+| `nswp.showArrival()` | A page between two worlds (an airlock) asks to be shown in VR now; see below (chromium 0026) |
 
 Not in frames, not in pages over plain http, not in fenced frames.
+
+### `nswp.showArrival()`: "show me now" for a page between two worlds (chromium 0026, 2026-12-15)
+
+A page that arrives through a crossing in VR (a door, `nswp.navigate`, or any
+navigation of a page holding VR) and **needs the visitor** — an airlock, a
+question, a "Continue" — calls this to be shown at once, in VR, instead of
+after BitBrowser's 3-second wait.
+
+```js
+if (window.nswp?.can?.("showArrival")) {
+  const shown = await nswp.showArrival(); // true: you're on screen in VR now
+}
+```
+
+- **Name and place:** `window.nswp.showArrival`, beside `navigate` and `home`.
+  `nswp.can("showArrival")` is `true` in browsers that have it.
+- **Shape:** no arguments. Returns a `Promise<boolean>`:
+  - `true`: this page arrived through a crossing in VR and holds its unused
+    grant; it is now shown as the browser's panel in VR (or already was).
+    BitBrowser **doesn't give up on it** (no 15-second drop to the flat
+    window): the visitor reads and presses, and the left Menu button leaves
+    VR as always.
+  - `false`: it didn't arrive that way, it already took VR, or it isn't the
+    page being shown. Nothing changes.
+- **No press needed,** and it never shows anything that wasn't already
+  waiting for the visitor; the page still has to ask for VR
+  (`requestSession("immersive-vr")`) to go on in VR, and that goes straight in
+  with no press, as any arrival's first request does.
+- **An older BitBrowser** (before chromium 0026), or any browser without it:
+  `nswp.showArrival` is undefined and `nswp.can("showArrival")` is `false`.
+  Call nothing: the page is shown after the 3-second wait, as before (in the
+  flat window in those builds).
+- **A world should not call it.** A world asks for VR first thing on arrival
+  instead (`sessiongranted`, or `requestSession` straight away), before its
+  heavy loading, so the visitor never waits outside it.
 
 **The browser takes it from there:**
 

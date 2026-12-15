@@ -55,6 +55,20 @@ below:
   world after it arrives in VR. Address-bar and bookmark navigations are the
   visitor's own and are not carried this way.
 
+- **The page in between is shown in VR, not flat** (chromium 0026, wolvic
+  0052, 2026-12-15). The owner: "moving from site to site kicks me out of VR
+  and i see the white screens then it pulls me back in by its self". An
+  arrival that loads and doesn't ask for VR within 3 seconds is now shown as
+  the browser's panel in the held VR view; the shell no longer drops to its
+  flat windows. It keeps its grant and goes straight into VR when it asks. A
+  page that needs the visitor can ask to be shown at once with
+  `nswp.showArrival()` ([bridge.md](bridge.md)). After **15 seconds** (was 45)
+  with no request for VR, the page is shown in the flat window, unless it
+  asked to be shown (then the visitor decides; Menu leaves VR). Until a new
+  page first paints, its background is dark, never white. The log says
+  `BitBrowser crossing: <from> -> <to>, back in VR after N ms`, `page shown in
+  VR after N ms`, or `shown flat after N ms (no VR asked)`.
+
 - **A world in a frame whose door moves the whole tab** (chromium 0009,
   next build). BitPortal's room inside `/shell/` calling `nswp.navigate`
   replaces the whole page, not its own frame; that is carried too.

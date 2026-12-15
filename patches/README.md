@@ -108,6 +108,10 @@ Only a press on another window rests a window, never the pointer passing over
 one; a window pressed in the last 5 s keeps running. When a world opens, the
 window whose page opened it keeps running and the others rest, except one
 playing sound (wolvic 0051).
+The crossing stays in VR: the page between two worlds (an airlock) is shown
+as the browser's panel in VR, not in the flat window; it can ask for that at
+once with `nswp.showArrival()`; the give-up is 15 s; and no page flashes white
+before it paints (chromium 0026, wolvic 0052, [docs/crossing.md](../docs/crossing.md)).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
