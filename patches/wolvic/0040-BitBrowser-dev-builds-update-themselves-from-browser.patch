@@ -1,0 +1,630 @@
+From c8b84efdf966a776379798a3814623012c37b832 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 23:43:35 -0500
+Subject: [PATCH] BitBrowser: dev builds update themselves from
+ browser.bitblocks.network
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The owner, 2026-12-15: BitBrowser should notice an update, say so, and install
+it over itself. One updater (0039's), two sources:
+
+- A test build with a laptop keeps asking the laptop's /newest.json, every
+  launch.
+- Every other debug build (the testers' builds on GitHub Releases, made with
+  -PbitbrowserNoLog) asks https://browser.bitblocks.network/updates/dev.json
+  at launch, at most once a day. Same shape plus a "notes" line; its url must
+  be one of this project's GitHub release assets. The download follows
+  GitHub's https redirect (https only, at most 5 hops).
+- A release build asks neither: its signed-manifest check (docs/updates.md)
+  isn't built; sourceFor() is where it goes.
+
+The panel says "BitBrowser has an update" with the notes line: Install / Not
+now, and Not now is quiet for a day. The checks before the headset's
+installer are 0039's: size, sha256, same package, same signer.
+
+Settings › Privacy gets "Check for updates" (on by default; the check sends
+nothing but the request) and "Check for updates now", in builds that can
+update. Developer options keeps the laptop's row.
+
+BitBrowserDevUpdateTest adds the source choice, the once-a-day rule, the
+site's notes, and refusing any download address but this project's
+releases. Still no fetch from a unit test.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/browser/SettingsStore.java  |  11 +
+ .../widgets/settings/PrivacyOptionsView.java  |  31 +++
+ .../wolvic/utils/BitBrowserDevUpdate.java     | 236 ++++++++++++++----
+ app/src/main/res/layout/options_privacy.xml   |  15 ++
+ app/src/main/res/values/non_L10n.xml          |   1 +
+ app/src/main/res/values/strings.xml           |   2 +
+ .../wolvic/utils/BitBrowserDevUpdateTest.java |  52 ++++
+ 7 files changed, 293 insertions(+), 55 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 5b577f7..eece3e8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -1207,6 +1207,17 @@ public class SettingsStore {
+         return mPrefs.getBoolean(mContext.getString(R.string.settings_key_restore_tabs), RESTORE_TABS_ENABLED);
+     }
+ 
++    /** BitBrowser: Settings › Privacy › Check for updates (wolvic 0040). On by default. */
++    public static final boolean BITBROWSER_UPDATE_CHECK_ENABLED = true;
++
++    public boolean isBitBrowserUpdateCheckEnabled() {
++        return mPrefs.getBoolean(mContext.getString(R.string.settings_key_bitbrowser_update_check), BITBROWSER_UPDATE_CHECK_ENABLED);
++    }
++
++    public void setBitBrowserUpdateCheckEnabled(boolean isEnabled) {
++        mPrefs.edit().putBoolean(mContext.getString(R.string.settings_key_bitbrowser_update_check), isEnabled).apply();
++    }
++
+     public void setBypassCacheOnReload(boolean isEnabled) {
+         SharedPreferences.Editor editor = mPrefs.edit();
+         editor.putBoolean(mContext.getString(R.string.settings_key_bypass_cache_on_reload), isEnabled);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+index dc06d2b..22c2c4e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+@@ -138,6 +138,20 @@ class PrivacyOptionsView extends SettingsView {
+         mBinding.restoreTabsSwitch.setOnCheckedChangeListener(mRestoreTabsListener);
+         setRestoreTabs(SettingsStore.getInstance(getContext()).isRestoreTabsEnabled(), false);
+ 
++        // BitBrowser: checking for updates (wolvic 0040), in builds that can update themselves.
++        if (com.igalia.wolvic.utils.BitBrowserDevUpdate.available(getContext())) {
++            mBinding.bitbrowserUpdateCheckSwitch.setVisibility(View.VISIBLE);
++            mBinding.bitbrowserUpdateCheckButton.setVisibility(View.VISIBLE);
++            mBinding.bitbrowserUpdateCheckSwitch.setOnCheckedChangeListener(mUpdateCheckListener);
++            setUpdateCheck(SettingsStore.getInstance(getContext()).isBitBrowserUpdateCheckEnabled(), false);
++            mBinding.bitbrowserUpdateCheckButton.setOnClickListener(v -> {
++                if (getContext() instanceof android.app.Activity) {
++                    onDismiss();
++                    com.igalia.wolvic.utils.BitBrowserDevUpdate.checkNow((android.app.Activity) getContext());
++                }
++            });
++        }
++
+         mBinding.autocompleteSwitch.setOnCheckedChangeListener(mAutocompleteListener);
+         setAutocomplete(SettingsStore.getInstance(getContext()).isAutocompleteEnabled(), false);
+ 
+@@ -240,6 +254,19 @@ class PrivacyOptionsView extends SettingsView {
+         setPopUpsBlocking(value, doApply);
+     };
+ 
++    private SwitchSetting.OnCheckedChangeListener mUpdateCheckListener = (compoundButton, value, doApply) -> {
++        setUpdateCheck(value, doApply);
++    };
++
++    private void setUpdateCheck(boolean value, boolean doApply) {
++        mBinding.bitbrowserUpdateCheckSwitch.setOnCheckedChangeListener(null);
++        mBinding.bitbrowserUpdateCheckSwitch.setValue(value, false);
++        mBinding.bitbrowserUpdateCheckSwitch.setOnCheckedChangeListener(mUpdateCheckListener);
++        if (doApply) {
++            SettingsStore.getInstance(getContext()).setBitBrowserUpdateCheckEnabled(value);
++        }
++    }
++
+     private SwitchSetting.OnCheckedChangeListener mRestoreTabsListener = (compoundButton, value, doApply) -> {
+         setRestoreTabs(value, doApply);
+     };
+@@ -313,6 +340,10 @@ class PrivacyOptionsView extends SettingsView {
+             setPopUpsBlocking(SettingsStore.POP_UPS_BLOCKING_DEFAULT, true);
+         }
+ 
++        if (mBinding.bitbrowserUpdateCheckSwitch.getVisibility() == View.VISIBLE
++                && mBinding.bitbrowserUpdateCheckSwitch.isChecked() != SettingsStore.BITBROWSER_UPDATE_CHECK_ENABLED) {
++            setUpdateCheck(SettingsStore.BITBROWSER_UPDATE_CHECK_ENABLED, true);
++        }
+         if (mBinding.restoreTabsSwitch.isChecked() != SettingsStore.RESTORE_TABS_ENABLED) {
+             setRestoreTabs(SettingsStore.RESTORE_TABS_ENABLED, true);
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+index bedb783..9cfb3e3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+@@ -46,16 +46,27 @@ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ 
+ /**
+- * BitBrowser: a test build updates itself from its laptop's drop page (the owner, 2026-12-14).
+- * Test builds only: a release build never asks a drop page (docs/updates.md has its own design).
++ * BitBrowser updates itself (the owner, 2026-12-14 and 2026-12-15). One updater, two sources:
+  *
+- * At launch (once a world isn't running) and from Developer options, it reads
+- * {@code <laptop>/newest.json}: the build the drop page serves, with its size, sha256 and build
+- * time. If that isn't the build installed here and it's newer, a BitBrowser panel says so:
+- * Install / Not now. Install downloads it into the app's own files, checks its size and sha256
+- * against the page's, checks that it is this app (same package) signed by the same key as this
+- * one, and hands it to the headset's installer, which asks the visitor to confirm. Android's own
+- * same-signer rule is the last word. The file is deleted at the next launch.
++ * <ul>
++ * <li>A test build with a laptop (built with a log address) asks the laptop's drop page,
++ *     {@code <laptop>/newest.json}, at every launch (wolvic 0039).</li>
++ * <li>Every other dev build (debug-signed, such as the testers' build on GitHub Releases) asks
++ *     {@link #SITE}, at most once a day (wolvic 0040). Its file is a GitHub release asset.</li>
++ * </ul>
++ *
++ * Both answer in one shape: version, name, url, size, sha256, built, and "notes" from the site.
++ * If that build isn't the one installed here and was built after this install, a BitBrowser
++ * panel offers Install / Not now. Install downloads it into the app's own files, checks its size
++ * and sha256 against the answer, checks that it is this app signed by this app's key, and hands
++ * it to the headset's installer, which asks the visitor to confirm. Android's own same-signer
++ * rule is the last word: a dev build only ever accepts the test key's builds.
++ *
++ * <p>Release builds don't use either source: they'll check a manifest signed with the release
++ * key (docs/updates.md), not built yet. {@link #sourceFor} is where that goes.
++ *
++ * <p>Settings › Privacy › "Check for updates" turns the checking off. A check sends nothing but
++ * the request itself.
+  */
+ public final class BitBrowserDevUpdate {
+     private static final String TAG = "BitBrowserDevUpdate";
+@@ -64,6 +75,15 @@ public final class BitBrowserDevUpdate {
+     private static final long MAX_JSON = 64 * 1024;
+     private static final long FIRST_CHECK_MS = 20000;
+     private static final long WORLD_RETRY_MS = 60000;
++    private static final long DAY_MS = 24L * 60 * 60 * 1000;
++    private static final int MAX_NOTES = 200;
++    /** The one fixed address the testers' builds ask; the Orchestrator publishes it with each release. */
++    public static final String SITE = "https://browser.bitblocks.network/updates/dev.json";
++    /** The only place the site's answer may send a download: this project's GitHub releases. */
++    static final String RELEASES = "https://github.com/PR0M3TH3AN/BitBrowser/releases/download/";
++
++    /** Where this build asks. */
++    public enum Source { LAPTOP, SITE, NONE }
+ 
+     /** Reads the drop page. Unit tests give a fake: they reach no network. */
+     public interface Fetcher {
+@@ -78,13 +98,15 @@ public final class BitBrowserDevUpdate {
+         public final long size;
+         public final String sha256;
+         public final long builtMs;
++        public final String notes;
+ 
+-        Info(String name, String url, long size, String sha256, long builtMs) {
++        Info(String name, String url, long size, String sha256, long builtMs, String notes) {
+             this.name = name;
+             this.url = url;
+             this.size = size;
+             this.sha256 = sha256;
+             this.builtMs = builtMs;
++            this.notes = notes;
+         }
+     }
+ 
+@@ -98,14 +120,43 @@ public final class BitBrowserDevUpdate {
+ 
+     private BitBrowserDevUpdate() {}
+ 
+-    public static boolean enabled() {
+-        return BuildConfig.DEBUG && !BuildConfig.BITBROWSER_LOG_TO.isEmpty()
+-                && !BitBrowserLaptop.underUnitTest();
++    /**
++     * A test build with a laptop asks the laptop; any other debug build asks the site; a release
++     * build asks neither (its signed-manifest check, docs/updates.md, isn't built yet).
++     */
++    @VisibleForTesting
++    static Source sourceFor(boolean debug, @NonNull String builtLogTo, @NonNull String laptop) {
++        if (!debug) {
++            return Source.NONE;
++        }
++        return !builtLogTo.isEmpty() && !laptop.isEmpty() ? Source.LAPTOP : Source.SITE;
++    }
++
++    private static Source source(@NonNull Context context) {
++        return sourceFor(BuildConfig.DEBUG, BuildConfig.BITBROWSER_LOG_TO,
++                SettingsStore.getInstance(context).getBitBrowserLaptop());
++    }
++
++    /** Whether this build can check at all; the Privacy setting is separate. Never under unit tests. */
++    public static boolean available(@NonNull Context context) {
++        return !BitBrowserLaptop.underUnitTest() && source(context) != Source.NONE;
+     }
+ 
+-    /** At launch: clears an old download, then checks once, 20 s in. */
++    @VisibleForTesting
++    static boolean enabled() {
++        return BuildConfig.DEBUG && !BitBrowserLaptop.underUnitTest();
++    }
++
++    /** The site is asked at most once a day at launch; a laptop, every launch. */
++    @VisibleForTesting
++    static boolean due(@NonNull Source source, long lastCheckMs, long nowMs) {
++        return source == Source.LAPTOP || lastCheckMs <= 0 || nowMs - lastCheckMs >= DAY_MS || nowMs < lastCheckMs;
++    }
++
++    /** At launch: clears an old download, then checks once, 20 s in, if the setting allows. */
+     public static void checkSoon(@NonNull Activity activity) {
+-        if (!enabled() || sScheduled) {
++        if (!available(activity) || sScheduled
++                || !SettingsStore.getInstance(activity).isBitBrowserUpdateCheckEnabled()) {
+             return;
+         }
+         sScheduled = true;
+@@ -114,9 +165,9 @@ public final class BitBrowserDevUpdate {
+         sMain.postDelayed(() -> check(activity, false), FIRST_CHECK_MS);
+     }
+ 
+-    /** From Developer options: checks now, and says so when this is already the newest. */
++    /** From Settings: checks now, and says so when this is already the newest. */
+     public static void checkNow(@NonNull Activity activity) {
+-        if (enabled()) {
++        if (available(activity)) {
+             check(activity, true);
+         }
+     }
+@@ -129,31 +180,42 @@ public final class BitBrowserDevUpdate {
+             }
+             return;
+         }
+-        String laptop = SettingsStore.getInstance(activity).getBitBrowserLaptop();
+         Context app = activity.getApplicationContext();
++        Source source = source(app);
++        String laptop = SettingsStore.getInstance(activity).getBitBrowserLaptop();
++        SharedPreferences prefs = prefs(app);
++        long now = System.currentTimeMillis();
++        if (source == Source.NONE || (!asked && !due(source, prefs.getLong("last_check", 0), now))) {
++            return;
++        }
++        String where = source == Source.LAPTOP ? laptop + "/newest.json" : SITE;
+         sWork.execute(() -> {
+             Info info;
+             try {
+-                info = parse(sFetcher.text(laptop + "/newest.json", MAX_JSON), laptop);
++                info = source == Source.LAPTOP
++                        ? parse(sFetcher.text(where, MAX_JSON), laptop)
++                        : parseSite(sFetcher.text(where, MAX_JSON));
++                prefs.edit().putLong("last_check", now).apply();
+             } catch (Exception e) {
+                 log("check: " + e);
+                 if (asked) {
+-                    sMain.post(() -> say(activity, "Couldn't reach the laptop",
+-                            "The drop page at " + laptop + " didn't answer: " + e.getMessage()));
++                    sMain.post(() -> say(activity, source == Source.LAPTOP ? "Couldn't reach the laptop" : "Couldn't check for updates",
++                            (source == Source.LAPTOP ? "The drop page at " + laptop : "browser.bitblocks.network")
++                                    + " didn't answer: " + e.getMessage()));
+                 }
+                 return;
+             }
+             String own = ownSha256(app);
+             long installed = installedAt(app);
+             boolean newer = isNewer(info, own, installed);
+-            log("check: laptop has " + info.name + " (" + info.sha256.substring(0, 12) + "…), this is "
++            log("check (" + source + "): newest is " + info.name + " (" + info.sha256.substring(0, 12) + "…), this is "
+                     + (own == null ? "?" : own.substring(0, 12) + "…") + ", newer: " + newer);
+             sMain.post(() -> {
+-                if (newer && (asked || !info.sha256.equals(sNotNow))) {
+-                    offer(activity, info);
++                if (newer && (asked || !quiet(prefs, source, info.sha256, System.currentTimeMillis()))) {
++                    offer(activity, info, source);
+                 } else if (asked) {
+-                    say(activity, "You have the newest test build",
+-                            "The drop page's newest build (" + info.name + ") is the one installed, or older.");
++                    say(activity, source == Source.LAPTOP ? "You have the newest test build" : "BitBrowser is up to date",
++                            "The newest build (" + info.name + ") is the one installed, or older.");
+                 }
+             });
+         });
+@@ -168,27 +230,61 @@ public final class BitBrowserDevUpdate {
+         return installedAtMs <= 0 || info.builtMs > installedAtMs;
+     }
+ 
+-    /** Reads newest.json. Its file must be a test build on the same laptop. */
++    /** "Not now": a laptop's build is quiet until the next launch; the site's, until the next day. */
++    private static boolean quiet(SharedPreferences prefs, Source source, String sha, long now) {
++        if (source == Source.LAPTOP) {
++            return sha.equals(sNotNow);
++        }
++        return sha.equals(prefs.getString("not_now_sha", null)) && now - prefs.getLong("not_now_at", 0) < DAY_MS
++                && now >= prefs.getLong("not_now_at", 0);
++    }
++
++    /** Reads a laptop's newest.json. Its file must be a test build on the same laptop. */
+     @VisibleForTesting
+     static Info parse(@NonNull String json, @NonNull String laptop) throws Exception {
++        JSONObject o = common(json);
++        String url = o.getString("url");
++        if (!url.startsWith("/apk/") || url.contains("..")) {
++            throw new IOException("not a drop-page address: " + url);
++        }
++        return info(o, laptop + url);
++    }
++
++    /** Reads the site's dev.json. Its file must be one of this project's GitHub release assets. */
++    @VisibleForTesting
++    static Info parseSite(@NonNull String json) throws Exception {
++        JSONObject o = common(json);
++        String url = o.getString("url");
++        String rest = url.startsWith(RELEASES) ? url.substring(RELEASES.length()) : "";
++        if (!rest.matches("[A-Za-z0-9._-]+/bitbrowser-[A-Za-z0-9._-]+\\.apk") || rest.contains("..")) {
++            throw new IOException("not a BitBrowser release asset: " + url);
++        }
++        return info(o, url);
++    }
++
++    private static JSONObject common(String json) throws Exception {
+         JSONObject o = new JSONObject(json);
+         if (o.optInt("version") != 1) {
+             throw new IOException("not version 1");
+         }
+         String name = o.getString("name");
+-        String url = o.getString("url");
+-        long size = o.getLong("size");
+-        String sha = o.getString("sha256").toLowerCase(Locale.ROOT);
+         if (!name.matches("bitbrowser-[A-Za-z0-9._-]+\\.apk") || name.contains("release")) {
+-            throw new IOException("not a test build: " + name);
+-        }
+-        if (!url.startsWith("/apk/") || url.contains("..")) {
+-            throw new IOException("not a drop-page address: " + url);
++            throw new IOException("not a dev build: " + name);
+         }
++        return o;
++    }
++
++    private static Info info(JSONObject o, String url) throws Exception {
++        long size = o.getLong("size");
++        String sha = o.getString("sha256").toLowerCase(Locale.ROOT);
+         if (!sha.matches("[0-9a-f]{64}") || size <= 0 || size > 1024L * 1024 * 1024) {
+             throw new IOException("bad size or sha256");
+         }
+-        return new Info(name, laptop + url, size, sha, parseTime(o.optString("built", "")));
++        String notes = o.optString("notes", "").replaceAll("\\s+", " ").trim();
++        if (notes.length() > MAX_NOTES) {
++            notes = notes.substring(0, MAX_NOTES - 1) + "…";
++        }
++        return new Info(o.getString("name"), url, size, sha, parseTime(o.optString("built", "")), notes);
+     }
+ 
+     private static long parseTime(String iso) {
+@@ -202,29 +298,38 @@ public final class BitBrowserDevUpdate {
+         }
+     }
+ 
+-    private static void offer(@NonNull Activity activity, @NonNull Info info) {
++    private static void offer(@NonNull Activity activity, @NonNull Info info, @NonNull Source source) {
+         WindowWidget window = focused(activity);
+         if (window == null) {
+             return;
+         }
+-        window.showConfirmPrompt("A newer test build is on your laptop",
+-                info.name + " (" + (info.size / 1000000) + " MB). It installs over this one and keeps your tabs, settings and sign-ins.",
+-                new String[]{"Not now", "Install"},
++        String keeps = " (" + (info.size / 1000000) + " MB). It installs over this one and keeps your tabs, settings and sign-ins.";
++        String title = source == Source.LAPTOP ? "A newer test build is on your laptop" : "BitBrowser has an update";
++        String body = source == Source.LAPTOP ? info.name + keeps
++                : (info.notes.isEmpty() ? "" : info.notes + "\n\n") + info.name + keeps;
++        window.showConfirmPrompt(title, body, new String[]{"Not now", "Install"},
+                 (index, checked) -> {
+                     if (index == 1) {
+                         install(activity, info);
+-                    } else {
++                    } else if (source == Source.LAPTOP) {
+                         sNotNow = info.sha256;
++                    } else {
++                        prefs(activity).edit().putString("not_now_sha", info.sha256)
++                                .putLong("not_now_at", System.currentTimeMillis()).apply();
+                     }
+                 });
+     }
+ 
++    private static SharedPreferences prefs(Context context) {
++        return context.getSharedPreferences("bitbrowser_devupdate", Context.MODE_PRIVATE);
++    }
++
+     private static void install(@NonNull Activity activity, @NonNull Info info) {
+         PackageManager pm = activity.getPackageManager();
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !pm.canRequestPackageInstalls()) {
+             // Once: the visitor allows BitBrowser to install apps, then presses Install again.
+             say(activity, "Allow BitBrowser to install its updates",
+-                    "The headset's settings open next: turn on \"Allow from this source\" for BitBrowser, then come back and check again in Settings › Developer options.");
++                    "The headset's settings open next: turn on \"Allow from this source\" for BitBrowser, then come back and press Check for updates in Settings › Privacy.");
+             try {
+                 activity.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                         Uri.parse("package:" + activity.getPackageName())));
+@@ -233,7 +338,7 @@ public final class BitBrowserDevUpdate {
+             }
+             return;
+         }
+-        say(activity, "Getting the new test build", "From your laptop. The headset will ask you to confirm the install.");
++        say(activity, "Getting the update", info.name + ". The headset will ask you to confirm the install.");
+         Context app = activity.getApplicationContext();
+         File dir = new File(app.getFilesDir(), DIR);
+         sWork.execute(() -> {
+@@ -252,7 +357,7 @@ public final class BitBrowserDevUpdate {
+             } catch (Exception e) {
+                 log("install: " + e);
+                 apk.delete();
+-                sMain.post(() -> say(activity, "The new test build wasn't installed", String.valueOf(e.getMessage())));
++                sMain.post(() -> say(activity, "The update wasn't installed", String.valueOf(e.getMessage())));
+             }
+         });
+     }
+@@ -353,7 +458,7 @@ public final class BitBrowserDevUpdate {
+     /** This build's own APK's sha256, worked out once per install. */
+     @Nullable
+     private static String ownSha256(@NonNull Context context) {
+-        SharedPreferences prefs = context.getSharedPreferences("bitbrowser_devupdate", Context.MODE_PRIVATE);
++        SharedPreferences prefs = prefs(context);
+         long installed = installedAt(context);
+         if (prefs.getLong("own_at", -1) == installed && prefs.getString("own_sha", null) != null) {
+             return prefs.getString("own_sha", null);
+@@ -429,7 +534,11 @@ public final class BitBrowserDevUpdate {
+         BitBrowserDebugLog.record("devupdate", text);
+     }
+ 
+-    /** The real reader: plain http on the visitor's own network, with timeouts, off the main thread. */
++    /**
++     * The real reader, off the main thread with timeouts: plain http only to the visitor's own
++     * network (a laptop), https otherwise. GitHub sends a release asset through an https redirect,
++     * which is followed (up to 5, https only); the file is checked by its sha256 either way.
++     */
+     private static final class HttpFetcher implements Fetcher {
+         @Override
+         public String text(@NonNull String url, long max) throws IOException {
+@@ -466,20 +575,37 @@ public final class BitBrowserDevUpdate {
+         }
+ 
+         private static HttpURLConnection open(String url) throws IOException {
+-            Uri uri = Uri.parse(url);
+-            if (!"http".equals(uri.getScheme()) || !BitBrowserLaptop.isPrivateHost(uri.getHost())) {
+-                throw new IOException("not a laptop on this network: " + url);
++            Uri first = Uri.parse(url);
++            boolean laptop = "http".equals(first.getScheme());
++            if (laptop && !BitBrowserLaptop.isPrivateHost(first.getHost())) {
++                throw new IOException("plain http only to a laptop on this network: " + url);
+             }
+-            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+-            c.setConnectTimeout(5000);
+-            c.setReadTimeout(15000);
+-            c.setInstanceFollowRedirects(false);
+-            if (c.getResponseCode() != 200) {
++            String at = url;
++            for (int hop = 0; hop <= 5; hop++) {
++                Uri uri = Uri.parse(at);
++                if (hop > 0 && !"https".equals(uri.getScheme())) {
++                    throw new IOException("redirected off https: " + at);
++                }
++                if (!laptop && !"https".equals(uri.getScheme())) {
++                    throw new IOException("not https: " + at);
++                }
++                HttpURLConnection c = (HttpURLConnection) new URL(at).openConnection();
++                c.setConnectTimeout(5000);
++                c.setReadTimeout(15000);
++                c.setInstanceFollowRedirects(false);
++                c.setUseCaches(false);
+                 int code = c.getResponseCode();
++                if (code == 200) {
++                    return c;
++                }
++                String next = c.getHeaderField("Location");
+                 c.disconnect();
+-                throw new IOException("the drop page answered " + code);
++                if (laptop || code < 300 || code > 399 || next == null) {
++                    throw new IOException("the server answered " + code);
++                }
++                at = new URL(new URL(at), next).toString();
+             }
+-            return c;
++            throw new IOException("too many redirects");
+         }
+     }
+ }
+diff --git a/app/src/main/res/layout/options_privacy.xml b/app/src/main/res/layout/options_privacy.xml
+index 4beb518..c5e02ab 100644
+--- a/app/src/main/res/layout/options_privacy.xml
++++ b/app/src/main/res/layout/options_privacy.xml
+@@ -93,6 +93,21 @@
+                     android:layout_height="wrap_content"
+                     app:description="@string/security_options_drm_content_v1"/>
+ 
++                <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                    android:id="@+id/bitbrowserUpdateCheckSwitch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:visibility="gone"
++                    app:description="@string/bitbrowser_update_check" />
++
++                <com.igalia.wolvic.ui.views.settings.ButtonSetting
++                    android:id="@+id/bitbrowserUpdateCheckButton"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    android:visibility="gone"
++                    app:buttonText="@string/bitbrowser_dev_update_button"
++                    app:description="@string/bitbrowser_update_check_now" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/restoreTabsSwitch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index e72323d..a303835 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -73,6 +73,7 @@
+     <string name="settings_key_ui_hardware_acceleration" translatable="false">settings_key_ui_hardware_acceleration_v3</string>
+     <string name="settings_key_fxa_last_sync" translatable="false">settings_key_fxa_last_sync</string>
+     <string name="settings_key_restore_tabs" translatable="false">settings_key_restore_tabs</string>
++    <string name="settings_key_bitbrowser_update_check" translatable="false">settings_key_bitbrowser_update_check</string>
+     <string name="settings_key_bypass_cache_on_reload" translatable="false">settings_key_bypass_cache_on_reload</string>
+     <string name="settings_key_multi_e10s" translatable="false">settings_key_multi_e10s</string>
+     <string name="settings_key_downloads_external" translatable="false">settings_key_downloads_external</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 6faf952..f27c0bb 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2779,6 +2779,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_laptop" translatable="false">Test laptop (log and drop page)</string>
+     <string name="bitbrowser_laptop_hint" translatable="false">http://192.168.x.x:8898</string>
+     <string name="bitbrowser_dev_update" translatable="false">Check for a newer test build</string>
++    <string name="bitbrowser_update_check" translatable="false">Check for updates (at launch, once a day; sends nothing but the request)</string>
++    <string name="bitbrowser_update_check_now" translatable="false">Check for updates now</string>
+     <string name="bitbrowser_dev_update_button" translatable="false">Check</string>
+     <string name="bitbrowser_place_mic_title" translatable="false">Use your microphone in these worlds?</string>
+     <string name="bitbrowser_place_mic_body" translatable="false">%1$s, where your home page door leads, says its worlds are one place. Your answer counts for all of them, until you change it in Settings, Privacy.</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+index 2d374a8..cfa0335 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+@@ -82,5 +82,57 @@ public class BitBrowserDevUpdateTest {
+     public void offNeverChecksUnderUnitTests() {
+         // checkSoon and checkNow do nothing here: no fetch is ever made from a unit test.
+         assertFalse(BitBrowserDevUpdate.enabled());
++        assertFalse(BitBrowserDevUpdate.available(ApplicationProvider.getApplicationContext()));
++    }
++
++    private static final String ASSET = BitBrowserDevUpdate.RELEASES + "dev-2026-12-15/bitbrowser-dev-2026-12-15.apk";
++
++    private static String site(String url, String notes) {
++        return "{\"version\":1,\"name\":\"bitbrowser-dev-2026-12-15.apk\",\"url\":\"" + url + "\",\"size\":177669741,\"sha256\":\""
++                + SHA + "\",\"built\":\"2026-12-15T09:00:00-05:00\"" + (notes == null ? "" : ",\"notes\":\"" + notes + "\"") + "}";
++    }
++
++    @Test
++    public void aLaptopBuildAsksItsLaptopEveryOtherDevBuildTheSiteAReleaseNeither() {
++        assertEquals(BitBrowserDevUpdate.Source.LAPTOP, BitBrowserDevUpdate.sourceFor(true, LAPTOP, LAPTOP));
++        assertEquals(BitBrowserDevUpdate.Source.SITE, BitBrowserDevUpdate.sourceFor(true, "", ""));
++        assertEquals(BitBrowserDevUpdate.Source.SITE, BitBrowserDevUpdate.sourceFor(true, LAPTOP, ""));
++        assertEquals(BitBrowserDevUpdate.Source.NONE, BitBrowserDevUpdate.sourceFor(false, "", ""));
++        assertEquals(BitBrowserDevUpdate.Source.NONE, BitBrowserDevUpdate.sourceFor(false, LAPTOP, LAPTOP));
++        assertTrue(BitBrowserDevUpdate.SITE.startsWith("https://browser.bitblocks.network/"));
++    }
++
++    @Test
++    public void theSiteIsAskedAtMostOnceADayALaptopEveryLaunch() {
++        long day = 24L * 60 * 60 * 1000, now = 1_800_000_000_000L;
++        assertTrue(BitBrowserDevUpdate.due(BitBrowserDevUpdate.Source.SITE, 0, now));
++        assertFalse(BitBrowserDevUpdate.due(BitBrowserDevUpdate.Source.SITE, now - day + 1, now));
++        assertTrue(BitBrowserDevUpdate.due(BitBrowserDevUpdate.Source.SITE, now - day, now));
++        assertTrue("a clock set back", BitBrowserDevUpdate.due(BitBrowserDevUpdate.Source.SITE, now + day, now));
++        assertTrue(BitBrowserDevUpdate.due(BitBrowserDevUpdate.Source.LAPTOP, now - 1, now));
++    }
++
++    @Test
++    public void readsTheSiteWithItsNotes() throws Exception {
++        BitBrowserDevUpdate.Info info = BitBrowserDevUpdate.parseSite(site(ASSET, "Doors open faster.  Fewer\\nstalls."));
++        assertEquals(ASSET, info.url);
++        assertEquals("Doors open faster. Fewer stalls.", info.notes);
++        assertEquals("", BitBrowserDevUpdate.parseSite(site(ASSET, null)).notes);
++        String longNotes = "x".repeat(500);
++        assertEquals(200, BitBrowserDevUpdate.parseSite(site(ASSET, longNotes)).notes.length());
++    }
++
++    @Test
++    public void theSiteMaySendADownloadOnlyToThisProjectsReleases() {
++        for (String url : new String[]{
++                "https://github.com/someone/BitBrowser/releases/download/dev/bitbrowser-dev.apk",
++                "http://github.com/PR0M3TH3AN/BitBrowser/releases/download/dev/bitbrowser-dev.apk",
++                BitBrowserDevUpdate.RELEASES + "dev/../../x/bitbrowser-dev.apk",
++                BitBrowserDevUpdate.RELEASES + "dev/other.apk",
++                BitBrowserDevUpdate.RELEASES + "bitbrowser-dev.apk",
++                "/apk/bitbrowser-dev.apk",
++                "https://elsewhere.example/bitbrowser-dev.apk"}) {
++            assertThrows(url, Exception.class, () -> BitBrowserDevUpdate.parseSite(site(url, null)));
++        }
+     }
+ }
+-- 
+2.43.0
+

@@ -87,7 +87,9 @@ A test build follows the laptop: its log and drop-page window go to the
 address learned from the drop page it was downloaded from, or set in
 Developer options, never only the one it was built with (wolvic 0038).
 A test build updates itself from its laptop's drop page (/newest.json):
-Install / Not now, then the headset's installer (wolvic 0039).
+Install / Not now, then the headset's installer (wolvic 0039). Every other
+dev build asks browser.bitblocks.network/updates/dev.json once a day, for this
+repository's GitHub releases; Settings › Privacy turns it off (wolvic 0040).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
