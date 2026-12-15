@@ -104,6 +104,9 @@ Only the focused window's page runs: a shown window that isn't focused keeps
 its page hidden (no animation frames, slow timers, no media, no WebXR) until
 you point at it, so a game beside you can't take a world's frames. A window
 playing media with sound keeps running until its media stops (wolvic 0050).
+Only a press on another window rests a window, never the pointer passing over
+one; a window pressed in the last 5 s, or any while a world is open, keeps
+running (wolvic 0051).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

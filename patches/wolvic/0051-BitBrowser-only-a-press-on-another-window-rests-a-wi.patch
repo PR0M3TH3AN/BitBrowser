@@ -1,0 +1,202 @@
+From d72895b10b4cdf7e068cd1818a19484f3dda8340 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 01:23:12 -0500
+Subject: [PATCH] BitBrowser: only a press on another window rests a window
+
+2026-12-15, 18t: the visitor pressed into Cyberspace, the pointer passed over
+the drop window, and Wolvic's hover focus (0.5 s) moved focus there; 0050 then
+hid Cyberspace and no world opened.
+
+Now losing focus alone changes nothing. A press that focuses a window rests
+the others (their pages hidden), except a window pressed in the last 5 s, a
+window playing media with sound, and any while a world is open; those are
+checked again every 5 s. Focus by hover or by a window opening wakes the
+window it lands on but rests none. Restored windows other than the focused
+one still rest from launch. The debug log says "background: <host>",
+"foreground: <host>" and "kept running: <host> (<why>)".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/ui/widgets/WindowWidget.java       | 103 +++++++++++-------
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  11 +-
+ 2 files changed, 76 insertions(+), 38 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index a27cb19..d669239 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -821,37 +821,69 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     }
+ 
+     /**
+-     * BitBrowser (wolvic 0050): only the focused window's page runs. A shown window that isn't
+-     * focused keeps its page hidden (Chromium: no requestAnimationFrame, timers at most once a
+-     * second, media paused, muted), so a game in another window can't take the headset's frames
+-     * (2026-12-15: COMBATRIG, restored in a side window, took Cyberspace from 72 fps to 4).
+-     * Wolvic's VR video mode keeps its page running, and so does a window playing media with
+-     * sound (the owner, 2026-12-15: a video beside you while you browse, or behind a world), until
+-     * its media stops; it's checked every MEDIA_CHECK_MS.
++     * BitBrowser (wolvic 0050, 0051): a window that isn't focused rests (its page hidden; Chromium:
++     * no requestAnimationFrame, timers at most once a second, media paused, muted), so a game in
++     * another window can't take the headset's frames (2026-12-15: COMBATRIG beside Cyberspace,
++     * 72 fps to 4). Only a press on another window rests it, never the pointer passing over one
++     * (0051: hover focus rested Cyberspace as its visitor entered it, and no world opened). It
++     * keeps running while it plays media with sound, while it was pressed in the last
++     * PRESS_GRACE_MS, and while a world is open; it's checked again every REST_CHECK_MS. Wolvic's
++     * VR video mode keeps its page running.
+      */
+     private boolean runsPage() {
+-        return mActive || mIsInVRVideoMode || mKeptForMedia;
++        return mActive || mIsInVRVideoMode || !mResting;
+     }
+ 
+-    private static final long MEDIA_CHECK_MS = 5000;
+-    private boolean mKeptForMedia;
+-    private final Runnable mMediaCheck = this::checkKeptForMedia;
++    private static final long REST_CHECK_MS = 5000;
++    private static final long PRESS_GRACE_MS = 5000;
++    private static boolean sFocusByPress;
++    private boolean mResting;
++    private long mLastPressMs;
++    private String mKeptWhy;
++    private final Runnable mRestCheck = this::rest;
+ 
+-    private void checkKeptForMedia() {
+-        removeCallbacks(mMediaCheck);
+-        if (!mKeptForMedia) {
++    /** True once, after a press focused a window (Windows.focusWindow rests the others then). */
++    static boolean takeFocusByPress() {
++        boolean byPress = sFocusByPress;
++        sFocusByPress = false;
++        return byPress;
++    }
++
++    /** After a press focused another window: this one rests, unless something keeps it running. */
++    public void rest() {
++        removeCallbacks(mRestCheck);
++        if (mActive || mResting || mIsInVRVideoMode || mSession == null || !mWidgetPlacement.visible) {
++            mKeptWhy = null;
+             return;
+         }
+-        if (mActive || mSession == null) {
+-            mKeptForMedia = false;
++        String why = null;
++        if (mWidgetManager.isWebXRPresenting()) {
++            why = "a world is open";
++        } else if (android.os.SystemClock.uptimeMillis() - mLastPressMs < PRESS_GRACE_MS) {
++            why = "pressed just now";
+         } else if (mSession.isPlayingAudio()) {
+-            postDelayed(mMediaCheck, MEDIA_CHECK_MS);
+-        } else {
+-            mKeptForMedia = false;
+-            if (mWidgetPlacement.visible && !mIsInVRVideoMode) {
+-                mSession.setActive(false);
+-                logWindow("background: ", " (its media stopped)");
++            why = "playing media";
++        }
++        if (why != null) {
++            if (!why.equals(mKeptWhy)) {
++                logWindow("kept running: ", " (" + why + ")");
+             }
++            mKeptWhy = why;
++            postDelayed(mRestCheck, REST_CHECK_MS);
++            return;
++        }
++        mKeptWhy = null;
++        mResting = true;
++        mSession.setActive(false);
++        logWindow("background: ", "");
++    }
++
++    /** At launch: a restored window other than the focused one rests from the start. */
++    public void restAtLaunch() {
++        if (!mActive && mSession != null) {
++            mResting = true;
++            mSession.setActive(false);
++            logWindow("background: ", " (restored at launch)");
+         }
+     }
+ 
+@@ -862,21 +894,16 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     }
+ 
+     public void setActiveWindow(boolean active) {
+-        boolean was = mActive;
+         mActive = active;
+-        if (was != active && mSession != null && (mWidgetPlacement.visible || mIsInVRVideoMode)) {
+-            if (active) {
+-                mKeptForMedia = false;
+-                removeCallbacks(mMediaCheck);
+-                mSession.setActive(true);
+-                logWindow("foreground: ", "");
+-            } else if (mSession.isPlayingAudio()) {
+-                mKeptForMedia = true;
+-                postDelayed(mMediaCheck, MEDIA_CHECK_MS);
+-                logWindow("kept running: ", " (playing media)");
+-            } else {
+-                mSession.setActive(runsPage());
+-                logWindow("background: ", "");
++        if (active) {
++            removeCallbacks(mRestCheck);
++            mKeptWhy = null;
++            if (mResting) {
++                mResting = false;
++                if (mSession != null && (mWidgetPlacement.visible || mIsInVRVideoMode)) {
++                    mSession.setActive(true);
++                    logWindow("foreground: ", "");
++                }
+             }
+         }
+         if (active) {
+@@ -1035,8 +1062,10 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     @Override
+     public void handleTouchEvent(MotionEvent aEvent) {
+         if (aEvent.getAction() == MotionEvent.ACTION_DOWN) {
++            mLastPressMs = android.os.SystemClock.uptimeMillis();
+             if (!mActive) {
+                 mClickedAfterFocus = true;
++                sFocusByPress = true;
+                 focusWindow();
+             }
+         } else if (aEvent.getAction() == MotionEvent.ACTION_UP || aEvent.getAction() == MotionEvent.ACTION_CANCEL) {
+@@ -1258,7 +1287,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+ 
+     @Override
+     public void releaseWidget() {
+-        removeCallbacks(mMediaCheck);
++        removeCallbacks(mRestCheck);
+         cleanListeners(mSession);
+         WSession session = mSession.getWSession();
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 7969ebe..f75023f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -493,6 +493,15 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 mDelegate.onFocusedWindowChanged(mFocusedWindow, prev);
+             }
+         }
++        // BitBrowser (wolvic 0051): a press on a window rests the others; the pointer passing
++        // over one (hover focus) or a window opening doesn't.
++        if (WindowWidget.takeFocusByPress()) {
++            for (WindowWidget window : getCurrentWindows()) {
++                if (window != mFocusedWindow) {
++                    window.rest();
++                }
++            }
++        }
+     }
+ 
+     public void pauseCompositor() {
+@@ -831,7 +840,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                         // BitBrowser (wolvic 0050): a restored window that isn't the focused one
+                         // loads hidden, so a game restored beside you doesn't start running.
+                         if (targetWindow != mFocusedWindow) {
+-                            session.setActive(false);
++                            targetWindow.restAtLaunch();
+                         }
+                         // Destroy the default blank session
+                         SessionStore.get().destroySession(defaultSession);
+-- 
+2.43.0
+
