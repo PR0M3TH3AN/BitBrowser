@@ -49,6 +49,14 @@ builds never ask a drop page.
    last 30 minutes, never an install from elsewhere.
 5. The new version says "BitBrowser is updated" for a few seconds, once.
 
+**Which build is newer** (wolvic 0049): a different file whose own build
+time is later than this build's. Each build carries its build time, in
+BuildConfig and in `assets/bitbrowser-build.json` inside the APK. The drop
+page reads that file and gives it in /newest.json as `built_ms`; the site's
+dev.json should give it the same way (`unzip -p <apk>
+assets/bitbrowser-build.json`). Before 0049 the rule was "built after this
+was installed", so reinstalling an older build hid every newer one.
+
 The debug log names the path that reopened it (`reopen (package-replaced)`,
 `reopen (installer-status)`, or `opened by notification`) and how long after
 Install, so one real update shows what the Quest allows.

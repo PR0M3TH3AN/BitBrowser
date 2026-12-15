@@ -97,6 +97,9 @@ frame rate, load, memory and heat go in too (wolvic 0047, [docs/debug-log.md](..
 An update shows its download and says BitBrowser will close, then the new
 version reopens itself (or offers a notification), and the debug log sends
 its last lines before a crash ends the app (wolvic 0048, [docs/updates.md](../docs/updates.md)).
+An update compares builds, not install times: each build carries its build
+time (BuildConfig, and assets/bitbrowser-build.json, which the drop page gives
+as built_ms), so reinstalling an older build no longer hides a newer one (wolvic 0049).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
