@@ -5,11 +5,59 @@ it unchanged; [BitPortal](https://github.com/PR0M3TH3AN/bitportal) and worlds on
 the [Nostr Spatial Web Protocol](https://github.com/PR0M3TH3AN/Nostr-Spatial-Web-Protocol--NSWP-)
 are its foundational targets.
 
-**Status (2026-11-24):** a test build of unmodified Wolvic with our own
-Chromium exists and has not yet run on a headset. What stands between it and a
+**Status (2026-12-15): test builds run on the Meta Quest 3S; there is no
+public download yet.** BitBrowser is Igalia's [Wolvic](https://github.com/Igalia/wolvic)
+browser (Chromium backend) with 23 patches to the engine and 38 to the app
+([patches/](patches/)). Built and in testing on the headset:
+
+- going through a door from one site's VR world to another site's without
+  leaving VR, behind the browser's own Airlock;
+- `window.nswp` for NSWP worlds, and windows a world opens (such as a sign-in)
+  shown as panels over the running world;
+- BitBrowser's own name, icon, home page and first-launch screen.
+
+Some of these still have rough edges; [docs/TODO.md](docs/TODO.md) says which.
+
+Being worked on: frame rate in heavy worlds
+([docs/frame-rate-plan.md](docs/frame-rate-plan.md)), sign-in by holding up a
+phone ([docs/qr-scan.md](docs/qr-scan.md)), and a release build signed with
+BitBrowser's own key ([docs/updates.md](docs/updates.md)). Everything still to
+do, one line each: [docs/TODO.md](docs/TODO.md). What stands between it and a
 browser you would use: [docs/roadmap.md](docs/roadmap.md). What Meta's terms
 ask of the app: [docs/meta-terms-checklist.md](docs/meta-terms-checklist.md).
-Everything still to do, one line each: [docs/TODO.md](docs/TODO.md); why, for the seamless items: [docs/seamless.md](docs/seamless.md).
+
+From "What was checked" on, this file is the project's design record from
+November 2026, kept as written.
+
+## Test builds are not for others
+
+**There is no public download yet.** The builds made from this repository
+today are test builds: signed with a throwaway debug key, and they send a log
+of every address visited to the computer that built them
+([docs/debug-log.md](docs/debug-log.md)). Don't share them or install one
+someone else gives you. A public build waits for a release signed with
+BitBrowser's own key, published here with its source; the landing page,
+browser.bitblocks.network, will say when.
+
+## Building it
+
+You need an x86-64 Linux machine with about 160 GB free and a Meta Quest 3 or
+3S in developer mode. [build/RECIPE.md](build/RECIPE.md) goes from an empty
+home folder to an APK, step by step:
+
+1. Fetch [Igalia/wolvic-chromium](https://github.com/Igalia/wolvic-chromium)
+   (branch `wolvic`) and apply [patches/chromium/](patches/chromium/) with
+   `git am`.
+2. Build the engine (a few hours) with [build/args.gn](build/args.gn).
+3. Fetch [Igalia/wolvic](https://github.com/Igalia/wolvic), apply
+   [patches/wolvic/](patches/wolvic/), and build the APK with Gradle.
+
+The exact base commits and what each patch does are in
+[patches/README.md](patches/README.md). Two things this repository can't
+supply: the Android SDK (you accept Google's licence) and Meta's Platform SDK,
+which Meta's terms keep out of open-source trees. The recipe says where each
+goes. Paths in the recipe (`~/bitbrowser-build`, the LAN addresses) are the
+project's own machines; use your own.
 
 ## What it adds to an ordinary headset browser
 
@@ -255,6 +303,13 @@ given to one site at the browser's own prompt, and can be taken back.
 
 ## Licence
 
-MIT for what is ours in this repository ([LICENSE](LICENSE)). Files derived
-from Wolvic stay MPL-2.0 and files derived from Chromium stay BSD-3-Clause, in
-their forks.
+- **BitBrowser's own files** in this repository (docs, tools, tests, the site,
+  build scripts, brand files): MIT, [LICENSE](LICENSE).
+- **[patches/wolvic/](patches/wolvic/)**: changes to Wolvic's files, so under
+  Wolvic's licence, the [Mozilla Public License 2.0](https://www.mozilla.org/en-US/MPL/2.0/).
+  New files a patch adds are MPL-2.0 too.
+- **[patches/chromium/](patches/chromium/)**: changes to Chromium's files,
+  under Chromium's [BSD-3-Clause licence](https://chromium.googlesource.com/chromium/src/+/main/LICENSE).
+- **Others' work used in BitBrowser** (such as the hand models), with their
+  licences: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Chromium's and
+  Wolvic's own third-party notices are in their repositories, linked above.
