@@ -1,0 +1,312 @@
+From 9fd794e9a9eeb17033d3cd2583a8b6f310c61683 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 02:27:01 -0500
+Subject: [PATCH] BitBrowser: a side window's sound plays on, but its page
+ rests
+
+The 18t log: "windows kept running: www.combatrig.net (playing media)".
+COMBATRIG plays its music through a media element, so its side window ran
+at full rate behind Cyberspace: the case 0050 was for.
+
+A window that rests while its page plays sound now rests as a background
+tab does in Chrome: its page is told it is hidden (no animation frames, so a
+world stops drawing; timers slowed), and its players are neither paused nor
+muted. The log says "background: <host> (sound kept)", or "(a world opened;
+sound kept)".
+
+Kept fully running: the world's own window, a window pressed in the last
+5 s, and (with no world open) a window playing a video, so its picture moves.
+Silent windows rest as before: hidden, paused and muted.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  | 16 +++++++++
+ .../wolvic/browser/api/impl/TabImpl.java      |  5 +++
+ .../api/impl/TabWebContentsObserver.java      | 11 ++++++
+ .../igalia/wolvic/browser/api/WSession.java   | 27 ++++++++++----
+ .../igalia/wolvic/browser/engine/Session.java | 35 +++++++++++++++++--
+ .../wolvic/ui/widgets/WindowWidget.java       | 34 +++++++++++++-----
+ 6 files changed, 111 insertions(+), 17 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index d3455d4..8569920 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -213,6 +213,22 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         org.chromium.wolvic.Tab.endImmersiveHold();
+     }
+ 
++    @Override
++    public boolean isPlayingVideo() {
++        return mTab != null && mTab.isPlayingVideo();
++    }
++
++    @Override
++    public void restWithSound() {
++        if (mTab == null || mTab.getActiveWebContents() == null)
++            return;
++        WebContents webContents = mTab.getActiveWebContents();
++        webContents.updateWebContentsVisibility(Visibility.HIDDEN);
++        webContents.setAudioMuted(false);
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("visibility", "hidden, sound kept: "
++                + webContents.getVisibleUrl().getSpec());
++    }
++
+     @Override
+     public boolean isPlayingAudio() {
+         return mTab != null && mTab.isPlayingAudio();
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabImpl.java
+index 3c74eb0..acb0a57 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabImpl.java
+@@ -85,6 +85,11 @@ public class TabImpl extends Tab {
+         return mWebContentsObserver != null && mWebContentsObserver.isPlayingAudio();
+     }
+ 
++    // BitBrowser (wolvic 0053)
++    public boolean isPlayingVideo() {
++        return mWebContentsObserver != null && mWebContentsObserver.isPlayingVideo();
++    }
++
+     public WebContents getActiveWebContents() {
+         return mPaymentHandlerWebContents != null ? mPaymentHandlerWebContents : mWebContents;
+     }
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index 5c18ba2..aeea63e 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -47,23 +47,33 @@ public class TabWebContentsObserver extends WebContentsObserver {
+ 
+     // BitBrowser (wolvic 0050): the page's media players now playing with sound.
+     private final java.util.Set<Integer> mPlayingAudio = new java.util.HashSet<>();
++    // wolvic 0053: and those with a picture.
++    private final java.util.Set<Integer> mPlayingVideo = new java.util.HashSet<>();
+ 
+     @Override
+     public void mediaStartedPlaying(int id, boolean hasAudio, boolean hasVideo) {
+         if (hasAudio) {
+             mPlayingAudio.add(id);
+         }
++        if (hasVideo) {
++            mPlayingVideo.add(id);
++        }
+     }
+ 
+     @Override
+     public void mediaStoppedPlaying(int id) {
+         mPlayingAudio.remove(id);
++        mPlayingVideo.remove(id);
+     }
+ 
+     public boolean isPlayingAudio() {
+         return !mPlayingAudio.isEmpty();
+     }
+ 
++    public boolean isPlayingVideo() {
++        return !mPlayingVideo.isEmpty();
++    }
++
+     @Override
+     public void didStartLoading(GURL url) {
+         BitBrowserDebugLog.record("load-start", url.getSpec());
+@@ -77,6 +87,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+     @Override
+     public void primaryMainFrameRenderProcessGone(@TerminationStatus int terminationStatus) {
+         mPlayingAudio.clear();
++        mPlayingVideo.clear();
+         BitBrowserDebugLog.record("RENDERER-GONE", "termination status " + terminationStatus);
+         @Nullable WSession.ContentDelegate delegate = mSession.getContentDelegate();
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index da1042d..2347dff 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -2613,18 +2613,31 @@ public interface WSession {
+     }
+ 
+     /**
+-     * BitBrowser: this page opened the window now shown over it, and waits for its answer (a
+-     * world waiting for its sign-in). It stays visible to itself, so it runs at full speed, but
+-     * makes no sound. Its next setActive undoes this.
+-     */
+-    /**
+-     * BitBrowser (wolvic 0050): true while the page plays media with sound, so its window keeps
+-     * running when it isn't the focused one.
++     * BitBrowser (wolvic 0050): true while the page plays media with sound.
+      */
+     default boolean isPlayingAudio() {
+         return false;
+     }
+ 
++    /** BitBrowser (wolvic 0053): true while the page plays media with a picture. */
++    default boolean isPlayingVideo() {
++        return false;
++    }
++
++    /**
++     * BitBrowser (wolvic 0053): the page's window rests, but its sound plays on, as a background
++     * tab's does in Chrome: the page is told it is hidden (no animation frames; timers slowed),
++     * and its players are neither paused nor muted. Its next setActive undoes this.
++     */
++    default void restWithSound() {
++        setActive(false);
++    }
++
++    /**
++     * BitBrowser: this page opened the window now shown over it, and waits for its answer (a
++     * world waiting for its sign-in). It stays visible to itself, so it runs at full speed, but
++     * makes no sound. Its next setActive undoes this.
++     */
+     default void keepAwakeUnderWindow() {
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 39db0ea..78fe396 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -902,6 +902,9 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+     }
+ 
+     public void setActive(boolean aActive) {
++        if (aActive) {
++            mRestingWithSound = false;
++        }
+         if (!aActive && mState.mSession != null && !mState.isActive()) {
+             // Prevent duplicated setActive(false) calls. There is a GV
+             // bug that makes the session not to be resumed correctly.
+@@ -988,9 +991,37 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         return mState.mSession;
+     }
+ 
+-    /** BitBrowser (wolvic 0050): the page plays media with sound now. */
++    /**
++     * BitBrowser (wolvic 0050): the page plays media with sound now. wolvic 0053: also while it
++     * rests with its sound kept.
++     */
+     public boolean isPlayingAudio() {
+-        return mState.mSession != null && mState.isActive() && mState.mSession.isPlayingAudio();
++        return mState.mSession != null && (mState.isActive() || mRestingWithSound)
++                && mState.mSession.isPlayingAudio();
++    }
++
++    /** BitBrowser (wolvic 0053): the page plays media with a picture now. */
++    public boolean isPlayingVideo() {
++        return mState.mSession != null && mState.isActive() && mState.mSession.isPlayingVideo();
++    }
++
++    // wolvic 0053: the page rests (hidden to itself) with its sound playing on.
++    private boolean mRestingWithSound;
++
++    /** BitBrowser (wolvic 0053): rest, but let the page's sound play on. */
++    public void restWithSound() {
++        if (mState.mSession == null) {
++            return;
++        }
++        // Not setActive(false): that pauses and mutes the page's players.
++        if (mState.isActive()) {
++            mState.setActive(false);
++            if (!mState.mIsWebExtensionSession) {
++                mRuntime.getWebExtensionController().setTabActive(mState.mSession, false);
++            }
++        }
++        mRestingWithSound = true;
++        mState.mSession.restWithSound();
+     }
+ 
+     public String getId() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 6255e67..c45abd9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -372,13 +372,20 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     @Override
+     public void onPause() {
+         super.onPause();
+-        mSession.setActive(false);
++        if (mSoundKept) {
++            mSession.restWithSound();
++        } else {
++            mSession.setActive(false);
++        }
+     }
+ 
+     @Override
+     public void onResume() {
+         super.onResume();
+         if (isVisible() || mIsInVRVideoMode) {
++            if (runsPage()) {
++                mSoundKept = false;
++            }
+             mSession.setActive(runsPage());
+             if (!mSession.hasDisplay()) {
+                 mWidgetManager.checkCompositionLayersSupported((boolean enabled) -> {
+@@ -844,6 +851,8 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+     private boolean mOwnsWorld;
+     private long mLastPressMs;
+     private String mKeptWhy;
++    // wolvic 0053: this window rests with its sound playing on (hidden to its page).
++    private boolean mSoundKept;
+     private final Runnable mRestCheck = this::rest;
+ 
+     /** True once, after a press focused a window (Windows.focusWindow rests the others then). */
+@@ -865,8 +874,9 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+             why = "its page opened the world";
+         } else if (android.os.SystemClock.uptimeMillis() - mLastPressMs < PRESS_GRACE_MS) {
+             why = "pressed just now";
+-        } else if (mSession.isPlayingAudio()) {
+-            why = "playing media";
++        } else if (mSession.isPlayingVideo() && !mWidgetManager.isWebXRPresenting()) {
++            // wolvic 0053: a playing video in view keeps its picture moving.
++            why = "playing video";
+         }
+         if (why != null) {
+             if (!why.equals(mKeptWhy)) {
+@@ -878,8 +888,15 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         }
+         mKeptWhy = null;
+         mResting = true;
+-        mSession.setActive(false);
+-        logWindow("background: ", "");
++        // wolvic 0053: a page playing sound rests as a background tab does in Chrome: hidden (no
++        // animation frames; timers slowed), its sound playing on.
++        mSoundKept = mSession.isPlayingAudio();
++        if (mSoundKept) {
++            mSession.restWithSound();
++        } else {
++            mSession.setActive(false);
++        }
++        logWindow("background: ", mSoundKept ? " (sound kept)" : "");
+     }
+ 
+     /**
+@@ -911,8 +928,6 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+             String why = null;
+             if (android.os.SystemClock.uptimeMillis() - mLastPressMs < PRESS_GRACE_MS) {
+                 why = "pressed just now";
+-            } else if (mSession.isPlayingAudio()) {
+-                why = "playing media";
+             }
+             if (why != null) {
+                 mKeptWhy = why;
+@@ -923,7 +938,9 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+             if (!mActive) {
+                 mResting = true;
+             }
+-            logWindow("background: ", " (a world opened)");
++            // wolvic 0053: its sound plays on; its page is hidden like any other.
++            mSoundKept = mSession.isPlayingAudio();
++            logWindow("background: ", mSoundKept ? " (a world opened; sound kept)" : " (a world opened)");
+         }
+         onPause();
+     }
+@@ -950,6 +967,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+             mKeptWhy = null;
+             if (mResting) {
+                 mResting = false;
++                mSoundKept = false;
+                 if (mSession != null && (mWidgetPlacement.visible || mIsInVRVideoMode)) {
+                     mSession.setActive(true);
+                     logWindow("foreground: ", "");
+-- 
+2.43.0
+

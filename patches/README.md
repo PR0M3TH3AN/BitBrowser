@@ -112,6 +112,11 @@ The crossing stays in VR: the page between two worlds (an airlock) is shown
 as the browser's panel in VR, not in the flat window; it can ask for that at
 once with `nswp.showArrival()`; the give-up is 15 s; and no page flashes white
 before it paints (chromium 0026, wolvic 0052, [docs/crossing.md](../docs/crossing.md)).
+A resting window's sound plays on, but its page rests: a page playing sound is
+hidden like any other (no animation frames, so a world beside you stops
+drawing; slow timers), with its players neither paused nor muted, as a
+background tab in Chrome. Only a playing video in view (no world open) keeps
+its window fully running (wolvic 0053).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
