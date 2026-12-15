@@ -27,6 +27,32 @@ crossing.
 
 Not in frames, not in pages over plain http, not in fenced frames.
 
+**After `nswp.navigate`, the browser takes it from there:**
+
+1. **Only at the visitor's press.** A call is ignored unless the page is the
+   one being shown and the visitor has just pressed something (a trigger
+   press in VR counts). A page can't throw an Airlock at someone.
+2. **The destination is checked** in the browser, with the same rules and
+   the same examples as NSWP's own Airlock (`vectors/destinations.json`):
+   https only, no name or password in the address, the registrable domain
+   found with the public suffix list including its private part (so
+   `someone.github.io` is its own site), and warnings for an unknown suffix,
+   a raw IP address, a raw non-Latin name, and an unusual port. No kit code
+   is used.
+3. **The browser's Airlock appears.** In VR, it is drawn by the browser over
+   the running world, in front of the visitor, the way the trusted panel is
+   ([trusted-panel.md](trusted-panel.md)): the world keeps drawing beneath
+   and the controllers point at the Airlock, not the world. It shows the
+   address, with whose site it is in bold, any warnings, and which page
+   asked. On a flat screen it is Wolvic's ordinary confirm box.
+4. **Continue** loads the address in the same tab, as the visitor's own
+   press. That is what the crossing needs to carry VR into the next page
+   ([crossing.md](crossing.md)): the next page gets `sessiongranted` and
+   starts in VR with no further press. **Stay here**, or the left Menu
+   button, closes the Airlock and the world goes on.
+5. A door the browser can't open (refused by the checks, or a Nostr
+   address) gets an Airlock that says why, with only Stay here.
+
 ### `nswp.showArrival()`: "show me now" for a page between two worlds (chromium 0026, 2026-12-15)
 
 A page that arrives through a crossing in VR (a door, `nswp.navigate`, or any
@@ -61,32 +87,6 @@ if (window.nswp?.can?.("showArrival")) {
 - **A world should not call it.** A world asks for VR first thing on arrival
   instead (`sessiongranted`, or `requestSession` straight away), before its
   heavy loading, so the visitor never waits outside it.
-
-**The browser takes it from there:**
-
-1. **Only at the visitor's press.** A call is ignored unless the page is the
-   one being shown and the visitor has just pressed something (a trigger
-   press in VR counts). A page can't throw an Airlock at someone.
-2. **The destination is checked** in the browser, with the same rules and
-   the same examples as NSWP's own Airlock (`vectors/destinations.json`):
-   https only, no name or password in the address, the registrable domain
-   found with the public suffix list including its private part (so
-   `someone.github.io` is its own site), and warnings for an unknown suffix,
-   a raw IP address, a raw non-Latin name, and an unusual port. No kit code
-   is used.
-3. **The browser's Airlock appears.** In VR, it is drawn by the browser over
-   the running world, in front of the visitor, the way the trusted panel is
-   ([trusted-panel.md](trusted-panel.md)): the world keeps drawing beneath
-   and the controllers point at the Airlock, not the world. It shows the
-   address, with whose site it is in bold, any warnings, and which page
-   asked. On a flat screen it is Wolvic's ordinary confirm box.
-4. **Continue** loads the address in the same tab, as the visitor's own
-   press. That is what the crossing needs to carry VR into the next page
-   ([crossing.md](crossing.md)): the next page gets `sessiongranted` and
-   starts in VR with no further press. **Stay here**, or the left Menu
-   button, closes the Airlock and the world goes on.
-5. A door the browser can't open (refused by the checks, or a Nostr
-   address) gets an Airlock that says why, with only Stay here.
 
 ## Not in milestone 1
 
