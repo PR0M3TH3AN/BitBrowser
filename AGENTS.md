@@ -12,9 +12,24 @@
 - No Bitcoin and no signer in the browser (the owner's decisions of
   2026-11-21; README, "What must stay true"). Never add, vendor or link wallet,
   Lightning, receipt, split, BitLogin or BitUnlock code; never add a payment
-  or signing call to `window.nswp`; never hold a key; never hardcode an origin
-  with special powers. This is also what keeps an app-store review simple.
-  Only the owner changes it.
+  or signing call to `window.nswp`; never hold a key. This is also what keeps
+  an app-store review simple. Only the owner changes it.
+- No origin has special powers, with one exception the owner made:
+  `https://bitlogin.network` has exactly three, each his decision. No other
+  origin gets any, and none of these three may grow without his word.
+  1. **The QR scan** (`window.nswp.scanCode()`), on its `/headset/` and
+     `/connect/` pages only (the owner's direction, 2026-12-11;
+     `docs/qr-scan.md`; wolvic 0057, 0058).
+  2. **Its saved data in every world with no Allow** (the storage pre-grant):
+     the owner, 2026-12-09, "No press", for a place's sign-in sites (wolvic
+     0056, chromium 0028), and 2026-12-15, "one identity known in every
+     world, no per-world prompts", for bitlogin.network built in (wolvic
+     0066). Never in a private window; Forget answers removes it.
+  3. **Telling the browser who is signed in** (`signedIn`), from its own
+     top-level pages, so Settings and the address bar can show it (the owner,
+     2026-12-16; NSWP backlog #1768; chromium 0034, wolvic 0070).
+  None of them is a key, a signature or a payment: BitLogin still holds the
+  key and asks for every signature itself.
 - Meta's Platform SDK (`libovrplatformloader.so`, the `OVRPlatformSDK`
   headers) is under the Oculus SDK License, which forbids making it subject
   to an open-source licence (its section 1.2.8). Never commit it to this
