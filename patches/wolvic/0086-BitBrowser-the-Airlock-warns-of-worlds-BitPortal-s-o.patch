@@ -1,0 +1,1259 @@
+From 9f7fd471955f1d0750493ff5fa3f51ee06acb808 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 07:13:41 -0500
+Subject: [PATCH 86/87] BitBrowser: the Airlock warns of worlds BitPortal's
+ operators have blocked
+
+BitPortal publishes its operators' signed block lists (kind 30078,
+bitportal:governance:address-deny:v1 and user-deny:v1) as a static file,
+portal.bitblocks.network/lists/blocked.json, with each blocked world's
+own signed announcement. The browser reads it over https, never from
+relays, when a door first needs it, again after 5 minutes, by ETag. Each
+list is checked against the pinned operator key with the verify-only
+BIP-340 check, newest per d, entries from its own tags; the file's
+unsigned lists aren't used. So a server can serve a stale list but can't
+add a block. A 404 means no lists are published, and nothing is said.
+
+A world is matched as BitPortal's Airlock does: by its own announcement
+(signed by its maker, its coordinate on the worlds list: the origin its
+url names), which a site can't dodge by dropping its manifest; and
+through its own site's manifest (each publisher key and world on the
+door's origin gives 37300:key:d, or its maker if the key is on the
+makers list). An operator's own world is never blocked. A blocked world
+never goes straight through: the Airlock says the operators have blocked
+it (or its maker), with Go back and Go anyway. A warning only; no door
+waits for the read. A file over a week old is said to be out of date and
+still applies; lists not read yet (a read in flight or failed) are said
+so. Manifests fetched for doors are kept 5 minutes and shared with the
+share box's check.
+---
+ .../wolvic/ui/widgets/AirlockWidget.java      | 133 +++++-
+ .../wolvic/utils/BitBrowserBlockLists.java    | 412 ++++++++++++++++++
+ .../utils/BitBrowserWorldAnnouncement.java    |  70 ++-
+ app/src/main/res/values/strings.xml           |   6 +
+ .../utils/BitBrowserBlockListsTest.java       | 158 +++++++
+ app/src/test/resources/nswp/block-lists.json  | 309 +++++++++++++
+ 6 files changed, 1070 insertions(+), 18 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
+ create mode 100644 app/src/test/resources/nswp/block-lists.json
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index 893e407..9e6a996 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -106,12 +106,19 @@ public class AirlockWidget extends UIWidget {
+     }
+ 
+     public void open(@NonNull NswpDoor aDoor) {
++        open(aDoor, false);
++    }
++
++    /** wolvic 0086: {@code warned} opens the Airlock for a door that would have gone straight through. */
++    private void open(@NonNull NswpDoor aDoor, boolean warned) {
++        // The operators' block lists, read in the background when a door first needs them.
++        com.igalia.wolvic.utils.BitBrowserBlockLists.refresh(null);
+         if (mDoor != null && mDoor != aDoor) {
+             // A new door replaces one still asked: that one didn't open.
+             mDoor.decline();
+         }
+         SettingsStore settings = SettingsStore.getInstance(getContext());
+-        boolean straight = aDoor.isOpenable() && aDoor.warnings.isEmpty()
++        boolean straight = !warned && aDoor.isOpenable() && aDoor.warnings.isEmpty()
+                 && !aDoor.ask && !settings.isBitBrowserAskAtDoors();
+         if (straight && settings.isBitBrowserDoorNoteShown()) {
+             if (mDoor != null) {
+@@ -130,6 +137,7 @@ public class AirlockWidget extends UIWidget {
+         }
+         mBodyHtml = body;
+         mCardHtml = "";
++        mBlockHtml = "";
+         renderBody();
+         mBinding.leftButton.setText(R.string.bitbrowser_airlock_stay);
+         if (aDoor.isOpenable()) {
+@@ -140,7 +148,10 @@ public class AirlockWidget extends UIWidget {
+         }
+         setUpSharing(aDoor);
+         showCard(aDoor);
++        mBlock = com.igalia.wolvic.utils.BitBrowserBlockLists.Block.NONE;
++        mBlockHtml = "";
+         startCountdownIfApproved(aDoor);
++        watchBlockLists(aDoor);
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(getHandle());
+@@ -154,29 +165,123 @@ public class AirlockWidget extends UIWidget {
+      * default). A door that doesn't check out still gets the Airlock.
+      */
+     private void goStraightThrough(@NonNull NswpDoor aDoor) {
+-        Log.i(LOGTAG, "straight through: " + aDoor.url);
+-        aDoor.going();
+-        NswpArrival.setBodySettings(
+-                SettingsStore.getInstance(getContext()).getBitBrowserBodySettings());
+-        if (!aDoor.canShare(true)) {
+-            aDoor.proceed(false, true);
++        String origin = com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.originOf(aDoor.url);
++        String cached = origin.isEmpty() ? null
++                : com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.cachedManifest(origin);
++        // wolvic 0086: a world the operators' lists name never goes straight through. What isn't
++        // read yet never holds the door.
++        if (blockedNow(aDoor, cached)) {
++            open(aDoor, true);
+             return;
+         }
+         int choice = SettingsStore.getInstance(getContext()).getBitBrowserShare();
+         Boolean kept = choice == NswpArrival.SHARE_NETWORK
+                 ? com.igalia.wolvic.utils.BitBrowserShareMemory.choiceFor(getContext(), aDoor.url) : null;
+-        if (kept != null) {
++        if (!aDoor.canShare(true)) {
++            goThrough(aDoor, false);
++        } else if (kept != null) {
+             // wolvic 0085: the visitor's own choice for this site.
+-            aDoor.proceed(kept, true);
++            goThrough(aDoor, kept);
+         } else if (choice == NswpArrival.SHARE_NEVER) {
+-            aDoor.proceed(false, true);
++            goThrough(aDoor, false);
+         } else if (choice == NswpArrival.SHARE_EVERY_SITE) {
+-            aDoor.proceed(true, true);
++            goThrough(aDoor, true);
++        } else if (cached != null || origin.isEmpty()) {
++            goThrough(aDoor, com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.isManifest(cached));
+         } else {
+-            NswpArrival.checkManifest(aDoor.url, hasManifest -> aDoor.proceed(hasManifest, true));
++            // The share box's manifest check, which the block check reads too.
++            com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.manifestFor(origin, manifest -> {
++                if (blockedNow(aDoor, manifest)) {
++                    open(aDoor, true);
++                } else {
++                    goThrough(aDoor, com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.isManifest(manifest));
++                }
++            });
+         }
+     }
+ 
++    private void goThrough(@NonNull NswpDoor aDoor, boolean share) {
++        Log.i(LOGTAG, "straight through: " + aDoor.url);
++        aDoor.going();
++        NswpArrival.setBodySettings(
++                SettingsStore.getInstance(getContext()).getBitBrowserBodySettings());
++        aDoor.proceed(share, true);
++    }
++
++    /** Whether the lists as read so far name this door's world, by its own site's manifest. */
++    private static boolean blockedNow(@NonNull NswpDoor aDoor, @Nullable String manifest) {
++        return com.igalia.wolvic.utils.BitBrowserBlockLists.blockFor(
++                com.igalia.wolvic.utils.BitBrowserBlockLists.current(), manifest, aDoor.url)
++                != com.igalia.wolvic.utils.BitBrowserBlockLists.Block.NONE;
++    }
++
++    // wolvic 0086: what the operators' lists say of the door shown.
++    private com.igalia.wolvic.utils.BitBrowserBlockLists.Block mBlock =
++            com.igalia.wolvic.utils.BitBrowserBlockLists.Block.NONE;
++    private String mBlockHtml = "";
++
++    /** Reads the lists and the site's manifest if needed, and says what they say, when they come. */
++    private void watchBlockLists(@NonNull NswpDoor aDoor) {
++        if (!aDoor.isOpenable() || aDoor.isHome) {
++            return;
++        }
++        String origin = com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.originOf(aDoor.url);
++        if (origin.isEmpty()) {
++            return;
++        }
++        Runnable update = () -> showBlock(aDoor);
++        com.igalia.wolvic.utils.BitBrowserBlockLists.refresh(update);
++        if (com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.cachedManifest(origin) == null) {
++            com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.manifestFor(origin, m -> showBlock(aDoor));
++        }
++    }
++
++    private void showBlock(@NonNull NswpDoor aDoor) {
++        if (mDoor != aDoor) {
++            return;
++        }
++        com.igalia.wolvic.utils.BitBrowserBlockLists.Lists lists =
++                com.igalia.wolvic.utils.BitBrowserBlockLists.current();
++        String origin = com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.originOf(aDoor.url);
++        com.igalia.wolvic.utils.BitBrowserBlockLists.Block block =
++                com.igalia.wolvic.utils.BitBrowserBlockLists.blockFor(lists,
++                        com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.cachedManifest(origin), aDoor.url);
++        StringBuilder html = new StringBuilder();
++        if (block != com.igalia.wolvic.utils.BitBrowserBlockLists.Block.NONE) {
++            html.append("<b>").append(esc(getContext().getString(
++                    block == com.igalia.wolvic.utils.BitBrowserBlockLists.Block.WORLD
++                            ? R.string.bitbrowser_airlock_blocked_world
++                            : R.string.bitbrowser_airlock_blocked_maker))).append("</b>");
++        }
++        if (lists == null && !com.igalia.wolvic.utils.BitBrowserBlockLists.nonePublished()) {
++            // Still being read, or the read failed; nothing at all when none are published.
++            appendLine(html, getContext().getString(R.string.bitbrowser_airlock_lists_not_read));
++        } else if (lists != null && lists.isStale(System.currentTimeMillis() / 1000)) {
++            String from = lists.updated <= 0 ? "?" : java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM)
++                    .format(new java.util.Date(lists.updated * 1000));
++            appendLine(html, getContext().getString(R.string.bitbrowser_airlock_lists_stale, from));
++        }
++        mBlockHtml = html.toString();
++        if (block != mBlock) {
++            mBlock = block;
++            if (block != com.igalia.wolvic.utils.BitBrowserBlockLists.Block.NONE) {
++                // A warning, not a stop: Go back is the main way, Go anyway the plain second.
++                stopCountdown();
++                mBinding.leftButton.setText(R.string.bitbrowser_airlock_go_back);
++                mBinding.rightButton.setText(R.string.bitbrowser_airlock_go_anyway);
++                Log.i(LOGTAG, "airlock: the operators' lists name this " + block.name().toLowerCase(java.util.Locale.ROOT));
++            }
++        }
++        renderBody();
++    }
++
++    private static void appendLine(@NonNull StringBuilder html, @NonNull String line) {
++        if (html.length() > 0) {
++            html.append("<br>");
++        }
++        html.append("<small>").append(esc(line)).append("</small>");
++    }
++
+     /**
+      * wolvic 0084: the door's card, as the page that handed it describes where it leads: its
+      * title and summary in plain text, "as <host> describes it", and its picture once fetched and
+@@ -249,6 +354,10 @@ public class AirlockWidget extends UIWidget {
+ 
+     private void renderBody() {
+         String html = mCardHtml.isEmpty() ? mBodyHtml : mBodyHtml + "<br><br>" + mCardHtml;
++        if (!mBlockHtml.isEmpty()) {
++            // The operators' word comes first, above where the door goes.
++            html = mBlockHtml + "<br><br>" + html;
++        }
+         mBinding.body.setText(Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY));
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
+new file mode 100644
+index 0000000..64f1cc1
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
+@@ -0,0 +1,412 @@
++package com.igalia.wolvic.utils;
++
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.util.Collections;
++import java.util.HashSet;
++import java.util.Iterator;
++import java.util.Locale;
++import java.util.Set;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * BitBrowser (wolvic 0086): BitPortal's operators' block lists, for the Airlock's warning. Read
++ * over https from a static file BitPortal publishes, never from relays (the browser has no relay
++ * code). The file carries the operator's signed kind-30078 lists; each is checked here against
++ * the operator key pinned below, with the verify-only BIP-340 check, so whoever serves the file
++ * can serve a stale list but can't add a block. Entries come from the signed events' own tags;
++ * the file's convenience lists are not used. A world is matched two ways, as BitPortal's own
++ * Airlock: by its own signed announcement (the file's worldEvents, each checked, whose
++ * coordinate is on the worlds list: the origin its url names), which a site can't dodge by
++ * dropping its manifest; and through its own site's manifest (each publisher key and world on the
++ * door's origin gives 37300:key:d, or its maker if the key is on the makers list). An operator's
++ * own world is never blocked. A warning only: the visitor may go anyway, and a door is never
++ * held for the read.
++ */
++public final class BitBrowserBlockLists {
++    private static final String TAG = "BitBrowserBlockLists";
++    static final String LISTS_URL = "https://portal.bitblocks.network/lists/blocked.json";
++    /** BitPortal's operator key, pinned: the file's own "operators" is never read. */
++    static final String OPERATOR = "546f9f791aba0984777051d93605b66e87ce0dc88fb0053fbe8475eec19aa00c";
++    static final String D_WORLDS = "bitportal:governance:address-deny:v1";
++    static final String D_MAKERS = "bitportal:governance:user-deny:v1";
++    static final int LIST_KIND = 30078;
++    static final int MAX_BYTES = 512 * 1024;
++    /** A list older than this is said to be out of date, and still applied. */
++    static final long STALE_SECONDS = 7L * 24 * 60 * 60;
++    /** How far ahead of the clock a list may be dated (as BitFeed). */
++    static final long AHEAD_SECONDS = 600;
++    static final long REFRESH_MS = 5 * 60 * 1000;
++    private static final Pattern COORDINATE = Pattern.compile("^0*(\\d{1,5}):([0-9a-f]{64}):(.+)$",
++            Pattern.DOTALL);
++
++    /** What the lists say, as read and checked. */
++    public static final class Lists {
++        public final @NonNull Set<String> worlds;
++        public final @NonNull Set<String> makers;
++        /** Origins blocked worlds' own signed announcements name (https://host[:port]). */
++        public final @NonNull Set<String> origins;
++        /** When BitPortal last read the relays for the file (unix seconds), 0 if not said. */
++        public final long updated;
++
++        Lists(@NonNull Set<String> worlds, @NonNull Set<String> makers, @NonNull Set<String> origins,
++              long updated) {
++            this.worlds = Collections.unmodifiableSet(worlds);
++            this.makers = Collections.unmodifiableSet(makers);
++            this.origins = Collections.unmodifiableSet(origins);
++            this.updated = updated;
++        }
++
++        public boolean isStale(long nowSeconds) {
++            return updated <= 0 || nowSeconds - updated > STALE_SECONDS;
++        }
++    }
++
++    /** Why a door is warned about. */
++    public enum Block { NONE, WORLD, MAKER }
++
++    private BitBrowserBlockLists() {}
++
++    /**
++     * The lists from the file's text, with every event checked against {@code operator}; null if
++     * the file isn't one, or neither list could be read.
++     */
++    @VisibleForTesting
++    static @Nullable Lists parse(@Nullable String text, @NonNull String operator, long nowSeconds) {
++        if (text == null || text.length() > MAX_BYTES) {
++            return null;
++        }
++        try {
++            JSONObject file = new JSONObject(text);
++            JSONArray events = file.optJSONArray("signedEvents");
++            if (file.optInt("v", 0) != 1 || events == null) {
++                return null;
++            }
++            JSONObject worlds = newest(events, operator, D_WORLDS, nowSeconds);
++            JSONObject makers = newest(events, operator, D_MAKERS, nowSeconds);
++            if (worlds == null && makers == null) {
++                return null;
++            }
++            Set<String> w = worlds == null ? new HashSet<>() : entries(worlds, "address-deny", "a");
++            Set<String> m = makers == null ? new HashSet<>() : entries(makers, "user-deny", "p");
++            // An operator's own world or key is never blocked.
++            m.remove(operator);
++            for (Iterator<String> it = w.iterator(); it.hasNext(); ) {
++                if (it.next().startsWith(BitBrowserWorldAnnouncement.WORLD_KIND + ":" + operator + ":")) {
++                    it.remove();
++                }
++            }
++            // Each blocked world's own announcement, as its maker signed it: the origin it names.
++            Set<String> origins = new HashSet<>();
++            JSONArray worldEvents = file.optJSONArray("worldEvents");
++            for (int i = 0; worldEvents != null && i < worldEvents.length(); i++) {
++                BitBrowserWorldAnnouncement.World world =
++                        BitBrowserWorldAnnouncement.parse(worldEvents.optJSONObject(i));
++                if (world != null && w.contains(BitBrowserWorldAnnouncement.WORLD_KIND + ":"
++                        + world.pubkey + ":" + world.d)) {
++                    String origin = world.origin();
++                    if (!origin.isEmpty()) {
++                        origins.add(origin);
++                    }
++                }
++            }
++            return new Lists(w, m, origins, file.optLong("updated", 0));
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    /** The newest list with this d, signed by the operator, checked before it's chosen. */
++    private static @Nullable JSONObject newest(@NonNull JSONArray events, @NonNull String operator,
++                                               @NonNull String d, long nowSeconds) {
++        JSONObject best = null;
++        for (int i = 0; i < events.length(); i++) {
++            JSONObject e = events.optJSONObject(i);
++            if (e == null || !(e.opt("kind") instanceof Integer) || e.optInt("kind") != LIST_KIND
++                    || !operator.equals(e.optString("pubkey")) || !(e.opt("content") instanceof String)
++                    || !(e.opt("created_at") instanceof Integer || e.opt("created_at") instanceof Long)) {
++                continue;
++            }
++            JSONArray tags = e.optJSONArray("tags");
++            if (tags == null || !stringTags(tags) || !d.equals(onlyD(tags))) {
++                continue;
++            }
++            long created = e.optLong("created_at");
++            if (created > nowSeconds + AHEAD_SECONDS) {
++                continue;
++            }
++            if (!BitBrowserWorldAnnouncement.signatureHolds(operator, created, LIST_KIND, tags,
++                    e.optString("content"), e.optString("id"), e.optString("sig"))) {
++                continue;
++            }
++            if (best == null || created > best.optLong("created_at")
++                    || (created == best.optLong("created_at")
++                    && e.optString("id").compareTo(best.optString("id")) < 0)) {
++                best = e;
++            }
++        }
++        return best;
++    }
++
++    private static boolean stringTags(@NonNull JSONArray tags) {
++        for (int i = 0; i < tags.length(); i++) {
++            JSONArray tag = tags.optJSONArray(i);
++            if (tag == null) {
++                return false;
++            }
++            for (int j = 0; j < tag.length(); j++) {
++                if (!(tag.opt(j) instanceof String)) {
++                    return false;
++                }
++            }
++        }
++        return true;
++    }
++
++    private static @Nullable String onlyD(@NonNull JSONArray tags) {
++        String d = null;
++        for (int i = 0; i < tags.length(); i++) {
++            JSONArray tag = tags.optJSONArray(i);
++            if ("d".equals(tag.optString(0))) {
++                if (d != null) {
++                    return null;
++                }
++                d = tag.optString(1, "");
++            }
++        }
++        return d;
++    }
++
++    /** As BitFeed's readGovernanceEntries: a scope tag that disagrees refuses the list. */
++    private static @NonNull Set<String> entries(@NonNull JSONObject event, @NonNull String scope,
++                                                @NonNull String name) {
++        Set<String> out = new HashSet<>();
++        JSONArray tags = event.optJSONArray("tags");
++        for (int i = 0; i < tags.length(); i++) {
++            JSONArray tag = tags.optJSONArray(i);
++            if ("scope".equals(tag.optString(0))) {
++                if (!scope.equals(tag.optString(1))) {
++                    return new HashSet<>();
++                }
++                break;
++            }
++        }
++        for (int i = 0; i < tags.length(); i++) {
++            JSONArray tag = tags.optJSONArray(i);
++            if (!name.equals(tag.optString(0))) {
++                continue;
++            }
++            String value = tag.optString(1, "");
++            if ("p".equals(name)) {
++                if (BitBrowserSchnorr.hex(value, 32) != null) {
++                    out.add(value);
++                }
++            } else {
++                String c = coordinate(value);
++                if (c != null) {
++                    out.add(c);
++                }
++            }
++        }
++        return out;
++    }
++
++    /** {@code <kind>:<64 hex>:<name>}, the kind written as a plain number; null if not one. */
++    @VisibleForTesting
++    static @Nullable String coordinate(@Nullable String value) {
++        if (value == null) {
++            return null;
++        }
++        Matcher m = COORDINATE.matcher(value);
++        if (!m.matches()) {
++            return null;
++        }
++        int kind = Integer.parseInt(m.group(1));
++        return kind > 65535 ? null : kind + ":" + m.group(2) + ":" + m.group(3);
++    }
++
++    /**
++     * What the lists say of a door to {@code doorUrl}, through the destination's own
++     * {@code manifestJson}: NONE when nothing matches, or there's no manifest to match by.
++     */
++    public static @NonNull Block blockFor(@Nullable Lists lists, @Nullable String manifestJson,
++                                          @NonNull String doorUrl) {
++        String origin = BitBrowserWorldAnnouncement.originOf(doorUrl);
++        if (lists == null || origin.isEmpty()) {
++            return Block.NONE;
++        }
++        if (lists.origins.contains(origin)) {
++            return Block.WORLD;
++        }
++        if (manifestJson == null || manifestJson.isEmpty()) {
++            return Block.NONE;
++        }
++        try {
++            JSONObject manifest = new JSONObject(manifestJson);
++            JSONObject publishers = manifest.optJSONObject("publishers");
++            JSONObject worlds = manifest.optJSONObject("worlds");
++            if (publishers == null || worlds == null) {
++                return Block.NONE;
++            }
++            boolean maker = false;
++            for (Iterator<String> keys = publishers.keys(); keys.hasNext(); ) {
++                String key = keys.next();
++                JSONObject pub = publishers.optJSONObject(key);
++                JSONArray ids = pub == null ? null : pub.optJSONArray("worlds");
++                if (ids == null || BitBrowserSchnorr.hex(key, 32) == null) {
++                    continue;
++                }
++                for (int i = 0; i < ids.length(); i++) {
++                    String d = ids.optString(i, "");
++                    JSONObject w = worlds.optJSONObject(d);
++                    JSONObject entry = w == null ? null : w.optJSONObject("entry");
++                    if (d.isEmpty() || entry == null
++                            || !origin.equals(BitBrowserWorldAnnouncement.originOf(entry.optString("url")))) {
++                        continue;
++                    }
++                    if (lists.worlds.contains(BitBrowserWorldAnnouncement.WORLD_KIND + ":" + key + ":" + d)) {
++                        return Block.WORLD;
++                    }
++                    if (lists.makers.contains(key)) {
++                        maker = true;
++                    }
++                }
++            }
++            return maker ? Block.MAKER : Block.NONE;
++        } catch (Exception e) {
++            return Block.NONE;
++        }
++    }
++
++    // The lists as last read this run (never saved), and when.
++    private static volatile @Nullable Lists sLists;
++    private static volatile long sReadAt;
++    private static volatile @Nullable String sEtag;
++    private static volatile boolean sReading;
++    /** The file isn't there (404, 410): no lists are published, which is not "not read". */
++    private static volatile boolean sNonePublished;
++    private static final ExecutorService sReader = Executors.newSingleThreadExecutor();
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++
++    /** The lists as read so far this run, or null if not read yet (or none are published). */
++    public static @Nullable Lists current() {
++        return sLists;
++    }
++
++    /** Whether the last read found no file: no lists are published, and nothing is said. */
++    public static boolean nonePublished() {
++        return sLists == null && sNonePublished;
++    }
++
++    /** An answer that means no lists are published, not a failed read. */
++    @VisibleForTesting
++    static boolean meansNoLists(int code) {
++        return code == HttpURLConnection.HTTP_NOT_FOUND || code == HttpURLConnection.HTTP_GONE;
++    }
++
++    /**
++     * Reads the file if it hasn't been read in the last few minutes, in the background; then
++     * runs {@code done} on the main thread. Never holds anything up.
++     */
++    public static void refresh(@Nullable Runnable done) {
++        long now = System.currentTimeMillis();
++        if (sReading || ((sLists != null || sNonePublished) && now - sReadAt < REFRESH_MS)) {
++            if (done != null && !sReading) {
++                sMain.post(done);
++            }
++            return;
++        }
++        sReading = true;
++        sReader.execute(() -> {
++            try {
++                read();
++            } catch (Throwable e) {
++                Log.i(TAG, "block lists not read: " + e.getClass().getSimpleName());
++            } finally {
++                sReading = false;
++                if (done != null) {
++                    sMain.post(done);
++                }
++            }
++        });
++    }
++
++    private static void read() throws Exception {
++        HttpURLConnection c = (HttpURLConnection) new URL(LISTS_URL).openConnection();
++        try {
++            c.setInstanceFollowRedirects(false);
++            c.setUseCaches(false);
++            c.setConnectTimeout(10_000);
++            c.setReadTimeout(10_000);
++            c.setRequestProperty("Accept", "application/json");
++            if (sEtag != null && sLists != null) {
++                c.setRequestProperty("If-None-Match", sEtag);
++            }
++            int code = c.getResponseCode();
++            if (code == HttpURLConnection.HTTP_NOT_MODIFIED && sLists != null) {
++                sReadAt = System.currentTimeMillis();
++                return;
++            }
++            if (meansNoLists(code)) {
++                // Nothing published: no lists, no line. A list read before is dropped, as withdrawn.
++                sLists = null;
++                sNonePublished = true;
++                sReadAt = System.currentTimeMillis();
++                Log.i(TAG, "block lists: none published");
++                return;
++            }
++            if (code != HttpURLConnection.HTTP_OK || c.getContentLengthLong() > MAX_BYTES) {
++                Log.i(TAG, "block lists: HTTP " + code);
++                return;
++            }
++            ByteArrayOutputStream out = new ByteArrayOutputStream();
++            try (InputStream in = c.getInputStream()) {
++                byte[] buf = new byte[16 * 1024];
++                int n;
++                while ((n = in.read(buf)) > 0) {
++                    out.write(buf, 0, n);
++                    if (out.size() > MAX_BYTES) {
++                        return;
++                    }
++                }
++            }
++            Lists lists = parse(out.toString(StandardCharsets.UTF_8.name()), OPERATOR,
++                    System.currentTimeMillis() / 1000);
++            if (lists != null) {
++                // A newer read replaces the old; a file that doesn't check out keeps the old one.
++                sLists = lists;
++                sNonePublished = false;
++                sReadAt = System.currentTimeMillis();
++                sEtag = c.getHeaderField("ETag");
++                Log.i(TAG, String.format(Locale.ROOT, "block lists read: %d worlds, %d makers",
++                        lists.worlds.size(), lists.makers.size()));
++            }
++        } finally {
++            c.disconnect();
++        }
++    }
++
++    @VisibleForTesting
++    static void setForTest(@Nullable Lists lists) {
++        sLists = lists;
++        sNonePublished = false;
++        sReadAt = lists == null ? 0 : System.currentTimeMillis();
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldAnnouncement.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldAnnouncement.java
+index 2cc6f6f..dddcfa2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldAnnouncement.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldAnnouncement.java
+@@ -132,6 +132,12 @@ public final class BitBrowserWorldAnnouncement {
+     /** NIP-01: the id is the sha256 of [0,pubkey,created_at,kind,tags,content]; sig signs the id. */
+     static boolean signatureHolds(@NonNull String pubkey, long createdAt, @NonNull JSONArray tags,
+                                   @NonNull String content, @NonNull String id, @NonNull String sig) {
++        return signatureHolds(pubkey, createdAt, WORLD_KIND, tags, content, id, sig);
++    }
++
++    /** wolvic 0086: the same, for an event of any kind (the operators' lists are 30078). */
++    static boolean signatureHolds(@NonNull String pubkey, long createdAt, int kind, @NonNull JSONArray tags,
++                                  @NonNull String content, @NonNull String id, @NonNull String sig) {
+         byte[] key = BitBrowserSchnorr.hex(pubkey, 32);
+         byte[] idBytes = BitBrowserSchnorr.hex(id, 32);
+         byte[] sigBytes = BitBrowserSchnorr.hex(sig, 64);
+@@ -139,7 +145,7 @@ public final class BitBrowserWorldAnnouncement {
+             return false;
+         }
+         StringBuilder out = new StringBuilder("[0,");
+-        string(out, pubkey).append(',').append(createdAt).append(',').append(WORLD_KIND).append(",[");
++        string(out, pubkey).append(',').append(createdAt).append(',').append(kind).append(",[");
+         for (int i = 0; i < tags.length(); i++) {
+             JSONArray tag = tags.optJSONArray(i);
+             out.append(i == 0 ? "[" : ",[");
+@@ -369,7 +375,11 @@ public final class BitBrowserWorldAnnouncement {
+                 String origin = world == null ? "" : world.origin();
+                 if (world != null && origin.equals(originOf(doorUrl))) {
+                     String manifestUrl = origin + WELL_KNOWN;
+-                    if (vouches(world, fetchManifest(manifestUrl), manifestUrl)) {
++                    String manifest = cachedManifest(origin);
++                    if (manifest == null) {
++                        manifest = fetchManifest(manifestUrl);
++                    }
++                    if (vouches(world, manifest, manifestUrl)) {
+                         boolean changed = keepKey(app, origin, world.pubkey, remember);
+                         verified = new Verified(world, URI.create(origin).getHost(), changed);
+                     }
+@@ -384,8 +394,58 @@ public final class BitBrowserWorldAnnouncement {
+         });
+     }
+ 
++    /** wolvic 0086: manifests fetched this run, by address, kept a few minutes. */
++    private static final java.util.Map<String, Object[]> sManifests = new java.util.HashMap<>();
++    static final long MANIFEST_KEEP_MS = 5 * 60 * 1000;
++
++    /** A manifest fetched within the last few minutes ("" for none found), or null if not fetched. */
++    public static @Nullable String cachedManifest(@NonNull String origin) {
++        synchronized (sManifests) {
++            Object[] kept = sManifests.get(origin + WELL_KNOWN);
++            if (kept == null || System.currentTimeMillis() - (Long) kept[0] > MANIFEST_KEEP_MS) {
++                return null;
++            }
++            return (String) kept[1];
++        }
++    }
++
++    /** Whether {@code text} is an NSWP manifest, as the share box tells (its schema). */
++    public static boolean isManifest(@Nullable String text) {
++        if (text == null || text.isEmpty()) {
++            return false;
++        }
++        try {
++            return new JSONObject(text).optString("schema", "").startsWith("nswp/manifest/");
++        } catch (JSONException e) {
++            return false;
++        }
++    }
++
++    /** Fetches the origin's manifest now, off the main thread; answers on the main thread ("" for none). */
++    public static void manifestFor(@NonNull String origin, @NonNull Consumer<String> answer) {
++        sChecker.execute(() -> {
++            String text = "";
++            try {
++                String fetched = fetchManifest(origin + WELL_KNOWN);
++                text = fetched == null ? "" : fetched;
++            } catch (Throwable e) {
++                Log.i(TAG, "manifest: " + e.getClass().getSimpleName());
++            }
++            final String result = text;
++            sMain.post(() -> answer.accept(result));
++        });
++    }
++
+     /** The manifest's text: https, no redirects, no cookies, JSON, at most 64 KB; else null. */
+     private static @Nullable String fetchManifest(@NonNull String url) throws Exception {
++        String text = fetchManifestNow(url);
++        synchronized (sManifests) {
++            sManifests.put(url, new Object[]{System.currentTimeMillis(), text == null ? "" : text});
++        }
++        return text;
++    }
++
++    private static @Nullable String fetchManifestNow(@NonNull String url) throws Exception {
+         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+         try {
+             c.setInstanceFollowRedirects(false);
+@@ -393,10 +453,8 @@ public final class BitBrowserWorldAnnouncement {
+             c.setConnectTimeout(TIMEOUT_MS);
+             c.setReadTimeout(TIMEOUT_MS);
+             c.setRequestProperty("Accept", "application/json");
+-            String type = c.getContentType();
+-            if (c.getResponseCode() != 200 || type == null
+-                    || !type.toLowerCase(Locale.ROOT).startsWith("application/json")
+-                    || c.getContentLengthLong() > MAX_MANIFEST_BYTES) {
++            // Any content type, as the share box's own manifest check (and the kit) take it.
++            if (c.getResponseCode() != 200 || c.getContentLengthLong() > MAX_MANIFEST_BYTES) {
+                 return null;
+             }
+             try (InputStream in = c.getInputStream()) {
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 1f29cfa..1c206c0 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2834,6 +2834,12 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_airlock_continue" translatable="false">Continue</string>
+     <string name="bitbrowser_airlock_asked_by" translatable="false">Asked for by %1$s</string>
+     <string name="bitbrowser_airlock_card_by" translatable="false">As %1$s describes it</string>
++    <string name="bitbrowser_airlock_blocked_world" translatable="false">BitPortal\'s operators have blocked this world.</string>
++    <string name="bitbrowser_airlock_blocked_maker" translatable="false">BitPortal\'s operators have blocked this world\'s maker.</string>
++    <string name="bitbrowser_airlock_go_back" translatable="false">Go back</string>
++    <string name="bitbrowser_airlock_go_anyway" translatable="false">Go anyway</string>
++    <string name="bitbrowser_airlock_lists_not_read" translatable="false">Block lists not read yet.</string>
++    <string name="bitbrowser_airlock_lists_stale" translatable="false">Block lists out of date (from %1$s).</string>
+     <string name="bitbrowser_airlock_card_itself" translatable="false">As %1$s describes itself</string>
+     <string name="bitbrowser_airlock_card_key_changed" translatable="false">%1$s now vouches for a different key than when you last came here. A site can change hands.</string>
+     <string name="bitbrowser_airlock_warn_unknown_suffix" translatable="false">This address doesn\'t end in a name the browser knows.</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
+new file mode 100644
+index 0000000..b057609
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
+@@ -0,0 +1,158 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.Scanner;
++
++/**
++ * BitBrowser (wolvic 0086): the operators' block lists, read from the signed events in
++ * BitPortal's file. The fixture (test/resources/nswp/block-lists.json) is signed by the public
++ * test key 1, standing in for the operator. No network.
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserBlockListsTest {
++    private static final String W = "aa".repeat(32);
++    private static final String M = "bb".repeat(32);
++
++    private static JSONObject fixture() throws Exception {
++        try (InputStream in = BitBrowserBlockListsTest.class.getClassLoader()
++                .getResourceAsStream("nswp/block-lists.json");
++             Scanner s = new Scanner(in, StandardCharsets.UTF_8.name()).useDelimiter("\\A")) {
++            return new JSONObject(s.next());
++        }
++    }
++
++    private static BitBrowserBlockLists.Lists lists() throws Exception {
++        JSONObject f = fixture();
++        return BitBrowserBlockLists.parse(f.getJSONObject("file").toString(), f.getString("operator"),
++                f.getLong("now"));
++    }
++
++    @Test
++    public void theNewestSignedListsAreRead() throws Exception {
++        BitBrowserBlockLists.Lists lists = lists();
++        assertNotNull(lists);
++        // The newest good copy: not the older one, not one dated ahead, not a forged copy that
++        // keeps the real id and claims to be newer, not another key's.
++        assertTrue(lists.worlds.contains("37300:" + W + ":bad-world"));
++        assertTrue(lists.worlds.contains("37300:" + W + ":padded"));
++        assertFalse(lists.worlds.contains("37300:" + W + ":old-world"));
++        assertFalse(lists.worlds.contains("37300:" + W + ":from-the-future"));
++        assertFalse(lists.worlds.contains("37300:" + W + ":forged"));
++        assertFalse(lists.worlds.contains("37300:" + "cc".repeat(32) + ":stranger-says"));
++        // bad-world, padded and bad-hall; the operator's own world is dropped.
++        assertEquals(3, lists.worlds.size());
++        assertEquals(1, lists.makers.size());
++        assertTrue(lists.makers.contains(M));
++        assertEquals(1765900000L, lists.updated);
++    }
++
++    @Test
++    public void onlyThePinnedKeyCounts() throws Exception {
++        JSONObject f = fixture();
++        assertNull(BitBrowserBlockLists.parse(f.getJSONObject("file").toString(), "dd".repeat(32),
++                f.getLong("now")));
++        // The file's own "operators" is never read.
++        JSONObject file = f.getJSONObject("file");
++        file.put("operators", new JSONArray().put("dd".repeat(32)));
++        assertNotNull(BitBrowserBlockLists.parse(file.toString(), f.getString("operator"), f.getLong("now")));
++        assertNull(BitBrowserBlockLists.parse("not json", f.getString("operator"), f.getLong("now")));
++        assertNull(BitBrowserBlockLists.parse("{\"v\":2,\"signedEvents\":[]}", f.getString("operator"), 0));
++    }
++
++    @Test
++    public void aWorldIsMatchedThroughItsOwnSitesManifest() throws Exception {
++        BitBrowserBlockLists.Lists lists = lists();
++        String manifest = new JSONObject()
++                .put("schema", "nswp/manifest/0.3")
++                .put("publishers", new JSONObject().put(W, new JSONObject().put("worlds", new JSONArray().put("bad-world"))))
++                .put("worlds", new JSONObject().put("bad-world", new JSONObject()
++                        .put("entry", new JSONObject().put("url", "https://bad.example/world"))))
++                .toString();
++        assertEquals(BitBrowserBlockLists.Block.WORLD,
++                BitBrowserBlockLists.blockFor(lists, manifest, "https://bad.example/elsewhere?x"));
++        // The same manifest served for another origin's door names nothing there.
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, manifest, "https://other.example/"));
++        // The file's unsigned URL lists are never used.
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, "", "https://unsigned.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, "", "https://unsigned-origin.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(null, manifest, "https://bad.example/"));
++    }
++
++    @Test
++    public void aBlockedMakersWorldIsWarnedAbout() throws Exception {
++        String manifest = new JSONObject()
++                .put("schema", "nswp/manifest/0.3")
++                .put("publishers", new JSONObject().put(M, new JSONObject().put("worlds", new JSONArray().put("w"))))
++                .put("worlds", new JSONObject().put("w", new JSONObject()
++                        .put("entry", new JSONObject().put("url", "https://maker.example/"))))
++                .toString();
++        assertEquals(BitBrowserBlockLists.Block.MAKER,
++                BitBrowserBlockLists.blockFor(lists(), manifest, "https://maker.example/"));
++    }
++
++    @Test
++    public void aWeekOldFileIsSaidToBeOutOfDateAndStillCounts() throws Exception {
++        BitBrowserBlockLists.Lists lists = lists();
++        assertFalse(lists.isStale(1765900000L + 6 * 24 * 3600));
++        assertTrue(lists.isStale(1765900000L + 8 * 24 * 3600));
++        assertFalse(lists.worlds.isEmpty());
++    }
++
++    @Test
++    public void coordinatesAreWrittenOneWay() {
++        assertEquals("37300:" + W + ":x", BitBrowserBlockLists.coordinate("037300:" + W + ":x"));
++        assertNull(BitBrowserBlockLists.coordinate("37300:" + W.toUpperCase() + ":x"));
++        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":"));
++        assertNull(BitBrowserBlockLists.coordinate("99999:" + W + ":x"));
++    }
++
++    @Test
++    public void noFileMeansNoListsNotUnread() {
++        assertTrue(BitBrowserBlockLists.meansNoLists(404));
++        assertTrue(BitBrowserBlockLists.meansNoLists(410));
++        assertFalse(BitBrowserBlockLists.meansNoLists(500));
++        assertFalse(BitBrowserBlockLists.meansNoLists(200));
++        BitBrowserBlockLists.setForTest(null);
++        assertFalse(BitBrowserBlockLists.nonePublished());
++    }
++
++    @Test
++    public void aBlockedWorldsOwnAnnouncementNamesItsOriginWithNoManifest() throws Exception {
++        BitBrowserBlockLists.Lists lists = lists();
++        // Signed by its maker, its coordinate on the list: blocked by its url, no manifest needed.
++        assertEquals(BitBrowserBlockLists.Block.WORLD,
++                BitBrowserBlockLists.blockFor(lists, null, "https://hall.example/other"));
++        // Another key's announcement with the same d, one not on the list, the operator's own
++        // world, and a copy whose url was changed after signing: none counts.
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, null, "https://innocent.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, null, "https://other-hall.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, null, "https://operators.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, null, "https://victim.example/"));
++        assertEquals(1, lists.origins.size());
++    }
++}
+diff --git a/app/src/test/resources/nswp/block-lists.json b/app/src/test/resources/nswp/block-lists.json
+new file mode 100644
+index 0000000..2f8f63f
+--- /dev/null
++++ b/app/src/test/resources/nswp/block-lists.json
+@@ -0,0 +1,309 @@
++{
++ "source": "test lists signed by public test key 1 (secret key 1); not real operator lists",
++ "operator": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
++ "now": 1766000000,
++ "file": {
++  "v": 1,
++  "updated": 1765900000,
++  "operators": [
++   "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
++  ],
++  "worlds": [
++   "https://unsigned.example"
++  ],
++  "makers": [],
++  "origins": {
++   "https://unsigned-origin.example": "37300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:x"
++  },
++  "signedEvents": [
++   {
++    "id": "edafc3c7e02504b3763c7e68a64f93a08f2930bf5ea72f5960a1eb321b88d87a",
++    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
++    "created_at": 1765800000,
++    "kind": 30078,
++    "tags": [
++     [
++      "d",
++      "bitportal:governance:address-deny:v1"
++     ],
++     [
++      "a",
++      "37300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:old-world"
++     ]
++    ],
++    "content": "",
++    "sig": "092f9d96f9befa3bd707e272a6470797c07d7cfc8f15b9a984132bb8959b580c95810b345069a23a69e092622130d3ace42310b1d0084ef66375ea8875d0140a"
++   },
++   {
++    "id": "bc0df8badf2aa349a562e2c5920f7623b0d9f3cf9f18dbe4ca33ffd2f529d377",
++    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
++    "created_at": 1765900000,
++    "kind": 30078,
++    "tags": [
++     [
++      "d",
++      "bitportal:governance:address-deny:v1"
++     ],
++     [
++      "scope",
++      "address-deny"
++     ],
++     [
++      "a",
++      "37300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bad-world"
++     ],
++     [
++      "a",
++      "037300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:padded"
++     ],
++     [
++      "a",
++      "not a coordinate"
++     ],
++     [
++      "a",
++      "37300:f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9:bad-hall"
++     ],
++     [
++      "a",
++      "37300:79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798:own-world"
++     ]
++    ],
++    "content": "",
++    "sig": "3349278a6509e65746033838fd35338ee9f0663ebc51e3617cfa3fb26727351c3851e2d772f21250a4bd7e4a4afe770ff2c943e635f49112d3cd1886b3a8b884"
++   },
++   {
++    "id": "4026678796a723aeeaaa1ee52f0f59345f7c3358733d4cd0fe38c833c144366a",
++    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
++    "created_at": 1765900000,
++    "kind": 30078,
++    "tags": [
++     [
++      "d",
++      "bitportal:governance:user-deny:v1"
++     ],
++     [
++      "p",
++      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
++     ],
++     [
++      "p",
++      "NOTHEX"
++     ]
++    ],
++    "content": "",
++    "sig": "ee697c70cedec0506f2e06934990ec873a46418e2e66d0cbe9e517f02b77c22fcee9b3dc57814987df7f8fb03ccb513b4666e57a3dc4467e14a5e535133e8f54"
++   },
++   {
++    "id": "2695955f76fc7c754d8b26987f371e36e0d389e68709ce7c23a25af90ad7acd1",
++    "pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
++    "created_at": 1765999999,
++    "kind": 30078,
++    "tags": [
++     [
++      "d",
++      "bitportal:governance:address-deny:v1"
++     ],
++     [
++      "a",
++      "37300:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc:stranger-says"
++     ]
++    ],
++    "content": "",
++    "sig": "bcc7d925ad585f06be534d0841fee1677fec629e13d3085cac8fc2ffa1819aad80df95acbd1f5affef9d34e1d77c31e14d87acadd7797d219068868e88b3f13d"
++   },
++   {
++    "id": "348b9ceaa56ee0e8b4a2630ffa910ca5caf9792ced109f5d2512372f6786fe9c",
++    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
++    "created_at": 1999999999,
++    "kind": 30078,
++    "tags": [
++     [
++      "d",
++      "bitportal:governance:address-deny:v1"
++     ],
++     [
++      "a",
++      "37300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:from-the-future"
++     ]
++    ],
++    "content": "",
++    "sig": "f863514a7955ae59cddbe2f3756bc8505d00607617a0bba881c5f893f73b583c8c80bd957dba341aa868d04e5c8042a669c3acb4a7688d8544dfeeb814d9e85d"
++   },
++   {
++    "id": "bc0df8badf2aa349a562e2c5920f7623b0d9f3cf9f18dbe4ca33ffd2f529d377",
++    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
++    "created_at": 1765950000,
++    "kind": 30078,
++    "tags": [
++     [
++      "d",
++      "bitportal:governance:address-deny:v1"
++     ],
++     [
++      "scope",
++      "address-deny"
++     ],
++     [
++      "a",
++      "37300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:bad-world"
++     ],
++     [
++      "a",
++      "037300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:padded"
++     ],
++     [
++      "a",
++      "not a coordinate"
++     ],
++     [
++      "a",
++      "37300:f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9:bad-hall"
++     ],
++     [
++      "a",
++      "37300:79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798:own-world"
++     ],
++     [
++      "a",
++      "37300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:forged"
++     ]
++    ],
++    "content": "",
++    "sig": "3349278a6509e65746033838fd35338ee9f0663ebc51e3617cfa3fb26727351c3851e2d772f21250a4bd7e4a4afe770ff2c943e635f49112d3cd1886b3a8b884"
++   }
++  ],
++  "worldEvents": [
++   {
++    "id": "85f9ce52b95b85275229fd9fbc625fb345f9bf6c2acd00f4802f27453eed9784",
++    "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "bad-hall"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://hall.example/w"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "622735a6064e354a9c54106fe10ffaa480245117748b6ee0036b88b3850fef9e6e336dfc411f8820201202bd631d408bed59cebf0889b3e919b3dceeca2cf842"
++   },
++   {
++    "id": "8891d7fcfe761ecaedea34e5c1ad7ce832810844656b6ee6e56f0eee34438634",
++    "pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "bad-hall"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://innocent.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "7ed7768ff051bf22b2c1fe255bb8a8565504899074944cf6d766b279513c65b858f47fce8e7420ab93963de3fa564295dfd258b0e32abda334570c952d902bbf"
++   },
++   {
++    "id": "136040c4dd99e796907adc60d6f3391903b73ce0e69468ffea6db6a6f839927d",
++    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "own-world"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://operators.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "e47e562fe1e70caa5d385d8f8638406fc78b3d95b1d0b92d81d1cf61119f5062fd14bdb838f5d648ff2351d7030e69e9735602615b223f6f03cae7ed99dee8c9"
++   },
++   {
++    "id": "b312843a42c01dcd7d75a1994213ffa5755d3a461c4b0122d794bdddb49d32d2",
++    "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "not-listed"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://other-hall.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "3d0bf3f989d47a32551a55e781c10f74828670fbf4b5bdf08f4b746501b9ba629ff7c0c01b66720ccf210c6635d96615bcbebc685cd0a68adf4acfd030d270b0"
++   },
++   {
++    "id": "85f9ce52b95b85275229fd9fbc625fb345f9bf6c2acd00f4802f27453eed9784",
++    "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "bad-hall"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://victim.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "622735a6064e354a9c54106fe10ffaa480245117748b6ee0036b88b3850fef9e6e336dfc411f8820201202bd631d408bed59cebf0889b3e919b3dceeca2cf842"
++   }
++  ]
++ }
++}
+\ No newline at end of file
+-- 
+2.43.0
+
