@@ -162,6 +162,8 @@ Every `nswp.scanCode()` answers, even if starting or ending the scan fails
 (wolvic 0067). The scan asks for the system camera as well as
 the headset's, and Settings › BitLogin says plainly it can't see who is
 signed in (wolvic 0069).
+BitLogin's own top-level pages see `window.nswp.storageAccess ===
+"granted-for-bitlogin"` while that holds (chromium 0033).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
