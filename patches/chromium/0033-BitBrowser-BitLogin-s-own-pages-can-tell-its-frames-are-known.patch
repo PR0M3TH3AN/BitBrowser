@@ -1,0 +1,113 @@
+From 35e5c5a55c2a7640498861b333db1283e05ee73d Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:12:42 -0500
+Subject: [PATCH] BitBrowser: BitLogin's own pages can tell its frames are
+ known in every world
+
+BitLogin asked (2026-12-15): its top-level pages (/headset/) can't learn
+from the standard storage-access checks whether its frame inside a world
+has its saved data, because those answer only for the page that asks. With
+wolvic 0066, https://bitlogin.network is a sign-in site from the start, so
+it does. A renderer started while that holds, not off the record, gets a
+switch, and BitLogin's own top-level pages (that origin only) see
+window.nswp.storageAccess === "granted-for-bitlogin". A renderer keeps what
+it was started with: after Forget answers, pages in a new renderer stop
+seeing it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/bitbrowser/nswp_scan.h             |  9 +++++++++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc | 11 +++++++++++
+ wolvic/wolvic_content_browser_client.cc   | 13 +++++++++++++
+ 3 files changed, 33 insertions(+)
+
+diff --git a/wolvic/bitbrowser/nswp_scan.h b/wolvic/bitbrowser/nswp_scan.h
+index 4a16b7efb9..9f6389fd08 100644
+--- a/wolvic/bitbrowser/nswp_scan.h
++++ b/wolvic/bitbrowser/nswp_scan.h
+@@ -37,6 +37,15 @@ inline constexpr char kScanTestOriginSwitch[] = "bitbrowser-scan-test-origin";
+ void SetScanTestOrigin(const std::string& origin);
+ void AppendScanSwitch(base::CommandLine* command_line);
+ 
++// chromium 0033: BitLogin's own site is a sign-in site (wolvic 0066), so its
++// frame has its saved data in every https world with no press. A renderer
++// started while that holds (and not off the record) gets this switch, and
++// BitLogin's own top-level pages see window.nswp.storageAccess ===
++// "granted-for-bitlogin", so they can say so. A renderer keeps what it was
++// started with: after Forget answers, pages in a new renderer stop seeing it.
++inline constexpr char kBitLoginGrantedSwitch[] = "bitbrowser-bitlogin-granted";
++inline constexpr char kBitLoginOrigin[] = "https://bitlogin.network";
++
+ }  // namespace bitbrowser
+ 
+ #endif  // WOLVIC_BITBROWSER_NSWP_SCAN_H_
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 52c9569965..6097ac3aed 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -26,6 +26,7 @@
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "third_party/blink/public/web/web_document.h"
+ #include "url/gurl.h"
++#include "url/origin.h"
+ 
+ namespace wolvic {
+ 
+@@ -325,6 +326,16 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   if (MeterOn()) {
+     AddMethod(context, nswp, "meter", &Meter, this);
+   }
++  // chromium 0033: on BitLogin's own top-level pages, whether BitBrowser
++  // gives BitLogin's frames their saved data in every world.
++  if (url::Origin::Create(GURL(frame->GetDocument().Url())) ==
++          url::Origin::Create(GURL(bitbrowser::kBitLoginOrigin)) &&
++      base::CommandLine::ForCurrentProcess()->HasSwitch(
++          bitbrowser::kBitLoginGrantedSwitch)) {
++    nswp->Set(context, v8::String::NewFromUtf8Literal(isolate, "storageAccess"),
++              v8::String::NewFromUtf8Literal(isolate, "granted-for-bitlogin"))
++        .Check();
++  }
+   // chromium 0029: only on BitLogin's headset sign-in page.
+   if (bitbrowser::IsScanPage(GURL(frame->GetDocument().Url()))) {
+     AddMethod(context, nswp, "scanCode", &ScanCode, this);
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index 6baf26d05c..a586aa974b 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -12,6 +12,7 @@
+ #include "components/password_manager/content/browser/content_password_manager_driver_factory.h"
+ #include "components/prefs/pref_service.h"
+ #include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/render_process_host.h"
+ #include "content/public/common/content_switches.h"
+ #include "content/shell/browser/shell.h"
+ #include "content/shell/browser/shell_devtools_manager_delegate.h"
+@@ -27,6 +28,7 @@
+ #include "wolvic/wolvic_browser_context.h"
+ #include "wolvic/wolvic_content_main_delegate.h"
+ #include "wolvic/wolvic_main_parts.h"
++#include "wolvic/wolvic_permission_manager.h"
+ 
+ namespace wolvic {
+ 
+@@ -85,6 +87,17 @@ void WolvicContentBrowserClient::AppendExtraCommandLineSwitches(
+     int child_process_id) {
+   bitbrowser::NswpMeterImpl::AppendSwitch(command_line);
+   bitbrowser::AppendScanSwitch(command_line);
++  // chromium 0033: whether BitLogin's frames have their saved data in every
++  // world, for BitLogin's own pages to read (nswp.storageAccess).
++  if (command_line->GetSwitchValueASCII(switches::kProcessType) ==
++          switches::kRendererProcess &&
++      WolvicPermissionManager::IsSignInSite(GURL(bitbrowser::kBitLoginOrigin))) {
++    content::RenderProcessHost* host =
++        content::RenderProcessHost::FromID(child_process_id);
++    if (host && !host->GetBrowserContext()->IsOffTheRecord()) {
++      command_line->AppendSwitch(bitbrowser::kBitLoginGrantedSwitch);
++    }
++  }
+ }
+ 
+ // static
+-- 
+2.43.0
+
