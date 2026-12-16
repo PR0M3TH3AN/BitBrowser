@@ -1,0 +1,98 @@
+From 0e285def4759240ea392fc1f98ca98a3fab93678 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:08:25 -0500
+Subject: [PATCH] BitBrowser: a page's file chooser goes to the tab in front,
+ and says why it didn't show
+
+The engine's file-chooser factory is one global, set by whichever tab
+was made last, so a chooser could go to another (or a closed) tab's
+prompts and never show (the owner's Send screenshots on 19h). It now
+goes to the active tab's prompts. Each way it ends is logged, and any
+failure cancels the chooser instead of leaving it pending.
+---
+ .../browser/api/impl/PromptDelegateImpl.java  | 38 ++++++++++++++++++-
+ .../igalia/wolvic/browser/PromptDelegate.java |  3 ++
+ 2 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
+index 6103d37..3db54d0 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
+@@ -877,8 +877,34 @@ class PromptDelegateImpl implements UserDialogManagerBridge.Delegate {
+ 
+     public class FileSelectFactory implements FileSelectManager.Factory {
+         public FileSelectManager.Bridge create(FileSelectManager.Listener listener) {
+-            return new FileSelectPromptBridge(listener);
++            // BitBrowser (wolvic 0081): the engine's factory is one global, set by whichever tab
++            // was made last, so a page's file chooser could go to another tab's (or a closed
++            // tab's) prompts and never show. The engine gives no tab, and only the tab in front
++            // can ask (it needs a press), so it goes to the active tab's prompts.
++            PromptDelegateImpl target = activePromptDelegate();
++            if (target == null) {
++                target = PromptDelegateImpl.this;
++            }
++            android.util.Log.i("BitBrowserPrompt", "file chooser asked: "
++                    + (target == PromptDelegateImpl.this ? "the factory's own tab" : "the active tab"));
++            return target.new FileSelectPromptBridge(listener);
++        }
++    }
++
++    /** The active tab's prompts, or null. */
++    @Nullable
++    static PromptDelegateImpl activePromptDelegate() {
++        try {
++            com.igalia.wolvic.browser.engine.Session active =
++                    com.igalia.wolvic.browser.engine.SessionStore.get().getActiveSession();
++            WSession wSession = active != null ? active.getWSession() : null;
++            if (wSession instanceof SessionImpl) {
++                return ((SessionImpl) wSession).getChromiumPromptDelegate();
++            }
++        } catch (Throwable e) {
++            android.util.Log.w("BitBrowserPrompt", "no active tab for the file chooser: " + e);
+         }
++        return null;
+     }
+ 
+     public class FileSelectPromptBridge implements FileSelectManager.Bridge {
+@@ -892,14 +918,24 @@ class PromptDelegateImpl implements UserDialogManagerBridge.Delegate {
+ 
+         @Override
+         public void selectFile(String[] acceptMimeTypes, boolean capture, boolean allowMultiple) {
++            // wolvic 0081: each way this can end, in the log, so a picker that never shows says why.
+             try {
+                 if (mDelegate != null) {
+                     mFilePrompt.setSelectFileInfo(acceptMimeTypes, capture, allowMultiple);
++                    android.util.Log.i("BitBrowserPrompt", "file chooser: showing the picker ("
++                            + (acceptMimeTypes == null ? 0 : acceptMimeTypes.length) + " type(s)"
++                            + (allowMultiple ? ", several" : "") + (capture ? ", capture" : "") + ")");
+                     mDelegate.onFilePrompt(mSession, mFilePrompt);
+                 } else {
++                    android.util.Log.w("BitBrowserPrompt", "file chooser: no prompt delegate; cancelled");
+                     mFilePrompt.dismiss();
+                 }
+             } catch (WindowManager.BadTokenException e) {
++                android.util.Log.w("BitBrowserPrompt", "file chooser: bad window token; cancelled");
++                mFilePrompt.dismiss();
++            } catch (RuntimeException e) {
++                // Anything else would leave the page's chooser pending for good: cancel it.
++                android.util.Log.w("BitBrowserPrompt", "file chooser failed; cancelled: " + e);
+                 mFilePrompt.dismiss();
+             }
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 617701b..6005866 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -126,6 +126,9 @@ public class PromptDelegate implements
+     public WResult<PromptResponse> onFilePrompt(@NonNull final WSession session, @NonNull final WSession.PromptDelegate.FilePrompt prompt) {
+         final WResult<PromptResponse> result = WResult.create();
+ 
++        // BitBrowser (wolvic 0081): the picker is being made, for the log.
++        android.util.Log.i("BitBrowserPrompt", "file chooser: picker made"
++                + (mWidgetManager != null && mWidgetManager.isWebXRPresenting() ? " (in VR)" : ""));
+         FilePromptWidget filePromptWidget = new FilePromptWidget(mContext);
+         filePromptWidget.setIsMultipleSelection(prompt.type() == FilePrompt.Type.MULTIPLE);
+         filePromptWidget.setMimeTypes(prompt.mimeTypes());
+-- 
+2.43.0
+
