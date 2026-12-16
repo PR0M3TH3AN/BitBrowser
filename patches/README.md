@@ -156,6 +156,8 @@ highp coordinates (wolvic 0064).
 The welcome offers "Sign in with your phone" (BitLogin's headset page) beside
 "Not now", and Settings has a BitLogin section first: sign in, and your
 BitLogin account (wolvic 0065).
+BitLogin's own site is a sign-in site in every world from the start, so its
+frame never asks Allow in BitBrowser (wolvic 0066).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

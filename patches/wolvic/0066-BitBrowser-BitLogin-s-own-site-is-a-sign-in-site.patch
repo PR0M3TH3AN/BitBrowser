@@ -1,0 +1,98 @@
+From 0edfcafd7a2a41a5239532af607e090e938a449e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:10:17 -0500
+Subject: [PATCH] BitBrowser: BitLogin's own site is a sign-in site in every
+ world from the start
+
+The owner, 2026-12-15: "one identity known in every world, no per-world
+prompts". https://bitlogin.network joins the place file's sign-in sites
+(wolvic 0056 / chromium 0028) without any file naming it, so BitLogin's
+frame in any https world has its own saved data and its storage access
+already granted: it never shows Allow in BitBrowser. Forget answers, or a
+Deny for its saved data, leave it out, as for a place file's sign-in site.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/BitBrowserPlace.java       | 18 +++++++++++++++--
+ .../wolvic/browser/BitBrowserPlaceTest.java   | 20 +++++++++++++++++++
+ 2 files changed, 36 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index c7b825e..bc70557 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -83,6 +83,13 @@ public final class BitBrowserPlace {
+     private static final int MAX_SIGNIN = 8;
+ 
+     public static final String ALLOW = "allow";
++    /**
++     * wolvic 0066: BitLogin's own site is a sign-in site in every world from the start (the
++     * owner, 2026-12-15: "one identity known in every world, no per-world prompts"), so its
++     * frame has its saved data with no Allow. Forget answers or Deny leave it out, as for a
++     * place file's sign-in site.
++     */
++    public static final Set<String> BUILT_IN_SIGN_IN = Collections.singleton("https://bitlogin.network");
+     public static final String DENY = "deny";
+ 
+     /** What to do when a page asks for the microphone. */
+@@ -234,11 +241,18 @@ public final class BitBrowserPlace {
+             return Collections.emptySet();
+         }
+         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+-        return signInSites(sSignIn,
++        return signInSites(withBuiltIn(sSignIn),
+                 prefs.getStringSet(PREF_SITE_ANSWERS, Collections.emptySet()),
+                 prefs.getStringSet(PREF_SIGNIN_FORGOTTEN, Collections.emptySet()));
+     }
+ 
++    /** wolvic 0066: the place file's sign-in sites and BitLogin's own (BUILT_IN_SIGN_IN). */
++    public static @NonNull Set<String> withBuiltIn(@NonNull Set<String> fromFile) {
++        Set<String> sites = new HashSet<>(fromFile);
++        sites.addAll(BUILT_IN_SIGN_IN);
++        return sites;
++    }
++
+     public static boolean contains(@Nullable String url) {
+         String origin = originOf(url);
+         return origin != null && sOrigins.contains(origin);
+@@ -468,7 +482,7 @@ public final class BitBrowserPlace {
+     public static void forgetAnswers(@NonNull Context context) {
+         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+         Set<String> forgotten = new HashSet<>(prefs.getStringSet(PREF_SIGNIN_FORGOTTEN, Collections.emptySet()));
+-        forgotten.addAll(sSignIn);
++        forgotten.addAll(withBuiltIn(sSignIn));
+         prefs.edit()
+                 .remove(PREF_PLACE_MIC)
+                 .remove(PREF_PLACE_MIC_FOR)
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
+index e26793d..bb2da55 100644
+--- a/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
++++ b/app/src/test/java/com/igalia/wolvic/browser/BitBrowserPlaceTest.java
+@@ -135,4 +135,24 @@ public class BitBrowserPlaceTest {
+         assertEquals(file, BitBrowserPlace.signInSites(file,
+                 java.util.Collections.singleton("storage https://bitlogin.example allow"), file));
+     }
++
++    @Test
++    public void bitLoginsOwnSiteIsASignInSiteFromTheStart() {
++        Set<String> none = java.util.Collections.emptySet();
++        Set<String> sites = BitBrowserPlace.signInSites(BitBrowserPlace.withBuiltIn(none), none, none);
++        assertEquals(java.util.Collections.singleton("https://bitlogin.network"), sites);
++        // The file's own sites stay too.
++        assertEquals(new java.util.HashSet<>(java.util.Arrays.asList(
++                "https://bitlogin.network", "https://bitlogin.example")),
++                BitBrowserPlace.withBuiltIn(java.util.Collections.singleton("https://bitlogin.example")));
++    }
++
++    @Test
++    public void forgottenOrDeniedBitLoginIsLeftOutToo() {
++        Set<String> none = java.util.Collections.emptySet();
++        Set<String> builtIn = BitBrowserPlace.withBuiltIn(none);
++        assertTrue(BitBrowserPlace.signInSites(builtIn, none, builtIn).isEmpty());
++        assertTrue(BitBrowserPlace.signInSites(builtIn,
++                java.util.Collections.singleton("storage https://bitlogin.network deny"), none).isEmpty());
++    }
+ }
+-- 
+2.43.0
+
