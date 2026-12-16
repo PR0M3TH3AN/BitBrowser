@@ -1,0 +1,165 @@
+From 0a4f48a1865cbe18a06df99a6561ffc54b86e131 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:21:18 -0500
+Subject: [PATCH] BitBrowser: the open visit is written when the app pauses; no
+ impossible app times
+
+- The open world's visit ("perfworld") is written when the app pauses
+  (closing, the headset coming off) and before a crash is reported, and
+  what's waiting is sent as the app closes. 2026-12-15: COMBATRIG's last
+  three minutes, at 6-11 fps, were lost when the app closed mid-visit.
+- The app's CPU or GPU time in a window is no reading when it can't be
+  (negative, not a number, or over 10 s in a 1 s window): a visit's first
+  window read app_gpu 1.3e12 ms, shown as "GPU 78%".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  5 ++++
+ .../wolvic/utils/BitBrowserDebugLog.java      |  7 +++++
+ .../igalia/wolvic/utils/BitBrowserPerf.java   | 30 +++++++++++++++++++
+ .../wolvic/utils/BitBrowserPerfWorld.java     | 13 ++++++--
+ .../wolvic/utils/BitBrowserPerfWorldTest.java | 10 +++++++
+ 5 files changed, 63 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 955ad86..dba4ad7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -657,6 +657,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     protected void onPause() {
++        // BitBrowser (wolvic 0062): the open visit's numbers are written now; the app may be
++        // closing, or the headset coming off.
++        com.igalia.wolvic.utils.BitBrowserPerf.endVisit(300);
+         if (mIsPresentingImmersive.getValue()) {
+             // This needs to be sync to ensure that WebVR is correctly paused.
+             // Also prevents a deadlock in onDestroy when the BrowserWidget is released.
+@@ -743,6 +746,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     protected void onDestroy() {
++        // BitBrowser (wolvic 0062): send what's waiting, the last visit included, before the app goes.
++        com.igalia.wolvic.utils.BitBrowserDebugLog.flushBeforeExit();
+         ((VRBrowserApplication)getApplication()).onActivityDestroy();
+         SettingsStore.getInstance(getBaseContext()).setPid(0);
+         mSearchEngineWrapper.unregisterForUpdates();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+index eeb6c1f..d0253ac 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDebugLog.java
+@@ -324,6 +324,8 @@ public final class BitBrowserDebugLog {
+                 if (cause != null) {
+                     text.append(" | caused by ").append(cause);
+                 }
++                // wolvic 0062: the open visit first, so its numbers aren't lost with the app.
++                BitBrowserPerf.endVisit(200);
+                 record("crash", text.toString());
+                 flushNow(FLUSH_MS);
+             } catch (Throwable ignored) {
+@@ -335,6 +337,11 @@ public final class BitBrowserDebugLog {
+         });
+     }
+ 
++    /** wolvic 0062: as the app closes, what's waiting is sent at once (up to a second). */
++    public static void flushBeforeExit() {
++        flushNow(1000);
++    }
++
+     /** Sends everything waiting now, on a thread of its own (the crash may be on the main thread). */
+     private static void flushNow(long waitMs) {
+         final String at = laptop();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+index 8609bbc..8ae8f06 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -166,6 +166,36 @@ public final class BitBrowserPerf {
+         BitBrowserDebugLog.record("perf", s.line());
+     }
+ 
++    /**
++     * wolvic 0062: the visit open now is written before the app pauses, closes or crashes, so the
++     * report keeps it (2026-12-15: COMBATRIG's last three minutes were lost when the app was closed
++     * mid-visit, the summary waiting for a tick that never came). Waits up to {@code waitMs} for the
++     * sampling thread; safe from any thread.
++     */
++    public static void endVisit(long waitMs) {
++        Handler handler;
++        synchronized (BitBrowserPerf.class) {
++            handler = sHandler;
++        }
++        if (handler == null) {
++            return;
++        }
++        if (handler.getLooper() == Looper.myLooper()) {
++            finishWorld(System.currentTimeMillis());
++            return;
++        }
++        java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
++        handler.post(() -> {
++            finishWorld(System.currentTimeMillis());
++            done.countDown();
++        });
++        try {
++            done.await(waitMs, java.util.concurrent.TimeUnit.MILLISECONDS);
++        } catch (InterruptedException e) {
++            Thread.currentThread().interrupt();
++        }
++    }
++
+     private static void finishWorld(long now) {
+         if (sWorld != null && sWorld.samples() > 0) {
+             BitBrowserDebugLog.record("perfworld", sWorld.summary(now));
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerfWorld.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerfWorld.java
+index 8cc1ad7..df8c898 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerfWorld.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerfWorld.java
+@@ -40,6 +40,15 @@ public final class BitBrowserPerfWorld {
+         public double batteryTempC = Double.NaN, batteryPct = Double.NaN;
+         public double javaCostUs = Double.NaN;
+ 
++        /**
++         * wolvic 0062: the app's CPU or GPU time in one window. A visit's first window can read
++         * a counter that was never set (2026-12-15: app_gpu 1.3e12 ms, shown as "GPU 78%"), so a
++         * value that can't be (negative, not a number, or over 10 s in a 1 s window) is no reading.
++         */
++        static double appMs(double v) {
++            return Double.isNaN(v) || Double.isInfinite(v) || v < 0 || v > 10_000 ? Double.NaN : v;
++        }
++
+         @NonNull
+         public static Second fromNative(@NonNull double[] w) {
+             Second s = new Second();
+@@ -52,8 +61,8 @@ public final class BitBrowserPerfWorld {
+             s.presenting = w[PRESENTING] > 0;
+             s.cpu = w[CPU];
+             s.gpu = w[GPU];
+-            s.appCpuMs = w[APP_CPU];
+-            s.appGpuMs = w[APP_GPU];
++            s.appCpuMs = appMs(w[APP_CPU]);
++            s.appGpuMs = appMs(w[APP_GPU]);
+             s.dropped = w[DROPPED];
+             s.stale = w[STALE];
+             s.levelCpu = w[LEVEL_CPU];
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPerfWorldTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPerfWorldTest.java
+index a8d30ee..552787e 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPerfWorldTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPerfWorldTest.java
+@@ -94,4 +94,14 @@ public class BitBrowserPerfWorldTest {
+         assertNull(BitBrowserPerfWorld.naddr("https://worlds.example/naddr1short"));
+         assertNull(BitBrowserPerfWorld.naddr(null));
+     }
++
++    @Test
++    public void anImpossibleAppTimeIsNoReading() {
++        // wolvic 0062: a counter never set read 1.3e12 ms on a visit's first window.
++        assertTrue(Double.isNaN(BitBrowserPerfWorld.Second.appMs(1.3e12)));
++        assertTrue(Double.isNaN(BitBrowserPerfWorld.Second.appMs(-1)));
++        assertTrue(Double.isNaN(BitBrowserPerfWorld.Second.appMs(Double.POSITIVE_INFINITY)));
++        assertEquals(48.0, BitBrowserPerfWorld.Second.appMs(48.0), 0);
++        assertEquals(0.0, BitBrowserPerfWorld.Second.appMs(0), 0);
++    }
+ }
+-- 
+2.43.0
+
