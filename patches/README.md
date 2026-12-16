@@ -226,6 +226,12 @@ sha256. The card's world announcement counts only when NSWP-01's four
 "As <host> describes itself", with no badge for any key, and a changed key
 is told. The signature check only verifies: no key is held and nothing is
 signed (wolvic 0084).
+The Airlock's share box remembers each site: a choice the visitor changed
+and continued with is carried by later doors to that site, straight
+through, outside private windows and under the default sharing setting;
+Forget answers clears it. The door card moved into the Airlock's body, as
+in 0084 it hid or was overwritten by the share box's explanation (wolvic
+0085).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

@@ -1,0 +1,293 @@
+From cab770cfa0b3e70ff7730d9210f7794bf6c9d0d5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 07:07:27 -0500
+Subject: [PATCH] BitBrowser: the share box remembers each site; the door card
+ no longer hides it
+
+When the visitor changes the Airlock's share box for a site and
+continues, later doors to that site carry the same choice, straight
+through, and the box shows it as kept. Kept by origin, outside private
+windows, under the default sharing setting only ("Share nothing" still
+means once); at most 200 sites; Forget answers clears it.
+
+The door card (wolvic 0084) was drawn in the share box's own text, so a
+door with no card hid the share box's explanation and one with a card
+could be overwritten by it. The card now goes in the body, under where
+the door leads.
+---
+ .../wolvic/browser/BitBrowserPlace.java       |  2 +
+ .../wolvic/ui/widgets/AirlockWidget.java      | 49 ++++++++++---
+ .../wolvic/utils/BitBrowserShareMemory.java   | 68 +++++++++++++++++++
+ app/src/main/res/values/strings.xml           |  1 +
+ .../utils/BitBrowserShareMemoryTest.java      | 57 ++++++++++++++++
+ 5 files changed, 166 insertions(+), 11 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserShareMemory.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserShareMemoryTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index c654795..454f7a9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -510,6 +510,8 @@ public final class BitBrowserPlace {
+         com.igalia.wolvic.utils.BitBrowserProfilePicture.forget(context);
+         // wolvic 0084: the keys worlds' sites vouched for.
+         com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.forget(edit);
++        // wolvic 0085: the share box's choice for each site.
++        com.igalia.wolvic.utils.BitBrowserShareMemory.forget(edit);
+         edit
+                 .remove(PREF_PLACE_MIC)
+                 .remove(PREF_PLACE_MIC_FOR)
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index 0810258..893e407 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -128,7 +128,9 @@ public class AirlockWidget extends UIWidget {
+             settings.setBitBrowserDoorNoteShown();
+             body += "<br><br>" + TextUtils.htmlEncode(getContext().getString(R.string.bitbrowser_door_note));
+         }
+-        mBinding.body.setText(Html.fromHtml(body, Html.FROM_HTML_MODE_LEGACY));
++        mBodyHtml = body;
++        mCardHtml = "";
++        renderBody();
+         mBinding.leftButton.setText(R.string.bitbrowser_airlock_stay);
+         if (aDoor.isOpenable()) {
+             mBinding.rightButton.setVisibility(VISIBLE);
+@@ -161,7 +163,12 @@ public class AirlockWidget extends UIWidget {
+             return;
+         }
+         int choice = SettingsStore.getInstance(getContext()).getBitBrowserShare();
+-        if (choice == NswpArrival.SHARE_NEVER) {
++        Boolean kept = choice == NswpArrival.SHARE_NETWORK
++                ? com.igalia.wolvic.utils.BitBrowserShareMemory.choiceFor(getContext(), aDoor.url) : null;
++        if (kept != null) {
++            // wolvic 0085: the visitor's own choice for this site.
++            aDoor.proceed(kept, true);
++        } else if (choice == NswpArrival.SHARE_NEVER) {
+             aDoor.proceed(false, true);
+         } else if (choice == NswpArrival.SHARE_EVERY_SITE) {
+             aDoor.proceed(true, true);
+@@ -180,7 +187,6 @@ public class AirlockWidget extends UIWidget {
+         com.igalia.wolvic.utils.BitBrowserDoorCard card = aDoor.card();
+         mBinding.imageContainer.setVisibility(GONE);
+         if (card == null) {
+-            mBinding.descriptionContainer.setVisibility(GONE);
+             return;
+         }
+         String host = com.igalia.wolvic.utils.BitBrowserDoorCard.describedBy(aDoor.fromOrigin);
+@@ -188,12 +194,7 @@ public class AirlockWidget extends UIWidget {
+                 : getContext().getString(R.string.bitbrowser_airlock_card_by, host), false, "");
+         if (card.announcement != null) {
+             // The world's own words, if its site vouches for the key that signed them.
+-            boolean remember = true;
+-            com.igalia.wolvic.browser.engine.Session active =
+-                    com.igalia.wolvic.browser.engine.SessionStore.get().getActiveSession();
+-            if (active != null && active.isPrivateMode()) {
+-                remember = false;
+-            }
++            boolean remember = !isPrivate();
+             com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.check(getContext(), card.announcement,
+                     aDoor.url, remember, verified -> {
+                         if (verified == null || opening != mCardOpening || mDoor != aDoor) {
+@@ -236,8 +237,25 @@ public class AirlockWidget extends UIWidget {
+                 .append(esc(getContext().getString(R.string.bitbrowser_airlock_card_key_changed, host)))
+                 .append("</small>");
+         }
+-        mBinding.description.setText(Html.fromHtml(text.toString(), Html.FROM_HTML_MODE_LEGACY));
+-        mBinding.descriptionContainer.setVisibility(VISIBLE);
++        // wolvic 0085: in the body, under where the door goes; the description below is the
++        // share box's.
++        mCardHtml = text.toString();
++        renderBody();
++    }
++
++    /** The door's own lines, then its card. */
++    private String mBodyHtml = "";
++    private String mCardHtml = "";
++
++    private void renderBody() {
++        String html = mCardHtml.isEmpty() ? mBodyHtml : mBodyHtml + "<br><br>" + mCardHtml;
++        mBinding.body.setText(Html.fromHtml(html, Html.FROM_HTML_MODE_LEGACY));
++    }
++
++    private static boolean isPrivate() {
++        com.igalia.wolvic.browser.engine.Session active =
++                com.igalia.wolvic.browser.engine.SessionStore.get().getActiveSession();
++        return active != null && active.isPrivateMode();
+     }
+ 
+     /** Which opening a card picture belongs to. */
+@@ -306,6 +324,11 @@ public class AirlockWidget extends UIWidget {
+             }
+         }
+         boolean share = mCanShare && mBinding.checkbox.isChecked();
++        if (door != null && mCanShare && mShareTouched
++                && SettingsStore.getInstance(getContext()).getBitBrowserShare() == NswpArrival.SHARE_NETWORK) {
++            // wolvic 0085: a choice the visitor made for this site is kept for its later doors.
++            com.igalia.wolvic.utils.BitBrowserShareMemory.keep(getContext(), door.url, share, !isPrivate());
++        }
+         if (door != null) {
+             door.going();
+         }
+@@ -339,6 +362,10 @@ public class AirlockWidget extends UIWidget {
+             setShareBox(true, what, R.string.bitbrowser_airlock_share_everywhere);
+         } else if (choice == NswpArrival.SHARE_NEVER) {
+             setShareBox(false, what, R.string.bitbrowser_airlock_share_never);
++        } else if (com.igalia.wolvic.utils.BitBrowserShareMemory.choiceFor(getContext(), aDoor.url) != null) {
++            // wolvic 0085: what the visitor chose for this site before.
++            setShareBox(com.igalia.wolvic.utils.BitBrowserShareMemory.choiceFor(getContext(), aDoor.url),
++                    what, R.string.bitbrowser_airlock_share_kept);
+         } else {
+             // NSWP-03: only a site with a manifest gets an arrival. Unticked until it is known;
+             // Continue before then is a plain visit unless the visitor ticked it.
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserShareMemory.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserShareMemory.java
+new file mode 100644
+index 0000000..c6b85ee
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserShareMemory.java
+@@ -0,0 +1,68 @@
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.preference.PreferenceManager;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++/**
++ * BitBrowser (wolvic 0085): the Airlock's share box, remembered per site. When the visitor
++ * changes the box for a site and continues, later doors to that site carry the same choice,
++ * straight through. Kept by origin, only outside private windows, only under the default
++ * sharing setting (spatial web sites); Forget answers clears it.
++ */
++public final class BitBrowserShareMemory {
++    static final String PREF = "bitbrowser_share_sites";
++    /** Sites kept at most; the oldest choice goes first. */
++    static final int MAX_SITES = 200;
++
++    private BitBrowserShareMemory() {}
++
++    /** The visitor's kept choice for the site of {@code url}, or null for none. */
++    public static @Nullable Boolean choiceFor(@NonNull Context context, @Nullable String url) {
++        String origin = BitBrowserWorldAnnouncement.originOf(url);
++        if (origin.isEmpty()) {
++            return null;
++        }
++        JSONObject sites = read(context);
++        return sites.has(origin) ? sites.optBoolean(origin) : null;
++    }
++
++    /** Keeps {@code share} for the site of {@code url}, unless {@code remember} is false. */
++    public static void keep(@NonNull Context context, @Nullable String url, boolean share, boolean remember) {
++        String origin = BitBrowserWorldAnnouncement.originOf(url);
++        if (!remember || origin.isEmpty()) {
++            return;
++        }
++        JSONObject sites = read(context);
++        sites.remove(origin);
++        while (sites.length() >= MAX_SITES) {
++            sites.remove(sites.keys().next());
++        }
++        try {
++            sites.put(origin, share);
++        } catch (JSONException e) {
++            return;
++        }
++        PreferenceManager.getDefaultSharedPreferences(context).edit()
++                .putString(PREF, sites.toString()).apply();
++    }
++
++    /** Forget answers. */
++    public static void forget(@NonNull SharedPreferences.Editor edit) {
++        edit.remove(PREF);
++    }
++
++    private static @NonNull JSONObject read(@NonNull Context context) {
++        try {
++            return new JSONObject(PreferenceManager.getDefaultSharedPreferences(context).getString(PREF, "{}"));
++        } catch (JSONException e) {
++            return new JSONObject();
++        }
++    }
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index f49348f..1f29cfa 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2850,6 +2850,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_airlock_share_network" translatable="false">This site is part of the spatial web.</string>
+     <string name="bitbrowser_airlock_share_not_network" translatable="false">This site isn\'t part of the spatial web, so nothing is shared unless you tick the box.</string>
+     <string name="bitbrowser_airlock_share_everywhere" translatable="false">You share with every site (Settings, Privacy).</string>
++    <string name="bitbrowser_airlock_share_kept" translatable="false">Your choice for this site, kept (Forget answers clears it).</string>
+     <string name="bitbrowser_airlock_share_never" translatable="false">You chose to share nothing (Settings, Privacy). Tick the box to share this once.</string>
+     <string name="bitbrowser_ask_at_doors" translatable="false">Ask at each door between worlds (otherwise BitBrowser takes you straight through, carrying your settings and microphone)</string>
+     <string name="bitbrowser_ask_media" translatable="false">Ask about the microphone and saved sign-ins for each site on its own, even in your door\'s worlds (otherwise one answer counts for all the worlds your door\'s site lists; the camera always asks)</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserShareMemoryTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserShareMemoryTest.java
+new file mode 100644
+index 0000000..8fb499a
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserShareMemoryTest.java
+@@ -0,0 +1,57 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++
++import androidx.preference.PreferenceManager;
++import androidx.test.core.app.ApplicationProvider;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++/** BitBrowser (wolvic 0085): the share box's choice, kept per site. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserShareMemoryTest {
++    @Test
++    public void aChoiceIsKeptForItsSiteOnly() {
++        Context context = ApplicationProvider.getApplicationContext();
++        assertNull(BitBrowserShareMemory.choiceFor(context, "https://w.example/a"));
++        BitBrowserShareMemory.keep(context, "https://w.example/a", false, true);
++        assertEquals(Boolean.FALSE, BitBrowserShareMemory.choiceFor(context, "https://W.example/other?x"));
++        assertNull(BitBrowserShareMemory.choiceFor(context, "https://other.example/"));
++        BitBrowserShareMemory.keep(context, "https://w.example/", true, true);
++        assertEquals(Boolean.TRUE, BitBrowserShareMemory.choiceFor(context, "https://w.example/"));
++        assertNull(BitBrowserShareMemory.choiceFor(context, "http://w.example/"));
++    }
++
++    @Test
++    public void privateWindowsKeepNothingAndForgetClears() {
++        Context context = ApplicationProvider.getApplicationContext();
++        BitBrowserShareMemory.keep(context, "https://p.example/", true, false);
++        assertNull(BitBrowserShareMemory.choiceFor(context, "https://p.example/"));
++        BitBrowserShareMemory.keep(context, "https://k.example/", true, true);
++        SharedPreferences.Editor edit = PreferenceManager.getDefaultSharedPreferences(context).edit();
++        BitBrowserShareMemory.forget(edit);
++        edit.commit();
++        assertNull(BitBrowserShareMemory.choiceFor(context, "https://k.example/"));
++    }
++
++    @Test
++    public void theOldestGoesFirst() {
++        Context context = ApplicationProvider.getApplicationContext();
++        for (int i = 0; i < BitBrowserShareMemory.MAX_SITES + 5; i++) {
++            BitBrowserShareMemory.keep(context, "https://s" + i + ".example/", true, true);
++        }
++        assertNull(BitBrowserShareMemory.choiceFor(context, "https://s0.example/"));
++        assertEquals(Boolean.TRUE, BitBrowserShareMemory.choiceFor(context,
++                "https://s" + (BitBrowserShareMemory.MAX_SITES + 4) + ".example/"));
++    }
++}
+-- 
+2.43.0
+
