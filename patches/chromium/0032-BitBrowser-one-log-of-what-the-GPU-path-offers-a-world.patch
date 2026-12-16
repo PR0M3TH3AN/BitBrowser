@@ -1,0 +1,108 @@
+From cca411e102a4d21ad0ac1b8f491cf55937aaac9f Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:46:41 -0500
+Subject: [PATCH] BitBrowser: one log of what the GPU path offers a world
+ (foveation, multiview, layers)
+
+A spike, logged once: for the first WebGL context, the GPU process says
+which command decoder runs, whether it is ANGLE, and whether its GL offers
+Qualcomm's foveation (GL_QCOM_texture_foveated, _foveated2,
+_subsampled_layout, GL_QCOM_framebuffer_foveated) and GL_OVR_multiview2
+(and whether WebGL gets it). At each immersive session's start, whether
+"layers" is offered by this device. Answers whether real foveation of a
+world's own drawing, multiview and WebXR Layers are possible here.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ gpu/command_buffer/service/feature_info.cc | 31 ++++++++++++++++++++++
+ wolvic/browser/vr/wvr_device.cc            | 18 +++++++++++++
+ 2 files changed, 49 insertions(+)
+
+diff --git a/gpu/command_buffer/service/feature_info.cc b/gpu/command_buffer/service/feature_info.cc
+index d140fcd5dc..09019a59f6 100644
+--- a/gpu/command_buffer/service/feature_info.cc
++++ b/gpu/command_buffer/service/feature_info.cc
+@@ -14,6 +14,7 @@
+ 
+ #include "base/check.h"
+ #include "base/command_line.h"
++#include "base/logging.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_split.h"
+@@ -1514,6 +1515,36 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
+     AddExtensionString("GL_MESA_framebuffer_flip_y");
+   }
+ 
++  // BitBrowser (chromium 0032): one line, for the first WebGL context, on
++  // what this GPU path offers a world: foveation (Qualcomm's), multiview, and
++  // which decoder and GL run. The extensions are what this decoder's GL (the
++  // driver's, or ANGLE's) reports.
++  if (IsWebGLContext()) {
++    static bool logged = false;
++    if (!logged) {
++      logged = true;
++      auto has = [&extensions](const char* name) {
++        return gfx::HasExtension(extensions, name) ? "yes" : "no";
++      };
++      LOG(WARNING) << "BitBrowser gpu: decoder="
++                   << (is_passthrough_cmd_decoder_ ? "passthrough" : "validating")
++                   << " angle=" << (gl_version_info_->is_angle ? "yes" : "no")
++                   << " es3=" << (gl_version_info_->is_es3 ? "yes" : "no")
++                   << " QCOM_texture_foveated=" << has("GL_QCOM_texture_foveated")
++                   << " QCOM_texture_foveated2=" << has("GL_QCOM_texture_foveated2")
++                   << " QCOM_texture_foveated_subsampled_layout="
++                   << has("GL_QCOM_texture_foveated_subsampled_layout")
++                   << " QCOM_framebuffer_foveated="
++                   << has("GL_QCOM_framebuffer_foveated")
++                   << " OVR_multiview2(gl)=" << has("GL_OVR_multiview2")
++                   << " OVR_multiview2(webgl)="
++                   << (is_passthrough_cmd_decoder_ &&
++                               gfx::HasExtension(extensions, "GL_OVR_multiview2")
++                           ? "yes"
++                           : "no");
++    }
++  }
++
+   // Only supporting OVR_multiview in passthrough mode - not implemented in
+   // validating command decoder. The extension is only available in ANGLE and in
+   // that case Chromium should be using passthrough by default.
+diff --git a/wolvic/browser/vr/wvr_device.cc b/wolvic/browser/vr/wvr_device.cc
+index 88fddc39fd..419f2fe04a 100644
+--- a/wolvic/browser/vr/wvr_device.cc
++++ b/wolvic/browser/vr/wvr_device.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "wolvic/browser/vr/wvr_device.h"
+ 
++#include <algorithm>
++
+ #include "base/functional/bind.h"
+ #include "base/memory/ptr_util.h"
+ #include "base/no_destructor.h"
+@@ -95,6 +97,22 @@ void WvrDevice::RequestSession(
+     device::mojom::XRRuntime::RequestSessionCallback callback) {
+   DCHECK_EQ(options->mode, device::mojom::XRSessionMode::kImmersiveVr);
+ 
++  // BitBrowser (chromium 0032): what a world's session gets here. "layers"
++  // (WebXR Layers, which multiview and per-layer foveation need) isn't in
++  // this device's list, so the browser drops it from a request before it
++  // arrives here; logged so the session log says so.
++  {
++    const auto& supported = GetSupportedFeatures();
++    const bool layers =
++        std::find(supported.begin(), supported.end(),
++                  device::mojom::XRSessionFeature::LAYERS) != supported.end();
++    LOG(WARNING) << "BitBrowser xr: session start; layers "
++                 << (layers ? "offered" : "not offered by this device")
++                 << ", " << options->required_features.size()
++                 << " required and " << options->optional_features.size()
++                 << " optional features granted";
++  }
++
+   // We can only process one request at a time.
+   if (pending_request_session_callback_ || deferred_request_) {
+     std::move(callback).Run(nullptr);
+-- 
+2.43.0
+

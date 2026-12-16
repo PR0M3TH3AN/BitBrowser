@@ -145,6 +145,11 @@ The test log keeps a world's visit when the app pauses, closes or crashes
 mid-visit, and checkpoints it every minute marked "open" (the drop page keeps
 each visit's newest record); an impossible app CPU or GPU time is no reading
 (wolvic 0062).
+A spike for foveation, multiview and layers: the GPU process logs once which
+decoder and GL run and whether Qualcomm's foveation and OVR_multiview2 are
+offered; each session's start logs whether "layers" is offered (chromium
+0032); and the copy of a world's frame into the headset's eye buffers is
+timed on the GPU, logged once a minute (wolvic 0063).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
