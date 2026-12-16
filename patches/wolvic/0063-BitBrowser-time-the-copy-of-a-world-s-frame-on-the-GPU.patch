@@ -1,0 +1,162 @@
+From a1134ff1688a7a46f0def43c322d489ef0f52c6a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 19:47:48 -0500
+Subject: [PATCH] BitBrowser: time the copy of a world's frame on the GPU
+
+A spike: the ExternalBlitter's draw (a world's frame copied into the
+headset's eye buffers, once per eye) is timed with the driver's timer
+queries (GL_EXT_disjoint_timer_query), and its average and peak GPU time
+per eye logged once a minute while a world is shown. A large number means
+drawing straight into the headset's buffers would help every world. On a
+tiled GPU a single draw's time is approximate.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/src/main/cpp/ExternalBlitter.cpp | 116 +++++++++++++++++++++++++++
+ 1 file changed, 116 insertions(+)
+
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index b4d4fcd..1c3ba2f 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -13,6 +13,10 @@
+ #include "vrb/ShaderUtil.h"
+ 
+ #include <map>
++#include <chrono>
++#include <cstring>
++#include <EGL/egl.h>
++#include <GLES2/gl2ext.h>
+ 
+ namespace {
+ const char* sVertexShader = R"SHADER(
+@@ -99,6 +103,116 @@ struct ExternalBlitter::State : public vrb::ResourceGL::State {
+   {}
+ };
+ 
++namespace {
++
++// BitBrowser (wolvic 0063): how much GPU time the copy of a world's frame into
++// the headset's eye buffers costs, measured with the driver's timer queries
++// (GL_EXT_disjoint_timer_query) and logged once a minute while a world is
++// shown. A large number means drawing straight into the headset's buffers
++// (zero-copy) would help every world. Note: on a tiled GPU a single draw's
++// time is approximate.
++struct BlitTimer {
++  static constexpr int kQueries = 8;
++  PFNGLGENQUERIESEXTPROC gen = nullptr;
++  PFNGLBEGINQUERYEXTPROC begin = nullptr;
++  PFNGLENDQUERYEXTPROC end = nullptr;
++  PFNGLGETQUERYOBJECTUIVEXTPROC getU = nullptr;
++  PFNGLGETQUERYOBJECTUI64VEXTPROC get64 = nullptr;
++  bool tried = false;
++  bool ok = false;
++  GLuint queries[kQueries] = {};
++  bool pending[kQueries] = {};
++  int next = 0;
++  int active = -1;
++  uint64_t sumNs = 0;
++  uint64_t maxNs = 0;
++  uint32_t count = 0;
++  std::chrono::steady_clock::time_point since;
++
++  void Init() {
++    tried = true;
++    const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
++    if (!extensions || !strstr(extensions, "GL_EXT_disjoint_timer_query")) {
++      VRB_LOG("BitBrowser blit: no GPU timer on this GL; the copy isn't timed");
++      return;
++    }
++    gen = (PFNGLGENQUERIESEXTPROC) eglGetProcAddress("glGenQueriesEXT");
++    begin = (PFNGLBEGINQUERYEXTPROC) eglGetProcAddress("glBeginQueryEXT");
++    end = (PFNGLENDQUERYEXTPROC) eglGetProcAddress("glEndQueryEXT");
++    getU = (PFNGLGETQUERYOBJECTUIVEXTPROC) eglGetProcAddress("glGetQueryObjectuivEXT");
++    get64 = (PFNGLGETQUERYOBJECTUI64VEXTPROC) eglGetProcAddress("glGetQueryObjectui64vEXT");
++    if (!gen || !begin || !end || !getU || !get64) {
++      VRB_LOG("BitBrowser blit: the GPU timer's functions are missing; the copy isn't timed");
++      return;
++    }
++    gen(kQueries, queries);
++    ok = true;
++    since = std::chrono::steady_clock::now();
++  }
++
++  void Collect() {
++    GLint disjoint = 0;
++    glGetIntegerv(GL_GPU_DISJOINT_EXT, &disjoint);
++    for (int i = 0; i < kQueries; i++) {
++      if (!pending[i]) {
++        continue;
++      }
++      GLuint available = 0;
++      getU(queries[i], GL_QUERY_RESULT_AVAILABLE_EXT, &available);
++      if (!available) {
++        continue;
++      }
++      GLuint64 ns = 0;
++      get64(queries[i], GL_QUERY_RESULT_EXT, &ns);
++      pending[i] = false;
++      if (!disjoint) {
++        sumNs += ns;
++        maxNs = ns > maxNs ? ns : maxNs;
++        count++;
++      }
++    }
++    auto now = std::chrono::steady_clock::now();
++    if (now - since >= std::chrono::seconds(60)) {
++      if (count > 0) {
++        VRB_LOG("BitBrowser blit: copying a world's frame takes %.0f us of GPU per eye on average, %.0f us at most (%u draws in the last minute)",
++                sumNs / 1000.0 / count, maxNs / 1000.0, count);
++      }
++      sumNs = maxNs = 0;
++      count = 0;
++      since = now;
++    }
++  }
++
++  void Begin() {
++    if (!tried) {
++      Init();
++    }
++    if (!ok) {
++      return;
++    }
++    Collect();
++    if (pending[next]) {
++      return;  // All queries still waiting: this draw isn't timed.
++    }
++    begin(GL_TIME_ELAPSED_EXT, queries[next]);
++    active = next;
++  }
++
++  void End() {
++    if (active < 0) {
++      return;
++    }
++    end(GL_TIME_ELAPSED_EXT);
++    pending[active] = true;
++    next = (next + 1) % kQueries;
++    active = -1;
++  }
++};
++
++BlitTimer sBlitTimer;
++
++}  // namespace
++
+ ExternalBlitterPtr
+ ExternalBlitter::Create(vrb::CreationContextPtr& aContext) {
+   return std::make_shared<vrb::ConcreteClass<ExternalBlitter, ExternalBlitter::State> >(aContext);
+@@ -153,7 +267,9 @@ ExternalBlitter::Draw(const device::Eye aEye) {
+   GLfloat* data = (aEye == device::Eye::Left ? &m.leftUV[0] : &m.rightUV[0]);
+   VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aUV, 2, GL_FLOAT, GL_FALSE, 0, data));
+   VRB_GL_CHECK(glEnableVertexAttribArray((GLuint)m.aUV));
++  sBlitTimer.Begin();
+   VRB_GL_CHECK(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
++  sBlitTimer.End();
+   if (enabled) {
+     VRB_GL_CHECK(glEnable(GL_DEPTH_TEST));
+   }
+-- 
+2.43.0
+
