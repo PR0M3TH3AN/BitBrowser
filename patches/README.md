@@ -160,9 +160,10 @@ BitLogin's own site is a sign-in site in every world from the start, so its
 frame never asks Allow in BitBrowser (wolvic 0066).
 BitLogin's own top-level pages see `window.nswp.storageAccess ===
 "granted-for-bitlogin"` while that holds (chromium 0033). They also tell the browser
-who is signed in, `nswp.signedIn({npub, name} | null)`, and Settings ›
-BitLogin shows it (chromium 0034, wolvic 0070; only the public npub and
-name are kept).
+who is signed in, `nswp.signedIn({npub, name, picture} | null)`: a
+confirmation, a profile area in Settings › BitLogin, and their round
+picture in the address bar (chromium 0034, wolvic 0070; only public fields
+are kept, and the picture is loaded with no cookies, size-capped).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
