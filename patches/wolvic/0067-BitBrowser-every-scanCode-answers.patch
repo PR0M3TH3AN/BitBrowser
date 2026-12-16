@@ -1,0 +1,81 @@
+From 7bfb4003cb6129722ad4fe7e7cdaddee70e1b056 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:18:33 -0500
+Subject: [PATCH] BitBrowser: every scanCode answers, even if starting or
+ ending the scan fails
+
+A check after the owner's stuck sign-in (2026-12-16): the scan already
+answers null on Back, a refused camera, a camera error, the page going
+away, a new scan and after 60 s. Two paths could still leave the page's
+promise waiting: the 60 s limit was set only after the passthrough room
+and notice were shown, so a failure there skipped it; and ending the scan
+answered the page only after closing the camera and the room, so a
+failure there skipped the answer. Now the limit is set first, a failure
+while starting answers null at once, and the page is answered even if
+putting the room back fails.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/utils/BitBrowserQrScan.java | 31 ++++++++++++++-----
+ 1 file changed, 23 insertions(+), 8 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+index feefe7e..727a866 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+@@ -176,12 +176,18 @@ public final class BitBrowserQrScan {
+         sActivity = activity;
+         sGeneration++;
+         log("asked; camera " + (granted ? "allowed" : "not yet allowed, asking"));
+-        showScanning(activity);
++        // wolvic 0067: the time limit first, so nothing below can leave the page waiting; and
++        // anything that fails here answers null at once.
+         sMain.postDelayed(sTimeout, TIMEOUT_MS);
+-        if (granted) {
+-            open(activity.getApplicationContext(), sGeneration);
+-        } else {
+-            activity.requestPermissions(new String[]{PERMISSION}, REQUEST);
++        try {
++            showScanning(activity);
++            if (granted) {
++                open(activity.getApplicationContext(), sGeneration);
++            } else {
++                activity.requestPermissions(new String[]{PERMISSION}, REQUEST);
++            }
++        } catch (Throwable e) {
++            finish(null, "couldn't start: " + e);
+         }
+     }
+ 
+@@ -198,7 +204,11 @@ public final class BitBrowserQrScan {
+             return;
+         }
+         if (granted) {
+-            open(activity.getApplicationContext(), sGeneration);
++            try {
++                open(activity.getApplicationContext(), sGeneration);
++            } catch (Throwable e) {
++                finish(null, "couldn't open the camera: " + e);
++            }
+         } else {
+             finish(null, "camera refused");
+         }
+@@ -257,8 +267,13 @@ public final class BitBrowserQrScan {
+         sAnswer = null;
+         sGeneration++;
+         sMain.removeCallbacks(sTimeout);
+-        closeCamera();
+-        hideScanning();
++        // wolvic 0067: the page is answered even if putting the room back fails.
++        try {
++            closeCamera();
++            hideScanning();
++        } catch (Throwable e) {
++            Log.w(TAG, "ending the scan: " + e);
++        }
+         sActivity = null;
+         String clean = cleanText(text);
+         log(clean != null ? "read a code (" + clean.length() + " characters)" : "ended: " + why);
+-- 
+2.43.0
+
