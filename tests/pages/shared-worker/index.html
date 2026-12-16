@@ -1,0 +1,49 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>K1.1 SharedWorker grid</title>
+<!--
+  BitLogin's K1.1 (docs/backlog/phone-sign-in-reliable.md, beta 7a7ee8255), sealed: everything it loads
+  is in this folder, and nothing goes past this origin. Served at the BitLogin stand-in origin; opened
+  top-level, and inside frame.html served from a second origin ("a frame under another site").
+  Case d needs cryptoWorker.js from a clean build of BitLogin beta, copied into this folder.
+  The page can't read the console: the console lines are recorded by whoever runs it.
+-->
+<pre id="out">running…</pre>
+<script>
+const where = window.top === window ? "top-level" : "in a frame under " + (document.referrer ? new URL(document.referrer).origin : "another site");
+const run = new URLSearchParams(location.search).get("run") || String(Date.now());
+const rows = [];
+const out = document.getElementById("out");
+const show = () => {
+  out.textContent = [`K1.1, ${where}`, `SharedWorker: ${typeof SharedWorker}`, ...rows.map((r) => `${r.id}: ${r.result}`)].join("\n");
+  if (window.top !== window) parent.postMessage({ k11: rows, where }, "*");
+};
+const cases = [
+  { id: "a classic", file: "ping.js", options: { name: `k11-a-${run}` }, ping: true },
+  { id: "b module", file: "ping-module.js", options: { type: "module", name: `k11-b-${run}` }, ping: true },
+  { id: "c module + extendedLifetime", file: "ping-module.js", options: { type: "module", name: `k11-c-${run}`, extendedLifetime: true }, ping: true },
+  // d: the keeper as today. It doesn't answer pings, so "loaded" means no error event in 8 s.
+  { id: "d cryptoWorker.js as today", file: "cryptoWorker.js", options: { type: "module", name: "bitlogin-lock-keeper", extendedLifetime: true }, ping: false },
+];
+for (const c of cases) {
+  const row = { id: c.id, result: "waiting" };
+  rows.push(row);
+  if (typeof SharedWorker !== "function") { row.result = "no SharedWorker"; continue; }
+  let errored = false;
+  try {
+    const worker = new SharedWorker(new URL(c.file, location.href), c.options);
+    worker.addEventListener("error", () => { errored = true; row.result = "error event fired"; show(); });
+    if (c.ping) {
+      worker.port.onmessage = (e) => { if (!errored) { row.result = `answered the ping (${e.data}); no error event`; show(); } };
+      worker.port.start();
+      worker.port.postMessage("ping");
+      setTimeout(() => { if (row.result === "waiting") { row.result = "no answer in 8 s; no error event"; show(); } }, 8000);
+    } else {
+      setTimeout(() => { if (row.result === "waiting") { row.result = "no error event in 8 s (loaded)"; show(); } }, 8000);
+    }
+  } catch (e) {
+    row.result = `constructor threw ${e.name}: ${e.message}`;
+  }
+}
+show();
+</script>
