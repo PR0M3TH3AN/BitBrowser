@@ -1,8 +1,8 @@
-From 9c1758197f9001c5d757e2fa9423a47b906cd6c4 Mon Sep 17 00:00:00 2001
+From d59313852d82a46405ef462f8f34f69f4fafadf4 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 01:07:18 -0500
-Subject: [PATCH 2/2] BitBrowser: Places, the world's microphone, its name
- while it loads, and a frame-rate badge
+Subject: [PATCH] BitBrowser: Places, the world's microphone, its name while it
+ loads, and a frame-rate badge
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -26,41 +26,49 @@ docs/plans/ecosystem-ux.md, the owner's yes of 2026-12-16:
   worlds", off by default: the last second's rate, low right, in VR only.
   With it on, the sampler runs without the log; nothing is written.
 
+- Report this world (item 6): a Menu row opening BitPortal's report page
+  with ?world=<address>, where the report is signed on the visitor's own
+  press. Hidden until BitPortal's page is live (BitBrowserReport.REPORT_PAGE).
+
 Menu in VR now opens over any https world (for Save), not only with a
 page before it or Agents; its Leave VR button is unchanged.
 
-Tests: BitBrowserPlacesTest (4), BitBrowserWorldPermissionsTest (2),
+Tests: BitBrowserPlacesTest (4), BitBrowserReportTest (2), BitBrowserWorldPermissionsTest (2),
 BitBrowserWorldScreenTest (2).
 ---
- .../com/igalia/wolvic/VRBrowserActivity.java  |  46 ++++-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  53 ++++-
  .../igalia/wolvic/VRBrowserApplication.java   |   2 +
  .../igalia/wolvic/browser/BitBrowserHome.java |  27 +++
  .../wolvic/ui/widgets/FrameRateWidget.java    |  98 +++++++++
  .../wolvic/ui/widgets/SignedInWidget.java     |  34 +++-
- .../wolvic/ui/widgets/VrMenuWidget.java       |  53 ++++-
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  67 +++++-
  .../ui/widgets/WebXRInterstitialWidget.java   |  70 +++++++
  .../dialogs/ClearHistoryDialogWidget.java     |   4 +
  .../settings/DeveloperOptionsView.java        |   5 +
  .../igalia/wolvic/utils/BitBrowserPerf.java   |  30 ++-
  .../igalia/wolvic/utils/BitBrowserPlaces.java | 191 ++++++++++++++++++
+ .../igalia/wolvic/utils/BitBrowserReport.java |  42 ++++
  .../utils/BitBrowserWorldPermissions.java     |  41 ++++
  .../main/assets/bitbrowser/home/index.html    |  63 ++++++
  app/src/main/res/layout/options_developer.xml |   6 +
  .../main/res/layout/webxr_interstitial.xml    |  40 +++-
- app/src/main/res/values/strings.xml           |   7 +
+ app/src/main/res/values/strings.xml           |   8 +
  .../ui/widgets/BitBrowserWorldScreenTest.java |  32 +++
  .../wolvic/utils/BitBrowserPlacesTest.java    |  62 ++++++
+ .../wolvic/utils/BitBrowserReportTest.java    |  33 +++
  .../utils/BitBrowserWorldPermissionsTest.java |  32 +++
- 19 files changed, 818 insertions(+), 25 deletions(-)
+ 21 files changed, 915 insertions(+), 25 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/FrameRateWidget.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReport.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldPermissions.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/BitBrowserWorldScreenTest.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserReportTest.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldPermissionsTest.java
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-index 21ce273..78749d0 100644
+index 21ce273..badbe11 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 @@ -437,6 +437,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
@@ -111,7 +119,7 @@ index 21ce273..78749d0 100644
              for (WebXRListener listener: mWebXRListeners) {
                  listener.onWebXRRenderStateChange(aRendering);
              }
-@@ -2188,15 +2215,28 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2188,15 +2215,29 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
          }
          final boolean back = session.canGoBackInVr();
          final boolean agents = com.igalia.wolvic.utils.BitBrowserAgents.isReady();
@@ -121,6 +129,7 @@ index 21ce273..78749d0 100644
 +        final boolean mic = com.igalia.wolvic.utils.BitBrowserWorldPermissions.micAllowed(this, world);
 +        final boolean keepable = world != null && world.startsWith("https://");
 +        final boolean saved = com.igalia.wolvic.utils.BitBrowserPlaces.isSaved(this, world);
++        final String reportUrl = com.igalia.wolvic.utils.BitBrowserReport.urlFor(world);
 +        // With no page before, no Agents, nothing to turn off and nothing to save, Menu still
 +        // leaves VR at once.
 +        if (!back && !agents && !mic && !keepable) {
@@ -139,10 +148,23 @@ index 21ce273..78749d0 100644
 +                    } else {
 +                        com.igalia.wolvic.utils.BitBrowserPlaces.save(this, world, session.getCurrentTitle());
 +                    }
-+                } : null, saved);
++                } : null, saved, reportUrl != null ? () -> openInVr(reportUrl) : null);
          return true;
      }
  
+@@ -2214,6 +2255,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         final String url = com.igalia.wolvic.utils.BitBrowserAgents.panelUrl();
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("agents", "opened"
+                 + (isWebXRPresenting() ? " over a world" : ""));
++        openInVr(url);
++    }
++
++    /** wolvic 0071: a page of ours (Agents, the report page) as the trusted panel over a
++     *  world, or a window beside the one in front. */
++    private void openInVr(@NonNull String url) {
+         if (isWebXRPresenting()) {
+             Session panel = SessionStore.get().createSession(false);
+             panel.loadUri(url);
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
 index 2a07dc8..a570446 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
@@ -356,10 +378,10 @@ index 457c407..2f7b63f 100644
 +    }
  }
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
-index fefb956..e27e961 100644
+index fefb956..2d05883 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
-@@ -36,6 +36,12 @@ public class VrMenuWidget extends UIWidget {
+@@ -36,6 +36,15 @@ public class VrMenuWidget extends UIWidget {
      private @Nullable Runnable mAgents;
      private boolean mOpen;
      private final android.widget.Button mAgentsButton;
@@ -369,10 +391,13 @@ index fefb956..e27e961 100644
 +    // wolvic 0071 (item 2): save the world in front to Places, or take it out.
 +    private final android.widget.Button mSaveButton;
 +    private @Nullable Runnable mSave;
++    // wolvic 0071 (item 6): BitPortal's report page for the world in front.
++    private final android.widget.Button mReportButton;
++    private @Nullable Runnable mReport;
  
      public VrMenuWidget(Context aContext) {
          super(aContext);
-@@ -79,11 +85,34 @@ public class VrMenuWidget extends UIWidget {
+@@ -79,11 +88,41 @@ public class VrMenuWidget extends UIWidget {
          row.addView(mAgentsButton, new android.widget.LinearLayout.LayoutParams(each));
          row.addView(tabs, each);
          row.addView(settings, new android.widget.LinearLayout.LayoutParams(each));
@@ -387,13 +412,20 @@ index fefb956..e27e961 100644
 +        mSaveButton.setTextColor(aContext.getColorStateList(R.drawable.dialog_button_text_color));
 +        mSaveButton.setBackgroundResource(R.drawable.dialog_regular_button_background);
 +        mSaveButton.setOnClickListener(v -> choose(mSave));
++        mReportButton = new android.widget.Button(aContext);
++        mReportButton.setText(R.string.bitbrowser_world_report);
++        mReportButton.setAllCaps(false);
++        mReportButton.setTextColor(aContext.getColorStateList(R.drawable.dialog_button_text_color));
++        mReportButton.setBackgroundResource(R.drawable.dialog_regular_button_background);
++        mReportButton.setOnClickListener(v -> choose(mReport));
 +        android.widget.LinearLayout top = new android.widget.LinearLayout(aContext);
 +        top.setOrientation(android.widget.LinearLayout.HORIZONTAL);
 +        android.widget.LinearLayout.LayoutParams half = new android.widget.LinearLayout.LayoutParams(
-+                (int) (170 * density), (int) (36 * density));
++                (int) (136 * density), (int) (36 * density));
 +        half.setMargins((int) (4 * density), 0, (int) (4 * density), (int) (8 * density));
 +        top.addView(mSaveButton, new android.widget.LinearLayout.LayoutParams(half));
 +        top.addView(mMicOffButton, new android.widget.LinearLayout.LayoutParams(half));
++        top.addView(mReportButton, new android.widget.LinearLayout.LayoutParams(half));
 +        android.widget.LinearLayout column = new android.widget.LinearLayout(aContext);
 +        column.setOrientation(android.widget.LinearLayout.VERTICAL);
 +        column.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
@@ -408,20 +440,23 @@ index fefb956..e27e961 100644
          mBinding.description.setPadding(0, 0, 0,
                  (int) (44 * aContext.getResources().getDisplayMetrics().density));
          mBinding.leftButton.setText(R.string.bitbrowser_door_failed_leave);
-@@ -109,11 +138,25 @@ public class VrMenuWidget extends UIWidget {
+@@ -109,11 +148,28 @@ public class VrMenuWidget extends UIWidget {
          return mOpen;
      }
  
 -    /** `aGoBack` null: no page before (the menu then offers Agents, Tabs, Settings and Leave VR).
 -     *  `aAgents` null: no Agents button. */
-+    /** `aSave` null: the world can't be kept (not https); `aSaved`: it's in Places already.
++    /** `aReport` null: no report page yet, or nothing to report.
++     *  `aSave` null: the world can't be kept (not https); `aSaved`: it's in Places already.
 +     *  `aGoBack` null: no page before (the menu then offers Agents, Tabs, Settings and Leave VR).
 +     *  `aAgents` null: no Agents button. `aMicOff` null: the world hasn't the microphone. */
      public void open(@Nullable Runnable aGoBack, @NonNull Runnable aLeave, @NonNull Runnable aSettings,
 -                     @NonNull Runnable aTabs, @Nullable Runnable aAgents) {
 +                     @NonNull Runnable aTabs, @Nullable Runnable aAgents, @Nullable Runnable aMicOff,
-+                     @Nullable Runnable aSave, boolean aSaved) {
++                     @Nullable Runnable aSave, boolean aSaved, @Nullable Runnable aReport) {
          mOpen = true;
++        mReport = aReport;
++        mReportButton.setVisibility(aReport != null ? VISIBLE : GONE);
 +        mSave = aSave;
 +        mSaveButton.setVisibility(aSave != null ? VISIBLE : GONE);
 +        mSaveButton.setText(aSaved ? R.string.bitbrowser_places_unsave : R.string.bitbrowser_places_save);
@@ -433,16 +468,17 @@ index fefb956..e27e961 100644
 +                        + getContext().getString(R.string.bitbrowser_vr_menu_stay)
 +                : getContext().getString(R.string.bitbrowser_vr_menu_stay));
 +        mBinding.description.setPadding(0, 0, 0,
-+                (int) ((aMicOff != null || aSave != null ? 88 : 44) * density));
++                (int) ((aMicOff != null || aSave != null || aReport != null ? 88 : 44) * density));
          mGoBack = aGoBack;
          mLeave = aLeave;
          mSettings = aSettings;
-@@ -143,6 +186,8 @@ public class VrMenuWidget extends UIWidget {
+@@ -143,6 +199,9 @@ public class VrMenuWidget extends UIWidget {
          }
          mOpen = false;
          mAgents = null;
 +        mMicOff = null;
 +        mSave = null;
++        mReport = null;
          mGoBack = null;
          mLeave = null;
          mSettings = null;
@@ -840,6 +876,54 @@ index 0000000..c35ed8c
 +        return a;
 +    }
 +}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReport.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReport.java
+new file mode 100644
+index 0000000..1caf06a
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReport.java
+@@ -0,0 +1,42 @@
++package com.igalia.wolvic.utils;
++
++import android.net.Uri;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser (wolvic 0071, docs/plans/ecosystem-ux.md item 6): "Report this world" in Menu. It
++ * opens BitPortal's report page with the world's address, where the report is signed (NIP-56,
++ * through BitLogin) on the visitor's own press. The browser sends nothing itself.
++ */
++public final class BitBrowserReport {
++    private BitBrowserReport() {}
++
++    /**
++     * BitPortal's report page; empty hides the row. It goes in as
++     * "https://portal.bitblocks.network/report/" once that page is live.
++     */
++    static final String REPORT_PAGE = "";
++
++    public static boolean isReady() {
++        return isReady(REPORT_PAGE);
++    }
++
++    static boolean isReady(@NonNull String page) {
++        return BitBrowserAgents.isPanelAddress(page);
++    }
++
++    /** The report page for the world at {@code world}, or null when there's none to report. */
++    public static @Nullable String urlFor(@Nullable String world) {
++        return urlFor(REPORT_PAGE, world);
++    }
++
++    static @Nullable String urlFor(@NonNull String page, @Nullable String world) {
++        String kept = BitBrowserPlaces.keepable(world);
++        if (!isReady(page) || kept == null) {
++            return null;
++        }
++        return Uri.parse(page).buildUpon().appendQueryParameter("world", kept).build().toString();
++    }
++}
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldPermissions.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldPermissions.java
 new file mode 100644
 index 0000000..57e14a1
@@ -1070,10 +1154,10 @@ index b6e7c0c..769c43e 100644
  </layout>
 \ No newline at end of file
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index d723e8e..3192bb2 100644
+index d723e8e..963cbb0 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -2816,6 +2816,13 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+@@ -2816,6 +2816,14 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
      <string name="bitbrowser_vr_menu_body" translatable="false">Go back to the place before this one and stay in VR, or leave VR.</string>
      <string name="bitbrowser_vr_menu_settings" translatable="false">Settings</string>
      <string name="bitbrowser_agents" translatable="false">Agents</string>
@@ -1081,9 +1165,10 @@ index d723e8e..3192bb2 100644
 +    <string name="bitbrowser_world_starting" translatable="false">Starting VR…</string>
 +    <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
 +    <string name="bitbrowser_world_mic_on" translatable="false">This world can use your microphone.</string>
++    <string name="bitbrowser_world_report" translatable="false">Report this world</string>
 +    <string name="bitbrowser_places_save" translatable="false">Save to Places</string>
 +    <string name="bitbrowser_places_unsave" translatable="false">Remove from Places</string>
-+    <string name="bitbrowser_world_mic_off" translatable="false">Don’t allow the microphone again</string>
++    <string name="bitbrowser_world_mic_off" translatable="false">Don’t allow the mic</string>
      <string name="bitbrowser_vr_menu_body_no_back" translatable="false">Open Agents, Tabs or Settings over this world, or leave VR.</string>
      <string name="bitbrowser_picker_headset_files" translatable="false">Headset files…</string>
      <string name="bitbrowser_vr_menu_stay" translatable="false">The Menu button again keeps you here.</string>
@@ -1191,6 +1276,45 @@ index 0000000..40894a7
 +        assertEquals(1, list.size());
 +        assertEquals("https://w.example/", list.get(0).url);
 +        assertEquals(1, BitBrowserPlaces.parse(BitBrowserPlaces.write(list)).size());
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserReportTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserReportTest.java
+new file mode 100644
+index 0000000..23fb10f
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserReportTest.java
+@@ -0,0 +1,33 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++/** BitBrowser (wolvic 0071): Report this world opens BitPortal's page, once it's live. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserReportTest {
++    private static final String PAGE = "https://portal.example/report/";
++
++    @Test
++    public void hiddenUntilThePageIsSet() {
++        assertFalse(BitBrowserReport.isReady(""));
++        assertNull(BitBrowserReport.urlFor("", "https://w.example/"));
++    }
++
++    @Test
++    public void theWorldGoesAsOneEncodedParameterWithoutItsFragment() {
++        assertEquals("https://portal.example/report/?world=https%3A%2F%2Fw.example%2Fa%3Fb%3D1",
++                BitBrowserReport.urlFor(PAGE, "https://w.example/a?b=1#key"));
++        assertNull(BitBrowserReport.urlFor(PAGE, "http://w.example/"));
++        assertNull(BitBrowserReport.urlFor(PAGE, null));
 +    }
 +}
 diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldPermissionsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldPermissionsTest.java
