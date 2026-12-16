@@ -1,0 +1,212 @@
+From 240b4e93b7e5eb9b7e508c71937a1929f198cd53 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:23:26 -0500
+Subject: [PATCH] BitBrowser: nswp.navigate's third argument, the door's card,
+ reaches the app
+
+The kit hands the door's card ({title, summary?, image?, logo?,
+announcement?}) as navigate's third argument. The engine passes it on
+for a door that can be opened, as a JSON object with a title, at most
+16 KiB; the app checks each field again and shows it in the Airlock.
+---
+ wolvic/bitbrowser/nswp.mojom                  |  8 ++++-
+ wolvic/bitbrowser/nswp_host.cc                | 31 +++++++++++++++++--
+ wolvic/bitbrowser/nswp_host.h                 |  1 +
+ .../browser/wolvic_web_contents_delegate.cc   |  4 ++-
+ wolvic/browser/wolvic_web_contents_delegate.h |  1 +
+ .../wolvic/WolvicWebContentsDelegate.java     |  5 ++-
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |  8 +++--
+ 7 files changed, 51 insertions(+), 7 deletions(-)
+
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 5060680d3d..8a8eea9265 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -13,7 +13,13 @@ interface NswpHost {
+   // the visitor does leave there is no reply: the page goes away. `carried_json` is what the visitor takes with them (at most
+   // 16 KiB, "" for nothing): the browser keeps only what an arrival may hold
+   // (NSWP-03) and passes it on only if the visitor chooses to at the Airlock.
+-  Navigate(string destination_json, string carried_json) => (bool opened);
++  // `card_json` (chromium 0037) is the door's card, the kit's third argument
++  // (`{title, summary?, image?, logo?, announcement?}`, at most 256 KiB; the
++  // browser drops the announcement and keeps the rest if it fits in 16 KiB; ""
++  // for none): what the page says about where the door leads, shown in the
++  // Airlock as that page's words.
++  Navigate(string destination_json, string carried_json, string card_json)
++      => (bool opened);
+ 
+   // Go to the visitor's home, through the same Airlock.
+   Home();
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 4c2a156b3b..6b7d74c553 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -6,6 +6,7 @@
+ #include "base/no_destructor.h"
+ 
+ #include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
+ #include "base/logging.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
+@@ -41,6 +42,9 @@ NswpHostImpl* g_scanning = nullptr;
+ 
+ // The kit refuses an arrival longer than this; a destination is far smaller.
+ constexpr size_t kMaxDestinationJson = 16 * 1024;
++// chromium 0037: a door's card with its announcement, read only to drop the
++// announcement.
++constexpr size_t kMaxCardJsonWithAnnouncement = 256 * 1024;
+ 
+ wolvic::WolvicWebContentsDelegate* DelegateFor(
+     content::RenderFrameHost& render_frame_host) {
+@@ -230,6 +234,7 @@ void NswpHostImpl::ScanResult(content::WebContents* web_contents,
+ 
+ void NswpHostImpl::Navigate(const std::string& destination_json,
+                             const std::string& carried_json,
++                            const std::string& card_json,
+                             NavigateCallback callback) {
+   // A new door replaces an unanswered one, which didn't open.
+   if (pending_) {
+@@ -274,15 +279,37 @@ void NswpHostImpl::Navigate(const std::string& destination_json,
+       carried = CleanNswpCarried(*parsed);
+     }
+   }
++  // chromium 0037: the door's card, only for a door that can be opened, only
++  // as a JSON object with a title string; the app checks each field again.
++  // The signed announcement has no size cap of its own: a card over 16 KiB
++  // loses only its announcement, and the rest is kept if it then fits.
++  std::string card;
++  if (checked.ok() && !card_json.empty() &&
++      card_json.size() <= kMaxCardJsonWithAnnouncement) {
++    std::optional<base::Value> parsed =
++        base::JSONReader::Read(card_json, base::JSON_PARSE_RFC);
++    if (parsed && parsed->is_dict() &&
++        parsed->GetDict().FindString("title")) {
++      card = base::WriteJson(*parsed).value_or(std::string());
++      if (card.size() > kMaxDestinationJson) {
++        parsed->GetDict().Remove("announcement");
++        card = base::WriteJson(*parsed).value_or(std::string());
++      }
++      if (card.size() > kMaxDestinationJson) {
++        card.clear();
++      }
++    }
++  }
+   LOG(INFO) << "BitBrowser nswp.navigate: "
+-            << (checked.ok() ? checked.url : checked.error);
++            << (checked.ok() ? checked.url : checked.error)
++            << (card.empty() ? "" : " (with a card)");
+   if (wolvic::WolvicWebContentsDelegate* delegate =
+           DelegateFor(render_frame_host())) {
+     delegate->OnNswpNavigate(
+         content::WebContents::FromRenderFrameHost(&render_frame_host()),
+         checked.url, naddr, checked.hostname, checked.registrable_domain,
+         checked.host_prefix, base::JoinString(checked.warnings, ","),
+-        checked.error, origin().Serialize(), carried, pressed);
++        checked.error, origin().Serialize(), carried, card, pressed);
+   }
+ }
+ 
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 76479b6bdb..b29cf037cd 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -31,6 +31,7 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   // mojom::NswpHost:
+   void Navigate(const std::string& destination_json,
+                 const std::string& carried_json,
++                const std::string& card_json,
+                 NavigateCallback callback) override;
+   void Home() override;
+   void ShowArrival(ShowArrivalCallback callback) override;
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index d319e947f3..1ee7a6ab2d 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -60,6 +60,7 @@ void WolvicWebContentsDelegate::OnNswpNavigate(
+     const std::string& error,
+     const std::string& from_origin,
+     const std::string& carried,
++    const std::string& card,
+     bool pressed) {
+   JNIEnv* env = base::android::AttachCurrentThread();
+   ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
+@@ -76,7 +77,8 @@ void WolvicWebContentsDelegate::OnNswpNavigate(
+       ConvertUTF8ToJavaString(env, warnings),
+       ConvertUTF8ToJavaString(env, error),
+       ConvertUTF8ToJavaString(env, from_origin),
+-      ConvertUTF8ToJavaString(env, carried), pressed);
++      ConvertUTF8ToJavaString(env, carried),
++      ConvertUTF8ToJavaString(env, card), pressed);
+ }
+ 
+ void WolvicWebContentsDelegate::OnNswpHome(content::WebContents* web_contents,
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 2b0f1d470e..28dacd9b06 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -40,6 +40,7 @@ class WolvicWebContentsDelegate
+                       const std::string& error,
+                       const std::string& from_origin,
+                       const std::string& carried,
++                      const std::string& card,
+                       bool pressed);
+   void OnNswpHome(content::WebContents* web_contents,
+                   const std::string& from_origin);
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index 28cab7e3c5..8bffb5dc8c 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -29,7 +29,9 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+      * BitBrowser: a page asked for a door through window.nswp, at the visitor's press. The
+      * browser draws its own Airlock and waits for them. {@code error} is empty when the
+      * destination passed its checks; {@code warnings} is comma-separated; {@code carried} is
+-     * what the visitor takes with them, cleaned by the browser, as JSON (empty for nothing). Does nothing unless
++     * what the visitor takes with them, cleaned by the browser, as JSON (empty for nothing);
++     * {@code card} (chromium 0037) is the door's card as the page handed it, JSON with a title
++     * (empty for none), to be checked again and shown as the page's words. Does nothing unless
+      * overridden.
+      */
+     @CalledByNative
+@@ -43,6 +45,7 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+             String error,
+             String fromOrigin,
+             String carried,
++            String card,
+             boolean pressed) {}
+ 
+     /** BitBrowser: a page asked to take the visitor home, at their press. */
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 33c7b2c187..0f514f1bc8 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -110,7 +110,7 @@ void SettleFalse(v8::Isolate* isolate,
+       .FromMaybe(false);
+ }
+ 
+-// navigate(destination, carried): both go to the browser. What the visitor
++// navigate(destination, carried, card): all go to the browser. What the visitor
+ // carries is cleaned there and passed on only if they choose to at the
+ // browser's Airlock. Returns a promise that settles false when the door won't
+ // open (never saying why) and never settles when the visitor leaves.
+@@ -133,12 +133,16 @@ void Navigate(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   }
+   std::string carried =
+       info.Length() >= 2 ? ToJson(isolate, context, info[1]) : std::string();
++  // chromium 0037: the door's card, the kit's third argument.
++  std::string card = info.Length() >= 3 && info[2]->IsObject()
++                         ? ToJson(isolate, context, info[2])
++                         : std::string();
+   // One pipe per frame, kept by the bridge: a reply comes back on it, or
+   // never, if the document goes.
+   BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
+       info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
+   bridge->Host()->Navigate(
+-      destination, carried,
++      destination, carried, card,
+       base::BindOnce(
+           [](v8::Isolate* isolate, v8::Global<v8::Context> context,
+              v8::Global<v8::Promise::Resolver> resolver, bool opened) {
+-- 
+2.43.0
+

@@ -1,0 +1,4482 @@
+From ecee30325587c4593537712a6cc151de91790fbf Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:25:13 -0500
+Subject: [PATCH] BitBrowser: the Airlock shows the door's card, as the page
+ describes it
+
+Needs chromium 0037. The kit's card (title, summary, image, logo) is
+checked again here: a title of 1 to 60 characters or no card, a summary
+cut to 280, plain text with control characters removed, https pictures
+with a lowercase sha256. The Airlock shows the title and summary as
+"As <host> describes it", and fetches the picture only while it shows,
+with no cookies, capped at 2 MB (image) or 256 KB (logo), shown only if
+its bytes match.
+
+The card's world announcement (kind 37300) counts only when NSWP-01's
+four rules hold, as the kit's verifyOrigin: a good BIP-340 signature,
+and the manifest at https://<origin of r>/.well-known/nswp.json
+(fetched while the Airlock shows, no redirects, no cookies, at most
+64 KB) lists the key, its world d, and r as that world's entry. Then
+the title and summary are the event's, "As <host> describes itself",
+with no badge for any key. The key each origin vouched for is kept
+(not in private windows) so a change is told; Forget answers forgets
+them. BitBrowserSchnorr only verifies: there is no key and nothing is
+signed. Tested against NSWP's own vectors.
+---
+ .../api/impl/TabWebContentsDelegate.java      |    3 +-
+ .../wolvic/browser/BitBrowserPlace.java       |    2 +
+ .../igalia/wolvic/browser/api/NswpDoor.java   |   12 +
+ .../wolvic/ui/widgets/AirlockWidget.java      |   74 +
+ .../wolvic/utils/BitBrowserDoorCard.java      |  194 +
+ .../utils/BitBrowserProfilePicture.java       |    9 +-
+ .../wolvic/utils/BitBrowserSchnorr.java       |  128 +
+ .../utils/BitBrowserWorldAnnouncement.java    |  418 +++
+ app/src/main/res/values/strings.xml           |    3 +
+ .../wolvic/utils/BitBrowserDoorCardTest.java  |   84 +
+ .../BitBrowserWorldAnnouncementTest.java      |  138 +
+ .../resources/nswp/world-verification.json    | 3224 +++++++++++++++++
+ 12 files changed, 4284 insertions(+), 5 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDoorCard.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserSchnorr.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldAnnouncement.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserDoorCardTest.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldAnnouncementTest.java
+ create mode 100644 app/src/test/resources/nswp/world-verification.json
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 63914e4..eb0769d 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -154,7 +154,7 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+     protected void onNswpNavigate(String url, String naddr, String hostname,
+                                   String registrableDomain, String hostPrefix, String warnings,
+                                   String error, String fromOrigin, String carried,
+-                                  boolean pressed) {
++                                  String card, boolean pressed) {
+         final Boolean presenting = isWebXRPresenting();
+         // If the browser can't tell, the page's own word that it is in a headset is taken.
+         final boolean inVr = presenting != null ? presenting : carried.contains("\"immersive\":true");
+@@ -177,6 +177,7 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         showDoor(new NswpDoor(error, url, naddr, hostname, registrableDomain, hostPrefix,
+                 warnings, fromOrigin, false, carried,
+                 error.isEmpty() ? this::loadAsVisitor : null)
++                .withCard(card)
+                 .onDeclined(() -> org.chromium.wolvic.Tab.nswpDoorDeclined(mWebContents)));
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index aae5074..c654795 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -508,6 +508,8 @@ public final class BitBrowserPlace {
+         // wolvic 0070: who BitLogin said is signed in.
+         com.igalia.wolvic.utils.BitBrowserBitLogin.forget(edit);
+         com.igalia.wolvic.utils.BitBrowserProfilePicture.forget(context);
++        // wolvic 0084: the keys worlds' sites vouched for.
++        com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.forget(edit);
+         edit
+                 .remove(PREF_PLACE_MIC)
+                 .remove(PREF_PLACE_MIC_FOR)
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+index e16a281..718f186 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+@@ -49,6 +49,8 @@ public class NswpDoor {
+     public final boolean ask;
+ 
+     private final @Nullable Consumer<String> mLoad;
++    /** wolvic 0084: the door's card, as the page that handed it describes where it leads. */
++    private @Nullable com.igalia.wolvic.utils.BitBrowserDoorCard mCard;
+     private @Nullable Runnable mDeclined;
+     private boolean mSettled;
+ 
+@@ -85,6 +87,16 @@ public class NswpDoor {
+         mLoad = load;
+     }
+ 
++    /** wolvic 0084: the card from the engine's JSON, checked here; ignored for home or a refused door. */
++    public @NonNull NswpDoor withCard(@Nullable String cardJson) {
++        mCard = isHome || !error.isEmpty() ? null : com.igalia.wolvic.utils.BitBrowserDoorCard.parse(cardJson);
++        return this;
++    }
++
++    public @Nullable com.igalia.wolvic.utils.BitBrowserDoorCard card() {
++        return mCard;
++    }
++
+     /** What to do if the door doesn't open: the page's nswp.navigate is told false. */
+     public @NonNull NswpDoor onDeclined(@Nullable Runnable aDeclined) {
+         mDeclined = aDeclined;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index 1734ed2..0810258 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -137,6 +137,7 @@ public class AirlockWidget extends UIWidget {
+             mBinding.rightButton.setVisibility(GONE);
+         }
+         setUpSharing(aDoor);
++        showCard(aDoor);
+         startCountdownIfApproved(aDoor);
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+@@ -169,6 +170,79 @@ public class AirlockWidget extends UIWidget {
+         }
+     }
+ 
++    /**
++     * wolvic 0084: the door's card, as the page that handed it describes where it leads: its
++     * title and summary in plain text, "as <host> describes it", and its picture once fetched and
++     * matched to the card's sha256. Nothing of it changes where the door goes.
++     */
++    private void showCard(@NonNull NswpDoor aDoor) {
++        final int opening = ++mCardOpening;
++        com.igalia.wolvic.utils.BitBrowserDoorCard card = aDoor.card();
++        mBinding.imageContainer.setVisibility(GONE);
++        if (card == null) {
++            mBinding.descriptionContainer.setVisibility(GONE);
++            return;
++        }
++        String host = com.igalia.wolvic.utils.BitBrowserDoorCard.describedBy(aDoor.fromOrigin);
++        showCardText(card.title, card.summary, host.isEmpty() ? ""
++                : getContext().getString(R.string.bitbrowser_airlock_card_by, host), false, "");
++        if (card.announcement != null) {
++            // The world's own words, if its site vouches for the key that signed them.
++            boolean remember = true;
++            com.igalia.wolvic.browser.engine.Session active =
++                    com.igalia.wolvic.browser.engine.SessionStore.get().getActiveSession();
++            if (active != null && active.isPrivateMode()) {
++                remember = false;
++            }
++            com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.check(getContext(), card.announcement,
++                    aDoor.url, remember, verified -> {
++                        if (verified == null || opening != mCardOpening || mDoor != aDoor) {
++                            return;
++                        }
++                        showCardText(
++                                com.igalia.wolvic.utils.BitBrowserDoorCard.clean(verified.world.title,
++                                        com.igalia.wolvic.utils.BitBrowserDoorCard.MAX_TITLE),
++                                com.igalia.wolvic.utils.BitBrowserDoorCard.clean(verified.world.summary,
++                                        com.igalia.wolvic.utils.BitBrowserDoorCard.MAX_SUMMARY),
++                                getContext().getString(R.string.bitbrowser_airlock_card_itself, verified.host),
++                                verified.keyChanged, verified.host);
++                    });
++        }
++        com.igalia.wolvic.utils.BitBrowserDoorCard.Picture picture = card.shownPicture();
++        if (picture != null) {
++            com.igalia.wolvic.utils.BitBrowserDoorCard.load(picture, bitmap -> {
++                // Only for the door still shown.
++                if (bitmap == null || opening != mCardOpening || mDoor != aDoor) {
++                    return;
++                }
++                mBinding.icon.setImageBitmap(bitmap);
++                mBinding.imageContainer.setVisibility(VISIBLE);
++            });
++        }
++        Log.i(LOGTAG, "airlock card shown" + (picture != null ? ", picture asked" : ""));
++    }
++
++    private void showCardText(@NonNull String title, @NonNull String summary, @NonNull String label,
++                              boolean keyChanged, @NonNull String host) {
++        StringBuilder text = new StringBuilder("<b>").append(esc(title.isEmpty() ? "" : title)).append("</b>");
++        if (!summary.isEmpty()) {
++            text.append("<br>").append(esc(summary));
++        }
++        if (!label.isEmpty()) {
++            text.append("<br><small><i>").append(esc(label)).append("</i></small>");
++        }
++        if (keyChanged) {
++            text.append("<br><small>")
++                .append(esc(getContext().getString(R.string.bitbrowser_airlock_card_key_changed, host)))
++                .append("</small>");
++        }
++        mBinding.description.setText(Html.fromHtml(text.toString(), Html.FROM_HTML_MODE_LEGACY));
++        mBinding.descriptionContainer.setVisibility(VISIBLE);
++    }
++
++    /** Which opening a card picture belongs to. */
++    private int mCardOpening;
++
+     /** The visitor stays where they are. */
+     public void stay() {
+         close();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDoorCard.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDoorCard.java
+new file mode 100644
+index 0000000..b8d08ef
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDoorCard.java
+@@ -0,0 +1,194 @@
++package com.igalia.wolvic.utils;
++
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.net.Uri;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.security.MessageDigest;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.function.Consumer;
++
++/**
++ * BitBrowser (wolvic 0084, chromium 0037): the door's card, the kit's third argument to
++ * nswp.navigate: what the page the visitor is leaving says about where the door leads. Shown in
++ * the Airlock as that page's words, plain text only. Pictures are fetched only when the Airlock
++ * shows it, with no cookies, and only shown when their bytes match the card's sha256.
++ */
++public final class BitBrowserDoorCard {
++    private static final String TAG = "BitBrowserDoorCard";
++    static final int MAX_JSON = 16 * 1024;
++    public static final int MAX_TITLE = 60;
++    public static final int MAX_SUMMARY = 280;
++    static final int MAX_IMAGE_BYTES = 2 * 1024 * 1024;
++    static final int MAX_LOGO_BYTES = 256 * 1024;
++    /** The longer side a card picture is decoded to, at most twice this. */
++    static final int PICTURE_SIDE = 640;
++
++    /** A picture: an https address and the lowercase hex sha256 of its bytes. */
++    public static final class Picture {
++        public final @NonNull String url;
++        public final @NonNull String sha256;
++        final int maxBytes;
++
++        Picture(@NonNull String url, @NonNull String sha256, int maxBytes) {
++            this.url = url;
++            this.sha256 = sha256;
++            this.maxBytes = maxBytes;
++        }
++    }
++
++    public final @NonNull String title;
++    public final @NonNull String summary;
++    public final @Nullable Picture image;
++    public final @Nullable Picture logo;
++    /** The world's signed announcement (kind 37300), checked only when the Airlock shows it. */
++    public final @Nullable JSONObject announcement;
++
++    private BitBrowserDoorCard(@NonNull String title, @NonNull String summary,
++                               @Nullable Picture image, @Nullable Picture logo,
++                               @Nullable JSONObject announcement) {
++        this.title = title;
++        this.summary = summary;
++        this.image = image;
++        this.logo = logo;
++        this.announcement = announcement;
++    }
++
++    /** The card from the engine's JSON, or null if there's none or it has no usable title. */
++    public static @Nullable BitBrowserDoorCard parse(@Nullable String json) {
++        if (json == null || json.isEmpty() || json.length() > MAX_JSON) {
++            return null;
++        }
++        try {
++            JSONObject card = new JSONObject(json);
++            String title = clean(card.opt("title"), MAX_TITLE);
++            if (title.isEmpty()) {
++                return null;
++            }
++            // The announcement counts only once its world's own site vouches for its key
++            // (BitBrowserWorldAnnouncement); until then the card is the page's words.
++            return new BitBrowserDoorCard(title, clean(card.opt("summary"), MAX_SUMMARY),
++                    picture(card.optJSONObject("image"), MAX_IMAGE_BYTES),
++                    picture(card.optJSONObject("logo"), MAX_LOGO_BYTES),
++                    card.optJSONObject("announcement"));
++        } catch (JSONException e) {
++            return null;
++        }
++    }
++
++    /** Plain text: a string, with control characters and surrounding space removed, cut short. */
++    public static @NonNull String clean(@Nullable Object value, int max) {
++        if (!(value instanceof String)) {
++            return "";
++        }
++        StringBuilder out = new StringBuilder();
++        String text = (String) value;
++        for (int i = 0; i < text.length(); ) {
++            int c = text.codePointAt(i);
++            i += Character.charCount(c);
++            int type = Character.getType(c);
++            if (type == Character.CONTROL || type == Character.FORMAT
++                    || type == Character.LINE_SEPARATOR || type == Character.PARAGRAPH_SEPARATOR) {
++                out.append(' ');
++            } else {
++                out.appendCodePoint(c);
++            }
++        }
++        String trimmed = out.toString().replaceAll("\\s+", " ").trim();
++        if (trimmed.codePointCount(0, trimmed.length()) > max) {
++            trimmed = trimmed.substring(0, trimmed.offsetByCodePoints(0, max)).trim();
++        }
++        return trimmed;
++    }
++
++    static @Nullable Picture picture(@Nullable JSONObject json, int maxBytes) {
++        if (json == null) {
++            return null;
++        }
++        String url = json.optString("url", "");
++        String sha = json.optString("sha256", "");
++        if (!BitBrowserProfilePicture.isPictureAddress(url) || !sha.matches("[0-9a-f]{64}")) {
++            return null;
++        }
++        return new Picture(url, sha, maxBytes);
++    }
++
++    /** Whether {@code bytes} are the picture the card named. */
++    static boolean matches(@NonNull byte[] bytes, @NonNull String sha256) {
++        try {
++            byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
++            StringBuilder hex = new StringBuilder();
++            for (byte b : digest) {
++                hex.append(String.format("%02x", b));
++            }
++            return hex.toString().equals(sha256);
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    /** Who says it: the host of the page that handed the card. */
++    public static @NonNull String describedBy(@Nullable String fromOrigin) {
++        if (fromOrigin == null || fromOrigin.isEmpty()) {
++            return "";
++        }
++        String host = Uri.parse(fromOrigin).getHost();
++        return host == null ? "" : host;
++    }
++
++    /** The picture to show: the wide image, else the logo; null for none. */
++    public @Nullable Picture shownPicture() {
++        return image != null ? image : logo;
++    }
++
++    private static final ExecutorService sLoader = Executors.newSingleThreadExecutor();
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++
++    /**
++     * Fetches the picture now (the Airlock is showing), and answers on the main thread with it,
++     * or null if it couldn't be fetched, was too big, or its bytes don't match.
++     */
++    public static void load(@NonNull Picture picture, @NonNull Consumer<Bitmap> answer) {
++        sLoader.execute(() -> {
++            Bitmap shown = null;
++            try {
++                byte[] bytes = BitBrowserProfilePicture.fetch(picture.url, picture.maxBytes);
++                if (bytes != null && matches(bytes, picture.sha256)) {
++                    shown = decode(bytes);
++                } else {
++                    Log.w(TAG, bytes == null ? "card picture not fetched" : "card picture didn't match its sha256");
++                }
++            } catch (Throwable e) {
++                Log.w(TAG, "card picture: " + e);
++            }
++            final Bitmap result = shown;
++            sMain.post(() -> answer.accept(result));
++        });
++    }
++
++    private static @Nullable Bitmap decode(@NonNull byte[] bytes) {
++        BitmapFactory.Options bounds = new BitmapFactory.Options();
++        bounds.inJustDecodeBounds = true;
++        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
++        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
++            return null;
++        }
++        BitmapFactory.Options opts = new BitmapFactory.Options();
++        int sample = 1;
++        while (Math.max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= PICTURE_SIDE) {
++            sample *= 2;
++        }
++        opts.inSampleSize = sample;
++        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java
+index addbcbb..5afe746 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java
+@@ -149,7 +149,7 @@ public final class BitBrowserProfilePicture {
+         sLoader.execute(() -> {
+             Bitmap loaded = null;
+             try {
+-                byte[] bytes = fetch(url);
++                byte[] bytes = fetch(url, MAX_BYTES);
+                 loaded = bytes == null ? null : decode(bytes);
+                 if (loaded != null) {
+                     keep(file, loaded);
+@@ -190,7 +190,8 @@ public final class BitBrowserProfilePicture {
+         }
+     }
+ 
+-    private static @Nullable byte[] fetch(@NonNull String start) throws Exception {
++    /** wolvic 0084: also the door card's pictures, with their own cap. Off the main thread. */
++    static @Nullable byte[] fetch(@NonNull String start, int maxBytes) throws Exception {
+         String url = start;
+         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
+             if (!isPictureAddress(url)) {
+@@ -214,7 +215,7 @@ public final class BitBrowserProfilePicture {
+                     url = new URL(new URL(url), next).toString();
+                     continue;
+                 }
+-                if (code != 200 || c.getContentLengthLong() > MAX_BYTES) {
++                if (code != 200 || c.getContentLengthLong() > maxBytes) {
+                     return null;
+                 }
+                 try (InputStream in = c.getInputStream()) {
+@@ -223,7 +224,7 @@ public final class BitBrowserProfilePicture {
+                     int n;
+                     while ((n = in.read(buf)) > 0) {
+                         out.write(buf, 0, n);
+-                        if (out.size() > MAX_BYTES) {
++                        if (out.size() > maxBytes) {
+                             return null;
+                         }
+                     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserSchnorr.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserSchnorr.java
+new file mode 100644
+index 0000000..823d2d5
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserSchnorr.java
+@@ -0,0 +1,128 @@
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.math.BigInteger;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++
++/**
++ * BitBrowser (wolvic 0084): BIP-340 signature checking, to tell whether a world's announcement
++ * was signed by the key its own site names. It only checks: there is no key here, nothing is
++ * signed, and everything it reads is public. Not constant-time, which a check of public data
++ * doesn't need.
++ */
++public final class BitBrowserSchnorr {
++    private static final BigInteger P = new BigInteger(
++            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEFFFFFC2F", 16);
++    private static final BigInteger N = new BigInteger(
++            "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141", 16);
++    private static final BigInteger GX = new BigInteger(
++            "79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798", 16);
++    private static final BigInteger GY = new BigInteger(
++            "483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8", 16);
++    private static final BigInteger SEVEN = BigInteger.valueOf(7);
++    private static final BigInteger[] G = {GX, GY};
++
++    private BitBrowserSchnorr() {}
++
++    /** Whether {@code sig} (64 bytes) is {@code pubkey}'s (32 bytes, x only) BIP-340 signature of {@code msg}. */
++    public static boolean verify(@NonNull byte[] pubkey, @NonNull byte[] msg, @NonNull byte[] sig) {
++        if (pubkey.length != 32 || sig.length != 64) {
++            return false;
++        }
++        BigInteger[] pk = liftX(new BigInteger(1, pubkey));
++        if (pk == null) {
++            return false;
++        }
++        byte[] rBytes = java.util.Arrays.copyOfRange(sig, 0, 32);
++        BigInteger r = new BigInteger(1, rBytes);
++        BigInteger s = new BigInteger(1, java.util.Arrays.copyOfRange(sig, 32, 64));
++        if (r.compareTo(P) >= 0 || s.compareTo(N) >= 0) {
++            return false;
++        }
++        BigInteger e = new BigInteger(1, taggedHash("BIP0340/challenge", rBytes, pubkey, msg)).mod(N);
++        BigInteger[] rPoint = add(multiply(G, s), negate(multiply(pk, e)));
++        return rPoint != null && !rPoint[1].testBit(0) && rPoint[0].equals(r);
++    }
++
++    static @Nullable BigInteger[] liftX(@NonNull BigInteger x) {
++        if (x.compareTo(P) >= 0) {
++            return null;
++        }
++        BigInteger c = x.modPow(BigInteger.valueOf(3), P).add(SEVEN).mod(P);
++        BigInteger y = c.modPow(P.add(BigInteger.ONE).shiftRight(2), P);
++        if (!y.modPow(BigInteger.valueOf(2), P).equals(c)) {
++            return null;
++        }
++        return new BigInteger[]{x, y.testBit(0) ? P.subtract(y) : y};
++    }
++
++    static @NonNull byte[] taggedHash(@NonNull String tag, @NonNull byte[]... parts) {
++        try {
++            MessageDigest sha = MessageDigest.getInstance("SHA-256");
++            byte[] tagHash = sha.digest(tag.getBytes(StandardCharsets.UTF_8));
++            sha.reset();
++            sha.update(tagHash);
++            sha.update(tagHash);
++            for (byte[] part : parts) {
++                sha.update(part);
++            }
++            return sha.digest();
++        } catch (Exception e) {
++            throw new IllegalStateException(e);
++        }
++    }
++
++    // Affine points as {x, y}; null is the point at infinity.
++
++    private static @Nullable BigInteger[] negate(@Nullable BigInteger[] a) {
++        return a == null ? null : new BigInteger[]{a[0], P.subtract(a[1]).mod(P)};
++    }
++
++    private static @Nullable BigInteger[] add(@Nullable BigInteger[] a, @Nullable BigInteger[] b) {
++        if (a == null) {
++            return b;
++        }
++        if (b == null) {
++            return a;
++        }
++        BigInteger lambda;
++        if (a[0].equals(b[0])) {
++            if (!a[1].equals(b[1]) || a[1].signum() == 0) {
++                return null;
++            }
++            lambda = a[0].pow(2).multiply(BigInteger.valueOf(3))
++                    .multiply(a[1].shiftLeft(1).modInverse(P)).mod(P);
++        } else {
++            lambda = b[1].subtract(a[1]).multiply(b[0].subtract(a[0]).mod(P).modInverse(P)).mod(P);
++        }
++        BigInteger x = lambda.pow(2).subtract(a[0]).subtract(b[0]).mod(P);
++        BigInteger y = lambda.multiply(a[0].subtract(x)).subtract(a[1]).mod(P);
++        return new BigInteger[]{x, y};
++    }
++
++    private static @Nullable BigInteger[] multiply(@Nullable BigInteger[] point, @NonNull BigInteger k) {
++        BigInteger[] result = null;
++        BigInteger[] addend = point;
++        for (int i = 0; i < k.bitLength(); i++) {
++            if (k.testBit(i)) {
++                result = add(result, addend);
++            }
++            addend = add(addend, addend);
++        }
++        return result;
++    }
++
++    static @Nullable byte[] hex(@Nullable String text, int bytes) {
++        if (text == null || text.length() != bytes * 2 || !text.matches("[0-9a-f]+")) {
++            return null;
++        }
++        byte[] out = new byte[bytes];
++        for (int i = 0; i < bytes; i++) {
++            out[i] = (byte) Integer.parseInt(text.substring(i * 2, i * 2 + 2), 16);
++        }
++        return out;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldAnnouncement.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldAnnouncement.java
+new file mode 100644
+index 0000000..2cc6f6f
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldAnnouncement.java
+@@ -0,0 +1,418 @@
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++import androidx.preference.PreferenceManager;
++
++import org.json.JSONArray;
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.io.ByteArrayOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URI;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.security.MessageDigest;
++import java.util.Iterator;
++import java.util.Locale;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.function.Consumer;
++
++/**
++ * BitBrowser (wolvic 0084): a door card's announcement (an NSWP world event, kind 37300), checked
++ * as NSWP-01 "Verified" says, the same four rules as the kit's verifyOrigin: the manifest came
++ * from https://&lt;origin of the event's r&gt;/.well-known/nswp.json; the event's pubkey is under its
++ * publishers; the event's d is in that publisher's worlds; the event's r is that world's
++ * entry.url. Only then does the Airlock say the world describes itself. Verified means only that
++ * whoever controls the origin today vouches for the key: there is no badge for any key. The
++ * manifest is fetched only while the Airlock shows, with no cookies and no redirects, at most
++ * 64 KB. The key each origin vouched for is remembered, outside private windows, so a change can
++ * be told; Forget answers forgets them.
++ */
++public final class BitBrowserWorldAnnouncement {
++    private static final String TAG = "BitBrowserWorld";
++    static final int WORLD_KIND = 37300;
++    static final int MAX_ID = 128;
++    static final int MAX_MANIFEST_BYTES = 64 * 1024;
++    static final String WELL_KNOWN = "/.well-known/nswp.json";
++    static final String PREF_KEYS = "bitbrowser_world_keys";
++    private static final int TIMEOUT_MS = 10_000;
++
++    /** A signed world event whose signature checks out and whose required tags are there. */
++    public static final class World {
++        public final @NonNull String pubkey;
++        public final @NonNull String d;
++        public final @NonNull String url;
++        public final @NonNull String title;
++        public final @NonNull String summary;
++
++        World(@NonNull String pubkey, @NonNull String d, @NonNull String url, @NonNull String title,
++              @NonNull String summary) {
++            this.pubkey = pubkey;
++            this.d = d;
++            this.url = url;
++            this.title = title;
++            this.summary = summary;
++        }
++
++        /** The origin its manifest must come from, or "" for none. */
++        public @NonNull String origin() {
++            return originOf(url);
++        }
++    }
++
++    /** What the Airlock shows when the world vouches for its announcement. */
++    public static final class Verified {
++        public final @NonNull World world;
++        public final @NonNull String host;
++        /** This origin vouched for another key last time. */
++        public final boolean keyChanged;
++
++        Verified(@NonNull World world, @NonNull String host, boolean keyChanged) {
++            this.world = world;
++            this.host = host;
++            this.keyChanged = keyChanged;
++        }
++    }
++
++    private BitBrowserWorldAnnouncement() {}
++
++    /** The event as a world, if it's a kind-37300 event with a good signature; else null. */
++    public static @Nullable World parse(@Nullable JSONObject event) {
++        if (event == null || event.optInt("kind", -1) != WORLD_KIND
++                || !(event.opt("kind") instanceof Integer)) {
++            return null;
++        }
++        Object created = event.opt("created_at");
++        Object content = event.opt("content");
++        Object tagsValue = event.opt("tags");
++        String pubkey = event.optString("pubkey", "");
++        if (!(created instanceof Integer || created instanceof Long) || !(content instanceof String)
++                || !(tagsValue instanceof JSONArray)) {
++            return null;
++        }
++        JSONArray tags = (JSONArray) tagsValue;
++        for (int i = 0; i < tags.length(); i++) {
++            JSONArray tag = tags.optJSONArray(i);
++            if (tag == null) {
++                return null;
++            }
++            for (int j = 0; j < tag.length(); j++) {
++                if (!(tag.opt(j) instanceof String)) {
++                    return null;
++                }
++            }
++        }
++        if (!signatureHolds(pubkey, ((Number) created).longValue(), tags, (String) content,
++                event.optString("id", ""), event.optString("sig", ""))) {
++            return null;
++        }
++        String d = single(tags, "d");
++        String title = single(tags, "title");
++        String url = single(tags, "r");
++        String alt = single(tags, "alt");
++        String summary = tagCount(tags, "summary") == 0 ? "" : single(tags, "summary");
++        if (d == null || d.length() > MAX_ID || title == null || url == null || alt == null
++                || summary == null || originOf(url).isEmpty()) {
++            return null;
++        }
++        return new World(pubkey, d, url, title, summary);
++    }
++
++    /** NIP-01: the id is the sha256 of [0,pubkey,created_at,kind,tags,content]; sig signs the id. */
++    static boolean signatureHolds(@NonNull String pubkey, long createdAt, @NonNull JSONArray tags,
++                                  @NonNull String content, @NonNull String id, @NonNull String sig) {
++        byte[] key = BitBrowserSchnorr.hex(pubkey, 32);
++        byte[] idBytes = BitBrowserSchnorr.hex(id, 32);
++        byte[] sigBytes = BitBrowserSchnorr.hex(sig, 64);
++        if (key == null || idBytes == null || sigBytes == null) {
++            return false;
++        }
++        StringBuilder out = new StringBuilder("[0,");
++        string(out, pubkey).append(',').append(createdAt).append(',').append(WORLD_KIND).append(",[");
++        for (int i = 0; i < tags.length(); i++) {
++            JSONArray tag = tags.optJSONArray(i);
++            out.append(i == 0 ? "[" : ",[");
++            for (int j = 0; j < tag.length(); j++) {
++                if (j > 0) {
++                    out.append(',');
++                }
++                string(out, tag.optString(j));
++            }
++            out.append(']');
++        }
++        out.append("],");
++        string(out, content).append(']');
++        try {
++            byte[] hash = MessageDigest.getInstance("SHA-256")
++                    .digest(out.toString().getBytes(StandardCharsets.UTF_8));
++            return java.util.Arrays.equals(hash, idBytes)
++                    && BitBrowserSchnorr.verify(key, idBytes, sigBytes);
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    /** A string as JavaScript's JSON.stringify writes it, which is how the id was made. */
++    @VisibleForTesting
++    static @NonNull StringBuilder string(@NonNull StringBuilder out, @NonNull String text) {
++        out.append('"');
++        for (int i = 0; i < text.length(); i++) {
++            char c = text.charAt(i);
++            switch (c) {
++                case '"': out.append("\\\""); break;
++                case '\\': out.append("\\\\"); break;
++                case '\b': out.append("\\b"); break;
++                case '\f': out.append("\\f"); break;
++                case '\n': out.append("\\n"); break;
++                case '\r': out.append("\\r"); break;
++                case '\t': out.append("\\t"); break;
++                default:
++                    boolean lone = Character.isSurrogate(c) && !(Character.isHighSurrogate(c)
++                            && i + 1 < text.length() && Character.isLowSurrogate(text.charAt(i + 1)))
++                            && !(Character.isLowSurrogate(c) && i > 0
++                            && Character.isHighSurrogate(text.charAt(i - 1)));
++                    if (c < 0x20 || lone) {
++                        out.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
++                    } else {
++                        out.append(c);
++                    }
++            }
++        }
++        return out.append('"');
++    }
++
++    private static int tagCount(@NonNull JSONArray tags, @NonNull String name) {
++        int n = 0;
++        for (int i = 0; i < tags.length(); i++) {
++            if (name.equals(tags.optJSONArray(i).optString(0))) {
++                n++;
++            }
++        }
++        return n;
++    }
++
++    /** The value of a tag that appears exactly once with a value; else null. */
++    private static @Nullable String single(@NonNull JSONArray tags, @NonNull String name) {
++        String found = null;
++        for (int i = 0; i < tags.length(); i++) {
++            JSONArray tag = tags.optJSONArray(i);
++            if (name.equals(tag.optString(0))) {
++                if (found != null) {
++                    return null;
++                }
++                found = tag.length() > 1 ? tag.optString(1) : "";
++            }
++        }
++        return found == null || found.isEmpty() ? null : found;
++    }
++
++    /** An https address written the one way (as a browser's URL.href would, for usual addresses); null if none. */
++    @VisibleForTesting
++    static @Nullable String normalize(@Nullable String url) {
++        if (url == null || url.length() > 2048) {
++            return null;
++        }
++        try {
++            URI u = new URI(url);
++            if (!"https".equalsIgnoreCase(u.getScheme()) || u.getHost() == null
++                    || u.getRawUserInfo() != null) {
++                return null;
++            }
++            String path = u.getRawPath() == null || u.getRawPath().isEmpty() ? "/" : u.getRawPath();
++            return "https://" + u.getHost().toLowerCase(Locale.ROOT)
++                    + (u.getPort() == -1 || u.getPort() == 443 ? "" : ":" + u.getPort()) + path
++                    + (u.getRawQuery() == null ? "" : "?" + u.getRawQuery())
++                    + (u.getRawFragment() == null ? "" : "#" + u.getRawFragment());
++        } catch (Exception e) {
++            return null;
++        }
++    }
++
++    /** https://host[:port] of an https address, or "". */
++    public static @NonNull String originOf(@Nullable String url) {
++        String n = normalize(url);
++        if (n == null) {
++            return "";
++        }
++        int slash = n.indexOf('/', "https://".length());
++        return slash < 0 ? n : n.substring(0, slash);
++    }
++
++    /**
++     * The four rules: whether {@code manifestJson}, fetched from {@code manifestUrl}, vouches for
++     * {@code world}. A manifest the kit would refuse vouches for nothing.
++     */
++    public static boolean vouches(@NonNull World world, @Nullable String manifestJson,
++                                  @NonNull String manifestUrl) {
++        String origin = world.origin();
++        if (origin.isEmpty() || !(origin + WELL_KNOWN).equals(normalize(manifestUrl))
++                || manifestJson == null
++                || manifestJson.getBytes(StandardCharsets.UTF_8).length > MAX_MANIFEST_BYTES) {
++            return false;
++        }
++        try {
++            JSONObject manifest = new JSONObject(manifestJson);
++            if (!manifest.optString("schema", "").startsWith("nswp/manifest/")) {
++                return false;
++            }
++            JSONObject publishers = manifest.optJSONObject("publishers");
++            JSONObject worlds = manifest.optJSONObject("worlds");
++            if (publishers == null || worlds == null) {
++                return false;
++            }
++            // As the kit: a bad publisher or world entry makes the whole manifest refused.
++            for (Iterator<String> keys = publishers.keys(); keys.hasNext(); ) {
++                String key = keys.next();
++                JSONObject pub = publishers.optJSONObject(key);
++                if (BitBrowserSchnorr.hex(key, 32) == null || pub == null || !stringArray(pub.opt("worlds"))) {
++                    return false;
++                }
++            }
++            for (Iterator<String> ids = worlds.keys(); ids.hasNext(); ) {
++                JSONObject entry = worlds.optJSONObject(ids.next());
++                JSONObject e = entry == null ? null : entry.optJSONObject("entry");
++                if (e == null || normalize(e.optString("url", null)) == null) {
++                    return false;
++                }
++            }
++            JSONObject pub = publishers.optJSONObject(world.pubkey);
++            if (pub == null || !contains(pub.getJSONArray("worlds"), world.d)) {
++                return false;
++            }
++            JSONObject mw = worlds.optJSONObject(world.d);
++            String entryUrl = mw == null ? null : normalize(mw.getJSONObject("entry").optString("url"));
++            return entryUrl != null && entryUrl.equals(normalize(world.url));
++        } catch (JSONException e) {
++            return false;
++        }
++    }
++
++    private static boolean stringArray(@Nullable Object value) {
++        if (!(value instanceof JSONArray)) {
++            return false;
++        }
++        JSONArray a = (JSONArray) value;
++        for (int i = 0; i < a.length(); i++) {
++            if (!(a.opt(i) instanceof String)) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    private static boolean contains(@NonNull JSONArray a, @NonNull String value) {
++        for (int i = 0; i < a.length(); i++) {
++            if (value.equals(a.optString(i))) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /**
++     * Remembers the key {@code origin} vouched for (unless {@code remember} is false, as in a
++     * private window) and says whether it differs from the one remembered before.
++     */
++    @VisibleForTesting
++    static boolean keepKey(@NonNull Context context, @NonNull String origin, @NonNull String pubkey,
++                           boolean remember) {
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        JSONObject keys;
++        try {
++            keys = new JSONObject(prefs.getString(PREF_KEYS, "{}"));
++        } catch (JSONException e) {
++            keys = new JSONObject();
++        }
++        String before = keys.optString(origin, "");
++        if (remember && !pubkey.equals(before)) {
++            try {
++                keys.put(origin, pubkey);
++                prefs.edit().putString(PREF_KEYS, keys.toString()).apply();
++            } catch (JSONException ignored) {
++            }
++        }
++        return !before.isEmpty() && !before.equals(pubkey);
++    }
++
++    /** Forget answers: the keys origins vouched for. */
++    public static void forget(@NonNull SharedPreferences.Editor edit) {
++        edit.remove(PREF_KEYS);
++    }
++
++    private static final ExecutorService sChecker = Executors.newSingleThreadExecutor();
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++
++    /**
++     * Checks {@code announcement} for a door to {@code doorUrl}, now that the Airlock shows: only
++     * an announcement for the door's own origin is looked at. Answers on the main thread, with
++     * null when it isn't verified.
++     */
++    public static void check(@NonNull Context context, @Nullable JSONObject announcement,
++                             @NonNull String doorUrl, boolean remember,
++                             @NonNull Consumer<Verified> answer) {
++        final Context app = context.getApplicationContext();
++        sChecker.execute(() -> {
++            Verified verified = null;
++            try {
++                World world = parse(announcement);
++                String origin = world == null ? "" : world.origin();
++                if (world != null && origin.equals(originOf(doorUrl))) {
++                    String manifestUrl = origin + WELL_KNOWN;
++                    if (vouches(world, fetchManifest(manifestUrl), manifestUrl)) {
++                        boolean changed = keepKey(app, origin, world.pubkey, remember);
++                        verified = new Verified(world, URI.create(origin).getHost(), changed);
++                    }
++                }
++                Log.i(TAG, "announcement " + (verified == null ? "not verified" : "verified for " + origin
++                        + (verified.keyChanged ? ", with a changed key" : "")));
++            } catch (Throwable e) {
++                Log.w(TAG, "announcement check: " + e);
++            }
++            final Verified result = verified;
++            sMain.post(() -> answer.accept(result));
++        });
++    }
++
++    /** The manifest's text: https, no redirects, no cookies, JSON, at most 64 KB; else null. */
++    private static @Nullable String fetchManifest(@NonNull String url) throws Exception {
++        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
++        try {
++            c.setInstanceFollowRedirects(false);
++            c.setUseCaches(false);
++            c.setConnectTimeout(TIMEOUT_MS);
++            c.setReadTimeout(TIMEOUT_MS);
++            c.setRequestProperty("Accept", "application/json");
++            String type = c.getContentType();
++            if (c.getResponseCode() != 200 || type == null
++                    || !type.toLowerCase(Locale.ROOT).startsWith("application/json")
++                    || c.getContentLengthLong() > MAX_MANIFEST_BYTES) {
++                return null;
++            }
++            try (InputStream in = c.getInputStream()) {
++                ByteArrayOutputStream out = new ByteArrayOutputStream();
++                byte[] buf = new byte[8 * 1024];
++                int n;
++                while ((n = in.read(buf)) > 0) {
++                    out.write(buf, 0, n);
++                    if (out.size() > MAX_MANIFEST_BYTES) {
++                        return null;
++                    }
++                }
++                return out.toString("UTF-8");
++            }
++        } finally {
++            c.disconnect();
++        }
++    }
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 963cbb0..f49348f 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2833,6 +2833,9 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_door_failed_menu" translatable="false">The Menu button on the left controller leaves VR.</string>
+     <string name="bitbrowser_airlock_continue" translatable="false">Continue</string>
+     <string name="bitbrowser_airlock_asked_by" translatable="false">Asked for by %1$s</string>
++    <string name="bitbrowser_airlock_card_by" translatable="false">As %1$s describes it</string>
++    <string name="bitbrowser_airlock_card_itself" translatable="false">As %1$s describes itself</string>
++    <string name="bitbrowser_airlock_card_key_changed" translatable="false">%1$s now vouches for a different key than when you last came here. A site can change hands.</string>
+     <string name="bitbrowser_airlock_warn_unknown_suffix" translatable="false">This address doesn\'t end in a name the browser knows.</string>
+     <string name="bitbrowser_airlock_warn_punycode" translatable="false">The name uses letters from another alphabet, shown in raw form. Check it is the site you expect.</string>
+     <string name="bitbrowser_airlock_warn_ip" translatable="false">This address is a bare number, not a name.</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDoorCardTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDoorCardTest.java
+new file mode 100644
+index 0000000..85f45ea
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDoorCardTest.java
+@@ -0,0 +1,84 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.VRBrowserApplication;
++import com.igalia.wolvic.browser.api.NswpDoor;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.nio.charset.StandardCharsets;
++
++/** BitBrowser (wolvic 0084): the door's card, as the kit hands it (BitBrowserDoorCard). */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserDoorCardTest {
++    // sha256 of the three bytes "abc".
++    private static final String ABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
++
++    @Test
++    public void aCardNeedsATitle() {
++        assertNull(BitBrowserDoorCard.parse(null));
++        assertNull(BitBrowserDoorCard.parse(""));
++        assertNull(BitBrowserDoorCard.parse("{}"));
++        assertNull(BitBrowserDoorCard.parse("{\"title\":\"   \"}"));
++        assertNull(BitBrowserDoorCard.parse("{\"title\":7}"));
++        assertNull(BitBrowserDoorCard.parse("not json"));
++        BitBrowserDoorCard card = BitBrowserDoorCard.parse("{\"title\":\"The Gallery\"}");
++        assertNotNull(card);
++        assertEquals("The Gallery", card.title);
++        assertEquals("", card.summary);
++        assertNull(card.shownPicture());
++    }
++
++    @Test
++    public void textIsPlainAndCutShort() {
++        BitBrowserDoorCard card = BitBrowserDoorCard.parse("{\"title\":\"A\\u0000b\\nc\\u202Ed <b>x</b>\","
++                + "\"summary\":\"" + "s".repeat(400) + "\"}");
++        assertNotNull(card);
++        assertEquals("A b c d <b>x</b>", card.title);
++        assertEquals(280, card.summary.length());
++        assertEquals(60, BitBrowserDoorCard.clean("t".repeat(90), 60).length());
++    }
++
++    @Test
++    public void picturesMustBeHttpsWithAHash() {
++        BitBrowserDoorCard card = BitBrowserDoorCard.parse("{\"title\":\"T\","
++                + "\"image\":{\"url\":\"http://w.example/a.png\",\"sha256\":\"" + ABC + "\"},"
++                + "\"logo\":{\"url\":\"https://w.example/l.png\",\"sha256\":\"" + ABC + "\"}}");
++        assertNotNull(card);
++        assertNull(card.image);
++        assertNotNull(card.logo);
++        assertEquals(card.logo, card.shownPicture());
++        assertNull(BitBrowserDoorCard.parse("{\"title\":\"T\",\"logo\":{\"url\":\"https://w.example/l.png\","
++                + "\"sha256\":\"" + ABC.toUpperCase() + "\"}}").logo);
++        assertNull(BitBrowserDoorCard.parse("{\"title\":\"T\",\"logo\":{\"url\":\"https://u:p@w.example/l.png\","
++                + "\"sha256\":\"" + ABC + "\"}}").logo);
++    }
++
++    @Test
++    public void aPictureShowsOnlyIfItsBytesMatch() {
++        assertTrue(BitBrowserDoorCard.matches("abc".getBytes(StandardCharsets.US_ASCII), ABC));
++        assertFalse(BitBrowserDoorCard.matches("abd".getBytes(StandardCharsets.US_ASCII), ABC));
++    }
++
++    @Test
++    public void itIsThePagesWordsAndOnlyForADoorThatOpens() {
++        assertEquals("world.example", BitBrowserDoorCard.describedBy("https://world.example"));
++        assertEquals("", BitBrowserDoorCard.describedBy(""));
++        String card = "{\"title\":\"T\"}";
++        assertNotNull(new NswpDoor("", "https://w.example/", "", "w.example", "w.example", "", "",
++                "https://from.example", false, "", null).withCard(card).card());
++        assertNull(new NswpDoor("blocked", "", "", "", "", "", "",
++                "https://from.example", false, "", null).withCard(card).card());
++        assertNull(new NswpDoor("", "https://home.example/", "", "", "", "", "",
++                "https://from.example", true, "", null).withCard(card).card());
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldAnnouncementTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldAnnouncementTest.java
+new file mode 100644
+index 0000000..5a72b08
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldAnnouncementTest.java
+@@ -0,0 +1,138 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import android.content.Context;
++
++import androidx.test.core.app.ApplicationProvider;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.json.JSONArray;
++import org.json.JSONObject;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.util.Scanner;
++
++/**
++ * BitBrowser (wolvic 0084): a door card's world announcement, checked by NSWP-01 "Verified",
++ * against NSWP's own vectors (test/resources/nswp/world-verification.json). No network.
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserWorldAnnouncementTest {
++    private static JSONObject vectors() throws Exception {
++        try (InputStream in = BitBrowserWorldAnnouncementTest.class.getClassLoader()
++                .getResourceAsStream("nswp/world-verification.json");
++             Scanner s = new Scanner(in, StandardCharsets.UTF_8.name()).useDelimiter("\\A")) {
++            return new JSONObject(s.next());
++        }
++    }
++
++    @Test
++    public void theFourRulesAsTheKitHasThem() throws Exception {
++        JSONArray cases = vectors().getJSONArray("verification");
++        assertEquals(6, cases.length());
++        for (int i = 0; i < cases.length(); i++) {
++            JSONObject c = cases.getJSONObject(i);
++            BitBrowserWorldAnnouncement.World world = BitBrowserWorldAnnouncement.parse(c.getJSONObject("event"));
++            assertNotNull(c.getString("name"), world);
++            assertEquals(c.getString("name"), c.getBoolean("verified"), BitBrowserWorldAnnouncement.vouches(
++                    world, c.getJSONObject("manifest").toString(), c.getString("manifestUrl")));
++        }
++    }
++
++    @Test
++    public void signaturesAsTheKitHasThem() throws Exception {
++        JSONArray cases = vectors().getJSONArray("signatures");
++        int bad = 0;
++        for (int i = 0; i < cases.length(); i++) {
++            JSONObject c = cases.getJSONObject(i);
++            JSONObject e = c.getJSONObject("event");
++            boolean holds = BitBrowserWorldAnnouncement.signatureHolds(e.getString("pubkey"),
++                    e.getLong("created_at"), e.getJSONArray("tags"), e.getString("content"),
++                    e.getString("id"), e.getString("sig"));
++            assertEquals(c.getString("name"), c.getBoolean("signatureValid"), holds);
++            if (!holds) {
++                bad++;
++                assertNull(BitBrowserWorldAnnouncement.parse(e));
++            }
++        }
++        assertTrue(bad >= 1);
++    }
++
++    @Test
++    public void aChangedWordOrKeyIsNotTheWorlds() throws Exception {
++        JSONObject e = vectors().getJSONArray("verification").getJSONObject(0).getJSONObject("event");
++        JSONObject renamed = new JSONObject(e.toString());
++        renamed.getJSONArray("tags").getJSONArray(1).put(1, "A Different Museum");
++        assertNull(BitBrowserWorldAnnouncement.parse(renamed));
++        JSONObject otherKey = new JSONObject(e.toString());
++        otherKey.put("pubkey", "f".repeat(64));
++        assertNull(BitBrowserWorldAnnouncement.parse(otherKey));
++        assertNull(BitBrowserWorldAnnouncement.parse(null));
++        assertNotNull(BitBrowserWorldAnnouncement.parse(e));
++    }
++
++    @Test
++    public void aManifestTheKitWouldRefuseVouchesForNothing() throws Exception {
++        JSONObject c = vectors().getJSONArray("verification").getJSONObject(0);
++        BitBrowserWorldAnnouncement.World world = BitBrowserWorldAnnouncement.parse(c.getJSONObject("event"));
++        String url = c.getString("manifestUrl");
++        JSONObject m = c.getJSONObject("manifest");
++        assertTrue(BitBrowserWorldAnnouncement.vouches(world, m.toString(), url));
++        JSONObject noSchema = new JSONObject(m.toString());
++        noSchema.remove("schema");
++        assertFalse(BitBrowserWorldAnnouncement.vouches(world, noSchema.toString(), url));
++        JSONObject badKey = new JSONObject(m.toString());
++        badKey.getJSONObject("publishers").put("NOT-HEX", new JSONObject().put("worlds", new JSONArray()));
++        assertFalse(BitBrowserWorldAnnouncement.vouches(world, badKey.toString(), url));
++        assertFalse(BitBrowserWorldAnnouncement.vouches(world, "not json", url));
++        assertFalse(BitBrowserWorldAnnouncement.vouches(world, null, url));
++        assertFalse(BitBrowserWorldAnnouncement.vouches(world, m.toString(),
++                "http://museum.example/.well-known/nswp.json"));
++    }
++
++    @Test
++    public void addressesAreComparedOneWay() {
++        assertEquals("https://museum.example/", BitBrowserWorldAnnouncement.normalize("https://MUSEUM.example"));
++        assertEquals("https://museum.example/w", BitBrowserWorldAnnouncement.normalize("https://museum.example:443/w"));
++        assertEquals("https://museum.example:8443", BitBrowserWorldAnnouncement.originOf("https://museum.example:8443/w?x=1"));
++        assertNull(BitBrowserWorldAnnouncement.normalize("http://museum.example/"));
++        assertNull(BitBrowserWorldAnnouncement.normalize("https://u:p@museum.example/"));
++        assertEquals("", BitBrowserWorldAnnouncement.originOf("not a url"));
++    }
++
++    @Test
++    public void aChangedKeyIsToldAndPrivateWindowsRememberNothing() {
++        Context context = ApplicationProvider.getApplicationContext();
++        String a = "a".repeat(64);
++        String b = "b".repeat(64);
++        assertFalse(BitBrowserWorldAnnouncement.keepKey(context, "https://w.example", a, false));
++        assertFalse(BitBrowserWorldAnnouncement.keepKey(context, "https://w.example", a, true));
++        assertFalse(BitBrowserWorldAnnouncement.keepKey(context, "https://w.example", a, true));
++        assertTrue(BitBrowserWorldAnnouncement.keepKey(context, "https://w.example", b, true));
++        assertFalse(BitBrowserWorldAnnouncement.keepKey(context, "https://w.example", b, true));
++        android.content.SharedPreferences.Editor edit =
++                androidx.preference.PreferenceManager.getDefaultSharedPreferences(context).edit();
++        BitBrowserWorldAnnouncement.forget(edit);
++        edit.commit();
++        assertFalse(BitBrowserWorldAnnouncement.keepKey(context, "https://w.example", a, true));
++    }
++
++    @Test
++    public void stringsAreWrittenAsJavaScriptWritesThem() {
++        assertEquals("\"a\\\"b\\\\c\\n\\u0001é😀\"",
++                BitBrowserWorldAnnouncement.string(new StringBuilder(), "a\"b\\c\n\u0001é😀").toString());
++        assertEquals("\"\\ud800\"", BitBrowserWorldAnnouncement.string(new StringBuilder(), "\ud800").toString());
++    }
++}
+diff --git a/app/src/test/resources/nswp/world-verification.json b/app/src/test/resources/nswp/world-verification.json
+new file mode 100644
+index 0000000..c1a3d3a
+--- /dev/null
++++ b/app/src/test/resources/nswp/world-verification.json
+@@ -0,0 +1,3224 @@
++{
++ "source": "NSWP vectors/manifests.json (verification) and vectors/world-events.json (signed events), at 3262500d; MIT, PR0M3TH3AN",
++ "verification": [
++  {
++   "name": "verified",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "manifest": {
++    "schema": "nswp/manifest/0.3",
++    "publishers": {
++     "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6": {
++      "worlds": [
++       "example-museum"
++      ]
++     }
++    },
++    "worlds": {
++     "example-museum": {
++      "entry": {
++       "url": "https://museum.example/world",
++       "modes": [
++        "immersive-vr",
++        "inline-3d"
++       ]
++      },
++      "entry_points": [
++       "main-entrance",
++       "north-wing"
++      ],
++      "capabilities": [
++       "webxr",
++       "spatial-portals"
++      ],
++      "multiplayer": {
++       "endpoint": "wss://museum.example/session",
++       "auth": "entry-assertion"
++      }
++     }
++    },
++    "relays": [
++     "wss://relay.example"
++    ]
++   },
++   "manifestUrl": "https://museum.example/.well-known/nswp.json",
++   "verified": true
++  },
++  {
++   "name": "publisher_not_listed",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "9f291ef1d9b69e3f1bec4935f0fc53b2e471830509adcf8128076406bc5b6bd6",
++    "id": "e8daf857db922423dd6c43ef1063154b208df1ecef492739f1b45ea3aca70e9c",
++    "sig": "135b627af2f52c2d3c9e6c35f449a96b3f3245a644feb72b28fc6380a5a3194eecc263e1bafc098b89b13db14f56c88be557625b0b07607a16730c30c53c319c"
++   },
++   "manifest": {
++    "schema": "nswp/manifest/0.3",
++    "publishers": {
++     "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6": {
++      "worlds": [
++       "example-museum"
++      ]
++     }
++    },
++    "worlds": {
++     "example-museum": {
++      "entry": {
++       "url": "https://museum.example/world",
++       "modes": [
++        "immersive-vr",
++        "inline-3d"
++       ]
++      },
++      "entry_points": [
++       "main-entrance",
++       "north-wing"
++      ],
++      "capabilities": [
++       "webxr",
++       "spatial-portals"
++      ],
++      "multiplayer": {
++       "endpoint": "wss://museum.example/session",
++       "auth": "entry-assertion"
++      }
++     }
++    },
++    "relays": [
++     "wss://relay.example"
++    ]
++   },
++   "manifestUrl": "https://museum.example/.well-known/nswp.json",
++   "verified": false
++  },
++  {
++   "name": "world_not_listed",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "manifest": {
++    "schema": "nswp/manifest/0.3",
++    "publishers": {
++     "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6": {
++      "worlds": [
++       "another-world"
++      ]
++     }
++    },
++    "worlds": {
++     "example-museum": {
++      "entry": {
++       "url": "https://museum.example/world",
++       "modes": [
++        "immersive-vr",
++        "inline-3d"
++       ]
++      },
++      "entry_points": [
++       "main-entrance",
++       "north-wing"
++      ],
++      "capabilities": [
++       "webxr",
++       "spatial-portals"
++      ],
++      "multiplayer": {
++       "endpoint": "wss://museum.example/session",
++       "auth": "entry-assertion"
++      }
++     }
++    },
++    "relays": [
++     "wss://relay.example"
++    ]
++   },
++   "manifestUrl": "https://museum.example/.well-known/nswp.json",
++   "verified": false
++  },
++  {
++   "name": "wrong_origin",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "manifest": {
++    "schema": "nswp/manifest/0.3",
++    "publishers": {
++     "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6": {
++      "worlds": [
++       "example-museum"
++      ]
++     }
++    },
++    "worlds": {
++     "example-museum": {
++      "entry": {
++       "url": "https://museum.example/world",
++       "modes": [
++        "immersive-vr",
++        "inline-3d"
++       ]
++      },
++      "entry_points": [
++       "main-entrance",
++       "north-wing"
++      ],
++      "capabilities": [
++       "webxr",
++       "spatial-portals"
++      ],
++      "multiplayer": {
++       "endpoint": "wss://museum.example/session",
++       "auth": "entry-assertion"
++      }
++     }
++    },
++    "relays": [
++     "wss://relay.example"
++    ]
++   },
++   "manifestUrl": "https://evil.example/.well-known/nswp.json",
++   "verified": false
++  },
++  {
++   "name": "not_well_known_path",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "manifest": {
++    "schema": "nswp/manifest/0.3",
++    "publishers": {
++     "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6": {
++      "worlds": [
++       "example-museum"
++      ]
++     }
++    },
++    "worlds": {
++     "example-museum": {
++      "entry": {
++       "url": "https://museum.example/world",
++       "modes": [
++        "immersive-vr",
++        "inline-3d"
++       ]
++      },
++      "entry_points": [
++       "main-entrance",
++       "north-wing"
++      ],
++      "capabilities": [
++       "webxr",
++       "spatial-portals"
++      ],
++      "multiplayer": {
++       "endpoint": "wss://museum.example/session",
++       "auth": "entry-assertion"
++      }
++     }
++    },
++    "relays": [
++     "wss://relay.example"
++    ]
++   },
++   "manifestUrl": "https://museum.example/nswp.json",
++   "verified": false
++  },
++  {
++   "name": "entry_url_mismatch",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "manifest": {
++    "schema": "nswp/manifest/0.3",
++    "publishers": {
++     "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6": {
++      "worlds": [
++       "example-museum"
++      ]
++     }
++    },
++    "worlds": {
++     "example-museum": {
++      "entry": {
++       "url": "https://museum.example/other"
++      }
++     }
++    },
++    "relays": [
++     "wss://relay.example"
++    ]
++   },
++   "manifestUrl": "https://museum.example/.well-known/nswp.json",
++   "verified": false
++  }
++ ],
++ "signatures": [
++  {
++   "name": "valid_full",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "valid_minimal",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "tiny"
++     ],
++     [
++      "title",
++      "Tiny"
++     ],
++     [
++      "r",
++      "https://tiny.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Tiny"
++     ]
++    ],
++    "content": "",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "933d9fc531ae6f80a78a9dfbaf6c80d8f7e754ef714b5eac915ddbe29aa32449",
++    "sig": "6edeaac817f54acd3059dfb302c080f652835c462a1476b6727195c566a51dc380d7d908f74421e0bc7f93a6fdc9f52c9ef642cc1f3c9c8292dbaf60ec51e366"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "for_kids",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "audience",
++      "kids"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "42e54f3ad8d6debf575b27e3ba88508293c1b0d63068239ac0fa05b8704a7c85",
++    "sig": "6de759e8cad85d4798ec6c83ad7966e5a3828277eb4668bdf112098b0a2cd89b901126e03adbefa704ec7949e87e22f8b49c9e89339399a06517207e0c2e2ccc"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "not_for_kids",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "audience",
++      "general"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "47e63609c87bc8c30ac3247f9af6ddd5a3ba8d2218b3b9b44e8df8d50826f922",
++    "sig": "f2671bef89e64ff186fed649ec54cd122a8be6d25379e06afcdce5fba0f822af816465b276084966ea50662efc0f18424c87a9ff80cc483ecd3c79c5f7fb7e9b"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "adult",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "content-warning",
++      "adult"
++     ],
++     [
++      "audience",
++      "adult"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "d02cbbe22b35d7c2703644f4c809560566a7431202a29e273dba119866fca044",
++    "sig": "f27816cc35a62e4263a4cda8f36458da8ab7dae71e2e7fd9ab1177dae61ea744d94ab6f8004e44a11a37600ebc8b33c300bcaed25cdbcdafbb7efa8bef0506f8"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "warned_and_not_rated",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "content-warning",
++      "flashing lights"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "15928cad6d3809f85fae1522dc832334cd75c2f36af538a764ce51a1b79593e0",
++    "sig": "dc852404c3fa8b9cb52601142bbe04ac93933189a95968571f9332168a2437ce2adc79daafb04e1421326b61bb3b09bdd5c5863b7a6584134e5cc3a3f7450539"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "warned_and_for_everyone",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "content-warning",
++      "flashing lights"
++     ],
++     [
++      "audience",
++      "general"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "34c5617d385006ed1486512265f88c9689ee0c35e943c3a891246af74e277d3d",
++    "sig": "38cfe25502b49fef41342d3bbbdfaee45f068e7caf4a48be00dc406d8782a215b62f5450edc661e7a8f1a5f13912e9a53bc05f6e861d08d512b185b0d4d6e4a6"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "not_rated",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "a_game",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "category",
++      "game"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "1c43f5663089e6133ceb11e8677e8e6892a2d35ed11ae0ac6221ac656d857b2c",
++    "sig": "fa6c272a9268190dbf52209215aab937f105b3c4ddf7cf867e5ee09fa23058d3410a9d0f9912b71115a3159f203eeab52ff4ae453ec6a6e36632feac6c20c06c"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "items_are_the_game",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "items",
++      "play"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "eb26b481b639a1579899b2b3df0972b55b4f7d534cf36ae020cb31205cb58f8e",
++    "sig": "e00adca7af3c4bbaea8adfa61112671c2723969a1b7466e3131cf23a6f24a5fe6019a3ce312db6c200c6b1ad54c5a42e3cf36c89604bd89f365f2eded603b6fe"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "items_turned_off",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "items",
++      "none"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "77e2f4e2ba6f0ea0dc9fd92f5156ebae94736ed4afb09c904734db47020c54df",
++    "sig": "5df73c9c342f1bf192872fd097b815df3b6f8fdc90acc19ba6a7f6a6511ecd77d6fc8dc76943e63829135fbef5ba8d50fb75435ab7f667ea7b8c81e9057a029f"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "items_only_some",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "items-only",
++      "37303:9f291ef1d9b69e3f1bec4935f0fc53b2e471830509adcf8128076406bc5b6bd6:brass-lantern"
++     ],
++     [
++      "items-only",
++      "23a35533eaea86ba656ca56746e877f082945ca174e2ec13e52ad1815840461f"
++     ],
++     [
++      "items-only",
++      "37303:not-a-key:x"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "fb717f83ea253a502caee467e28b18de99fcbd141b85a1b1982905b97360ff65",
++    "sig": "015b6b99256904ed3b3dc00d1935b58b4e22217fac389074dc5aa8e8c7a0b6416f247526eb1ee1f631ab39734332e4c0e3a558ce648d1050f058dcc2e9728f48"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "items_refused_some",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "items-only",
++      "9f291ef1d9b69e3f1bec4935f0fc53b2e471830509adcf8128076406bc5b6bd6"
++     ],
++     [
++      "items-refused",
++      "37303:9f291ef1d9b69e3f1bec4935f0fc53b2e471830509adcf8128076406bc5b6bd6:dart-blaster"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "e14ecb9a767adf54279ba9bff7c8e18e6f63c7c3620eb3b2ea133f74dce535bb",
++    "sig": "5c19c779e2c3fca7bc323775fd2a17fc393e5fc104881cd7d24f7a65a0224792719844bd024b37e218b5fb02978e901b3370043d5672cbddccfc07731da1ddbc"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "items_only_nothing_usable",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "items-only",
++      "every-item"
++     ],
++     [
++      "items-only",
++      "37303:9F291EF1D9B69E3F1BEC4935F0FC53B2E471830509ADCF8128076406BC5B6BD6:lantern"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "2f90b3b09a69239872830e7d79baf75e3e1197eaef23a32e5bafefde7362accd",
++    "sig": "e667204439507070aba76d69720d24e986398a660e6b615e71461f3c421be273b85899eaa731f8dbbaf6524a1481fa6653819eec0916b263dd69324c92d3ff80"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "paid_by_two_listings",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "a",
++      "30078:01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6:museum day pass",
++      "",
++      "access"
++     ],
++     [
++      "a",
++      "30078:01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6:museum-for-good",
++      "",
++      "access"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "fbbcc7cb775afa9324ce1b8babc323a0fff84500e4cdf7928daee8f4dfbb9c03",
++    "sig": "4d9a8e964d707e96062489f65c0eb293dfb3b08206d96e2a3dd921f53e2ee7289a035233566e7e537363c976b09a9c1d65f05f823808067b33d935a40d95a7b1"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "free_says_nothing",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "priced_by_someone_else",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "a",
++      "30078:9f291ef1d9b69e3f1bec4935f0fc53b2e471830509adcf8128076406bc5b6bd6:museum day pass",
++      "",
++      "access"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "fbcff1259a9e55a4ec361fa339ee414b8ee0b779497def8542663fb44da9dfd5",
++    "sig": "f7fd9ea09aa9a2101eab302b73f14b6d3bb077f70060b1286f48cc2dcd162b81331eec82242f73baef55cbbdd779e656bc41e1c9c2c62d38375b312a39f1af25"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "by_invitation",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "by-invitation"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "cdb31b29f4cb982bc505bae03899a28650ec154a587f1d54f96c93f22fcc27bb",
++    "sig": "fda11601ecd0cb63863a7815cf14b64aa0ed7c13ec1e2e489dcd324ed5d81f6dd7da2e228992a2d532edb2aa63c784d866ff1fe281dd7f0f25df9d701ef2cfd4"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "not_by_invitation",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "found_only_through_doors",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "discovery",
++      "doors"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "c55ba949c59af9c7c7ce86df0573cd98d72ae08a1a52d56f1947622bbe7f8cfa",
++    "sig": "6b2cc96e8c88f38c5952bf7ccee7952bfcd03ae79a2a42c770927fd8d2b26b3b7e9f299090a105a7f501544d4943a67e3e975e20e86b66123c71cf2cee4efd29"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "found_everywhere_said",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "discovery",
++      "open"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "ed4db7cf43a7b71c2e6b722a5e1b1343653273fdf0d743e670e2ddd94fbdf910",
++    "sig": "ff3cf91de46a9ef536619b38ad3da3e8f897aff916587586a9c0af788d7c2a7bfd6f9228dd46d8a2f118587b77616507e2245c4881fc16b5b6939834513240a8"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "found_everywhere_unsaid",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "Walk through three wings of rotating exhibitions.",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "signatureValid": true
++  },
++  {
++   "name": "tampered_content",
++   "event": {
++    "kind": 37300,
++    "created_at": 1794430800,
++    "tags": [
++     [
++      "d",
++      "example-museum"
++     ],
++     [
++      "title",
++      "Example Virtual Museum"
++     ],
++     [
++      "summary",
++      "An immersive art gallery with three wings."
++     ],
++     [
++      "r",
++      "https://museum.example/world"
++     ],
++     [
++      "image",
++      "https://blossom.example/0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0.webp",
++      "1920x1080"
++     ],
++     [
++      "mode",
++      "immersive-vr"
++     ],
++     [
++      "mode",
++      "inline-3d"
++     ],
++     [
++      "capability",
++      "webxr"
++     ],
++     [
++      "capability",
++      "spatial-portals"
++     ],
++     [
++      "capability",
++      "entry-assertion"
++     ],
++     [
++      "comfort",
++      "locomotion",
++      "teleport"
++     ],
++     [
++      "comfort",
++      "intensity",
++      "low"
++     ],
++     [
++      "comfort",
++      "seated",
++      "supported"
++     ],
++     [
++      "input",
++      "controllers"
++     ],
++     [
++      "input",
++      "hands"
++     ],
++     [
++      "perf",
++      "standalone"
++     ],
++     [
++      "t",
++      "museum"
++     ],
++     [
++      "t",
++      "art"
++     ],
++     [
++      "L",
++      "ISO-639-1"
++     ],
++     [
++      "l",
++      "en",
++      "ISO-639-1"
++     ],
++     [
++      "alt",
++      "Spatial world listing: Example Virtual Museum"
++     ]
++    ],
++    "content": "edited after signing",
++    "pubkey": "01b5370e39784301c3e347b0130266ebb005c5c6141be582e32cda7c367285c6",
++    "id": "aa13c800f8ca8f660de2e6b8d65e130387a0d4f2e25190f474c544e106a3b682",
++    "sig": "633d541f1ae8f9e828a61ac6282134136c144d29a773308bed36fed45b70a482fb781ac7d5adee29d8c43f7188767bad70865687cd123af3d97f4f455c188b33"
++   },
++   "signatureValid": false
++  }
++ ]
++}
+\ No newline at end of file
+-- 
+2.43.0
+
