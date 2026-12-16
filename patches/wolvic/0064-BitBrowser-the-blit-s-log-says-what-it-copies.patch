@@ -1,0 +1,167 @@
+From d23cf204e47fab31843f6137c8ac7bee8536f222 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 21:38:57 -0500
+Subject: [PATCH] BitBrowser: the blit's log says what it copies and what the
+ headset's GL offers; highp coordinates
+
+- Once a minute with the copy's time: the world's frame size, each eye's
+  buffer size and samples, and the coordinates' precision, so the time
+  reads as a cost per pixel and a size mismatch shows.
+- Once: what the headset's own GL (Wolvic's context, the driver itself)
+  offers for foveation (Qualcomm's texture and framebuffer foveation) and
+  OVR_multiview2. Chromium's GPU process may run ANGLE, whose extension
+  list doesn't show the driver's QCOM foveation, so its own line can't
+  answer that.
+- The copy's texture coordinates in highp: the world's frame is two eyes
+  wide, and a mediump coordinate past its middle steps by about two
+  texels, which can soften the right eye. Costs nothing on the GPU; the
+  old shader is kept if highp doesn't compile.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp    |  1 +
+ app/src/main/cpp/ExternalBlitter.cpp | 55 +++++++++++++++++++++++++++-
+ app/src/main/cpp/ExternalBlitter.h   |  3 ++
+ 3 files changed, 58 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 4f4c95d..24fb2bd 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -2172,6 +2172,7 @@ BrowserWorld::TickImmersive() {
+     if (!aDiscardFrame) {
+       if (textureWidth > 0 && textureHeight > 0) {
+         m.device->SetImmersiveSize((uint32_t) textureWidth/2, (uint32_t) textureHeight);
++        m.blitter->SetSourceSize(textureWidth, textureHeight);
+       }
+       m.blitter->StartFrame(surfaceHandle, leftEye, rightEye);
+       if (m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index 1c3ba2f..8eb7e51 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -15,6 +15,7 @@
+ #include <map>
+ #include <chrono>
+ #include <cstring>
++#include <string>
+ #include <EGL/egl.h>
+ #include <GLES2/gl2ext.h>
+ 
+@@ -91,6 +92,8 @@ struct ExternalBlitter::State : public vrb::ResourceGL::State {
+   GLfloat leftUV[8];
+   GLfloat rightUV[8];
+   std::map<const int32_t, EngineSurfaceTexturePtr> surfaceMap;
++  int32_t sourceWidth = 0;
++  int32_t sourceHeight = 0;
+   State()
+       : vertexShader(0)
+       , fragmentShader(0)
+@@ -128,10 +131,25 @@ struct BlitTimer {
+   uint64_t maxNs = 0;
+   uint32_t count = 0;
+   std::chrono::steady_clock::time_point since;
++  // BitBrowser (wolvic 0064): what the copy reads and writes, so the time can
++  // be read as a cost per pixel: the world's side-by-side frame, the eye
++  // buffer the copy draws into (the viewport) and that buffer's samples.
++  int32_t sourceWidth = 0;
++  int32_t sourceHeight = 0;
++  bool highp = false;
+ 
+   void Init() {
+     tried = true;
+     const char* extensions = reinterpret_cast<const char*>(glGetString(GL_EXTENSIONS));
++    // The driver's own offer, read here because Chromium's GPU process may
++    // run ANGLE, whose list doesn't show it (chromium 0032's line would say
++    // "no" either way there).
++    VRB_LOG("BitBrowser blit: the headset's own GL offers QCOM_texture_foveated=%s QCOM_texture_foveated2=%s QCOM_texture_foveated_subsampled_layout=%s QCOM_framebuffer_foveated=%s OVR_multiview2=%s",
++            extensions && strstr(extensions, "GL_QCOM_texture_foveated ") ? "yes" : (extensions && strstr(extensions, "GL_QCOM_texture_foveated") ? "maybe" : "no"),
++            extensions && strstr(extensions, "GL_QCOM_texture_foveated2") ? "yes" : "no",
++            extensions && strstr(extensions, "GL_QCOM_texture_foveated_subsampled_layout") ? "yes" : "no",
++            extensions && strstr(extensions, "GL_QCOM_framebuffer_foveated") ? "yes" : "no",
++            extensions && strstr(extensions, "GL_OVR_multiview2") ? "yes" : "no");
+     if (!extensions || !strstr(extensions, "GL_EXT_disjoint_timer_query")) {
+       VRB_LOG("BitBrowser blit: no GPU timer on this GL; the copy isn't timed");
+       return;
+@@ -176,6 +194,13 @@ struct BlitTimer {
+       if (count > 0) {
+         VRB_LOG("BitBrowser blit: copying a world's frame takes %.0f us of GPU per eye on average, %.0f us at most (%u draws in the last minute)",
+                 sumNs / 1000.0 / count, maxNs / 1000.0, count);
++        GLint viewport[4] = {};
++        GLint samples = 0;
++        glGetIntegerv(GL_VIEWPORT, viewport);
++        glGetIntegerv(GL_SAMPLES, &samples);
++        VRB_LOG("BitBrowser blit: the world's frame is %dx%d, each eye's buffer %dx%d with %d samples, uv in %s",
++                sourceWidth, sourceHeight, viewport[2], viewport[3], samples,
++                highp ? "highp" : "mediump");
+       }
+       sumNs = maxNs = 0;
+       count = 0;
+@@ -243,6 +268,8 @@ ExternalBlitter::StartFrame(const int32_t aSurfaceHandle, const device::EyeRect&
+   }
+ 
+   m.surface->UpdateTexImage();
++  sBlitTimer.sourceWidth = m.sourceWidth;
++  sBlitTimer.sourceHeight = m.sourceHeight;
+   m.eyes[device::EyeIndex(device::Eye::Left)] = aLeftEye;
+   m.eyes[device::EyeIndex(device::Eye::Right)] = aRightEye;
+ }
+@@ -315,6 +342,12 @@ ExternalBlitter::CancelFrame(const int32_t aSurfaceHandle) {
+   }
+ }
+ 
++void
++ExternalBlitter::SetSourceSize(const int32_t aWidth, const int32_t aHeight) {
++  m.sourceWidth = aWidth;
++  m.sourceHeight = aHeight;
++}
++
+ ExternalBlitter::ExternalBlitter(State& aState, vrb::CreationContextPtr& aContext)
+     : vrb::ResourceGL(aState, aContext)
+     , m(aState)
+@@ -323,7 +356,27 @@ ExternalBlitter::ExternalBlitter(State& aState, vrb::CreationContextPtr& aContex
+ void
+ ExternalBlitter::InitializeGL() {
+   m.vertexShader = vrb::LoadShader(GL_VERTEX_SHADER, sVertexShader);
+-  m.fragmentShader = vrb::LoadShader(GL_FRAGMENT_SHADER, sFragmentShader);
++  // BitBrowser (wolvic 0064): the copy's texture coordinates in full
++  // precision. The world's frame is two eyes wide (3000+ texels); a mediump
++  // (16-bit float) coordinate past its middle has a step near two texels, so
++  // the copy could sample between texels and soften the right eye. Costs
++  // nothing on the GPU (the coordinate goes straight to the sampler).
++  std::string fragment(sFragmentShader);
++  {
++    const std::string from = "precision mediump float;";
++    const size_t at = fragment.find(from);
++    if (at != std::string::npos) {
++      fragment.replace(at, from.size(), "precision highp float;");
++      sBlitTimer.highp = true;
++    }
++  }
++  m.fragmentShader = vrb::LoadShader(GL_FRAGMENT_SHADER, fragment.c_str());
++  if (!m.fragmentShader && sBlitTimer.highp) {
++    // A GL without highp in fragment shaders: the shader as it was.
++    sBlitTimer.highp = false;
++    m.fragmentShader = vrb::LoadShader(GL_FRAGMENT_SHADER, sFragmentShader);
++  }
++  VRB_LOG("BitBrowser blit: the copy's texture coordinates are %s", sBlitTimer.highp ? "highp" : "mediump");
+   if (m.vertexShader && m.fragmentShader) {
+     m.program = vrb::CreateProgram(m.vertexShader, m.fragmentShader);
+   }
+diff --git a/app/src/main/cpp/ExternalBlitter.h b/app/src/main/cpp/ExternalBlitter.h
+index 7747ae8..15fe78e 100644
+--- a/app/src/main/cpp/ExternalBlitter.h
++++ b/app/src/main/cpp/ExternalBlitter.h
+@@ -26,6 +26,9 @@ public:
+   void EndFrame();
+   void StopPresenting();
+   void CancelFrame(const int32_t aSurfaceHandle);
++  // BitBrowser (wolvic 0064): the world's side-by-side frame size, for the
++  // blit timing's log line.
++  void SetSourceSize(const int32_t aWidth, const int32_t aHeight);
+ protected:
+   struct State;
+   ExternalBlitter(State& aState, vrb::CreationContextPtr& aContext);
+-- 
+2.43.0
+
