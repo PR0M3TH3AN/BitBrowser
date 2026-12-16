@@ -1,0 +1,301 @@
+From 5184882aeadff4a44fa5b39211b1c0976f29a5f8 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:30:30 -0500
+Subject: [PATCH] BitBrowser: the updater reads both feeds and offers the newer
+ build
+
+The owner (2026-12-16): "can we prevent this from happening again? Why
+cant it just install the latest version?" A test build with a laptop set
+asked only the laptop, so a laptop that was away or behind hid the public
+feed's newer build.
+
+- Every check reads the public dev.json (the automatic one at most once a
+  day, Check for updates now always), and the laptop's newest.json too
+  when an address is set. The build built later wins; a tie goes to the
+  laptop.
+- A laptop that doesn't answer is skipped: the offer says "Laptop not
+  reachable; checked the public feed."
+- Check for updates now always says what happened: the offer and which
+  feed it came from, "You have the newest (<version>)" with what was
+  checked, or "Couldn't check for updates" with each feed's reason. It
+  never says up to date when nothing answered.
+
+Tests: BitBrowserDevUpdateTest +4 (laptop down and the public feed newer;
+the laptop newer; both down; the newest installed).
+---
+ .../wolvic/utils/BitBrowserDevUpdate.java     | 156 +++++++++++++++---
+ .../wolvic/utils/BitBrowserDevUpdateTest.java |  56 +++++++
+ 2 files changed, 187 insertions(+), 25 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+index 81b56f1..d14b00b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+@@ -211,46 +211,148 @@ public final class BitBrowserDevUpdate {
+             return;
+         }
+         Context app = activity.getApplicationContext();
+-        Source source = source(app);
++        if (source(app) == Source.NONE) {
++            return;
++        }
++        // wolvic 0074 (the owner, 2026-12-16: "Why cant it just install the latest version?"):
++        // both feeds. The public dev.json always (at most once a day unless asked), and the
++        // laptop's newest.json too when an address is set; the newer build wins. A laptop that
++        // doesn't answer is skipped, never a dead end.
+         String laptop = SettingsStore.getInstance(activity).getBitBrowserLaptop();
+         SharedPreferences prefs = prefs(app);
+         long now = System.currentTimeMillis();
+-        if (source == Source.NONE || (!asked && !due(source, prefs.getLong("last_check", 0), now))) {
++        boolean askLaptop = !laptop.isEmpty();
++        boolean askSite = asked || due(Source.SITE, prefs.getLong("last_check", 0), now);
++        if (!askLaptop && !askSite) {
+             return;
+         }
+-        String where = source == Source.LAPTOP ? laptop + "/newest.json" : SITE;
+         sWork.execute(() -> {
+-            Info info;
+-            try {
+-                info = source == Source.LAPTOP
+-                        ? parse(sFetcher.text(where, MAX_JSON), laptop)
+-                        : parseSite(sFetcher.text(where, MAX_JSON));
+-                prefs.edit().putLong("last_check", now).apply();
+-            } catch (Exception e) {
+-                log("check: " + e);
+-                if (asked) {
+-                    sMain.post(() -> say(activity, source == Source.LAPTOP ? "Couldn't reach the laptop" : "Couldn't check for updates",
+-                            (source == Source.LAPTOP ? "The drop page at " + laptop : "browser.bitblocks.network")
+-                                    + " didn't answer: " + e.getMessage()));
++            Feed fromLaptop = null;
++            Feed fromSite = null;
++            if (askLaptop) {
++                fromLaptop = read(Source.LAPTOP, laptop + "/newest.json", laptop);
++            }
++            if (askSite) {
++                fromSite = read(Source.SITE, SITE, laptop);
++                if (fromSite.info != null) {
++                    prefs.edit().putLong("last_check", now).apply();
+                 }
+-                return;
+             }
+             String own = ownSha256(app);
+-            boolean newer = isNewer(info, own, BuildConfig.BITBROWSER_BUILT_MS);
+-            log("check (" + source + "): newest is " + info.name + " (" + info.sha256.substring(0, 12) + "…), this is "
+-                    + (own == null ? "?" : own.substring(0, 12) + "…") + ", newer: " + newer);
++            Outcome outcome = choose(fromLaptop, fromSite, own, BuildConfig.BITBROWSER_BUILT_MS,
++                    BuildConfig.VERSION_NAME);
++            log("check: " + outcome.logLine);
+             sMain.post(() -> {
+-                if (newer && (asked || (!quiet(prefs, source, info.sha256, System.currentTimeMillis())
+-                        && !info.sha256.equals(sOffered)))) {
+-                    offer(activity, info, source);
++                if (outcome.offer != null && (asked
++                        || (!quiet(prefs, outcome.from, outcome.offer.sha256, System.currentTimeMillis())
++                        && !outcome.offer.sha256.equals(sOffered)))) {
++                    offer(activity, outcome.offer, outcome.from, outcome.note);
+                 } else if (asked) {
+-                    say(activity, source == Source.LAPTOP ? "You have the newest test build" : "BitBrowser is up to date",
+-                            "The newest build (" + info.name + ") is the one installed, or older.");
++                    say(activity, outcome.title, outcome.body);
+                 }
+             });
+         });
+     }
+ 
++    /** One feed's answer: its build, or why it couldn't be read. */
++    static final class Feed {
++        final @NonNull Source source;
++        final @Nullable Info info;
++        final @Nullable String error;
++
++        Feed(@NonNull Source source, @Nullable Info info, @Nullable String error) {
++            this.source = source;
++            this.info = info;
++            this.error = error;
++        }
++    }
++
++    private static Feed read(Source source, String where, String laptop) {
++        try {
++            String text = sFetcher.text(where, MAX_JSON);
++            return new Feed(source, source == Source.LAPTOP ? parse(text, laptop) : parseSite(text), null);
++        } catch (Exception e) {
++            log("check (" + source + "): " + e);
++            String why = e.getMessage();
++            return new Feed(source, null, why == null || why.isEmpty() ? e.getClass().getSimpleName() : why);
++        }
++    }
++
++    /** What a check found, in words the visitor sees. */
++    static final class Outcome {
++        @Nullable Info offer;
++        @NonNull Source from = Source.NONE;
++        /** A line under the offer: what the other feed said, if it failed. */
++        @NonNull String note = "";
++        @NonNull String title = "";
++        @NonNull String body = "";
++        @NonNull String logLine = "";
++    }
++
++    /**
++     * wolvic 0074: the newer of the two feeds' builds, and plain words for every case. A feed not
++     * asked this time is null. The newer build is the one built later (built_ms); a tie goes to
++     * the laptop, which is nearer.
++     */
++    @VisibleForTesting
++    static @NonNull Outcome choose(@Nullable Feed laptop, @Nullable Feed site, @Nullable String ownSha256,
++                                   long ownBuiltMs, @NonNull String ownVersion) {
++        Outcome o = new Outcome();
++        Info best = null;
++        Source from = Source.NONE;
++        for (Feed f : new Feed[]{laptop, site}) {
++            if (f != null && f.info != null && isNewer(f.info, ownSha256, ownBuiltMs)
++                    && (best == null || f.info.builtMs > best.builtMs)) {
++                best = f.info;
++                from = f.source;
++            }
++        }
++        boolean laptopDown = laptop != null && laptop.info == null;
++        boolean siteDown = site != null && site.info == null;
++        StringBuilder log = new StringBuilder();
++        for (Feed f : new Feed[]{laptop, site}) {
++            if (f != null) {
++                log.append(f.source).append(": ").append(f.info != null ? f.info.name : "failed (" + f.error + ")").append("; ");
++            }
++        }
++        if (best != null) {
++            o.offer = best;
++            o.from = from;
++            if (from == Source.SITE && laptopDown) {
++                o.note = "Laptop not reachable; checked the public feed.";
++            } else if (from == Source.LAPTOP && siteDown) {
++                o.note = "The public feed didn't answer; this one is from your laptop.";
++            }
++            o.logLine = log + "offering " + best.name + " from the " + (from == Source.LAPTOP ? "laptop" : "public feed");
++            return o;
++        }
++        o.logLine = log + "nothing newer";
++        boolean anyAnswered = (laptop != null && laptop.info != null) || (site != null && site.info != null);
++        if (!anyAnswered) {
++            o.title = "Couldn't check for updates";
++            StringBuilder b = new StringBuilder();
++            if (laptop != null) {
++                b.append("Laptop not reachable: ").append(laptop.error).append("\n");
++            }
++            if (site != null) {
++                b.append("browser.bitblocks.network didn't answer: ").append(site.error);
++            }
++            o.body = b.toString().trim();
++            return o;
++        }
++        o.title = "You have the newest (" + ownVersion + ")";
++        if (laptopDown) {
++            o.body = "Laptop not reachable; checked the public feed.";
++        } else if (siteDown) {
++            o.body = "The public feed didn't answer; checked your laptop.";
++        } else if (laptop != null && site != null) {
++            o.body = "Checked your laptop and the public feed.";
++        } else {
++            o.body = laptop != null ? "Checked your laptop." : "Checked the public feed.";
++        }
++        return o;
++    }
++
+     /**
+      * Newer: a different file from the one installed, built after this one was built (wolvic
+      * 0049). Until 0049 it was "built after this one was installed", so reinstalling an older
+@@ -338,7 +440,8 @@ public final class BitBrowserDevUpdate {
+         }
+     }
+ 
+-    private static void offer(@NonNull Activity activity, @NonNull Info info, @NonNull Source source) {
++    private static void offer(@NonNull Activity activity, @NonNull Info info, @NonNull Source source,
++                              @NonNull String note) {
+         WindowWidget window = focused(activity);
+         if (window == null) {
+             return;
+@@ -348,6 +451,9 @@ public final class BitBrowserDevUpdate {
+         String title = source == Source.LAPTOP ? "A newer test build is on your laptop" : "BitBrowser has an update";
+         String body = source == Source.LAPTOP ? info.name + keeps
+                 : (info.notes.isEmpty() ? "" : info.notes + "\n\n") + info.name + keeps;
++        if (!note.isEmpty()) {
++            body = body + "\n\n" + note;
++        }
+         window.showConfirmPrompt(title, body, new String[]{"Not now", "Install"},
+                 (index, checked) -> {
+                     if (index == 1) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+index 40a6c4a..d810585 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+@@ -3,6 +3,7 @@ package com.igalia.wolvic.utils;
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
+ import static org.junit.Assert.assertThrows;
+ import static org.junit.Assert.assertTrue;
+ 
+@@ -189,4 +190,59 @@ public class BitBrowserDevUpdateTest {
+         assertTrue(BitBrowserDevUpdate.resumeDue(1_000_000, 1_000_000 + gap));
+         assertTrue(BitBrowserDevUpdate.resumeDue(1_000_000, 5)); // the clock went back (a reboot)
+     }
++
++    // wolvic 0074: both feeds; the newer build wins; plain words when one is down.
++    private static final String OWN = "0".repeat(64);
++    private static final long OWN_BUILT = 1_797_000_000_000L;
++
++    private static BitBrowserDevUpdate.Info build(String name, char sha, long built) {
++        return new BitBrowserDevUpdate.Info(name, "https://x/" + name, 1, String.valueOf(sha).repeat(64), built, "");
++    }
++
++    private static BitBrowserDevUpdate.Feed down(BitBrowserDevUpdate.Source source) {
++        return new BitBrowserDevUpdate.Feed(source, null, "timed out");
++    }
++
++    @Test
++    public void laptopDownAndThePublicFeedNewerOffersThePublicBuild() {
++        BitBrowserDevUpdate.Outcome o = BitBrowserDevUpdate.choose(
++                down(BitBrowserDevUpdate.Source.LAPTOP),
++                new BitBrowserDevUpdate.Feed(BitBrowserDevUpdate.Source.SITE, build("bitbrowser-dev-h.apk", 'a', OWN_BUILT + 1000), null),
++                OWN, OWN_BUILT, "1.5-g");
++        assertEquals("bitbrowser-dev-h.apk", o.offer.name);
++        assertEquals(BitBrowserDevUpdate.Source.SITE, o.from);
++        assertEquals("Laptop not reachable; checked the public feed.", o.note);
++    }
++
++    @Test
++    public void theLaptopsNewerBuildWins() {
++        BitBrowserDevUpdate.Outcome o = BitBrowserDevUpdate.choose(
++                new BitBrowserDevUpdate.Feed(BitBrowserDevUpdate.Source.LAPTOP, build("bitbrowser-dev-i.apk", 'b', OWN_BUILT + 5000), null),
++                new BitBrowserDevUpdate.Feed(BitBrowserDevUpdate.Source.SITE, build("bitbrowser-dev-h.apk", 'a', OWN_BUILT + 1000), null),
++                OWN, OWN_BUILT, "1.5-g");
++        assertEquals("bitbrowser-dev-i.apk", o.offer.name);
++        assertEquals(BitBrowserDevUpdate.Source.LAPTOP, o.from);
++        assertEquals("", o.note);
++    }
++
++    @Test
++    public void bothDownSaysSoAndNeverUpToDate() {
++        BitBrowserDevUpdate.Outcome o = BitBrowserDevUpdate.choose(
++                down(BitBrowserDevUpdate.Source.LAPTOP), down(BitBrowserDevUpdate.Source.SITE), OWN, OWN_BUILT, "1.5-g");
++        assertNull(o.offer);
++        assertEquals("Couldn't check for updates", o.title);
++        assertTrue(o.body.contains("Laptop not reachable"));
++        assertTrue(o.body.contains("browser.bitblocks.network didn't answer"));
++    }
++
++    @Test
++    public void theNewestAlreadyInstalledSaysWhichAndWhatWasChecked() {
++        BitBrowserDevUpdate.Outcome o = BitBrowserDevUpdate.choose(
++                down(BitBrowserDevUpdate.Source.LAPTOP),
++                new BitBrowserDevUpdate.Feed(BitBrowserDevUpdate.Source.SITE, build("bitbrowser-dev-h.apk", '0', OWN_BUILT), null),
++                OWN, OWN_BUILT, "1.5-2026-12-19h");
++        assertNull(o.offer);
++        assertEquals("You have the newest (1.5-2026-12-19h)", o.title);
++        assertEquals("Laptop not reachable; checked the public feed.", o.body);
++    }
+ }
+-- 
+2.43.0
+

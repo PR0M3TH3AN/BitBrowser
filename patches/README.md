@@ -183,6 +183,9 @@ and opens in the headset's installer from the downloads list (wolvic 0072).
 Coming back to BitBrowser checks for a newer build again, at most every two
 minutes; it used to ask once a launch, and the headset keeps it running for
 hours (wolvic 0073).
+Every update check reads the public feed and, when a laptop is set, the
+laptop too, and offers the newer build; an unreachable laptop is skipped and
+said so (wolvic 0074).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
