@@ -238,6 +238,9 @@ publishes (never from relays), each checked against the pinned operator
 key, and a world is matched through its own site's manifest; with no
 manifest there is no warning. A blocked world never goes straight through;
 Go back and Go anyway; no door waits for the read (wolvic 0086).
+A door to the page's own site (same https origin) always goes straight
+through, with no Airlock, card, share box or block warning, even with Ask
+at doors on and on the first door: nothing new is entered (wolvic 0087).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

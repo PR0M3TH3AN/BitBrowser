@@ -1,0 +1,129 @@
+From b7bceaa41bbe445b7415145d1cb5f01f5963ec31 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 07:16:44 -0500
+Subject: [PATCH] BitBrowser: a door within the page's own site goes straight
+ through
+
+nswp.navigate to the page's own https origin (a game's hangar, next
+contract or retry) enters nothing new: it always goes straight through,
+with no Airlock, card, share box or block warning, even with Ask at
+doors on and on the first door (BitPortal Orchestrator, 2026-12-16).
+What it shares follows the visitor's sharing setting, as any straight
+door.
+---
+ .../igalia/wolvic/browser/api/NswpDoor.java   | 12 ++++++++++
+ .../wolvic/ui/widgets/AirlockWidget.java      | 22 ++++++++++++++-----
+ .../wolvic/utils/BitBrowserDoorCardTest.java  | 19 ++++++++++++++++
+ 3 files changed, 47 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+index 718f186..8035ce4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+@@ -119,6 +119,18 @@ public class NswpDoor {
+         mSettled = true;
+     }
+ 
++    /**
++     * wolvic 0087: a door to the page's own site (same https origin): nothing new is entered, so
++     * it goes straight through, with no Airlock, card, share box or block warning.
++     */
++    public boolean isWithinSite() {
++        if (isHome || !isOpenable()) {
++            return false;
++        }
++        String here = com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.originOf(fromOrigin);
++        return !here.isEmpty() && here.equals(com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.originOf(url));
++    }
++
+     public boolean isOpenable() {
+         return error.isEmpty() && !url.isEmpty() && mLoad != null;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index 289c144..75fb0ae 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -113,6 +113,16 @@ public class AirlockWidget extends UIWidget {
+     private void open(@NonNull NswpDoor aDoor, boolean warned) {
+         // The operators' block lists, read in the background when a door first needs them.
+         com.igalia.wolvic.utils.BitBrowserBlockLists.refresh(null);
++        if (!warned && aDoor.isWithinSite()) {
++            // wolvic 0087: a move within the page's own site (COMBATRIG's hangar, a retry): always
++            // straight through, even with Ask at doors on and on the first door.
++            if (mDoor != null && mDoor != aDoor) {
++                mDoor.decline();
++                close();
++            }
++            goStraightThrough(aDoor, true);
++            return;
++        }
+         if (mDoor != null && mDoor != aDoor) {
+             // A new door replaces one still asked: that one didn't open.
+             mDoor.decline();
+@@ -124,7 +134,7 @@ public class AirlockWidget extends UIWidget {
+             if (mDoor != null) {
+                 close();
+             }
+-            goStraightThrough(aDoor);
++            goStraightThrough(aDoor, false);
+             return;
+         }
+         mDoor = aDoor;
+@@ -164,13 +174,13 @@ public class AirlockWidget extends UIWidget {
+      * panel, carrying what the visitor's sharing setting allows (a spatial web site's, by
+      * default). A door that doesn't check out still gets the Airlock.
+      */
+-    private void goStraightThrough(@NonNull NswpDoor aDoor) {
++    private void goStraightThrough(@NonNull NswpDoor aDoor, boolean withinSite) {
+         String origin = com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.originOf(aDoor.url);
+         String cached = origin.isEmpty() ? null
+                 : com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.cachedManifest(origin);
+-        // wolvic 0086: a world the operators' lists name never goes straight through. What isn't
+-        // read yet never holds the door.
+-        if (blockedNow(aDoor, cached)) {
++        // wolvic 0086: a world the operators' lists name never goes straight through, unless the
++        // visitor is already in it. What isn't read yet never holds the door.
++        if (!withinSite && blockedNow(aDoor, cached)) {
+             open(aDoor, true);
+             return;
+         }
+@@ -191,7 +201,7 @@ public class AirlockWidget extends UIWidget {
+         } else {
+             // The share box's manifest check, which the block check reads too.
+             com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.manifestFor(origin, manifest -> {
+-                if (blockedNow(aDoor, manifest)) {
++                if (!withinSite && blockedNow(aDoor, manifest)) {
+                     open(aDoor, true);
+                 } else {
+                     goThrough(aDoor, com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.isManifest(manifest));
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDoorCardTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDoorCardTest.java
+index 85f45ea..eb426b5 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDoorCardTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDoorCardTest.java
+@@ -81,4 +81,23 @@ public class BitBrowserDoorCardTest {
+         assertNull(new NswpDoor("", "https://home.example/", "", "", "", "", "",
+                 "https://from.example", true, "", null).withCard(card).card());
+     }
++
++    /** wolvic 0087: a move within the page's own site goes straight through. */
++    @Test
++    public void aDoorWithinThePagesOwnSiteIsNoCrossing() {
++        assertTrue(new NswpDoor("", "https://game.example/hangar", "", "game.example", "game.example", "", "",
++                "https://game.example", false, "", url -> {}).isWithinSite());
++        assertTrue(new NswpDoor("", "https://GAME.example:443/retry?x=1", "", "", "", "", "",
++                "https://game.example", false, "", url -> {}).isWithinSite());
++        assertFalse(new NswpDoor("", "https://other.example/", "", "", "", "", "",
++                "https://game.example", false, "", url -> {}).isWithinSite());
++        assertFalse(new NswpDoor("", "https://shop.game.example/", "", "", "", "", "",
++                "https://game.example", false, "", url -> {}).isWithinSite());
++        assertFalse(new NswpDoor("", "https://game.example/", "", "", "", "", "",
++                "https://game.example", true, "", url -> {}).isWithinSite());
++        assertFalse(new NswpDoor("blocked", "https://game.example/", "", "", "", "", "",
++                "https://game.example", false, "", null).isWithinSite());
++        assertFalse(new NswpDoor("", "https://game.example/", "", "", "", "", "",
++                "", false, "", url -> {}).isWithinSite());
++    }
+ }
+-- 
+2.43.0
+
