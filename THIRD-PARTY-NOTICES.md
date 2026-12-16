@@ -31,3 +31,10 @@ FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
 OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
 WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF
 OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+## The QR code reader
+
+BitBrowser reads a phone's BitLogin QR code with ZXing's Java core, version 3.5.4
+(`com.google.zxing:core`, github.com/zxing/zxing), compiled into the app unchanged
+(wolvic patch 0061). Copyright the ZXing authors, under the Apache License, Version
+2.0: https://www.apache.org/licenses/LICENSE-2.0. The library ships no NOTICE file.
