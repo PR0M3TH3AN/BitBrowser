@@ -1,0 +1,413 @@
+From c5727d7f426abcfecf2de14cc5f3d02305343579 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 23:08:50 -0500
+Subject: [PATCH] BitBrowser: sign in with BitLogin at first launch, and a
+ BitLogin section in Settings
+
+The owner, 2026-12-15: "Can we have bitbrowser offer the user to login when
+its first launched? And there should be a login with bitlogin section in the
+settings." In the Orchestrator's shape:
+
+- The "Welcome to BitBrowser" screen's main button is "Sign in with your
+  phone", with a quieter "Not now". Both start BitBrowser (Not now never
+  closes it); Sign in then opens https://bitlogin.network/headset/, where
+  BitLogin's scan button reads the phone's QR code (wolvic 0057-0061). The
+  welcome shows once, so Not now never asks again at launch.
+- Settings has BitLogin first: "Sign in with your phone" (the same page),
+  "Your BitLogin account" (https://bitlogin.network/account/), and a line
+  saying sign-in works in every world that uses BitLogin. Whether you're
+  signed in is left to BitLogin's pages.
+- BitBrowser still holds no key, signer, account or signed-in state; it
+  only opens BitLogin's pages, in its own windows.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  3 ++
+ .../dialogs/LegalDocumentDialogWidget.java    | 48 +++++++++++++----
+ .../widgets/settings/BitLoginOptionsView.java | 53 ++++++++++++++++++
+ .../ui/widgets/settings/SettingsView.java     |  3 +-
+ .../ui/widgets/settings/SettingsWidget.java   | 11 ++++
+ .../wolvic/utils/BitBrowserBitLogin.java      | 16 ++++++
+ app/src/main/res/layout/options_bitlogin.xml  | 54 +++++++++++++++++++
+ app/src/main/res/layout/settings.xml          |  9 ++++
+ app/src/main/res/values/dimen.xml             |  2 +
+ app/src/main/res/values/strings.xml           |  7 +++
+ .../wolvic/utils/BitBrowserBitLoginTest.java  | 40 ++++++++++++++
+ 11 files changed, 236 insertions(+), 10 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+ create mode 100644 app/src/main/res/layout/options_bitlogin.xml
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index dba4ad7..77c9fbb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -572,6 +572,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 finish();
+             }
+         });
++        // BitBrowser (wolvic 0065): "Sign in with your phone" opens BitLogin's headset page.
++        termsServiceDialog.setSignInListener(() ->
++                openNewTabForeground(com.igalia.wolvic.utils.BitBrowserBitLogin.SIGN_IN_URL));
+         termsServiceDialog.attachToWindow(mWindows.getFocusedWindow());
+         termsServiceDialog.show(UIWidget.REQUEST_FOCUS);
+         return true;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/LegalDocumentDialogWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/LegalDocumentDialogWidget.java
+index 6d6d0dd..32ab15a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/LegalDocumentDialogWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/LegalDocumentDialogWidget.java
+@@ -41,6 +41,7 @@ public class LegalDocumentDialogWidget extends UIDialog {
+ 
+     private LegalDocument mLegalDocument;
+     private LegalDocumentDialogBinding mBinding;
++    private Runnable mSignIn;
+     private Delegate mDialogDelegate;
+ 
+     public LegalDocumentDialogWidget(Context aContext, LegalDocument legalDocument) {
+@@ -93,18 +94,42 @@ public class LegalDocumentDialogWidget extends UIDialog {
+             }
+             onDismiss();
+         });
++        if (mLegalDocument == LegalDocument.WELCOME) {
++            welcomeButtons();
++        }
++    }
++
++    /**
++     * BitBrowser (wolvic 0065): on the welcome, both buttons start BitBrowser; "Not now" never
++     * closes it, and "Sign in with your phone" then opens BitLogin's headset page.
++     */
++    private void welcomeButtons() {
++        mBinding.acceptButton.setOnClickListener(v -> {
++            if (mDialogDelegate != null) {
++                mDialogDelegate.onUserResponse(true);
++            }
++            onDismiss();
++            if (mSignIn != null) {
++                mSignIn.run();
++            }
++        });
++        mBinding.declineButton.setOnClickListener(v -> {
++            if (mDialogDelegate != null) {
++                mDialogDelegate.onUserResponse(true);
++            }
++            onDismiss();
++        });
+     }
+ 
+     private void showAsWelcome(LayoutInflater inflater) {
+-        mBinding.declineButton.setVisibility(View.GONE);
+-        mBinding.acceptButton.setText(R.string.bitbrowser_welcome_start);
+-        ConstraintLayout.LayoutParams start = (ConstraintLayout.LayoutParams) mBinding.acceptButton.getLayoutParams();
+-        start.startToEnd = ConstraintLayout.LayoutParams.UNSET;
+-        start.startToStart = ConstraintLayout.LayoutParams.PARENT_ID;
+-        start.topToTop = ConstraintLayout.LayoutParams.UNSET;
+-        start.topToBottom = R.id.scrollbar;
+-        start.bottomToTop = R.id.testBuildNote;
+-        mBinding.acceptButton.setLayoutParams(start);
++        // BitBrowser (wolvic 0065): the main button signs in with BitLogin (the owner,
++        // 2026-12-15); the quieter one is "Not now". Either one starts BitBrowser.
++        mBinding.acceptButton.setText(R.string.bitbrowser_sign_in_with_phone);
++        mBinding.declineButton.setText(R.string.bitbrowser_welcome_not_now);
++        ViewGroup.LayoutParams wide = mBinding.acceptButton.getLayoutParams();
++        wide.width = WidgetPlacement.pixelDimension(getContext(), R.dimen.bitbrowser_welcome_sign_in_width);
++        mBinding.acceptButton.setLayoutParams(wide);
++
+         if (!BuildConfig.BITBROWSER_LOG_TO.isEmpty()) {
+             mBinding.testBuildNote.setVisibility(View.VISIBLE);
+             android.widget.TextView title = mBinding.scrollbar.findViewById(R.id.welcomeTitle);
+@@ -126,6 +151,11 @@ public class LegalDocumentDialogWidget extends UIDialog {
+         mDialogDelegate = delegate;
+     }
+ 
++    /** BitBrowser (wolvic 0065): what the welcome's "Sign in with your phone" does, after Start. */
++    public void setSignInListener(Runnable signIn) {
++        mSignIn = signIn;
++    }
++
+     @Override
+     public void onWorldClick() {
+         // ignored: this is a modal dialog
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+new file mode 100644
+index 0000000..e456f87
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+@@ -0,0 +1,53 @@
++package com.igalia.wolvic.ui.widgets.settings;
++
++import android.content.Context;
++import android.graphics.Point;
++import android.view.LayoutInflater;
++
++import androidx.databinding.DataBindingUtil;
++
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.databinding.OptionsBitloginBinding;
++import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
++import com.igalia.wolvic.ui.widgets.WidgetPlacement;
++import com.igalia.wolvic.utils.BitBrowserBitLogin;
++
++/**
++ * BitBrowser (wolvic 0065): Settings › BitLogin. Two of BitLogin's own pages, opened in a tab;
++ * whether you're signed in is BitLogin's page to say, not BitBrowser's.
++ */
++public class BitLoginOptionsView extends SettingsView {
++
++    private OptionsBitloginBinding mBinding;
++
++    public BitLoginOptionsView(Context aContext, WidgetManagerDelegate aWidgetManager) {
++        super(aContext, aWidgetManager);
++        updateUI();
++    }
++
++    @Override
++    protected void updateUI() {
++        super.updateUI();
++        LayoutInflater inflater = LayoutInflater.from(getContext());
++        mBinding = DataBindingUtil.inflate(inflater, R.layout.options_bitlogin, this, true);
++        mBinding.headerLayout.setBackClickListener(view -> onDismiss());
++        mBinding.signInButton.setOnClickListener(v -> open(BitBrowserBitLogin.SIGN_IN_URL));
++        mBinding.accountButton.setOnClickListener(v -> open(BitBrowserBitLogin.ACCOUNT_URL));
++    }
++
++    private void open(String url) {
++        mWidgetManager.openNewTabForeground(url);
++        exitWholeSettings();
++    }
++
++    @Override
++    public Point getDimensions() {
++        return new Point(WidgetPlacement.dpDimension(getContext(), R.dimen.settings_dialog_width),
++                WidgetPlacement.dpDimension(getContext(), R.dimen.settings_dialog_height));
++    }
++
++    @Override
++    protected SettingViewType getType() {
++        return SettingViewType.BITLOGIN;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsView.java
+index 7113041..ec3ab96 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsView.java
+@@ -41,7 +41,8 @@ public abstract class SettingsView extends FrameLayout {
+         SEARCH_ENGINE_EDIT,
+         CUSTOM_SEARCH_ENGINES,
+         TERMS_OF_SERVICE,
+-        PRIVACY_POLICY
++        PRIVACY_POLICY,
++        BITLOGIN
+     }
+ 
+     protected Delegate mDelegate;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsWidget.java
+index 0f7cf0a..fe38c0a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsWidget.java
+@@ -148,6 +148,14 @@ public class SettingsWidget extends UIDialog implements SettingsView.Delegate {
+             onLanguageOptionsClick();
+         });
+ 
++        // BitBrowser (wolvic 0065): BitLogin, first in Settings.
++        mBinding.bitloginButton.setOnClickListener(view -> {
++            if (mAudio != null) {
++                mAudio.playSound(AudioEngine.Sound.CLICK);
++            }
++            showView(SettingsView.SettingViewType.BITLOGIN);
++        });
++
+         mBinding.privacyButton.setOnClickListener(view -> {
+             if (mAudio != null) {
+                 mAudio.playSound(AudioEngine.Sound.CLICK);
+@@ -470,6 +478,9 @@ public class SettingsWidget extends UIDialog implements SettingsView.Delegate {
+             case PRIVACY:
+                 showView(new PrivacyOptionsView(getContext(), mWidgetManager));
+                 break;
++            case BITLOGIN:
++                showView(new BitLoginOptionsView(getContext(), mWidgetManager));
++                break;
+             case POPUP_EXCEPTIONS:
+                 showView(new SitePermissionsOptionsView(getContext(), mWidgetManager, SitePermission.SITE_PERMISSION_POPUP));
+                 break;
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+new file mode 100644
+index 0000000..0bcf4c8
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+@@ -0,0 +1,16 @@
++package com.igalia.wolvic.utils;
++
++/**
++ * BitBrowser (wolvic 0065): the BitLogin pages BitBrowser opens, at first launch and from
++ * Settings › BitLogin (the owner, 2026-12-15). BitBrowser only opens them: it holds no key,
++ * signer, account or signed-in state. The sign-in page is one where the headset may read the
++ * phone's QR code (BitBrowserQrScan.isScanPage).
++ */
++public final class BitBrowserBitLogin {
++    /** Sign in with your phone: BitLogin's headset page, whose scan button reads the phone's code. */
++    public static final String SIGN_IN_URL = "https://bitlogin.network/headset/";
++    /** Your BitLogin account: BitLogin's own account page (its /connect/; there's no /account/). */
++    public static final String ACCOUNT_URL = "https://bitlogin.network/connect/";
++
++    private BitBrowserBitLogin() {}
++}
+diff --git a/app/src/main/res/layout/options_bitlogin.xml b/app/src/main/res/layout/options_bitlogin.xml
+new file mode 100644
+index 0000000..ca90ee3
+--- /dev/null
++++ b/app/src/main/res/layout/options_bitlogin.xml
+@@ -0,0 +1,54 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- BitBrowser (wolvic 0065): Settings › BitLogin. -->
++<layout xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:app="http://schemas.android.com/apk/res-auto">
++
++    <androidx.constraintlayout.widget.ConstraintLayout
++        android:layout_width="@dimen/settings_dialog_width"
++        android:layout_height="@dimen/settings_dialog_height"
++        android:background="@drawable/dialog_background"
++        android:paddingStart="30dp"
++        android:paddingEnd="30dp">
++
++        <com.igalia.wolvic.ui.widgets.settings.SettingsHeader
++            android:id="@+id/header_layout"
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            app:helpVisibility="gone"
++            app:layout_constraintEnd_toEndOf="parent"
++            app:layout_constraintStart_toStartOf="parent"
++            app:layout_constraintTop_toTopOf="parent"
++            app:title="@string/bitbrowser_bitlogin_title" />
++
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="10dp"
++            android:orientation="vertical"
++            app:layout_constraintEnd_toEndOf="parent"
++            app:layout_constraintStart_toStartOf="parent"
++            app:layout_constraintTop_toBottomOf="@id/header_layout">
++
++            <TextView
++                style="@style/settingsText"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:paddingBottom="10dp"
++                android:text="@string/bitbrowser_bitlogin_explain" />
++
++            <com.igalia.wolvic.ui.views.settings.ButtonSetting
++                android:id="@+id/signInButton"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:buttonText="@string/bitbrowser_bitlogin_open"
++                app:description="@string/bitbrowser_sign_in_with_phone" />
++
++            <com.igalia.wolvic.ui.views.settings.ButtonSetting
++                android:id="@+id/accountButton"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:buttonText="@string/bitbrowser_bitlogin_open"
++                app:description="@string/bitbrowser_bitlogin_account" />
++        </LinearLayout>
++    </androidx.constraintlayout.widget.ConstraintLayout>
++</layout>
+diff --git a/app/src/main/res/layout/settings.xml b/app/src/main/res/layout/settings.xml
+index 8c33cd9..d4aed94 100644
+--- a/app/src/main/res/layout/settings.xml
++++ b/app/src/main/res/layout/settings.xml
+@@ -151,6 +151,15 @@
+                         android:layout_height="wrap_content"
+                         android:orientation="horizontal">
+ 
++                        <!-- BitBrowser (wolvic 0065): BitLogin, first. -->
++                        <com.igalia.wolvic.ui.views.HoneycombButton
++                            android:id="@+id/bitloginButton"
++                            style="?attr/honeycombButtonStyle"
++                            app:honeycombButtonIcon="@drawable/ic_icon_settings_account"
++                            app:honeycombButtonText="@string/bitbrowser_bitlogin_title"
++                            app:honeycombButtonTextSize="@dimen/settings_main_button_text_width"
++                            app:honeycombButtonIconHover="false" />
++
+                         <com.igalia.wolvic.ui.views.HoneycombButton
+                             android:id="@+id/languageButton"
+                             style="?attr/honeycombButtonStyle"
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index 6ff0aea..845697a 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -335,4 +335,6 @@
+     <dimen name="addon_item_title_size">20sp</dimen>
+     <dimen name="addon_item_body_size">16sp</dimen>
+     <dimen name="addon_item_users_size">12sp</dimen>
++    <!-- BitBrowser (wolvic 0065): the welcome's "Sign in with your phone". -->
++    <dimen name="bitbrowser_welcome_sign_in_width">220dp</dimen>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 8d742bf..1cf7d38 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2610,6 +2610,13 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+ 
+     <!-- These strings are displayed in the privacy dialog on first launch. -->
+     <!-- BitBrowser's first-launch screen and licences (the owner, 2026-12-11). -->
++    <!-- BitBrowser (wolvic 0065): signing in with BitLogin, at first launch and in Settings. -->
++    <string name="bitbrowser_sign_in_with_phone">Sign in with your phone</string>
++    <string name="bitbrowser_welcome_not_now">Not now</string>
++    <string name="bitbrowser_bitlogin_title">BitLogin</string>
++    <string name="bitbrowser_bitlogin_explain">Sign in once with BitLogin, and it works in every world that uses BitLogin. BitLogin\'s own pages say whether you\'re signed in; BitBrowser keeps no account or key.</string>
++    <string name="bitbrowser_bitlogin_account">Your BitLogin account</string>
++    <string name="bitbrowser_bitlogin_open">Open</string>
+     <string name="bitbrowser_welcome_title">Welcome to BitBrowser</string>
+     <string name="bitbrowser_welcome_title_dev">Welcome to BitBrowser Dev</string>
+     <string name="bitbrowser_welcome_body">A free, open-source browser for walking the spatial web. Built on Wolvic, by Igalia, and on Chromium. Not made or endorsed by Igalia, Mozilla, Google or Meta.</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+new file mode 100644
+index 0000000..f7a938a
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+@@ -0,0 +1,40 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import android.net.Uri;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++/** BitBrowser (wolvic 0065): the BitLogin pages opened at first launch and from Settings. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserBitLoginTest {
++
++    @Test
++    public void signInOpensAPageWhereTheHeadsetMayReadThePhonesCode() {
++        assertTrue(BitBrowserQrScan.isScanPage(BitBrowserBitLogin.SIGN_IN_URL, ""));
++    }
++
++    @Test
++    public void bothAreBitLoginsOwnHttpsPages() {
++        for (String url : new String[]{BitBrowserBitLogin.SIGN_IN_URL, BitBrowserBitLogin.ACCOUNT_URL}) {
++            Uri uri = Uri.parse(url);
++            assertEquals("https", uri.getScheme());
++            assertEquals("bitlogin.network", uri.getHost());
++            assertEquals(-1, uri.getPort());
++        }
++    }
++
++    @Test
++    public void theyAreTwoDifferentPages() {
++        assertFalse(BitBrowserBitLogin.SIGN_IN_URL.equals(BitBrowserBitLogin.ACCOUNT_URL));
++    }
++}
+-- 
+2.43.0
+
