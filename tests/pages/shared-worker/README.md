@@ -7,6 +7,8 @@ only files in this folder and talks to nothing else.
 2. Serve this folder over https at two origins: the BitLogin stand-in (A) and another site (B).
    Send A's files with `Content-Security-Policy: worker-src 'self'` to match BitLogin.
 3. Open `A/index.html` top-level, and `B/frame.html?at=A/index.html` for the frame case.
-4. Each row says whether the worker answered a ping and whether `error` fired (case d doesn't answer
+4. Cases d and e both load the keeper's own script (d exactly as today; e as a plain module
+   SharedWorker). Opened top-level at A, they are the first-party case, as on /headset/ and /connect/.
+5. Each row says whether the worker answered a ping and whether `error` fired (case d doesn't answer
    pings: "loaded" means no error event in 8 s). Record each console line too.
-5. Do the same in desktop Chromium as the control.
+6. Do the same in desktop Chromium as the control.
