@@ -60,6 +60,36 @@ Each step changes one thing, in its own build, compared with the build before.
 4. **Foveation**, verified on the device's own counters (the logs so far all
    show `Fov=0`), not by the page asking for it.
 
+## Found in the 19i review (2026-12-16)
+
+A read-only review of 19i found these in the code. Each needs a headset
+measurement before a change, and none comes with a promised frame rate.
+
+- **The badge measured the wrong thing, and wasn't drawn.** It counts the
+  headset's frame opportunities, so it can say 72 while a world makes far
+  fewer fresh frames. It sat in the door's scene, which isn't drawn while a
+  world runs; wolvic 0076 draws it over the world. Next: show the world's own
+  fresh frames beside the headset's rate, with dropped and stale frames, CPU
+  and GPU frame time, GPU use and temperature. Most of it is already
+  measured in `BitBrowserPerf` and `BrowserWorld`.
+- **The GPU timer ran on every eye of every frame.** wolvic 0076 times one
+  draw in eight.
+- **Chromium's stereo eye rectangles are dropped.** The engine receives
+  them, but Wolvic assumes two equal halves. Restore the backed-out
+  rectangle fixes (step 3 above) before any automatic scale.
+- **The immersive path can wait up to 250 ms for a world's frame**
+  (`wvr_manager.cc`). Look at a deadline-aware hand-off, so a slow world
+  can't hold up the browser's own panels.
+- **Every immersive frame is copied once more** into an intermediate
+  texture (`ExternalBlitter`, `ExternalVR`). Measure the copy (the blit
+  timer's minute line) before trying to render straight into the OpenXR
+  swapchain.
+- **A shader wasn't freed on shutdown** (the blitter checked the wrong one).
+  Fixed in wolvic 0076.
+
+Order: the badge first, so the rest can be measured; then eye rectangles;
+then the 250 ms wait; then the copy; then automatic scale and foveation.
+
 ## Kept as they are
 
 - **WebGL 2 stays the baseline.** WebGPU compute working on the headset
