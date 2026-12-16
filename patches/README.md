@@ -178,6 +178,8 @@ microphone says so on arrival and in Menu, which can stop allowing it; the
 world's name and load under the door while it loads; a frame-rate badge for
 world makers in Developer options; and "Report this world", hidden until
 BitPortal's report page is live (wolvic 0071).
+A downloaded app keeps its own name (GitHub's redirect had made it ".bin")
+and opens in the headset's installer from the downloads list (wolvic 0072).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

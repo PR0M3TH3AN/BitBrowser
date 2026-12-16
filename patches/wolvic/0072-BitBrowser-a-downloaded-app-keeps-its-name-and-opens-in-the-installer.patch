@@ -1,0 +1,223 @@
+From a3ce2e729e75286dd3c108d881a125517d96debb Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:24:42 -0500
+Subject: [PATCH] BitBrowser: a downloaded app keeps its name and opens in the
+ installer
+
+The owner's 19h download from GitHub saved as "<id>.bin" (2026-12-16:
+"why is it a .bin? i cant even install that"). The Chromium backend gives
+Wolvic only the final address, with no headers; after GitHub's redirect
+its last part has no extension, so Android's guess was .bin. Wolvic also
+read the type under the wrong key ("content/type").
+
+- The name comes from the headers whatever their case, or else from a
+  storage address's own query (response-content-disposition/-type, or
+  Azure's rscd/rsct), as GitHub's redirect carries them.
+- An APK by type always ends .apk, and is recorded as an app.
+- The downloads list hands an app to the headset's installer by its name
+  or by the type the server sent, so a .bin already saved installs too.
+
+Tests: BitBrowserDownloadNameTest (4).
+---
+ .../downloads/BitBrowserDownloadName.java     | 79 +++++++++++++++++++
+ .../igalia/wolvic/downloads/DownloadJob.java  | 16 ++--
+ .../ui/views/library/DownloadsView.java       |  2 +-
+ .../downloads/BitBrowserDownloadNameTest.java | 60 ++++++++++++++
+ 4 files changed, 149 insertions(+), 8 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/downloads/BitBrowserDownloadName.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/downloads/BitBrowserDownloadNameTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/BitBrowserDownloadName.java b/app/src/common/shared/com/igalia/wolvic/downloads/BitBrowserDownloadName.java
+new file mode 100644
+index 0000000..25b7d87
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/BitBrowserDownloadName.java
+@@ -0,0 +1,79 @@
++package com.igalia.wolvic.downloads;
++
++import android.net.Uri;
++import android.webkit.URLUtil;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * BitBrowser (wolvic 0072): a download's file name. The Chromium backend hands Wolvic only the
++ * final address, with no headers; after GitHub's redirect that is a storage address whose last
++ * part has no extension, so Android named the 19h APK "<id>.bin" (the owner, 2026-12-16: "why
++ * is it a .bin? i cant even install that"). Storage addresses carry the real name and type in
++ * their query (response-content-disposition, response-content-type): those are read first. An
++ * APK always ends ".apk".
++ */
++public final class BitBrowserDownloadName {
++    public static final String APK_TYPE = "application/vnd.android.package-archive";
++
++    private BitBrowserDownloadName() {}
++
++    /** A header by name, whatever its case. */
++    static @Nullable String header(@Nullable Map<String, String> headers, @NonNull String name) {
++        if (headers == null) {
++            return null;
++        }
++        for (Map.Entry<String, String> e : headers.entrySet()) {
++            if (e.getKey() != null && e.getKey().equalsIgnoreCase(name)) {
++                return e.getValue();
++            }
++        }
++        return null;
++    }
++
++    public static @NonNull String name(@NonNull String url, @Nullable Map<String, String> headers) {
++        String disposition = header(headers, "content-disposition");
++        String type = header(headers, "content-type");
++        Uri uri = Uri.parse(url);
++        if (uri.isHierarchical()) {
++            if (disposition == null) {
++                disposition = uri.getQueryParameter("response-content-disposition");
++            }
++            if (disposition == null) {
++                disposition = uri.getQueryParameter("rscd"); // Azure's spelling
++            }
++            if (type == null) {
++                type = uri.getQueryParameter("response-content-type");
++            }
++            if (type == null) {
++                type = uri.getQueryParameter("rsct");
++            }
++        }
++        if (type != null) {
++            int semi = type.indexOf(';');
++            type = (semi >= 0 ? type.substring(0, semi) : type).trim().toLowerCase(Locale.ROOT);
++        }
++        String name = URLUtil.guessFileName(url, disposition == null ? null : Uri.decode(disposition), type);
++        return fixApk(name, type);
++    }
++
++    /** An APK named anything else (".bin", no extension) ends ".apk". */
++    static @NonNull String fixApk(@NonNull String name, @Nullable String type) {
++        if (!APK_TYPE.equals(type) || name.toLowerCase(Locale.ROOT).endsWith(".apk")) {
++            return name;
++        }
++        int dot = name.lastIndexOf('.');
++        String base = dot > 0 ? name.substring(0, dot) : name;
++        return base + ".apk";
++    }
++
++    /** Whether a finished download is an app: by its name, or the type the server sent. */
++    public static boolean isApk(@Nullable String filename, @Nullable String mediaType) {
++        return (filename != null && filename.toLowerCase(Locale.ROOT).endsWith(".apk"))
++                || APK_TYPE.equals(mediaType);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadJob.java b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadJob.java
+index 0e422eb..8c825f4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadJob.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadJob.java
+@@ -46,13 +46,15 @@ public class DownloadJob {
+         DownloadJob job = new DownloadJob();
+         job.mUri = uri;
+         job.mContentLength = 0;
+-        if (headers != null) {
+-            // TODO: We may want to create our own Content-Disposition parser, instead of relying on Android.
+-            String contentDisposition = Uri.decode(headers.get("content-disposition"));
+-            job.mFilename = URLUtil.guessFileName(uri, contentDisposition, headers.get("content/type"));
+-            job.mContentLength = guessFileSize(headers.get("content-length"));
+-        } else {
+-            job.mFilename = URLUtil.guessFileName(uri, null, null);
++        // BitBrowser (wolvic 0072): the name from the headers in any case, or from a storage
++        // address's own query; an APK always ends ".apk" (BitBrowserDownloadName).
++        job.mFilename = BitBrowserDownloadName.name(uri, headers);
++        job.mContentLength = guessFileSize(BitBrowserDownloadName.header(headers, "content-length"));
++        String type = BitBrowserDownloadName.header(headers, "content-type");
++        if (BitBrowserDownloadName.APK_TYPE.equals(type)
++                || job.mFilename.toLowerCase(java.util.Locale.ROOT).endsWith(".apk")) {
++            // The system download manager then records it as an app, whatever the server says.
++            job.mContentType = BitBrowserDownloadName.APK_TYPE;
+         }
+         job.mTitle = job.mFilename;
+         job.mDescription = job.mFilename;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/library/DownloadsView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/library/DownloadsView.java
+index 56d9f19..6efd525 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/library/DownloadsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/library/DownloadsView.java
+@@ -201,7 +201,7 @@ public class DownloadsView extends LibraryView implements DownloadsManager.Downl
+                             null
+                     );
+                 }
+-            } else if (item.getFilename() != null && item.getFilename().toLowerCase().endsWith(".apk")) {
++            } else if (com.igalia.wolvic.downloads.BitBrowserDownloadName.isApk(item.getFilename(), item.getMediaType())) {
+                 // BitBrowser: an app is handed to the headset's installer, which asks the
+                 // visitor itself; opening it as a page did nothing.
+                 try {
+diff --git a/app/src/test/java/com/igalia/wolvic/downloads/BitBrowserDownloadNameTest.java b/app/src/test/java/com/igalia/wolvic/downloads/BitBrowserDownloadNameTest.java
+new file mode 100644
+index 0000000..dbe3a46
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/downloads/BitBrowserDownloadNameTest.java
+@@ -0,0 +1,60 @@
++package com.igalia.wolvic.downloads;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.Map;
++
++/** BitBrowser (wolvic 0072): a download keeps its real name; an APK ends ".apk". */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserDownloadNameTest {
++    // The shape of GitHub's release redirect (2026-12-16), signatures left out.
++    private static final String GITHUB = "https://release-assets.githubusercontent.com/github-production-release-asset/1/b6cd28fd"
++            + "?sp=r&rscd=attachment%3B+filename%3Dbitbrowser-dev-2026-12-19h.apk"
++            + "&rsct=application%2Fvnd.android.package-archive"
++            + "&response-content-disposition=attachment%3B%20filename%3Dbitbrowser-dev-2026-12-19h.apk"
++            + "&response-content-type=application%2Fvnd.android.package-archive";
++
++    @Test
++    public void githubsRedirectKeepsTheApksName() {
++        assertEquals("bitbrowser-dev-2026-12-19h.apk",
++                BitBrowserDownloadName.name(GITHUB, Collections.emptyMap()));
++        assertEquals("bitbrowser-dev-2026-12-19h.apk", BitBrowserDownloadName.name(GITHUB, null));
++    }
++
++    @Test
++    public void headersCountWhateverTheirCase() {
++        Map<String, String> headers = new HashMap<>();
++        headers.put("Content-Disposition", "attachment; filename=world.zip");
++        assertEquals("world.zip", BitBrowserDownloadName.name("https://h.example/dl/123", headers));
++        assertEquals("attachment; filename=world.zip", BitBrowserDownloadName.header(headers, "content-disposition"));
++    }
++
++    @Test
++    public void anApkNamedOtherwiseEndsDotApk() {
++        assertEquals("abc.apk", BitBrowserDownloadName.fixApk("abc.bin", BitBrowserDownloadName.APK_TYPE));
++        assertEquals("abc.apk", BitBrowserDownloadName.fixApk("abc", BitBrowserDownloadName.APK_TYPE));
++        assertEquals("abc.bin", BitBrowserDownloadName.fixApk("abc.bin", null));
++        assertEquals("x.apk", BitBrowserDownloadName.name("https://h.example/dl/x?response-content-type="
++                + "application%2Fvnd.android.package-archive", null));
++    }
++
++    @Test
++    public void theInstallerIsOfferedForAnApkByNameOrType() {
++        assertTrue(BitBrowserDownloadName.isApk("a.APK", null));
++        assertTrue(BitBrowserDownloadName.isApk("a.bin", BitBrowserDownloadName.APK_TYPE));
++        assertFalse(BitBrowserDownloadName.isApk("a.bin", "application/octet-stream"));
++        assertFalse(BitBrowserDownloadName.isApk(null, null));
++    }
++}
+-- 
+2.43.0
+
