@@ -422,7 +422,7 @@ def _num(world, key, unit="", digits=0):
 PERF_COLUMNS = (
     ("When", lambda w: datetime.datetime.fromtimestamp(w["end"] / 1000).strftime("%m-%d %H:%M")
         if isinstance(w.get("end"), (int, float)) and not isinstance(w.get("end"), bool) else ""),
-    ("World", lambda w: str(w.get("title") or "")),
+    ("World", lambda w: str(w.get("title") or "") + (" (still open)" if w.get("open") is True else "")),
     ("Where", lambda w: _place(w.get("url"))),
     ("naddr", lambda w: (str(w.get("naddr"))[:16] + "…") if w.get("naddr") else ""),
     ("Secs", lambda w: _num(w, "seconds")),
@@ -466,6 +466,19 @@ def perf_page(worlds):
             "<p>One row per visit, newest first. The headset's real frame rate, the page's own WebXR rate, "
             "and its load, memory and heat. <a href=\"/\">Back</a></p>"
             f"<table><tr>{head}</tr>{body}</table></body></html>")
+
+
+def latest_visits(worlds):
+    """Each visit's newest record only, in the order of those records. A visit
+    still going on is written every minute marked "open" (wolvic 0062), and
+    its later records (the same start and address) supersede it."""
+    latest = {}
+    for i, world in enumerate(worlds):
+        start = world.get("start")
+        key = (start, world.get("url")) if isinstance(start, (int, float)) else ("#", i)
+        latest.pop(key, None)
+        latest[key] = world
+    return list(latest.values())
 
 
 def read_perf():
@@ -654,7 +667,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/newest.json":
             return self.newest_json()
         if self.path == "/perf":
-            return self.reply(200, perf_page(read_perf()).encode(), "text/html; charset=utf-8")
+            return self.reply(200, perf_page(latest_visits(read_perf())).encode(), "text/html; charset=utf-8")
         if self.path == "/meter":
             note("meter page opened from " + self.client_address[0])
             return self.reply(200, METER_PAGE.encode(), "text/html; charset=utf-8")
