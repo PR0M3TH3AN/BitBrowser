@@ -1,4 +1,4 @@
-From 2966260f505d3f29f420aed92a98601e7aacfb8e Mon Sep 17 00:00:00 2001
+From e106e35024bdb5b6b39cb5b5bf14064b6fced0ed Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 00:45:33 -0500
 Subject: [PATCH] BitBrowser: BitLogin's own pages tell the browser who is
@@ -24,12 +24,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  wolvic/bitbrowser/nswp.mojom                  |  7 ++
  wolvic/bitbrowser/nswp_host.cc                | 41 +++++++++++
  wolvic/bitbrowser/nswp_host.h                 |  4 ++
- wolvic/bitbrowser/nswp_scan.h                 | 39 +++++++++++
+ wolvic/bitbrowser/nswp_scan.h                 | 40 +++++++++++
  .../browser/wolvic_web_contents_delegate.cc   | 11 +++
  wolvic/browser/wolvic_web_contents_delegate.h |  4 ++
  .../wolvic/WolvicWebContentsDelegate.java     | 21 ++++++
- wolvic/renderer/bitbrowser_nswp_bridge.cc     | 68 ++++++++++++++++++-
- 8 files changed, 193 insertions(+), 2 deletions(-)
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     | 69 ++++++++++++++++++-
+ 8 files changed, 195 insertions(+), 2 deletions(-)
 
 diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
 index c2dc877c08..4b85403153 100644
@@ -127,23 +127,21 @@ index 19ed50a904..94043d7ce4 100644
    // The browser says the door the shown page asked for won't open: the page's
    // nswp.navigate settles false.
 diff --git a/wolvic/bitbrowser/nswp_scan.h b/wolvic/bitbrowser/nswp_scan.h
-index 9f6389fd08..afea22d98c 100644
+index 9f6389fd08..dc2e70338b 100644
 --- a/wolvic/bitbrowser/nswp_scan.h
 +++ b/wolvic/bitbrowser/nswp_scan.h
-@@ -14,8 +14,12 @@
- #define WOLVIC_BITBROWSER_NSWP_SCAN_H_
+@@ -15,6 +15,10 @@
  
  #include <cstddef>
-+#include <cstring>
  #include <string>
- 
++#include <string_view>
++
 +#include "base/strings/string_util.h"
 +#include "base/strings/utf_string_conversions.h"
-+
+ 
  class GURL;
  
- namespace base {
-@@ -46,6 +50,41 @@ void AppendScanSwitch(base::CommandLine* command_line);
+@@ -46,6 +50,42 @@ void AppendScanSwitch(base::CommandLine* command_line);
  inline constexpr char kBitLoginGrantedSwitch[] = "bitbrowser-bitlogin-granted";
  inline constexpr char kBitLoginOrigin[] = "https://bitlogin.network";
  
@@ -153,8 +151,9 @@ index 9f6389fd08..afea22d98c 100644
 +  if (text.size() != 63 || text.compare(0, 5, "npub1") != 0) {
 +    return false;
 +  }
++  constexpr std::string_view kBech32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
 +  for (size_t i = 5; i < text.size(); ++i) {
-+    if (!std::strchr("qpzry9x8gf2tvdw0s3jn54khce6mua7l", text[i]) || !text[i]) {
++    if (kBech32.find(text[i]) == std::string_view::npos) {
 +      return false;
 +    }
 +  }
@@ -255,7 +254,7 @@ index f21f397e3e..28cab7e3c5 100644
       * BitBrowser: a door taken in VR failed to open, or the world stopped ({@code crashed}).
       * VR is held; the browser shows its own panel there and the visitor chooses: go back, try
 diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
-index 6097ac3aed..1448610f90 100644
+index 6097ac3aed..3a1267cc31 100644
 --- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
 +++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
 @@ -1,6 +1,7 @@
@@ -266,7 +265,7 @@ index 6097ac3aed..1448610f90 100644
  #include <string>
  
  #include "base/command_line.h"
-@@ -193,6 +194,64 @@ void ShowArrival(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -193,6 +194,65 @@ void ShowArrival(const v8::FunctionCallbackInfo<v8::Value>& info) {
        v8::Global<v8::Promise::Resolver>(isolate, resolver)));
  }
  
@@ -288,7 +287,8 @@ index 6097ac3aed..1448610f90 100644
 +  if (static_cast<size_t>(string->Length()) > max) {
 +    return std::string();
 +  }
-+  return *v8::String::Utf8Value(isolate, string);
++  v8::String::Utf8Value utf8(isolate, string);
++  return *utf8 ? std::string(*utf8, utf8.length()) : std::string();
 +}
 +
 +void SignedIn(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -331,7 +331,7 @@ index 6097ac3aed..1448610f90 100644
  // scanCode() (chromium 0029): BitLogin's headset sign-in page asks for the
  // phone's QR code. Resolves with its text, or null. Defined only on that page.
  void ScanCode(const v8::FunctionCallbackInfo<v8::Value>& info) {
-@@ -326,10 +385,15 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+@@ -326,10 +386,15 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
    if (MeterOn()) {
      AddMethod(context, nswp, "meter", &Meter, this);
    }

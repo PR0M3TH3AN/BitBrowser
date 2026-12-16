@@ -1,0 +1,112 @@
+From c1c0138d7e9e4c4f79ebf16eb9414a0b47ee61b5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:28:08 -0500
+Subject: [PATCH] BitBrowser: coming back to BitBrowser checks for a newer
+ build again
+
+The headset keeps BitBrowser running for hours, and the update check ran
+once a launch: the owner's 19f asked the laptop at 00:36 (19f, the newest
+then), and never again while 19h sat on the laptop (2026-12-16). Now
+each return to BitBrowser asks again, at most every two minutes (the site
+still at most once a day). A build already offered this launch isn't
+offered again by an automatic check; Check for updates now always asks.
+
+Tests: BitBrowserDevUpdateTest +1.
+---
+ .../wolvic/utils/BitBrowserDevUpdate.java     | 32 +++++++++++++++++--
+ .../wolvic/utils/BitBrowserDevUpdateTest.java |  9 ++++++
+ 2 files changed, 38 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+index b1c2540..81b56f1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserDevUpdate.java
+@@ -75,6 +75,15 @@ public final class BitBrowserDevUpdate {
+     private static final long MAX_JSON = 64 * 1024;
+     private static final long FIRST_CHECK_MS = 20000;
+     private static final long WORLD_RETRY_MS = 60000;
++    /**
++     * wolvic 0073: the headset keeps BitBrowser running for hours, so "once a launch" could mean
++     * never (2026-12-16: 19h sat on the laptop and the owner's 19f never asked). Coming back to
++     * BitBrowser checks again, at most this often; the site still at most once a day (due()).
++     */
++    static final long RESUME_GAP_MS = 2 * 60 * 1000;
++    private static long sLastAskMs = -RESUME_GAP_MS;
++    /** The build offered or being installed this launch: a later automatic check leaves it be. */
++    private static String sOffered;
+     private static final long DAY_MS = 24L * 60 * 60 * 1000;
+     private static final int MAX_NOTES = 200;
+     /** The one fixed address the testers' builds ask; the Orchestrator publishes it with each release. */
+@@ -161,16 +170,31 @@ public final class BitBrowserDevUpdate {
+     /** At launch: clears an old download, then checks once, 20 s in, if the setting allows. */
+     public static void checkSoon(@NonNull Activity activity) {
+         launched(activity);
+-        if (!available(activity) || sScheduled
+-                || !SettingsStore.getInstance(activity).isBitBrowserUpdateCheckEnabled()) {
++        if (!available(activity) || !SettingsStore.getInstance(activity).isBitBrowserUpdateCheckEnabled()) {
++            return;
++        }
++        if (sScheduled) {
++            long now = android.os.SystemClock.elapsedRealtime();
++            if (resumeDue(sLastAskMs, now)) {
++                sLastAskMs = now;
++                log("check: back in BitBrowser, asking again");
++                sMain.postDelayed(() -> check(activity, false), 3000);
++            }
+             return;
+         }
+         sScheduled = true;
++        sLastAskMs = android.os.SystemClock.elapsedRealtime();
+         File dir = new File(activity.getFilesDir(), DIR);
+         sWork.execute(() -> deleteAll(dir));
+         sMain.postDelayed(() -> check(activity, false), FIRST_CHECK_MS);
+     }
+ 
++    /** wolvic 0073: whether coming back to BitBrowser asks again (elapsed-realtime clock). */
++    @VisibleForTesting
++    static boolean resumeDue(long lastAskMs, long nowMs) {
++        return nowMs - lastAskMs >= RESUME_GAP_MS || nowMs < lastAskMs;
++    }
++
+     /** From Settings: checks now, and says so when this is already the newest. */
+     public static void checkNow(@NonNull Activity activity) {
+         if (available(activity)) {
+@@ -216,7 +240,8 @@ public final class BitBrowserDevUpdate {
+             log("check (" + source + "): newest is " + info.name + " (" + info.sha256.substring(0, 12) + "…), this is "
+                     + (own == null ? "?" : own.substring(0, 12) + "…") + ", newer: " + newer);
+             sMain.post(() -> {
+-                if (newer && (asked || !quiet(prefs, source, info.sha256, System.currentTimeMillis()))) {
++                if (newer && (asked || (!quiet(prefs, source, info.sha256, System.currentTimeMillis())
++                        && !info.sha256.equals(sOffered)))) {
+                     offer(activity, info, source);
+                 } else if (asked) {
+                     say(activity, source == Source.LAPTOP ? "You have the newest test build" : "BitBrowser is up to date",
+@@ -318,6 +343,7 @@ public final class BitBrowserDevUpdate {
+         if (window == null) {
+             return;
+         }
++        sOffered = info.sha256;
+         String keeps = " (" + (info.size / 1000000) + " MB). It installs over this one and keeps your tabs, settings and sign-ins.";
+         String title = source == Source.LAPTOP ? "A newer test build is on your laptop" : "BitBrowser has an update";
+         String body = source == Source.LAPTOP ? info.name + keeps
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+index 33fe556..40a6c4a 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserDevUpdateTest.java
+@@ -180,4 +180,13 @@ public class BitBrowserDevUpdateTest {
+         assertFalse(BitBrowserDevUpdate.updatedFrom("", "1.5-2026-12-18q"));
+         assertFalse("same version", BitBrowserDevUpdate.updatedFrom("1.5-2026-12-18q", "1.5-2026-12-18q"));
+     }
++
++    // wolvic 0073: coming back to BitBrowser asks again, at most every two minutes.
++    @Test
++    public void comingBackAsksAgainAfterTwoMinutes() {
++        long gap = BitBrowserDevUpdate.RESUME_GAP_MS;
++        assertFalse(BitBrowserDevUpdate.resumeDue(1_000_000, 1_000_000 + gap - 1));
++        assertTrue(BitBrowserDevUpdate.resumeDue(1_000_000, 1_000_000 + gap));
++        assertTrue(BitBrowserDevUpdate.resumeDue(1_000_000, 5)); // the clock went back (a reboot)
++    }
+ }
+-- 
+2.43.0
+
