@@ -212,6 +212,9 @@ goes to the tab in front: the engine's chooser hook was one global, taken by
 whichever tab was made last, so the picker could go to another tab and never
 show. Each way the chooser ends is now logged, and a failure cancels it
 instead of leaving it pending (wolvic 0081).
+Holding grip and pointing moves the room window, within 30 degrees either
+side and 40 below to 10 above the eye line; it opens where it was left, and
+the first two times it says how (wolvic 0082).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

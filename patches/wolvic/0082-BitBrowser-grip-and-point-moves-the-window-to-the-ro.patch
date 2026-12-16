@@ -1,0 +1,338 @@
+From 92d3502af57fd664e23ef87ec19000fcd1a62773 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 06:19:54 -0500
+Subject: [PATCH] BitBrowser: grip and point moves the window to the room
+
+While the window is up, holding grip on a controller moves it to where
+the ray points, within 30 degrees either side and 40 below to 10 above
+the eye line. Letting go keeps the place, so it opens there next time.
+The first two times it opens, a notice says how.
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 24 +++++++-
+ .../wolvic/utils/BitBrowserRoomWindow.java    | 55 ++++++++++++++++++-
+ app/src/main/cpp/BrowserWorld.cpp             | 41 ++++++++++++++
+ app/src/main/cpp/VRBrowser.cpp                | 11 ++++
+ app/src/main/cpp/VRBrowser.h                  |  1 +
+ .../utils/BitBrowserRoomWindowTest.java       | 26 +++++++++
+ 6 files changed, 155 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index b440f43..7b488fd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1584,6 +1584,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    // BitBrowser (wolvic 0082): the visitor let go of the grip that moved the room window.
++    @Keep
++    @SuppressWarnings("unused")
++    void onRoomWindowMoved(float aYaw, float aPitch) {
++        runOnUiThread(() -> com.igalia.wolvic.utils.BitBrowserRoomWindow.keep(this, aYaw, aPitch));
++    }
++
+     @Keep
+     @SuppressWarnings("unused")
+     void onWebXRRenderStateChange(boolean aRendering) {
+@@ -2548,8 +2555,21 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             popBackHandler(mPairingBack);
+         }
+         final boolean window = isPassthroughSupported();
+-        queueRunnable(() -> setPairingViewNative(show, window,
+-                com.igalia.wolvic.utils.BitBrowserRoomWindow.YAW, com.igalia.wolvic.utils.BitBrowserRoomWindow.PITCH));
++        // wolvic 0082: where the visitor left it, and the first two times, how to move it.
++        final float[] place = com.igalia.wolvic.utils.BitBrowserRoomWindow.place(this);
++        queueRunnable(() -> setPairingViewNative(show, window, place[0], place[1]));
++        if (show && window && supportsRoomWindow()
++                && com.igalia.wolvic.utils.BitBrowserRoomWindow.takeHint(this)) {
++            WindowWidget focused = mWindows != null ? mWindows.getFocusedWindow() : null;
++            if (focused != null) {
++                com.igalia.wolvic.ui.widgets.NotificationManager.show(0x524F,
++                        new com.igalia.wolvic.ui.widgets.NotificationManager.Builder(focused)
++                                .withString(com.igalia.wolvic.utils.BitBrowserRoomWindow.HINT)
++                                .withPosition(com.igalia.wolvic.ui.widgets.NotificationManager.Notification.MIDDLE)
++                                .withDuration(6000)
++                                .build());
++            }
++        }
+         Log.i(LOGTAG, "BitBrowser pairing view: "
+                 + com.igalia.wolvic.utils.BitBrowserRoomWindow.describe(show, supportsRoomWindow()));
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
+index e6497bd..c823a21 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
+@@ -1,7 +1,11 @@
+ package com.igalia.wolvic.utils;
+ 
++import android.content.Context;
++import android.content.SharedPreferences;
++
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
++import androidx.preference.PreferenceManager;
+ 
+ /**
+  * BitBrowser (wolvic 0077): the window to the room while BitLogin pairs a phone. While it's up,
+@@ -11,13 +15,24 @@ import androidx.annotation.Nullable;
+  *
+  * Up while BitLogin's /headset/, /device/ or /connect/ page is the focused tab, or a scan is running. Closed
+  * by Back, or when BitLogin's page says someone is signed in; it stays closed on that page until
+- * another page is shown. The rules are here; VRBrowserActivity asks them twice a second.
++ * another page is shown. Grip and point moves it (wolvic 0082); it opens where it was left. The rules are here; VRBrowserActivity asks them twice a second.
+  */
+ public final class BitBrowserRoomWindow {
+     /** Degrees: straight ahead, and below the eye line. */
+     public static final float YAW = 0.0f;
+     public static final float PITCH = -15.0f;
+ 
++    // wolvic 0082: grip and point moves it, within these, and it opens where it was left.
++    static final float MAX_YAW = 30.0f;
++    static final float MIN_PITCH = -40.0f;
++    static final float MAX_PITCH = 10.0f;
++    static final String PREF_YAW = "bitbrowser_room_yaw";
++    static final String PREF_PITCH = "bitbrowser_room_pitch";
++    static final String PREF_HINTS = "bitbrowser_room_hints";
++    /** How many times the window says how to move it. */
++    static final int HINTS = 2;
++    public static final String HINT = "Hold grip and point to move this window";
++
+     private static @Nullable String sClosedOn;
+ 
+     private BitBrowserRoomWindow() {}
+@@ -47,6 +62,44 @@ public final class BitBrowserRoomWindow {
+         sClosedOn = url;
+     }
+ 
++    /** {yaw, pitch} kept within the window's limits; NaN or infinite is the default. */
++    @NonNull
++    public static float[] clamp(float yaw, float pitch) {
++        if (Float.isNaN(yaw) || Float.isInfinite(yaw)) {
++            yaw = YAW;
++        }
++        if (Float.isNaN(pitch) || Float.isInfinite(pitch)) {
++            pitch = PITCH;
++        }
++        return new float[] {Math.max(-MAX_YAW, Math.min(MAX_YAW, yaw)),
++                Math.max(MIN_PITCH, Math.min(MAX_PITCH, pitch))};
++    }
++
++    /** Where the visitor left it: {yaw, pitch}. */
++    @NonNull
++    public static float[] place(@NonNull Context context) {
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        return clamp(prefs.getFloat(PREF_YAW, YAW), prefs.getFloat(PREF_PITCH, PITCH));
++    }
++
++    /** The visitor let go of the grip here. */
++    public static void keep(@NonNull Context context, float yaw, float pitch) {
++        float[] p = clamp(yaw, pitch);
++        PreferenceManager.getDefaultSharedPreferences(context).edit()
++                .putFloat(PREF_YAW, p[0]).putFloat(PREF_PITCH, p[1]).apply();
++    }
++
++    /** Whether to say how to move it this time; counts it if so. */
++    public static boolean takeHint(@NonNull Context context) {
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        int shown = prefs.getInt(PREF_HINTS, 0);
++        if (shown >= HINTS) {
++            return false;
++        }
++        prefs.edit().putInt(PREF_HINTS, shown + 1).apply();
++        return true;
++    }
++
+     /** For tests. */
+     static synchronized void reset() {
+         sClosedOn = null;
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 7e28199..f74d41f 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -62,6 +62,8 @@
+ #include <android/asset_manager_jni.h>
+ #include <array>
+ #include <functional>
++#include <algorithm>
++#include <cmath>
+ #include <fstream>
+ #include <unordered_map>
+ 
+@@ -217,6 +219,13 @@ struct BrowserWorld::State {
+   // BitBrowser (wolvic 0077): while BitLogin's pairing is up, no hand or controller models (the
+   // pointer ray stays), so they can't cover the phone.
+   bool handsHidden = false;
++  // BitBrowser (wolvic 0082): the room window's place, in degrees from straight ahead, and
++  // the controller moving it (grip held), or -1.
++  bool roomWindowShown = false;
++  float roomYaw = 0.0f;
++  float roomPitch = -15.0f;
++  int roomMover = -1;
++  void MoveRoomWindow(Controller& aController);
+   // BitBrowser: the panel over a running session (0 for none).
+   int32_t immersivePanelHandle = 0;
+   // Where the panel stands: in front of the head as it was when the panel
+@@ -588,6 +597,10 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+                            controller.enabled && controller.mode == ControllerMode::Hand && !handsHidden,
+                            controller.leftHanded);
+ 
++    if (roomWindowShown) {
++      MoveRoomWindow(controller);
++    }
++
+     if (controller.handActionEnabled && controller.handActionButtonTransform != nullptr) {
+       // Layout the button between the thumb and index fingertips
+       const int indexTipIndex = device->GetHandTrackingJointIndex(HandTrackingJoints::IndexTip);
+@@ -1940,13 +1953,41 @@ BrowserWorld::SetControllersVisible(const bool aVisible) {
+   m.controllers->SetVisible(aVisible);
+ }
+ 
++// BitBrowser (wolvic 0082): grip and point moves the room window. Where the ray points, seen
++// from the head, is where the window goes, within 30 degrees either side and 40 below to 10
++// above the eye line; the place is told to the app when the grip is let go, to be kept.
++void
++BrowserWorld::State::MoveRoomWindow(Controller& aController) {
++  const bool grip = (aController.buttonState & ControllerDelegate::BUTTON_SQUEEZE) != 0;
++  if (grip && (roomMover < 0 || roomMover == aController.index)) {
++    vrb::Vector d = device->GetHeadTransform().AfineInverse().MultiplyDirection(aController.Direction());
++    if (d.Magnitude() < 0.001f) {
++      return;
++    }
++    d = d.Normalize();
++    const float kDeg = 180.0f / float(M_PI);
++    roomYaw = std::clamp(atan2f(-d.x(), -d.z()) * kDeg, -30.0f, 30.0f);
++    roomPitch = std::clamp(asinf(std::clamp(d.y(), -1.0f, 1.0f)) * kDeg, -40.0f, 10.0f);
++    roomMover = aController.index;
++    device->SetRoomWindow(true, roomYaw, roomPitch);
++  } else if (!grip && roomMover == aController.index) {
++    roomMover = -1;
++    VRB_LOG("BitBrowser room window: moved to %.0f, %.0f degrees", roomYaw, roomPitch);
++    VRBrowser::OnRoomWindowMoved(roomYaw, roomPitch);
++  }
++}
++
+ void
+ BrowserWorld::SetPairingView(const bool aOn, const bool aRoomWindow, const float aYaw, const float aPitch) {
+   ASSERT_ON_RENDER_THREAD();
+   m.handsHidden = aOn;
++  m.roomYaw = aYaw;
++  m.roomPitch = aPitch;
++  m.roomMover = -1;
+   if (m.device) {
+     m.device->SetRoomWindow(aOn && aRoomWindow, aYaw, aPitch);
+   }
++  m.roomWindowShown = aOn && aRoomWindow && m.device && m.device->SupportsRoomWindow();
+   VRB_LOG("BitBrowser pairing view: %s, room window %s", aOn ? "on" : "off",
+           aOn && aRoomWindow ? "asked" : "off");
+ }
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index 1a856e0..69b4d02 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -39,6 +39,8 @@ const char* const kOnDismissWebXRInterstitialSignature = "()V";
+ // BitBrowser: the Menu button pressed while the panel over the session is up.
+ const char* const kHandleImmersivePanelDismissName = "handleImmersivePanelDismiss";
+ const char* const kHandleImmersivePanelDismissSignature = "()V";
++const char* const kOnRoomWindowMovedName = "onRoomWindowMoved";
++const char* const kOnRoomWindowMovedSignature = "(FF)V";
+ const char* const kOnWebXRRenderStateChangeName = "onWebXRRenderStateChange";
+ const char* const kOnWebXRRenderStateChangeSignature = "(Z)V";
+ const char* const kRenderPointerLayerName = "renderPointerLayer";
+@@ -100,6 +102,7 @@ jmethodID sOnExitWebXR = nullptr;
+ jmethodID sOnDismissWebXRInterstitial = nullptr;
+ jmethodID sHandleImmersivePanelDismiss = nullptr;
+ jmethodID sOnWebXRRenderStateChange = nullptr;
++jmethodID sOnRoomWindowMoved = nullptr;
+ jmethodID sRenderPointerLayer = nullptr;
+ jmethodID sGetStorageAbsolutePath = nullptr;
+ jmethodID sIsOverrideEnvPathEnabled = nullptr;
+@@ -155,6 +158,7 @@ VRBrowser::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+   sOnDismissWebXRInterstitial = FindJNIMethodID(sEnv, sBrowserClass, kOnDismissWebXRInterstitialName, kOnDismissWebXRInterstitialSignature);
+   sHandleImmersivePanelDismiss = FindJNIMethodID(sEnv, sBrowserClass, kHandleImmersivePanelDismissName, kHandleImmersivePanelDismissSignature);
+   sOnWebXRRenderStateChange = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRRenderStateChangeName, kOnWebXRRenderStateChangeSignature);
++  sOnRoomWindowMoved = FindJNIMethodID(sEnv, sBrowserClass, kOnRoomWindowMovedName, kOnRoomWindowMovedSignature);
+   sRenderPointerLayer = FindJNIMethodID(sEnv, sBrowserClass, kRenderPointerLayerName, kRenderPointerLayerSignature);
+   sGetStorageAbsolutePath = FindJNIMethodID(sEnv, sBrowserClass, kGetStorageAbsolutePathName, kGetStorageAbsolutePathSignature);
+   sIsOverrideEnvPathEnabled = FindJNIMethodID(sEnv, sBrowserClass, kIsOverrideEnvPathEnabledName, kIsOverrideEnvPathEnabledSignature);
+@@ -210,6 +214,7 @@ VRBrowser::ShutdownJava() {
+   sOnDismissWebXRInterstitial = nullptr;
+   sHandleImmersivePanelDismiss = nullptr;
+   sOnWebXRRenderStateChange = nullptr;
++  sOnRoomWindowMoved = nullptr;
+   sRenderPointerLayer = nullptr;
+   sGetStorageAbsolutePath = nullptr;
+   sIsOverrideEnvPathEnabled = nullptr;
+@@ -333,6 +338,12 @@ void VRBrowser::HandleImmersivePanelDismiss() {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::OnRoomWindowMoved(const float aYaw, const float aPitch) {
++  if (!ValidateMethodID(sEnv, sActivity, sOnRoomWindowMoved, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sOnRoomWindowMoved, (jfloat) aYaw, (jfloat) aPitch);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void VRBrowser::OnWebXRRenderStateChange(const bool aRendering) {
+   if (!ValidateMethodID(sEnv, sActivity, sOnWebXRRenderStateChange, __FUNCTION__)) { return; }
+   sEnv->CallVoidMethod(sActivity, sOnWebXRRenderStateChange, (jboolean) aRendering);
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index 303af53..894e24d 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -34,6 +34,7 @@ void OnExitWebXR(const std::function<void()>& aCallback);
+ void OnDismissWebXRInterstitial();
+ void HandleImmersivePanelDismiss();
+ void OnWebXRRenderStateChange(const bool aRendering);
++void OnRoomWindowMoved(const float aYaw, const float aPitch);
+ void RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback);
+ std::string GetStorageAbsolutePath(const std::string& aRelativePath);
+ bool isOverrideEnvPathEnabled();
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
+index 54027ba..0fccfc9 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
+@@ -1,8 +1,14 @@
+ package com.igalia.wolvic.utils;
+ 
++import static org.junit.Assert.assertArrayEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
++import android.content.Context;
++
++import androidx.preference.PreferenceManager;
++import androidx.test.core.app.ApplicationProvider;
++
+ import com.igalia.wolvic.VRBrowserApplication;
+ 
+ import org.junit.Before;
+@@ -46,6 +52,26 @@ public class BitBrowserRoomWindowTest {
+         assertTrue(BitBrowserRoomWindow.shouldShow(HEADSET, false, false));
+     }
+ 
++    @Test
++    public void itStaysWithinItsLimits() {
++        assertArrayEquals(new float[] {12f, -20f}, BitBrowserRoomWindow.clamp(12f, -20f), 0f);
++        assertArrayEquals(new float[] {30f, 10f}, BitBrowserRoomWindow.clamp(80f, 45f), 0f);
++        assertArrayEquals(new float[] {-30f, -40f}, BitBrowserRoomWindow.clamp(-80f, -90f), 0f);
++        assertArrayEquals(new float[] {0f, -15f}, BitBrowserRoomWindow.clamp(Float.NaN, Float.POSITIVE_INFINITY), 0f);
++    }
++
++    @Test
++    public void itOpensWhereItWasLeftAndHintsTwice() {
++        Context context = ApplicationProvider.getApplicationContext();
++        PreferenceManager.getDefaultSharedPreferences(context).edit().clear().commit();
++        assertArrayEquals(new float[] {0f, -15f}, BitBrowserRoomWindow.place(context), 0f);
++        BitBrowserRoomWindow.keep(context, -12f, 50f);
++        assertArrayEquals(new float[] {-12f, 10f}, BitBrowserRoomWindow.place(context), 0f);
++        assertTrue(BitBrowserRoomWindow.takeHint(context));
++        assertTrue(BitBrowserRoomWindow.takeHint(context));
++        assertFalse(BitBrowserRoomWindow.takeHint(context));
++    }
++
+     @Test
+     public void theScanTurnsOnFullPassthroughOnlyWithoutTheWindow() {
+         assertFalse(BitBrowserRoomWindow.scanNeedsFullPassthrough(true));
+-- 
+2.43.0
+
