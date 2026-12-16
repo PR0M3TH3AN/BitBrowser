@@ -1,0 +1,309 @@
+From 0e9fcfebf8000c1450ba2f8881dec93791c58916 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:28:43 -0500
+Subject: [PATCH 76/76] BitBrowser: the badge and notices show over a world;
+ private visits stay out of Places
+
+From a review of 19i (2026-12-16), each checked against the code:
+- The frame-rate badge, "Signed in as" and the world's microphone line were
+  in the door's scene, which isn't drawn while a world renders, so none of
+  them was ever seen over a world. They're in a new scene, drawn over the
+  world, over a world with a panel, and over the door; it takes no input.
+- A world entered from a private window went into Places' recent worlds.
+  Now it doesn't; Save from the Menu still works, since the visitor asks.
+- The phone's sign-in tells only who: it emptied the name and picture
+  already known for the same account. They're now kept until BitLogin's
+  pages give new ones.
+- The trusted panel's address now shows a port, so a page on another port
+  can't pass for the site.
+- The blitter's shutdown checked the vertex shader before deleting the
+  fragment shader, so the fragment shader was never deleted.
+- The GPU timer queried every eye of every frame. Now it times one draw in
+  eight, which is enough for the minute's average.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  6 +++--
+ .../wolvic/ui/widgets/FrameRateWidget.java    |  2 +-
+ .../wolvic/ui/widgets/PanelAddressWidget.java |  4 ++++
+ .../wolvic/ui/widgets/SignedInWidget.java     |  2 +-
+ .../wolvic/ui/widgets/WidgetPlacement.java    |  4 +++-
+ .../wolvic/utils/BitBrowserBitLogin.java      | 11 +++++++++
+ app/src/main/cpp/BrowserWorld.cpp             | 23 +++++++++++++++++++
+ app/src/main/cpp/ExternalBlitter.cpp          |  8 ++++++-
+ app/src/main/cpp/WidgetPlacement.cpp          |  2 ++
+ app/src/main/cpp/WidgetPlacement.h            |  3 ++-
+ .../wolvic/utils/BitBrowserBitLoginTest.java  | 19 +++++++++++++++
+ 11 files changed, 77 insertions(+), 7 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index badbe11..1ecf2be 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -769,8 +769,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             return;
+         }
+         mWorldSaid = origin;
+-        // wolvic 0071 (item 2): Places' recent worlds.
+-        com.igalia.wolvic.utils.BitBrowserPlaces.entered(this, session.getCurrentUri(), session.getCurrentTitle());
++        // wolvic 0071 (item 2): Places' recent worlds; wolvic 0076: never from a private window.
++        if (!session.isPrivateMode()) {
++            com.igalia.wolvic.utils.BitBrowserPlaces.entered(this, session.getCurrentUri(), session.getCurrentTitle());
++        }
+         if (!com.igalia.wolvic.utils.BitBrowserWorldPermissions.micAllowed(this, session.getCurrentUri())) {
+             return;
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/FrameRateWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/FrameRateWidget.java
+index 23a354c..afbc0d9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/FrameRateWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/FrameRateWidget.java
+@@ -43,7 +43,7 @@ public class FrameRateWidget extends UIWidget implements WidgetManagerDelegate.W
+ 
+     @Override
+     protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+-        aPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++        aPlacement.scene = WidgetPlacement.SCENE_WORLD_OVERLAY;
+         aPlacement.width = 96;
+         aPlacement.height = 32;
+         aPlacement.worldWidth = 0.12f;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index 7144e0d..1a486a0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -78,6 +78,10 @@ public class PanelAddressWidget extends UIWidget {
+             b.append(secure ? "🔒 " : "Not secure  ");
+             int start = b.length();
+             b.append(host);
++            // wolvic 0076: the whole origin, so a page on another port can't pass for the site.
++            if (uri.getPort() != -1) {
++                b.append(':').append(String.valueOf(uri.getPort()));
++            }
+             b.setSpan(new StyleSpan(Typeface.BOLD), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+             String rest = uri.getEncodedPath();
+             if (rest != null && !rest.isEmpty() && !rest.equals("/")) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
+index 2f7b63f..7d834a9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
+@@ -86,7 +86,7 @@ public class SignedInWidget extends UIWidget {
+ 
+     private void place(WindowWidget aWindow, boolean aInVr) {
+         if (aInVr) {
+-            mWidgetPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++            mWidgetPlacement.scene = WidgetPlacement.SCENE_WORLD_OVERLAY;
+             mWidgetPlacement.parentHandle = -1;
+             mWidgetPlacement.worldWidth = 0.4f;
+             mWidgetPlacement.translationY = -WidgetPlacement.unitFromMeters(0.25f);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+index 119e07e..48e34b7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+@@ -20,11 +20,13 @@ import com.igalia.wolvic.browser.SettingsStore;
+ public class WidgetPlacement {
+     static final float WORLD_DPI_RATIO = 2.0f/720.0f;
+ 
+-    @IntDef(value = { SCENE_ROOT_TRANSPARENT, SCENE_ROOT_OPAQUE, SCENE_WEBXR_INTERSTITIAL})
++    @IntDef(value = { SCENE_ROOT_TRANSPARENT, SCENE_ROOT_OPAQUE, SCENE_WEBXR_INTERSTITIAL, SCENE_WORLD_OVERLAY})
+     public @interface Scene {}
+     public static final int SCENE_ROOT_TRANSPARENT = 0;
+     public static final int SCENE_ROOT_OPAQUE = 1;
+     public static final int SCENE_WEBXR_INTERSTITIAL = 2;
++    /** BitBrowser (wolvic 0076): drawn over a world while it renders, and over its door; no input. */
++    public static final int SCENE_WORLD_OVERLAY = 3;
+ 
+     @IntDef(value = { GRAVITY_DEFAULT, GRAVITY_CENTER_X, GRAVITY_CENTER_Y, GRAVITY_CENTER })
+     public @interface ParentAnchorGravity {}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+index f65574e..26b796b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+@@ -72,6 +72,12 @@ public final class BitBrowserBitLogin {
+         if (npub == null) {
+             edit.remove(PREF_NPUB).remove(PREF_NAME).remove(PREF_PICTURE);
+         } else if (isNpub(npub)) {
++            // wolvic 0076: the phone's sign-in tells only who; the same account keeps the name and
++            // picture already known until BitLogin's pages say otherwise.
++            if (npub.equals(before)) {
++                shown = keepIfEmpty(shown, prefs.getString(PREF_NAME, ""));
++                pic = keepIfEmpty(pic, prefs.getString(PREF_PICTURE, ""));
++            }
+             edit.putString(PREF_NPUB, npub).putString(PREF_NAME, shown).putString(PREF_PICTURE, pic);
+         } else {
+             return;
+@@ -84,6 +90,11 @@ public final class BitBrowserBitLogin {
+                 : "told someone is signed in");
+     }
+ 
++    @androidx.annotation.VisibleForTesting
++    static @NonNull String keepIfEmpty(@NonNull String now, @Nullable String known) {
++        return now.isEmpty() && known != null ? known : now;
++    }
++
+     /** Forget answers: who is signed in is forgotten too. */
+     public static void forget(@NonNull SharedPreferences.Editor edit) {
+         edit.remove(PREF_NPUB).remove(PREF_NAME).remove(PREF_PICTURE);
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 24fb2bd..74404c6 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -175,6 +175,10 @@ struct BrowserWorld::State {
+   TransformPtr rootOpaque;
+   TransformPtr rootTransparent;
+   TransformPtr rootWebXRInterstitial;
++  // BitBrowser (wolvic 0076): the frame-rate badge and one-line notices, drawn over a world while
++  // it renders (the interstitial's scene isn't drawn then) and over its door.
++  TransformPtr rootWorldOverlay;
++  void DrawWorldOverlay(const vrb::CameraPtr& aCamera, const vrb::Matrix& aTransform);
+   TransformPtr rootEnvironment;
+   VRLayerProjectionPtr layerEnvironment;
+   GroupPtr rootController;
+@@ -245,6 +249,7 @@ struct BrowserWorld::State {
+     rootOpaqueParent = Group::Create(create);
+     rootOpaqueParent->AddNode(rootOpaque);
+     rootWebXRInterstitial = Transform::Create(create);
++    rootWorldOverlay = Transform::Create(create);
+     //rootOpaque->AddLight(light);
+     //rootTransparent->AddLight(light);
+     cullVisitor = CullVisitor::Create(create);
+@@ -1615,6 +1620,9 @@ BrowserWorld::AddWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement) {
+       case WidgetPlacement::Scene::WEBXR_INTERSTITIAL:
+         m.rootWebXRInterstitial->AddNode(widget->GetRoot());
+         break;
++      case WidgetPlacement::Scene::WORLD_OVERLAY:
++        m.rootWorldOverlay->AddNode(widget->GetRoot());
++        break;
+   }
+ 
+   m.widgets.push_back(widget);
+@@ -2207,11 +2215,24 @@ BrowserWorld::TickImmersive() {
+   }
+ }
+ 
++void
++BrowserWorld::State::DrawWorldOverlay(const vrb::CameraPtr& aCamera, const vrb::Matrix& aTransform) {
++  rootWorldOverlay->SetTransform(aTransform);
++  drawList->Reset();
++  rootWorldOverlay->Cull(*cullVisitor, *drawList);
++  drawList->Draw(*aCamera);
++}
++
+ void
+ BrowserWorld::DrawImmersive(device::Eye aEye) {
+   ASSERT(m.device->ShouldRender());
+   m.device->BindEye(aEye);
+   m.blitter->Draw(aEye);
++  // BitBrowser (wolvic 0076): the badge and notices over the world.
++  const CameraPtr camera = aEye == device::Eye::Left ? m.leftCamera : m.rightCamera;
++  VRB_GL_CHECK(glDepthMask(GL_FALSE));
++  m.DrawWorldOverlay(camera, m.device->GetReorientTransform());
++  VRB_GL_CHECK(glDepthMask(GL_TRUE));
+ }
+ 
+ // BitBrowser: the page's frame, then the panel, then the controllers, so the
+@@ -2224,6 +2245,7 @@ BrowserWorld::DrawImmersiveWithPanel(device::Eye aEye) {
+   m.device->BindEye(aEye);
+   m.blitter->Draw(aEye);
+   VRB_GL_CHECK(glDepthMask(GL_FALSE));
++  m.DrawWorldOverlay(camera, m.device->GetReorientTransform());
+   m.drawList->Reset();
+   m.rootWebXRInterstitial->Cull(*m.cullVisitor, *m.drawList);
+   m.drawList->Draw(*camera);
+@@ -2254,6 +2276,7 @@ BrowserWorld::DrawWebXRInterstitial(crow::device::Eye aEye) {
+   m.drawList->Reset();
+   m.rootWebXRInterstitial->Cull(*m.cullVisitor, *m.drawList);
+   m.drawList->Draw(*camera);
++  m.DrawWorldOverlay(camera, m.device->GetReorientTransform());
+   if (m.immersivePanelHandle) {
+     // BitBrowser: a panel over the held view (a failed door): the controllers
+     // are drawn over it, so the visitor can point.
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index 8eb7e51..919f574 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -127,6 +127,7 @@ struct BlitTimer {
+   bool pending[kQueries] = {};
+   int next = 0;
+   int active = -1;
++  unsigned sampled = 0;
+   uint64_t sumNs = 0;
+   uint64_t maxNs = 0;
+   uint32_t count = 0;
+@@ -215,6 +216,11 @@ struct BlitTimer {
+     if (!ok) {
+       return;
+     }
++    // wolvic 0076: one draw in eight is timed: enough for the minute's average, without a
++    // query on every eye of every frame.
++    if (++sampled % 8 != 0) {
++      return;
++    }
+     Collect();
+     if (pending[next]) {
+       return;  // All queries still waiting: this draw isn't timed.
+@@ -397,7 +403,7 @@ ExternalBlitter::ShutdownGL() {
+     VRB_GL_CHECK(glDeleteShader(m.vertexShader));
+     m.vertexShader = 0;
+   }
+-  if (m.vertexShader) {
++  if (m.fragmentShader) {
+     VRB_GL_CHECK(glDeleteShader(m.fragmentShader));
+     m.fragmentShader = 0;
+   }
+diff --git a/app/src/main/cpp/WidgetPlacement.cpp b/app/src/main/cpp/WidgetPlacement.cpp
+index 46213d9..4df92b0 100644
+--- a/app/src/main/cpp/WidgetPlacement.cpp
++++ b/app/src/main/cpp/WidgetPlacement.cpp
+@@ -114,6 +114,8 @@ WidgetPlacement::GetScene() const {
+         return Scene::ROOT_OPAQUE;
+       case 2:
+         return Scene::WEBXR_INTERSTITIAL;
++      case 3:
++        return Scene::WORLD_OVERLAY;
+     default:
+         return Scene::ROOT_TRANSPARENT;
+   }
+diff --git a/app/src/main/cpp/WidgetPlacement.h b/app/src/main/cpp/WidgetPlacement.h
+index cbd2c0b..cb07e34 100644
+--- a/app/src/main/cpp/WidgetPlacement.h
++++ b/app/src/main/cpp/WidgetPlacement.h
+@@ -20,7 +20,8 @@ struct WidgetPlacement {
+   enum class Scene {
+     ROOT_TRANSPARENT,
+     ROOT_OPAQUE,
+-    WEBXR_INTERSTITIAL
++    WEBXR_INTERSTITIAL,
++    WORLD_OVERLAY
+   };
+ 
+   int32_t width;
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+index 262c2e5..71ac9cd 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+@@ -77,4 +77,23 @@ public class BitBrowserBitLoginTest {
+         BitBrowserBitLogin.setSignedIn(context, null, null, null);
+         assertTrue(BitBrowserBitLogin.status(context).startsWith("BitBrowser hasn't been told"));
+     }
++
++    @org.junit.Test
++    public void thePhonesSignInKeepsTheNameAndPictureOfTheSameAccount() {
++        android.content.Context context = androidx.test.core.app.ApplicationProvider.getApplicationContext();
++        BitBrowserBitLogin.setSignedIn(context, null, null, null);
++        BitBrowserBitLogin.setSignedIn(context, NPUB, "Ada", "https://example.com/ada.png");
++        // The phone's sign-in says only who.
++        BitBrowserBitLogin.setSignedIn(context, NPUB, null, null);
++        assertEquals("Ada", BitBrowserBitLogin.name(context));
++        assertEquals("https://example.com/ada.png", BitBrowserBitLogin.picture(context));
++        // A new name for the same account replaces the old one.
++        BitBrowserBitLogin.setSignedIn(context, NPUB, "Ada L", null);
++        assertEquals("Ada L", BitBrowserBitLogin.name(context));
++        // Signing out forgets both.
++        BitBrowserBitLogin.setSignedIn(context, null, null, null);
++        assertEquals("", BitBrowserBitLogin.name(context));
++        assertEquals("ada", BitBrowserBitLogin.keepIfEmpty("", "ada"));
++        assertEquals("bo", BitBrowserBitLogin.keepIfEmpty("bo", "ada"));
++    }
+ }
+-- 
+2.43.0
+
