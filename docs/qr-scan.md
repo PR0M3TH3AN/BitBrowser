@@ -50,7 +50,8 @@ BitLogin's own top-level `/headset/` page: never to a world, never to a frame, a
   was refused. Nothing else carries the text: no event, no message, no storage.
 - **Where it exists:** the function is only defined in the top-level document of
   `https://bitlogin.network/headset/` or `https://login.bitportal.network/headset/` (exact
-  origin, path starting `/headset/`). Anywhere else, including frames inside those pages,
+  origin, path starting `/headset/`, `/device/` or `/connect/`; `/device/` from chromium 0035).
+  Anywhere else, including frames inside those pages,
   `window.nswp.scanCode` is `undefined`. So a page can test for the channel with
   `typeof window.nswp?.scanCode === "function"`, and use the typed code where it's missing (Q7).
 - **Checked twice:** the renderer only defines it for those documents, and the browser process
@@ -61,6 +62,9 @@ BitLogin's own top-level `/headset/` page: never to a world, never to a frame, a
   page also checks its own origin, as its spec says.
 - **When:** only after a press on the page (a user gesture), so a page can't start the camera
   unseen. One scan at a time; a new call cancels the one in progress and resolves it `null`.
+- **Stopping it (chromium 0036):** `window.nswp.cancelScan()`, on the same pages, stops the page's
+  own scan: the camera closes and `scanCode()` resolves `null`. It returns `undefined` and does
+  nothing if the page has no scan running. No reason is shown on screen.
 - **Permission:** the headset's camera question is asked the first time a scan is asked for,
   never at launch. A no is kept, and later scans resolve `null` until it's allowed in Settings.
 - **Only text:** the page gets the code's text, never an image. The browser reads only QR codes.

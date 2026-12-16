@@ -202,6 +202,11 @@ triangle-mesh extension the scan uses full passthrough as before (wolvic
 "Report this world" in the Menu opens BitPortal's report page (wolvic 0078).
 BitLogin's /device/ page, its new name for /headset/, may scan too (wolvic
 0079; the engine's half is chromium 0035, in a later build).
+The engine lets /device/ scan too (chromium 0035). Turning off a world's
+microphone in the VR Menu stops its open microphone at once, without leaving
+VR, and Forget answers also drops what the engine remembered this run, frame
+storage permissions included (chromium 0036, wolvic 0080). BitLogin's scan
+page can stop its own scan with `nswp.cancelScan()` (chromium 0036).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

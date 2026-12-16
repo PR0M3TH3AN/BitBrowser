@@ -1,0 +1,163 @@
+From 30975dacb262d2d2ce54abd2aa35acda27392779 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 05:46:00 -0500
+Subject: [PATCH] BitBrowser: a world's microphone Off and Forget answers reach
+ the engine
+
+Needs chromium 0036: the engine forgets what it carried or remembered
+and stops open microphone streams, so a world's microphone ends at the
+visitor's press without leaving VR.
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  | 14 +++++++++
+ .../wolvic/browser/BitBrowserPlace.java       | 25 +++++++++++++++
+ .../utils/BitBrowserWorldPermissions.java     |  7 +++--
+ .../utils/BitBrowserWorldPermissionsTest.java | 31 +++++++++++++++++++
+ 4 files changed, 74 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 32a8918..e4ed314 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -85,6 +85,20 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         // BitBrowser (wolvic 0070): who BitLogin's own page says is signed in, for Settings.
+         org.chromium.wolvic.WolvicWebContentsDelegate.setSignedInListener((npub, name, picture) ->
+                 com.igalia.wolvic.utils.BitBrowserBitLogin.setSignedIn(app, npub, name, picture));
++        // BitBrowser (wolvic 0080): the visitor's microphone Off and Forget answers reach the
++        // engine (chromium 0036), which stops open microphones too.
++        com.igalia.wolvic.browser.BitBrowserPlace.setEngine(
++                new com.igalia.wolvic.browser.BitBrowserPlace.Engine() {
++                    @Override
++                    public void forgetMicrophone(@androidx.annotation.NonNull String url) {
++                        org.chromium.wolvic.Tab.forgetMicrophone(url);
++                    }
++
++                    @Override
++                    public void forgetAnswers() {
++                        org.chromium.wolvic.Tab.forgetAnswers();
++                    }
++                });
+         org.chromium.wolvic.WolvicWebContentsDelegate.setScanGoneListener(
+                 () -> com.igalia.wolvic.utils.BitBrowserQrScan.cancel("the page went away"));
+         final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index f7e1cc2..aae5074 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -479,6 +479,27 @@ public final class BitBrowserPlace {
+      * Settings, Privacy: forget every microphone and saved-data answer, the place's and each
+      * site's, and the file's sign-in site, which then asks again like any other site.
+      */
++    /** wolvic 0080: what the engine forgets when the visitor does (chromium 0036). */
++    public interface Engine {
++        /** The world at {@code url} (the place, if it's in it): no microphone; its streams stop. */
++        void forgetMicrophone(@NonNull String url);
++        /** Every microphone and saved-data answer; every microphone stream stops. */
++        void forgetAnswers();
++    }
++
++    private static @Nullable Engine sEngine;
++
++    public static void setEngine(@Nullable Engine engine) {
++        sEngine = engine;
++    }
++
++    /** wolvic 0080: tells the engine the world's microphone is off. */
++    public static void engineForgetMicrophone(@Nullable String url) {
++        if (sEngine != null && url != null) {
++            sEngine.forgetMicrophone(url);
++        }
++    }
++
+     public static void forgetAnswers(@NonNull Context context) {
+         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+         Set<String> forgotten = new HashSet<>(prefs.getStringSet(PREF_SIGNIN_FORGOTTEN, Collections.emptySet()));
+@@ -496,6 +517,10 @@ public final class BitBrowserPlace {
+                 .remove(com.igalia.wolvic.utils.BitBrowserQrScan.PREF_REFUSED)
+                 .apply();
+         Log.i(LOGTAG, "microphone, saved-data and sign-in answers forgotten");
++        // wolvic 0080: and what the engine remembers this run, with open microphones stopped.
++        if (sEngine != null) {
++            sEngine.forgetAnswers();
++        }
+         changed();
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldPermissions.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldPermissions.java
+index 57e14a1..0ebc252 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldPermissions.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserWorldPermissions.java
+@@ -27,9 +27,9 @@ public final class BitBrowserWorldPermissions {
+     }
+ 
+     /**
+-     * The visitor's own press: no microphone for this world from its next ask. For the place, the
+-     * place's answer, since one answer covers all its worlds. A stream already open keeps running
+-     * until the world stops it or the visitor leaves (reloading would end VR).
++     * The visitor's own press: no microphone for this world. For the place, the place's answer,
++     * since one answer covers all its worlds. A microphone already open stops now, and the world
++     * stays in VR (wolvic 0080, chromium 0036).
+      */
+     public static void micOff(@NonNull Context context, @Nullable String url) {
+         if (BitBrowserPlace.contains(url)) {
+@@ -37,5 +37,6 @@ public final class BitBrowserWorldPermissions {
+         } else {
+             BitBrowserPlace.setSiteAnswer(context, "mic", url, false);
+         }
++        BitBrowserPlace.engineForgetMicrophone(url);
+     }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldPermissionsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldPermissionsTest.java
+index 958c3da..9f17b92 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldPermissionsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserWorldPermissionsTest.java
+@@ -1,11 +1,17 @@
+ package com.igalia.wolvic.utils;
+ 
++import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
+ import com.igalia.wolvic.VRBrowserApplication;
+ import com.igalia.wolvic.browser.BitBrowserPlace;
+ 
++import androidx.test.core.app.ApplicationProvider;
++
++import android.content.Context;
++
++import org.junit.After;
+ import org.junit.Test;
+ import org.junit.runner.RunWith;
+ import org.robolectric.RobolectricTestRunner;
+@@ -29,4 +35,29 @@ public class BitBrowserWorldPermissionsTest {
+         assertFalse(BitBrowserWorldPermissions.micAllowed(false, BitBrowserPlace.ALLOW, null));
+         assertFalse(BitBrowserWorldPermissions.micAllowed(false, null, BitBrowserPlace.DENY));
+     }
++
++    @After
++    public void tearDown() {
++        BitBrowserPlace.setEngine(null);
++    }
++
++    @Test
++    public void offAndForgetAnswersReachTheEngine() {
++        final StringBuilder told = new StringBuilder();
++        BitBrowserPlace.setEngine(new BitBrowserPlace.Engine() {
++            @Override
++            public void forgetMicrophone(String url) {
++                told.append("mic ").append(url).append(';');
++            }
++
++            @Override
++            public void forgetAnswers() {
++                told.append("answers;");
++            }
++        });
++        Context context = ApplicationProvider.getApplicationContext();
++        BitBrowserWorldPermissions.micOff(context, "https://w.example/");
++        BitBrowserPlace.forgetAnswers(context);
++        assertEquals("mic https://w.example/;answers;", told.toString());
++    }
+ }
+-- 
+2.43.0
+
