@@ -235,8 +235,9 @@ in 0084 it hid or was overwritten by the share box's explanation (wolvic
 The Airlock warns of a world BitPortal's operators have blocked, or whose
 maker they have: their signed lists are read from a static file BitPortal
 publishes (never from relays), each checked against the pinned operator
-key, and a world is matched through its own site's manifest; with no
-manifest there is no warning. A blocked world never goes straight through;
+key. A world is matched as BitPortal's Airlock does: by its own signed
+announcement carried in the file (the origin its url names), and through
+its own site's manifest. A blocked world never goes straight through;
 Go back and Go anyway; no door waits for the read (wolvic 0086).
 A door to the page's own site (same https origin) always goes straight
 through, with no Airlock, card, share box or block warning, even with Ask

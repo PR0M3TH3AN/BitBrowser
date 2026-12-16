@@ -1,4 +1,4 @@
-From a5f55084b3e3845e31f0c65d0c9d11383f12d8d3 Mon Sep 17 00:00:00 2001
+From d99eee8829b588499a54568dd8597667e0e231be Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 07:13:41 -0500
 Subject: [PATCH 86/87] BitBrowser: the Airlock warns of worlds BitPortal's
@@ -6,30 +6,34 @@ Subject: [PATCH 86/87] BitBrowser: the Airlock warns of worlds BitPortal's
 
 BitPortal publishes its operators' signed block lists (kind 30078,
 bitportal:governance:address-deny:v1 and user-deny:v1) as a static file,
-portal.bitblocks.network/lists/blocked.json. The browser reads it over
-https, never from relays, when a door first needs it, again after 5
-minutes, by ETag. Each event is checked against the pinned operator key
-with the verify-only BIP-340 check, newest per d, entries from its own
-tags; the file's unsigned lists aren't used. So a server can serve a
-stale list but can't add a block.
+portal.bitblocks.network/lists/blocked.json, with each blocked world's
+own signed announcement. The browser reads it over https, never from
+relays, when a door first needs it, again after 5 minutes, by ETag. Each
+list is checked against the pinned operator key with the verify-only
+BIP-340 check, newest per d, entries from its own tags; the file's
+unsigned lists aren't used. So a server can serve a stale list but can't
+add a block. A 404 means no lists are published, and nothing is said.
 
-A world is matched through its own site's manifest: each publisher key
-and world on the door's origin gives 37300:key:d, blocked if on the
-worlds list, or its maker if the key is on the makers list. No manifest,
-no warning. A blocked world never goes straight through: the Airlock
-says the operators have blocked it (or its maker), with Go back and Go
-anyway. A warning only; no door waits for the read. A file over a week
-old is said to be out of date and still applies; lists not read yet are
-said so. Manifests fetched for doors are kept 5 minutes and shared with
-the share box's check.
+A world is matched as BitPortal's Airlock does: by its own announcement
+(signed by its maker, its coordinate on the worlds list: the origin its
+url names), which a site can't dodge by dropping its manifest; and
+through its own site's manifest (each publisher key and world on the
+door's origin gives 37300:key:d, or its maker if the key is on the
+makers list). An operator's own world is never blocked. A blocked world
+never goes straight through: the Airlock says the operators have blocked
+it (or its maker), with Go back and Go anyway. A warning only; no door
+waits for the read. A file over a week old is said to be out of date and
+still applies; lists not read yet (a read in flight or failed) are said
+so. Manifests fetched for doors are kept 5 minutes and shared with the
+share box's check.
 ---
  .../wolvic/ui/widgets/AirlockWidget.java      | 133 +++++-
- .../wolvic/utils/BitBrowserBlockLists.java    | 379 ++++++++++++++++++
- .../utils/BitBrowserWorldAnnouncement.java    |  70 +++-
+ .../wolvic/utils/BitBrowserBlockLists.java    | 412 ++++++++++++++++++
+ .../utils/BitBrowserWorldAnnouncement.java    |  70 ++-
  app/src/main/res/values/strings.xml           |   6 +
- .../utils/BitBrowserBlockListsTest.java       | 136 +++++++
- app/src/test/resources/nswp/block-lists.json  | 158 ++++++++
- 6 files changed, 864 insertions(+), 18 deletions(-)
+ .../utils/BitBrowserBlockListsTest.java       | 158 +++++++
+ app/src/test/resources/nswp/block-lists.json  | 309 +++++++++++++
+ 6 files changed, 1070 insertions(+), 18 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
  create mode 100644 app/src/test/resources/nswp/block-lists.json
@@ -226,10 +230,10 @@ index 893e407..9e6a996 100644
  
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
 new file mode 100644
-index 0000000..44118c7
+index 0000000..596ffb0
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
-@@ -0,0 +1,379 @@
+@@ -0,0 +1,412 @@
 +package com.igalia.wolvic.utils;
 +
 +import android.os.Handler;
@@ -264,11 +268,13 @@ index 0000000..44118c7
 + * code). The file carries the operator's signed kind-30078 lists; each is checked here against
 + * the operator key pinned below, with the verify-only BIP-340 check, so whoever serves the file
 + * can serve a stale list but can't add a block. Entries come from the signed events' own tags;
-+ * the file's convenience lists are not used. A world is matched only through its own site's
-+ * manifest: each publisher key and world on the door's origin gives a coordinate
-+ * (37300:key:d), blocked if on the worlds list, or its maker if the key is on the makers list.
-+ * A site with no manifest can't be matched, and isn't warned about. A warning only: the visitor
-+ * may go anyway, and a door is never held for the read.
++ * the file's convenience lists are not used. A world is matched two ways, as BitPortal's own
++ * Airlock: by its own signed announcement (the file's worldEvents, each checked, whose
++ * coordinate is on the worlds list: the origin its url names), which a site can't dodge by
++ * dropping its manifest; and through its own site's manifest (each publisher key and world on the
++ * door's origin gives 37300:key:d, or its maker if the key is on the makers list). An operator's
++ * own world is never blocked. A warning only: the visitor may go anyway, and a door is never
++ * held for the read.
 + */
 +public final class BitBrowserBlockLists {
 +    private static final String TAG = "BitBrowserBlockLists";
@@ -291,12 +297,16 @@ index 0000000..44118c7
 +    public static final class Lists {
 +        public final @NonNull Set<String> worlds;
 +        public final @NonNull Set<String> makers;
++        /** Origins blocked worlds' own signed announcements name (https://host[:port]). */
++        public final @NonNull Set<String> origins;
 +        /** When BitPortal last read the relays for the file (unix seconds), 0 if not said. */
 +        public final long updated;
 +
-+        Lists(@NonNull Set<String> worlds, @NonNull Set<String> makers, long updated) {
++        Lists(@NonNull Set<String> worlds, @NonNull Set<String> makers, @NonNull Set<String> origins,
++              long updated) {
 +            this.worlds = Collections.unmodifiableSet(worlds);
 +            this.makers = Collections.unmodifiableSet(makers);
++            this.origins = Collections.unmodifiableSet(origins);
 +            this.updated = updated;
 +        }
 +
@@ -332,7 +342,28 @@ index 0000000..44118c7
 +            }
 +            Set<String> w = worlds == null ? new HashSet<>() : entries(worlds, "address-deny", "a");
 +            Set<String> m = makers == null ? new HashSet<>() : entries(makers, "user-deny", "p");
-+            return new Lists(w, m, file.optLong("updated", 0));
++            // An operator's own world or key is never blocked.
++            m.remove(operator);
++            for (Iterator<String> it = w.iterator(); it.hasNext(); ) {
++                if (it.next().startsWith(BitBrowserWorldAnnouncement.WORLD_KIND + ":" + operator + ":")) {
++                    it.remove();
++                }
++            }
++            // Each blocked world's own announcement, as its maker signed it: the origin it names.
++            Set<String> origins = new HashSet<>();
++            JSONArray worldEvents = file.optJSONArray("worldEvents");
++            for (int i = 0; worldEvents != null && i < worldEvents.length(); i++) {
++                BitBrowserWorldAnnouncement.World world =
++                        BitBrowserWorldAnnouncement.parse(worldEvents.optJSONObject(i));
++                if (world != null && w.contains(BitBrowserWorldAnnouncement.WORLD_KIND + ":"
++                        + world.pubkey + ":" + world.d)) {
++                    String origin = world.origin();
++                    if (!origin.isEmpty()) {
++                        origins.add(origin);
++                    }
++                }
++            }
++            return new Lists(w, m, origins, file.optLong("updated", 0));
 +        } catch (Exception e) {
 +            return null;
 +        }
@@ -454,7 +485,13 @@ index 0000000..44118c7
 +    public static @NonNull Block blockFor(@Nullable Lists lists, @Nullable String manifestJson,
 +                                          @NonNull String doorUrl) {
 +        String origin = BitBrowserWorldAnnouncement.originOf(doorUrl);
-+        if (lists == null || manifestJson == null || manifestJson.isEmpty() || origin.isEmpty()) {
++        if (lists == null || origin.isEmpty()) {
++            return Block.NONE;
++        }
++        if (lists.origins.contains(origin)) {
++            return Block.WORLD;
++        }
++        if (manifestJson == null || manifestJson.isEmpty()) {
 +            return Block.NONE;
 +        }
 +        try {
@@ -739,10 +776,10 @@ index 1f29cfa..1c206c0 100644
      <string name="bitbrowser_airlock_warn_unknown_suffix" translatable="false">This address doesn\'t end in a name the browser knows.</string>
 diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
 new file mode 100644
-index 0000000..0e3d252
+index 0000000..b057609
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,158 @@
 +package com.igalia.wolvic.utils;
 +
 +import static org.junit.Assert.assertEquals;
@@ -801,7 +838,8 @@ index 0000000..0e3d252
 +        assertFalse(lists.worlds.contains("37300:" + W + ":from-the-future"));
 +        assertFalse(lists.worlds.contains("37300:" + W + ":forged"));
 +        assertFalse(lists.worlds.contains("37300:" + "cc".repeat(32) + ":stranger-says"));
-+        assertEquals(2, lists.worlds.size());
++        // bad-world, padded and bad-hall; the operator's own world is dropped.
++        assertEquals(3, lists.worlds.size());
 +        assertEquals(1, lists.makers.size());
 +        assertTrue(lists.makers.contains(M));
 +        assertEquals(1765900000L, lists.updated);
@@ -834,9 +872,11 @@ index 0000000..0e3d252
 +        // The same manifest served for another origin's door names nothing there.
 +        assertEquals(BitBrowserBlockLists.Block.NONE,
 +                BitBrowserBlockLists.blockFor(lists, manifest, "https://other.example/"));
-+        // No manifest, no warning: the file's unsigned URL list is never used.
++        // The file's unsigned URL lists are never used.
 +        assertEquals(BitBrowserBlockLists.Block.NONE,
 +                BitBrowserBlockLists.blockFor(lists, "", "https://unsigned.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, "", "https://unsigned-origin.example/"));
 +        assertEquals(BitBrowserBlockLists.Block.NONE,
 +                BitBrowserBlockLists.blockFor(null, manifest, "https://bad.example/"));
 +    }
@@ -878,13 +918,32 @@ index 0000000..0e3d252
 +        BitBrowserBlockLists.setForTest(null);
 +        assertFalse(BitBrowserBlockLists.nonePublished());
 +    }
++
++    @Test
++    public void aBlockedWorldsOwnAnnouncementNamesItsOriginWithNoManifest() throws Exception {
++        BitBrowserBlockLists.Lists lists = lists();
++        // Signed by its maker, its coordinate on the list: blocked by its url, no manifest needed.
++        assertEquals(BitBrowserBlockLists.Block.WORLD,
++                BitBrowserBlockLists.blockFor(lists, null, "https://hall.example/other"));
++        // Another key's announcement with the same d, one not on the list, the operator's own
++        // world, and a copy whose url was changed after signing: none counts.
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, null, "https://innocent.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, null, "https://other-hall.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, null, "https://operators.example/"));
++        assertEquals(BitBrowserBlockLists.Block.NONE,
++                BitBrowserBlockLists.blockFor(lists, null, "https://victim.example/"));
++        assertEquals(1, lists.origins.size());
++    }
 +}
 diff --git a/app/src/test/resources/nswp/block-lists.json b/app/src/test/resources/nswp/block-lists.json
 new file mode 100644
-index 0000000..e86bfc1
+index 0000000..2f8f63f
 --- /dev/null
 +++ b/app/src/test/resources/nswp/block-lists.json
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,309 @@
 +{
 + "source": "test lists signed by public test key 1 (secret key 1); not real operator lists",
 + "operator": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
@@ -899,6 +958,9 @@ index 0000000..e86bfc1
 +   "https://unsigned.example"
 +  ],
 +  "makers": [],
++  "origins": {
++   "https://unsigned-origin.example": "37300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:x"
++  },
 +  "signedEvents": [
 +   {
 +    "id": "edafc3c7e02504b3763c7e68a64f93a08f2930bf5ea72f5960a1eb321b88d87a",
@@ -919,7 +981,7 @@ index 0000000..e86bfc1
 +    "sig": "092f9d96f9befa3bd707e272a6470797c07d7cfc8f15b9a984132bb8959b580c95810b345069a23a69e092622130d3ace42310b1d0084ef66375ea8875d0140a"
 +   },
 +   {
-+    "id": "a189a1bcb670364684e2c3d35d9fcecf5aa1c3bbeb0b03448a196817618de988",
++    "id": "bc0df8badf2aa349a562e2c5920f7623b0d9f3cf9f18dbe4ca33ffd2f529d377",
 +    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 +    "created_at": 1765900000,
 +    "kind": 30078,
@@ -943,10 +1005,18 @@ index 0000000..e86bfc1
 +     [
 +      "a",
 +      "not a coordinate"
++     ],
++     [
++      "a",
++      "37300:f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9:bad-hall"
++     ],
++     [
++      "a",
++      "37300:79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798:own-world"
 +     ]
 +    ],
 +    "content": "",
-+    "sig": "a5cfcf0c895c211004842931f2480398fe7a2908628c1ff4fc62f0d2209d26fd5dcbb5eb7a4bd65a188c31642ea2359eaa0c02109103f240ba0e5513e3e92ec6"
++    "sig": "3349278a6509e65746033838fd35338ee9f0663ebc51e3617cfa3fb26727351c3851e2d772f21250a4bd7e4a4afe770ff2c943e635f49112d3cd1886b3a8b884"
 +   },
 +   {
 +    "id": "4026678796a723aeeaaa1ee52f0f59345f7c3358733d4cd0fe38c833c144366a",
@@ -1007,7 +1077,7 @@ index 0000000..e86bfc1
 +    "sig": "f863514a7955ae59cddbe2f3756bc8505d00607617a0bba881c5f893f73b583c8c80bd957dba341aa868d04e5c8042a669c3acb4a7688d8544dfeeb814d9e85d"
 +   },
 +   {
-+    "id": "a189a1bcb670364684e2c3d35d9fcecf5aa1c3bbeb0b03448a196817618de988",
++    "id": "bc0df8badf2aa349a562e2c5920f7623b0d9f3cf9f18dbe4ca33ffd2f529d377",
 +    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
 +    "created_at": 1765950000,
 +    "kind": 30078,
@@ -1034,11 +1104,151 @@ index 0000000..e86bfc1
 +     ],
 +     [
 +      "a",
++      "37300:f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9:bad-hall"
++     ],
++     [
++      "a",
++      "37300:79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798:own-world"
++     ],
++     [
++      "a",
 +      "37300:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa:forged"
 +     ]
 +    ],
 +    "content": "",
-+    "sig": "a5cfcf0c895c211004842931f2480398fe7a2908628c1ff4fc62f0d2209d26fd5dcbb5eb7a4bd65a188c31642ea2359eaa0c02109103f240ba0e5513e3e92ec6"
++    "sig": "3349278a6509e65746033838fd35338ee9f0663ebc51e3617cfa3fb26727351c3851e2d772f21250a4bd7e4a4afe770ff2c943e635f49112d3cd1886b3a8b884"
++   }
++  ],
++  "worldEvents": [
++   {
++    "id": "85f9ce52b95b85275229fd9fbc625fb345f9bf6c2acd00f4802f27453eed9784",
++    "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "bad-hall"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://hall.example/w"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "622735a6064e354a9c54106fe10ffaa480245117748b6ee0036b88b3850fef9e6e336dfc411f8820201202bd631d408bed59cebf0889b3e919b3dceeca2cf842"
++   },
++   {
++    "id": "8891d7fcfe761ecaedea34e5c1ad7ce832810844656b6ee6e56f0eee34438634",
++    "pubkey": "c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "bad-hall"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://innocent.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "7ed7768ff051bf22b2c1fe255bb8a8565504899074944cf6d766b279513c65b858f47fce8e7420ab93963de3fa564295dfd258b0e32abda334570c952d902bbf"
++   },
++   {
++    "id": "136040c4dd99e796907adc60d6f3391903b73ce0e69468ffea6db6a6f839927d",
++    "pubkey": "79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "own-world"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://operators.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "e47e562fe1e70caa5d385d8f8638406fc78b3d95b1d0b92d81d1cf61119f5062fd14bdb838f5d648ff2351d7030e69e9735602615b223f6f03cae7ed99dee8c9"
++   },
++   {
++    "id": "b312843a42c01dcd7d75a1994213ffa5755d3a461c4b0122d794bdddb49d32d2",
++    "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "not-listed"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://other-hall.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "3d0bf3f989d47a32551a55e781c10f74828670fbf4b5bdf08f4b746501b9ba629ff7c0c01b66720ccf210c6635d96615bcbebc685cd0a68adf4acfd030d270b0"
++   },
++   {
++    "id": "85f9ce52b95b85275229fd9fbc625fb345f9bf6c2acd00f4802f27453eed9784",
++    "pubkey": "f9308a019258c31049344f85f89d5229b531c845836f99b08601f113bce036f9",
++    "created_at": 1765800000,
++    "kind": 37300,
++    "tags": [
++     [
++      "d",
++      "bad-hall"
++     ],
++     [
++      "title",
++      "T"
++     ],
++     [
++      "r",
++      "https://victim.example/"
++     ],
++     [
++      "alt",
++      "Spatial world listing: T"
++     ]
++    ],
++    "content": "",
++    "sig": "622735a6064e354a9c54106fe10ffaa480245117748b6ee0036b88b3850fef9e6e336dfc411f8820201202bd631d408bed59cebf0889b3e919b3dceeca2cf842"
 +   }
 +  ]
 + }
