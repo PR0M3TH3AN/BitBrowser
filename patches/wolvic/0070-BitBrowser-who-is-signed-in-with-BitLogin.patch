@@ -1,4 +1,4 @@
-From 88122905ba214b97f99ff7f29dda47b0380c9091 Mon Sep 17 00:00:00 2001
+From eee5756e9c38fcfff4398a3822b646625ea3ce63 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 00:46:29 -0500
 Subject: [PATCH] BitBrowser: who is signed in with BitLogin: a confirmation, a
@@ -22,7 +22,9 @@ have that a clickable link to their bitbrowser page for bitlogin".
   where it is one press of the person's own); or "Not signed in" and
   Sign in with your phone.
 - The address bar: their round picture, or a person icon when no one is
-  signed in; it opens their BitLogin page.
+  signed in. It opens a menu (docs/plans/ecosystem-ux.md item 3): who,
+  Your BitLogin account, Agents, Switch account and Sign out; or Sign in
+  with your phone.
 - The picture is loaded by the app, never by a page: no cookies,
   credentials or Referer; https only, at most 3 redirects (each https),
   10 s timeouts, at most 2 MB, shrunk to 192 px round and kept by address
@@ -32,10 +34,12 @@ have that a clickable link to their bitbrowser page for bitlogin".
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  .../wolvic/browser/api/impl/SessionImpl.java  |   3 +
- .../com/igalia/wolvic/VRBrowserActivity.java  |  15 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  35 +++
  .../wolvic/browser/BitBrowserPlace.java       |   6 +-
  .../wolvic/ui/views/NavigationURLBar.java     |  36 +++
  .../wolvic/ui/widgets/SignedInWidget.java     | 102 +++++++
+ .../ui/widgets/WidgetManagerDelegate.java     |   2 +
+ .../ui/widgets/menus/ProfileMenuWidget.java   |  82 ++++++
  .../widgets/settings/BitLoginOptionsView.java |  43 ++-
  .../wolvic/utils/BitBrowserBitLogin.java      | 119 +++++++-
  .../utils/BitBrowserProfilePicture.java       | 273 ++++++++++++++++++
@@ -44,8 +48,9 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  app/src/main/res/values/strings.xml           |   6 +-
  .../wolvic/utils/BitBrowserBitLoginTest.java  |  40 +++
  .../utils/BitBrowserProfilePictureTest.java   |  63 ++++
- 13 files changed, 768 insertions(+), 5 deletions(-)
+ 15 files changed, 872 insertions(+), 5 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserProfilePictureTest.java
 
@@ -64,10 +69,10 @@ index c7dc271..32a8918 100644
                  () -> com.igalia.wolvic.utils.BitBrowserQrScan.cancel("the page went away"));
          final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-index 77c9fbb..41bd25b 100644
+index 2b0b002..21ce273 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-@@ -718,6 +718,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -718,6 +718,40 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
          }
          // BitBrowser, test builds: a newer build on the laptop's drop page is offered (once a launch).
          com.igalia.wolvic.utils.BitBrowserDevUpdate.checkSoon(this);
@@ -76,6 +81,26 @@ index 77c9fbb..41bd25b 100644
 +    }
 +
 +    private @Nullable com.igalia.wolvic.ui.widgets.SignedInWidget mSignedIn;
++    private @Nullable com.igalia.wolvic.ui.widgets.menus.ProfileMenuWidget mProfileMenu;
++
++    /** wolvic 0070: the address bar's profile picture: who, their account, Agents, Sign out. */
++    @Override
++    public void openProfileMenu() {
++        if (mProfileMenu == null) {
++            mProfileMenu = new com.igalia.wolvic.ui.widgets.menus.ProfileMenuWidget(this, url -> {
++                if (url.equals(com.igalia.wolvic.utils.BitBrowserAgents.panelUrl())) {
++                    openAgents();
++                } else {
++                    openNewTabForeground(url);
++                }
++            });
++        }
++        if (mProfileMenu.isVisible()) {
++            mProfileMenu.hide(UIWidget.KEEP_WIDGET);
++            return;
++        }
++        mProfileMenu.openFor(mWindows != null ? mWindows.getFocusedWindow() : null);
++    }
 +
 +    /** wolvic 0070: "Signed in as <name>", with the round picture, over what's in front. */
 +    private void confirmSignedIn(@NonNull String npub, @NonNull String name, @NonNull String picture) {
@@ -88,7 +113,7 @@ index 77c9fbb..41bd25b 100644
      }
  
      // BitBrowser: the camera probe asks once per launch, in test builds made for it only.
-@@ -749,6 +763,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -749,6 +783,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
  
      @Override
      protected void onDestroy() {
@@ -114,17 +139,17 @@ index bc70557..f7e1cc2 100644
                  .remove(PREF_PLACE_MIC_FOR)
                  .remove(PREF_SITE_ANSWERS)
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
-index f4b2f35..97f7ebf 100644
+index f4b2f35..042ed7e 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
 @@ -260,6 +260,16 @@ public class NavigationURLBar extends FrameLayout {
          // Bookmarks
          mBinding.bookmarkButton.setOnClickListener(v -> handleBookmarkClick());
  
-+        // BitBrowser (wolvic 0070): the profile button opens the person's BitLogin page.
++        // BitBrowser (wolvic 0070): the profile button opens the profile menu.
 +        mBinding.profileButton.setOnClickListener(v -> {
 +            if (mWidgetManager != null) {
-+                mWidgetManager.openNewTabForeground(com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL);
++                mWidgetManager.openProfileMenu();
 +            }
 +        });
 +        android.preference.PreferenceManager.getDefaultSharedPreferences(getContext())
@@ -273,6 +298,107 @@ index 0000000..457c407
 +        mRow.post(() -> mRow.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(350)
 +                .setInterpolator(new OvershootInterpolator()).start());
 +        postDelayed(mHide, SHOWN_MS);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 79b1e76..0adfd26 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -162,6 +162,8 @@ public interface WidgetManagerDelegate {
+     void openNewTabForeground(@NonNull String uri);
+     /** BitBrowser (wolvic 0068): BitPortal's Agents page, as a window over what's in front. */
+     default void openAgents() {}
++    /** BitBrowser (wolvic 0070): the menu on the address bar's profile picture. */
++    default void openProfileMenu() {}
+     void openNewPageNoInterrupt(@NonNull String uri);
+     WindowWidget getFocusedWindow();
+     TrayWidget getTray();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
+new file mode 100644
+index 0000000..b0b05d1
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
+@@ -0,0 +1,82 @@
++package com.igalia.wolvic.ui.widgets.menus;
++
++import android.content.Context;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.ui.widgets.WidgetPlacement;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
++import com.igalia.wolvic.utils.BitBrowserAgents;
++import com.igalia.wolvic.utils.BitBrowserBitLogin;
++
++import java.util.ArrayList;
++
++/**
++ * BitBrowser (wolvic 0070, docs/plans/ecosystem-ux.md item 3): the menu on the address bar's
++ * profile picture. Who is signed in, their BitLogin account, Agents, and Sign out; or Sign in
++ * with your phone. Each item opens a page: the browser signs no one in or out itself.
++ */
++public class ProfileMenuWidget extends MenuWidget {
++
++    public interface Opener {
++        void open(@NonNull String url);
++    }
++
++    private final Opener mOpener;
++
++    public ProfileMenuWidget(Context aContext, @NonNull Opener aOpener) {
++        super(aContext, R.layout.menu);
++        mOpener = aOpener;
++    }
++
++    @Override
++    protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
++        aPlacement.visible = false;
++        aPlacement.width = WidgetPlacement.dpDimension(getContext(), R.dimen.brightness_menu_width) * 3 / 2;
++        aPlacement.parentAnchorX = 1.0f;
++        aPlacement.parentAnchorY = 1.0f;
++        aPlacement.anchorX = 1.0f;
++        aPlacement.anchorY = 1.0f;
++        aPlacement.translationZ = 2.0f;
++    }
++
++    /** Fills the menu for who is signed in now, and shows it at the top right of {@code aWindow}. */
++    public void openFor(@Nullable WindowWidget aWindow) {
++        Context context = getContext();
++        ArrayList<MenuItem> items = new ArrayList<>();
++        String npub = BitBrowserBitLogin.npub(context);
++        if (npub != null) {
++            String name = BitBrowserBitLogin.name(context);
++            String who = name.isEmpty() ? BitBrowserBitLogin.shortNpub(npub)
++                    : name + "  ·  " + BitBrowserBitLogin.shortNpub(npub);
++            items.add(new MenuItem(who, 0, () -> choose(BitBrowserBitLogin.ACCOUNT_URL)));
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_account), 0,
++                    () -> choose(BitBrowserBitLogin.ACCOUNT_URL)));
++        } else {
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_sign_in_with_phone), 0,
++                    () -> choose(BitBrowserBitLogin.SIGN_IN_URL)));
++        }
++        if (BitBrowserAgents.isReady()) {
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_agents), 0,
++                    () -> choose(BitBrowserAgents.panelUrl())));
++        }
++        if (npub != null) {
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_switch), 0,
++                    () -> choose(BitBrowserBitLogin.SWITCH_URL)));
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_sign_out), 0,
++                    () -> choose(BitBrowserBitLogin.SIGN_OUT_URL)));
++        }
++        updateMenuItems(items);
++        mWidgetPlacement.height = items.size() * WidgetPlacement.dpDimension(context, R.dimen.menu_item_height)
++                + mBorderWidth * 2;
++        mWidgetPlacement.parentHandle = aWindow != null ? aWindow.getHandle() : -1;
++        show(REQUEST_FOCUS);
++    }
++
++    private void choose(@NonNull String url) {
++        hide(KEEP_WIDGET);
++        mOpener.open(url);
 +    }
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
@@ -853,7 +979,7 @@ index ca90ee3..c8bb987 100644
      </androidx.constraintlayout.widget.ConstraintLayout>
  </layout>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 6f878e1..ec283fb 100644
+index 71e01c8..d723e8e 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -2614,8 +2614,12 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
