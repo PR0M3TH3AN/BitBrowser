@@ -1,8 +1,8 @@
-From 4c0ec6b4a7b4217c39aea365d8dd88c75fccacf7 Mon Sep 17 00:00:00 2001
+From a5f55084b3e3845e31f0c65d0c9d11383f12d8d3 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 07:13:41 -0500
-Subject: [PATCH] BitBrowser: the Airlock warns of worlds BitPortal's operators
- have blocked
+Subject: [PATCH 86/87] BitBrowser: the Airlock warns of worlds BitPortal's
+ operators have blocked
 
 BitPortal publishes its operators' signed block lists (kind 30078,
 bitportal:governance:address-deny:v1 and user-deny:v1) as a static file,
@@ -23,19 +23,19 @@ old is said to be out of date and still applies; lists not read yet are
 said so. Manifests fetched for doors are kept 5 minutes and shared with
 the share box's check.
 ---
- .../wolvic/ui/widgets/AirlockWidget.java      | 132 ++++++-
- .../wolvic/utils/BitBrowserBlockLists.java    | 356 ++++++++++++++++++
+ .../wolvic/ui/widgets/AirlockWidget.java      | 133 +++++-
+ .../wolvic/utils/BitBrowserBlockLists.java    | 379 ++++++++++++++++++
  .../utils/BitBrowserWorldAnnouncement.java    |  70 +++-
  app/src/main/res/values/strings.xml           |   6 +
- .../utils/BitBrowserBlockListsTest.java       | 126 +++++++
+ .../utils/BitBrowserBlockListsTest.java       | 136 +++++++
  app/src/test/resources/nswp/block-lists.json  | 158 ++++++++
- 6 files changed, 830 insertions(+), 18 deletions(-)
+ 6 files changed, 864 insertions(+), 18 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
  create mode 100644 app/src/test/resources/nswp/block-lists.json
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
-index 893e407..289c144 100644
+index 893e407..9e6a996 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
 @@ -106,12 +106,19 @@ public class AirlockWidget extends UIWidget {
@@ -78,7 +78,7 @@ index 893e407..289c144 100644
          show(REQUEST_FOCUS);
          if (mWidgetManager != null) {
              mWidgetManager.setImmersivePanel(getHandle());
-@@ -154,29 +165,122 @@ public class AirlockWidget extends UIWidget {
+@@ -154,29 +165,123 @@ public class AirlockWidget extends UIWidget {
       * default). A door that doesn't check out still gets the Airlock.
       */
      private void goStraightThrough(@NonNull NswpDoor aDoor) {
@@ -181,9 +181,10 @@ index 893e407..289c144 100644
 +                            ? R.string.bitbrowser_airlock_blocked_world
 +                            : R.string.bitbrowser_airlock_blocked_maker))).append("</b>");
 +        }
-+        if (lists == null) {
++        if (lists == null && !com.igalia.wolvic.utils.BitBrowserBlockLists.nonePublished()) {
++            // Still being read, or the read failed; nothing at all when none are published.
 +            appendLine(html, getContext().getString(R.string.bitbrowser_airlock_lists_not_read));
-+        } else if (lists.isStale(System.currentTimeMillis() / 1000)) {
++        } else if (lists != null && lists.isStale(System.currentTimeMillis() / 1000)) {
 +            String from = lists.updated <= 0 ? "?" : java.text.DateFormat.getDateInstance(java.text.DateFormat.MEDIUM)
 +                    .format(new java.util.Date(lists.updated * 1000));
 +            appendLine(html, getContext().getString(R.string.bitbrowser_airlock_lists_stale, from));
@@ -212,7 +213,7 @@ index 893e407..289c144 100644
      /**
       * wolvic 0084: the door's card, as the page that handed it describes where it leads: its
       * title and summary in plain text, "as <host> describes it", and its picture once fetched and
-@@ -249,6 +353,10 @@ public class AirlockWidget extends UIWidget {
+@@ -249,6 +354,10 @@ public class AirlockWidget extends UIWidget {
  
      private void renderBody() {
          String html = mCardHtml.isEmpty() ? mBodyHtml : mBodyHtml + "<br><br>" + mCardHtml;
@@ -225,10 +226,10 @@ index 893e407..289c144 100644
  
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
 new file mode 100644
-index 0000000..38ed026
+index 0000000..44118c7
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,379 @@
 +package com.igalia.wolvic.utils;
 +
 +import android.os.Handler;
@@ -498,12 +499,25 @@ index 0000000..38ed026
 +    private static volatile long sReadAt;
 +    private static volatile @Nullable String sEtag;
 +    private static volatile boolean sReading;
++    /** The file isn't there (404, 410): no lists are published, which is not "not read". */
++    private static volatile boolean sNonePublished;
 +    private static final ExecutorService sReader = Executors.newSingleThreadExecutor();
 +    private static final Handler sMain = new Handler(Looper.getMainLooper());
 +
-+    /** The lists as read so far this run, or null if not read yet. */
++    /** The lists as read so far this run, or null if not read yet (or none are published). */
 +    public static @Nullable Lists current() {
 +        return sLists;
++    }
++
++    /** Whether the last read found no file: no lists are published, and nothing is said. */
++    public static boolean nonePublished() {
++        return sLists == null && sNonePublished;
++    }
++
++    /** An answer that means no lists are published, not a failed read. */
++    @VisibleForTesting
++    static boolean meansNoLists(int code) {
++        return code == HttpURLConnection.HTTP_NOT_FOUND || code == HttpURLConnection.HTTP_GONE;
 +    }
 +
 +    /**
@@ -512,7 +526,7 @@ index 0000000..38ed026
 +     */
 +    public static void refresh(@Nullable Runnable done) {
 +        long now = System.currentTimeMillis();
-+        if (sReading || (sLists != null && now - sReadAt < REFRESH_MS)) {
++        if (sReading || ((sLists != null || sNonePublished) && now - sReadAt < REFRESH_MS)) {
 +            if (done != null && !sReading) {
 +                sMain.post(done);
 +            }
@@ -549,6 +563,14 @@ index 0000000..38ed026
 +                sReadAt = System.currentTimeMillis();
 +                return;
 +            }
++            if (meansNoLists(code)) {
++                // Nothing published: no lists, no line. A list read before is dropped, as withdrawn.
++                sLists = null;
++                sNonePublished = true;
++                sReadAt = System.currentTimeMillis();
++                Log.i(TAG, "block lists: none published");
++                return;
++            }
 +            if (code != HttpURLConnection.HTTP_OK || c.getContentLengthLong() > MAX_BYTES) {
 +                Log.i(TAG, "block lists: HTTP " + code);
 +                return;
@@ -569,6 +591,7 @@ index 0000000..38ed026
 +            if (lists != null) {
 +                // A newer read replaces the old; a file that doesn't check out keeps the old one.
 +                sLists = lists;
++                sNonePublished = false;
 +                sReadAt = System.currentTimeMillis();
 +                sEtag = c.getHeaderField("ETag");
 +                Log.i(TAG, String.format(Locale.ROOT, "block lists read: %d worlds, %d makers",
@@ -582,6 +605,7 @@ index 0000000..38ed026
 +    @VisibleForTesting
 +    static void setForTest(@Nullable Lists lists) {
 +        sLists = lists;
++        sNonePublished = false;
 +        sReadAt = lists == null ? 0 : System.currentTimeMillis();
 +    }
 +}
@@ -715,10 +739,10 @@ index 1f29cfa..1c206c0 100644
      <string name="bitbrowser_airlock_warn_unknown_suffix" translatable="false">This address doesn\'t end in a name the browser knows.</string>
 diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
 new file mode 100644
-index 0000000..4c86d6a
+index 0000000..0e3d252
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
-@@ -0,0 +1,126 @@
+@@ -0,0 +1,136 @@
 +package com.igalia.wolvic.utils;
 +
 +import static org.junit.Assert.assertEquals;
@@ -843,6 +867,16 @@ index 0000000..4c86d6a
 +        assertNull(BitBrowserBlockLists.coordinate("37300:" + W.toUpperCase() + ":x"));
 +        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":"));
 +        assertNull(BitBrowserBlockLists.coordinate("99999:" + W + ":x"));
++    }
++
++    @Test
++    public void noFileMeansNoListsNotUnread() {
++        assertTrue(BitBrowserBlockLists.meansNoLists(404));
++        assertTrue(BitBrowserBlockLists.meansNoLists(410));
++        assertFalse(BitBrowserBlockLists.meansNoLists(500));
++        assertFalse(BitBrowserBlockLists.meansNoLists(200));
++        BitBrowserBlockLists.setForTest(null);
++        assertFalse(BitBrowserBlockLists.nonePublished());
 +    }
 +}
 diff --git a/app/src/test/resources/nswp/block-lists.json b/app/src/test/resources/nswp/block-lists.json
