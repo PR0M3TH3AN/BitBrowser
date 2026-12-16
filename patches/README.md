@@ -207,6 +207,11 @@ microphone in the VR Menu stops its open microphone at once, without leaving
 VR, and Forget answers also drops what the engine remembered this run, frame
 storage permissions included (chromium 0036, wolvic 0080). BitLogin's scan
 page can stop its own scan with `nswp.cancelScan()` (chromium 0036).
+A page's file chooser (Send screenshots on the drop page, an upload button)
+goes to the tab in front: the engine's chooser hook was one global, taken by
+whichever tab was made last, so the picker could go to another tab and never
+show. Each way the chooser ends is now logged, and a failure cancels it
+instead of leaving it pending (wolvic 0081).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
