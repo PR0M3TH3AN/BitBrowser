@@ -215,6 +215,17 @@ instead of leaving it pending (wolvic 0081).
 Holding grip and pointing moves the room window, within 30 degrees either
 side and 40 below to 10 above the eye line; it opens where it was left, and
 the first two times it says how (wolvic 0082).
+The Agents button opens BitPortal's live Agents page (wolvic 0083).
+A door can carry a card, the kit's third argument to `nswp.navigate`: the
+engine passes it on for a door that can be opened, at most 16 KiB, dropping
+only its announcement if it's larger (chromium 0037). The Airlock shows its
+title and summary as plain text, "As <host> describes it", and its picture
+only once fetched (while the Airlock shows, no cookies) and matched to its
+sha256. The card's world announcement counts only when NSWP-01's four
+"Verified" rules hold against the destination's own manifest; then it reads
+"As <host> describes itself", with no badge for any key, and a changed key
+is told. The signature check only verifies: no key is held and nothing is
+signed (wolvic 0084).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

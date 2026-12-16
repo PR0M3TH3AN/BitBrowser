@@ -116,7 +116,9 @@ a payment, never learns what BitLogin is.
 - [ ] **On hold: the Airlock's designed look and chamber.** Waits for the owner's decisions from pictures (roadmap piece 5).
 - [ ] **Make the browser's own layer unmistakable.** So a world can't draw a copy; still open in the browser spec.
 - [x] **A countdown for a world approved before.** 2026-12-09, wolvic 0014 (next build): a site the visitor continued to in this run goes on after 3 seconds, unless it has a warning; Stay, Menu or the tick box stops it. Forgotten when the browser closes.
-- [ ] **The vouching check.** `manifests.json` publishers and a world's announcement, shown in the Airlock.
+- [x] **The vouching check.** 2026-12-16, wolvic 0084: a door card's announcement, checked by NSWP-01's four "Verified" rules against the destination's `/.well-known/nswp.json` (fetched while the Airlock shows); verified reads "As <host> describes itself", with no badge, and a changed key is told.
+- [x] **The door's card.** 2026-12-16, chromium 0037, wolvic 0084: title, summary and a hash-checked picture from `nswp.navigate`'s third argument, "As <host> describes it". Shown when the Airlock shows; a door that checks out still opens straight through (BitPortal Orchestrator, 2026-12-16).
+- [ ] **Possible setting: the card on every door.** Off by default: a door with a card would stop at the Airlock to show it, even when it would open straight through (BitPortal Orchestrator, 2026-12-16).
 - [ ] **`naddr` doors.** Opening a Nostr-address door needs relays the browser doesn't talk to yet.
 - [x] **Settings the browser keeps itself.** 2026-12-09, wolvic 0014 (next build): turn, hand and view narrowing in Settings, Controllers, sent by the browser in every shared arrival ([arrival.md](arrival.md)). Seated or standing waits for a kit setting.
 - [x] **The microphone carries through a door.** 2026-12-08, chromium 0008: allowed in one world, the next world through a door isn't asked again; for this run only ([crossing.md](crossing.md)). Asked by the owner and (BitPortal Orchestrator, 2026-12-09).
