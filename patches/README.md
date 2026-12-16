@@ -160,8 +160,8 @@ BitLogin's own site is a sign-in site in every world from the start, so its
 frame never asks Allow in BitBrowser (wolvic 0066).
 
 An Agents button opens BitPortal's Agents page as a window: the trusted
-panel over a world, or beside the page in front (wolvic 0068; hidden until
-its address is set).
+panel over a world, or beside the page in front (wolvic 0068;
+https://portal.bitblocks.network/agents/).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
