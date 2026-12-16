@@ -126,7 +126,7 @@ a payment, never learns what BitLogin is.
 - [ ] **The Airlock shows the world's details.** Title and logo, then pictures, video and words from its announcement (the `logo` and `media` tags, NSWP door-title-and-world-details.md §2–3), beside the vouching check (BitPortal Orchestrator, 2026-12-09).
 - [ ] **The operators' block lists at the Airlock.** The lists Cyberspace honours (BitGate's; BitPortal src/shared/blocked.ts): a blocked world stopped with plain words, like safe browsing (BitPortal Orchestrator, 2026-12-09).
 - [ ] **Worlds found only through doors.** A world tagged `["discovery", "doors"]` (NSWP-01, NSWP-08) is left out of tiles, suggestions and the search list; a door, history, saved places and its exact address still open it (BitPortal Orchestrator, 2026-12-09).
-- [ ] **Per-site memory for the share box.** Remember a visitor's choice for a site.
+- [x] **Per-site memory for the share box.** 2026-12-16, wolvic 0085: a choice the visitor changed for a site is kept for its later doors, straight through; outside private windows, under the default sharing setting; Forget answers clears it (BitPortal Orchestrator, 2026-12-16).
 - [x] **BitBrowser's own loading animation.** 2026-12-08, wolvic 0012: the neon door with bits rising through it, in place of Wolvic's hexagons.
 - [ ] **An Airlock for the crossing's waiting screen.** The door animation today.
 - [ ] **Try `CanvasDrawElement` as a second way for the kit's menu picture.** Not tried.
