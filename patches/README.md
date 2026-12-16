@@ -189,6 +189,16 @@ said so (wolvic 0074).
 A QR scan that ends without a code says why on screen, with a short tag to
 read out (no permission, no camera, camera error, no pictures, too dark, no
 code); each scan asks the system for the camera again (wolvic 0075).
+The frame-rate badge and one-line notices are drawn over a running world;
+a private window's worlds stay out of Places; the phone's sign-in keeps the
+same account's name and picture; the panel's address shows a port (wolvic
+0076).
+While BitLogin's pairing page is up, or a QR scan runs, the hand and
+controller models hide (the pointer stays) and a head-locked window of live
+passthrough, 28 by 21 degrees, 15 degrees below the eye line, is drawn over
+every panel; Back closes it, and so does signing in. Without the runtime's
+triangle-mesh extension the scan uses full passthrough as before (wolvic
+0077).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

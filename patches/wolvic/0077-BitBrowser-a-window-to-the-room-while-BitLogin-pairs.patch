@@ -1,0 +1,713 @@
+From ae42b77aa68a1f9212a6572152fbf20019c7fb1c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 02:59:16 -0500
+Subject: [PATCH] BitBrowser: a window to the room while BitLogin pairs a phone
+
+While BitLogin's /headset/ or /connect/ page is the focused tab, or a QR
+scan runs, the hand and controller models are hidden (the pointer ray
+stays) and, where the runtime has XR_FB_triangle_mesh, a head-locked
+window of live passthrough is drawn over everything: a projected
+XR_FB_passthrough layer on a rectangle in the view space, 28 by 21
+degrees, 15 degrees below the eye line, 0.45 m away, submitted after
+every other layer. Back closes it on that page, as does BitLogin saying
+someone is signed in; a scan opens it again. Without the extension the
+scan turns on full passthrough as before.
+
+BitBrowserRoomWindow holds the rules (unit tested); VRBrowserActivity
+asks them twice a second and calls setPairingViewNative.
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  53 ++++++
+ .../ui/widgets/WidgetManagerDelegate.java     |   2 +
+ .../wolvic/utils/BitBrowserBitLogin.java      |  11 ++
+ .../igalia/wolvic/utils/BitBrowserQrScan.java |   9 +-
+ .../wolvic/utils/BitBrowserRoomWindow.java    |  64 ++++++++
+ app/src/main/cpp/BrowserWorld.cpp             |  36 ++++-
+ app/src/main/cpp/BrowserWorld.h               |   3 +
+ app/src/main/cpp/DeviceDelegate.h             |   4 +
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 152 ++++++++++++++++++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   2 +
+ app/src/openxr/cpp/OpenXRExtensions.cpp       |  18 +++
+ app/src/openxr/cpp/OpenXRExtensions.h         |   6 +
+ .../openxr/cpp/OpenXRPassthroughStrategy.h    |   3 +
+ .../utils/BitBrowserRoomWindowTest.java       |  54 +++++++
+ 14 files changed, 413 insertions(+), 4 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 1ecf2be..b440f43 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -665,6 +665,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // BitBrowser (wolvic 0062): the open visit's numbers are written now; the app may be
+         // closing, or the headset coming off.
+         com.igalia.wolvic.utils.BitBrowserPerf.endVisit(300);
++        mHandler.removeCallbacks(mPairingTick);
+         if (mIsPresentingImmersive.getValue()) {
+             // This needs to be sync to ensure that WebVR is correctly paused.
+             // Also prevents a deadlock in onDestroy when the BrowserWidget is released.
+@@ -700,6 +701,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         mFragmentController.dispatchResume();
+         mWindows.onResume();
++        com.igalia.wolvic.utils.BitBrowserBitLogin.setRoomClose(() -> runOnUiThread(() -> {
++            com.igalia.wolvic.utils.BitBrowserRoomWindow.close(focusedUrl());
++            updatePairingView();
++        }));
++        mHandler.removeCallbacks(mPairingTick);
++        mHandler.post(mPairingTick);
+ 
+         mAudioEngine.resumeEngine();
+         for (Widget widget: mWidgets.values()) {
+@@ -2508,6 +2515,50 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public boolean isPassthroughEnabled() {
+         return mIsPassthroughEnabled;
+     }
++    // BitBrowser (wolvic 0077): the window to the room while BitLogin pairs a phone.
++    private boolean mPairingView;
++    private final Runnable mPairingBack = () -> {
++        com.igalia.wolvic.utils.BitBrowserRoomWindow.close(focusedUrl());
++        updatePairingView();
++    };
++    private final Runnable mPairingTick = new Runnable() {
++        @Override
++        public void run() {
++            updatePairingView();
++            mHandler.postDelayed(this, 500);
++        }
++    };
++
++    private @Nullable String focusedUrl() {
++        WindowWidget window = mWindows != null ? mWindows.getFocusedWindow() : null;
++        Session session = window != null ? window.getSession() : null;
++        return session != null ? session.getCurrentUri() : null;
++    }
++
++    private void updatePairingView() {
++        boolean show = com.igalia.wolvic.utils.BitBrowserRoomWindow.shouldShow(focusedUrl(),
++                com.igalia.wolvic.utils.BitBrowserQrScan.isScanning(), mIsPresentingImmersive.getValue());
++        if (show == mPairingView) {
++            return;
++        }
++        mPairingView = show;
++        if (show) {
++            pushBackHandler(mPairingBack);
++        } else {
++            popBackHandler(mPairingBack);
++        }
++        final boolean window = isPassthroughSupported();
++        queueRunnable(() -> setPairingViewNative(show, window,
++                com.igalia.wolvic.utils.BitBrowserRoomWindow.YAW, com.igalia.wolvic.utils.BitBrowserRoomWindow.PITCH));
++        Log.i(LOGTAG, "BitBrowser pairing view: "
++                + com.igalia.wolvic.utils.BitBrowserRoomWindow.describe(show, supportsRoomWindow()));
++    }
++
++    @Override
++    public boolean supportsRoomWindow() {
++        return isPassthroughSupported() && supportsRoomWindowNative();
++    }
++
+     @Override
+     public boolean isPassthroughSupported() {
+         return DeviceType.isOculusBuild() || DeviceType.isLynx() || DeviceType.isSnapdragonSpaces() || DeviceType.isPicoXR();
+@@ -2773,6 +2824,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void showVRVideoNative(int aWindowHandler, int aVideoProjection);
+     private native void hideVRVideoNative();
+     private native void togglePassthroughNative();
++    private native void setPairingViewNative(boolean aOn, boolean aRoomWindow, float aYaw, float aPitch);
++    private native boolean supportsRoomWindowNative();
+     private native void setLockEnabledNative(@LockMode int aLockMode);
+     private native void recenterUIYawNative(@YawTarget int aTarget);
+     private native void setUIYawNative(float aRadians);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 0adfd26..b6dc3e2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -164,6 +164,8 @@ public interface WidgetManagerDelegate {
+     default void openAgents() {}
+     /** BitBrowser (wolvic 0070): the menu on the address bar's profile picture. */
+     default void openProfileMenu() {}
++    /** BitBrowser (wolvic 0077): whether this runtime can show the window to the room. */
++    default boolean supportsRoomWindow() { return false; }
+     void openNewPageNoInterrupt(@NonNull String uri);
+     WindowWidget getFocusedWindow();
+     TrayWidget getTray();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+index 26b796b..74aa3f1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+@@ -60,6 +60,13 @@ public final class BitBrowserBitLogin {
+         return true;
+     }
+ 
++    private static @Nullable Runnable sRoomClose;
++
++    /** wolvic 0077: told when someone is signed in, to close the window to the room. */
++    public static void setRoomClose(@Nullable Runnable close) {
++        sRoomClose = close;
++    }
++
+     /** What BitLogin's page said: {@code npub} null for no one. Each call replaces the last. */
+     public static void setSignedIn(@NonNull Context context, @Nullable String npub, @Nullable String name,
+                                    @Nullable String picture) {
+@@ -83,6 +90,10 @@ public final class BitBrowserBitLogin {
+             return;
+         }
+         edit.apply();
++        if (npub != null && sRoomClose != null) {
++            // wolvic 0077: signed in: the window to the room has done its job.
++            sRoomClose.run();
++        }
+         if (npub != null && !npub.equals(before) && sConfirm != null) {
+             sConfirm.signedIn(npub, shown, pic);
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+index 29b6911..b852cee 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+@@ -327,13 +327,20 @@ public final class BitBrowserQrScan {
+         }
+     }
+ 
++    /** wolvic 0077: whether a scan is running, for the window to the room. Main thread. */
++    public static boolean isScanning() {
++        return sAnswer != null;
++    }
++
+     private static void showScanning(@NonNull Activity activity) {
+         if (!(activity instanceof WidgetManagerDelegate)) {
+             return;
+         }
+         WidgetManagerDelegate widgets = (WidgetManagerDelegate) activity;
+         widgets.pushBackHandler(sBack);
+-        if (widgets.isPassthroughSupported() && !widgets.isPassthroughEnabled()) {
++        // wolvic 0077: the window to the room shows the phone; full passthrough only without it.
++        if (widgets.isPassthroughSupported() && !widgets.isPassthroughEnabled()
++                && BitBrowserRoomWindow.scanNeedsFullPassthrough(widgets.supportsRoomWindow())) {
+             widgets.togglePassthrough();
+             sPassthroughOurs = true;
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
+new file mode 100644
+index 0000000..045b116
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
+@@ -0,0 +1,64 @@
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser (wolvic 0077): the window to the room while BitLogin pairs a phone. While it's up,
++ * the hand and controller models are hidden (the pointer stays) and, where the runtime can, a
++ * head-locked window of live passthrough is drawn over everything, 28 by 21 degrees, 15 degrees
++ * below the eye line, about 0.45 m away, where a hand holds a phone.
++ *
++ * Up while BitLogin's /headset/ or /connect/ page is the focused tab, or a scan is running. Closed
++ * by Back, or when BitLogin's page says someone is signed in; it stays closed on that page until
++ * another page is shown. The rules are here; VRBrowserActivity asks them twice a second.
++ */
++public final class BitBrowserRoomWindow {
++    /** Degrees: straight ahead, and below the eye line. */
++    public static final float YAW = 0.0f;
++    public static final float PITCH = -15.0f;
++
++    private static @Nullable String sClosedOn;
++
++    private BitBrowserRoomWindow() {}
++
++    /** Whether the pairing view is up for this page, scan and closing. */
++    public static boolean shouldShow(@Nullable String url, boolean scanning, @Nullable String closedOn,
++                                     boolean immersive) {
++        if (immersive) {
++            return false;
++        }
++        if (scanning) {
++            return true;
++        }
++        return BitBrowserQrScan.isScanPage(url) && (closedOn == null || !closedOn.equals(url));
++    }
++
++    /** The same with this app's state: the page it was closed on is forgotten once it's left. */
++    public static synchronized boolean shouldShow(@Nullable String url, boolean scanning, boolean immersive) {
++        if (sClosedOn != null && !sClosedOn.equals(url)) {
++            sClosedOn = null;
++        }
++        return shouldShow(url, scanning, sClosedOn, immersive);
++    }
++
++    /** Back, or someone signed in: closed on this page. A scan still opens it. */
++    public static synchronized void close(@Nullable String url) {
++        sClosedOn = url;
++    }
++
++    /** For tests. */
++    static synchronized void reset() {
++        sClosedOn = null;
++    }
++
++    /** Full passthrough while scanning only where there's no window to the room. */
++    public static boolean scanNeedsFullPassthrough(boolean windowSupported) {
++        return !windowSupported;
++    }
++
++    @NonNull
++    public static String describe(boolean shown, boolean window) {
++        return shown ? (window ? "room window and no hands" : "no hands, no room window here") : "closed";
++    }
++}
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 74404c6..7e28199 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -214,6 +214,9 @@ struct BrowserWorld::State {
+   WebXRInterstialState webXRInterstialState;
+   vrb::Matrix widgetsYaw;
+   bool wasWebXRRendering = false;
++  // BitBrowser (wolvic 0077): while BitLogin's pairing is up, no hand or controller models (the
++  // pointer ray stays), so they can't cover the phone.
++  bool handsHidden = false;
+   // BitBrowser: the panel over a running session (0 for none).
+   int32_t immersivePanelHandle = 0;
+   // Where the panel stands: in front of the head as it was when the panel
+@@ -579,10 +582,11 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+       controller.beamToggle->ToggleAll(controller.hasAim);
+ 
+     if (controller.modelToggle)
+-      controller.modelToggle->ToggleAll(controller.mode == ControllerMode::Device);
++      controller.modelToggle->ToggleAll(controller.mode == ControllerMode::Device && !handsHidden);
+ 
+     device->UpdateHandMesh(controller.index, controller.handJointTransforms, controllers->GetRoot(),
+-                           controller.enabled && controller.mode == ControllerMode::Hand, controller.leftHanded);
++                           controller.enabled && controller.mode == ControllerMode::Hand && !handsHidden,
++                           controller.leftHanded);
+ 
+     if (controller.handActionEnabled && controller.handActionButtonTransform != nullptr) {
+       // Layout the button between the thumb and index fingertips
+@@ -1936,6 +1940,22 @@ BrowserWorld::SetControllersVisible(const bool aVisible) {
+   m.controllers->SetVisible(aVisible);
+ }
+ 
++void
++BrowserWorld::SetPairingView(const bool aOn, const bool aRoomWindow, const float aYaw, const float aPitch) {
++  ASSERT_ON_RENDER_THREAD();
++  m.handsHidden = aOn;
++  if (m.device) {
++    m.device->SetRoomWindow(aOn && aRoomWindow, aYaw, aPitch);
++  }
++  VRB_LOG("BitBrowser pairing view: %s, room window %s", aOn ? "on" : "off",
++          aOn && aRoomWindow ? "asked" : "off");
++}
++
++bool
++BrowserWorld::SupportsRoomWindow() const {
++  return m.device && m.device->SupportsRoomWindow();
++}
++
+ void
+ BrowserWorld::SetUIYaw(const float aRadians) {
+   m.widgetsYaw = vrb::Matrix::Rotation(vrb::Vector(0.0f, 1.0f, 0.0f), -aRadians);
+@@ -2110,7 +2130,7 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
+ 
+   // Draw hand mesh if active
+   for (Controller& controller: m.controllers->GetControllers()) {
+-    if (controller.enabled && controller.mode == ControllerMode::Hand)
++    if (controller.enabled && controller.mode == ControllerMode::Hand && !m.handsHidden)
+       m.device->DrawHandMesh(controller.index, *camera);
+   }
+ 
+@@ -2493,6 +2513,16 @@ JNI_METHOD(void, workaroundGeckoSigAction)
+   }
+ }
+ 
++JNI_METHOD(void, setPairingViewNative)
++(JNIEnv*, jobject, jboolean aOn, jboolean aRoomWindow, jfloat aYaw, jfloat aPitch) {
++  crow::BrowserWorld::Instance().SetPairingView(aOn, aRoomWindow, aYaw, aPitch);
++}
++
++JNI_METHOD(jboolean, supportsRoomWindowNative)
++(JNIEnv*, jobject) {
++  return (jboolean) crow::BrowserWorld::Instance().SupportsRoomWindow();
++}
++
+ JNI_METHOD(void, updateEnvironmentNative)
+ (JNIEnv*, jobject) {
+   crow::BrowserWorld::Instance().UpdateEnvironment();
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index e445f60..d0e25c7 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -71,6 +71,9 @@ public:
+   void ShowVRVideo(const int aWindowHandle, const int aVideoProjection);
+   void HideVRVideo();
+   void SetControllersVisible(const bool aVisible);
++  // BitBrowser (wolvic 0077): BitLogin's pairing: hands hidden, and the room window if asked.
++  void SetPairingView(const bool aOn, const bool aRoomWindow, const float aYaw, const float aPitch);
++  bool SupportsRoomWindow() const;
+   enum class YawTarget { ALL, WIDGETS };
+   void RecenterUIYaw(const YawTarget aTarget);
+   // BitBrowser: turn every window together, to the right by aRadians from straight ahead.
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index 46873f8..d42e755 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -129,6 +129,10 @@ public:
+   virtual void UpdateHandMesh(const uint32_t aControllerIndex, const std::vector<vrb::Matrix>& handJointTransforms,
+                               const vrb::GroupPtr& aRoot, const bool aEnabled, const bool leftHanded) {};
+   virtual void DrawHandMesh(const uint32_t aControllerIndex, const vrb::Camera&) {};
++  // BitBrowser (wolvic 0077): a window of the room, head-locked and over everything; aYaw and
++  // aPitch in degrees from straight ahead. Whether this runtime can show one.
++  virtual void SetRoomWindow(const bool aShow, const float aYaw, const float aPitch) {}
++  virtual bool SupportsRoomWindow() const { return false; }
+   virtual void SetHitDistance(const float) {};
+   enum class PointerMode {
+     TRACKED_POINTER,
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index d2f1079..2469cfb 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -43,6 +43,7 @@
+ #include "OpenXRExtensions.h"
+ #include "OpenXRLayers.h"
+ #include "OpenXRPassthroughStrategy.h"
++#include <cmath>
+ 
+ #include "OpenXRActionSet.h"
+ 
+@@ -118,6 +119,112 @@ struct DeviceDelegateOpenXR::State {
+   bool reorientRequested { false };
+   OpenXRLayerPassthroughPtr passthroughLayer { nullptr };
+   PassthroughStrategyPtr passthroughStrategy;
++  // BitBrowser (wolvic 0077): the room window, a projected passthrough layer on a rectangle in
++  // the view space, submitted after every other layer so it shows over panels, hands and
++  // controllers. Made the first time it's shown; failed is kept so it isn't retried every frame.
++  struct RoomWindow {
++    bool wanted = false;
++    bool failed = false;
++    float yaw = 0.0f;
++    float pitch = -15.0f;
++    XrPassthroughLayerFB layer = XR_NULL_HANDLE;
++    XrTriangleMeshFB mesh = XR_NULL_HANDLE;
++    XrGeometryInstanceFB geometry = XR_NULL_HANDLE;
++    XrCompositionLayerPassthroughFB composition{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
++  } room;
++
++  bool RoomWindowSupported() const {
++    return passthroughStrategy && passthroughStrategy->usesCompositorLayer()
++        && OpenXRExtensions::IsExtensionSupported(XR_FB_TRIANGLE_MESH_EXTENSION_NAME)
++        && OpenXRExtensions::sXrCreateTriangleMeshFB && OpenXRExtensions::sXrCreateGeometryInstanceFB
++        && OpenXRExtensions::sXrGeometryInstanceSetTransformFB && OpenXRExtensions::sXrCreatePassthroughLayerFB;
++  }
++
++  // The window's pose in the view space: turned by yaw and pitch, kRoomDistance in front.
++  XrPosef RoomPose() const {
++    const float kRoomDistance = 0.45f;
++    const float y = room.yaw * float(M_PI) / 180.0f;
++    const float p = room.pitch * float(M_PI) / 180.0f;
++    // q = yaw about Y, then pitch about X.
++    const float cy = cosf(y * 0.5f), sy = sinf(y * 0.5f), cp = cosf(p * 0.5f), sp = sinf(p * 0.5f);
++    XrPosef pose;
++    pose.orientation = {cy * sp, sy * cp, -sy * sp, cy * cp};
++    // Forward is -Z: (0, 0, -d) turned by pitch, then by yaw (positive yaw is to the left).
++    pose.position = {-cosf(p) * sinf(y) * kRoomDistance, sinf(p) * kRoomDistance,
++                     -cosf(p) * cosf(y) * kRoomDistance};
++    return pose;
++  }
++
++  bool CreateRoomWindow() {
++    if (room.failed || room.layer != XR_NULL_HANDLE) {
++      return room.layer != XR_NULL_HANDLE;
++    }
++    if (!RoomWindowSupported() || passthroughStrategy->passthrough() == XR_NULL_HANDLE
++        || viewSpace == XR_NULL_HANDLE) {
++      VRB_LOG("BitBrowser room window: not offered by this runtime");
++      room.failed = true;
++      return false;
++    }
++    XrPassthroughLayerCreateInfoFB layerInfo{XR_TYPE_PASSTHROUGH_LAYER_CREATE_INFO_FB};
++    layerInfo.passthrough = passthroughStrategy->passthrough();
++    layerInfo.flags = XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB;
++    layerInfo.purpose = XR_PASSTHROUGH_LAYER_PURPOSE_PROJECTED_FB;
++    XrResult r = OpenXRExtensions::sXrCreatePassthroughLayerFB(session, &layerInfo, &room.layer);
++    if (XR_FAILED(r)) {
++      VRB_ERROR("BitBrowser room window: layer failed (%d)", r);
++      room.layer = XR_NULL_HANDLE;
++      room.failed = true;
++      return false;
++    }
++    // 28 by 21 degrees at the window's distance; both windings, so either side faces the eye.
++    const float kRoomDistance = 0.45f;
++    const float hw = kRoomDistance * tanf(14.0f * float(M_PI) / 180.0f);
++    const float hh = kRoomDistance * tanf(10.5f * float(M_PI) / 180.0f);
++    const XrVector3f vertices[4] = {{-hw, -hh, 0.0f}, {hw, -hh, 0.0f}, {hw, hh, 0.0f}, {-hw, hh, 0.0f}};
++    const uint32_t indices[12] = {0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2};
++    XrTriangleMeshCreateInfoFB meshInfo{XR_TYPE_TRIANGLE_MESH_CREATE_INFO_FB};
++    meshInfo.windingOrder = XR_WINDING_ORDER_UNKNOWN_FB;
++    meshInfo.vertexCount = 4;
++    meshInfo.vertexBuffer = vertices;
++    meshInfo.triangleCount = 4;
++    meshInfo.indexBuffer = indices;
++    r = OpenXRExtensions::sXrCreateTriangleMeshFB(session, &meshInfo, &room.mesh);
++    if (XR_SUCCEEDED(r)) {
++      XrGeometryInstanceCreateInfoFB geometryInfo{XR_TYPE_GEOMETRY_INSTANCE_CREATE_INFO_FB};
++      geometryInfo.layer = room.layer;
++      geometryInfo.mesh = room.mesh;
++      geometryInfo.baseSpace = viewSpace;
++      geometryInfo.pose = RoomPose();
++      geometryInfo.scale = {1.0f, 1.0f, 1.0f};
++      r = OpenXRExtensions::sXrCreateGeometryInstanceFB(session, &geometryInfo, &room.geometry);
++    }
++    if (XR_FAILED(r)) {
++      VRB_ERROR("BitBrowser room window: mesh failed (%d)", r);
++      DestroyRoomWindow();
++      room.failed = true;
++      return false;
++    }
++    room.composition.flags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
++    room.composition.space = XR_NULL_HANDLE;
++    room.composition.layerHandle = room.layer;
++    VRB_LOG("BitBrowser room window: made (%.0f by %.0f degrees, %.2f m)", 28.0f, 21.0f, kRoomDistance);
++    return true;
++  }
++
++  void DestroyRoomWindow() {
++    if (room.geometry != XR_NULL_HANDLE && OpenXRExtensions::sXrDestroyGeometryInstanceFB) {
++      OpenXRExtensions::sXrDestroyGeometryInstanceFB(room.geometry);
++    }
++    room.geometry = XR_NULL_HANDLE;
++    if (room.mesh != XR_NULL_HANDLE && OpenXRExtensions::sXrDestroyTriangleMeshFB) {
++      OpenXRExtensions::sXrDestroyTriangleMeshFB(room.mesh);
++    }
++    room.mesh = XR_NULL_HANDLE;
++    if (room.layer != XR_NULL_HANDLE && OpenXRExtensions::sXrDestroyPassthroughLayerFB) {
++      OpenXRExtensions::sXrDestroyPassthroughLayerFB(room.layer);
++    }
++    room.layer = XR_NULL_HANDLE;
++  }
+   XrEnvironmentBlendMode defaultBlendMode { XR_ENVIRONMENT_BLEND_MODE_MAX_ENUM };
+   XrEnvironmentBlendMode passthroughBlendMode { XR_ENVIRONMENT_BLEND_MODE_MAX_ENUM };
+   HandMeshRendererPtr handMeshRenderer = nullptr;
+@@ -210,6 +317,10 @@ struct DeviceDelegateOpenXR::State {
+ 
+     if (OpenXRExtensions::IsExtensionSupported(XR_FB_PASSTHROUGH_EXTENSION_NAME)) {
+       extensions.push_back(XR_FB_PASSTHROUGH_EXTENSION_NAME);
++      // BitBrowser (wolvic 0077): the room window's mesh.
++      if (OpenXRExtensions::IsExtensionSupported(XR_FB_TRIANGLE_MESH_EXTENSION_NAME)) {
++        extensions.push_back(XR_FB_TRIANGLE_MESH_EXTENSION_NAME);
++      }
+     }
+ 
+     if (OpenXRExtensions::IsExtensionSupported(XR_ML_ML2_CONTROLLER_INTERACTION_EXTENSION_NAME))
+@@ -875,6 +986,8 @@ struct DeviceDelegateOpenXR::State {
+     cubeLayer.reset();
+     equirectLayer.reset();
+     passthroughLayer.reset();
++    DestroyRoomWindow();
++    room.failed = false;
+ 
+     // Release spaces
+     if (viewSpace != XR_NULL_HANDLE) {
+@@ -1512,6 +1625,18 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+     }
+   }
+ 
++  // BitBrowser (wolvic 0077): the room window, last, over everything.
++  if (m.room.wanted && m.room.layer != XR_NULL_HANDLE && canAddLayers()
++      && m.passthroughStrategy->isReady()) {
++    XrGeometryInstanceTransformFB transform{XR_TYPE_GEOMETRY_INSTANCE_TRANSFORM_FB};
++    transform.baseSpace = m.viewSpace;
++    transform.time = displayTime;
++    transform.pose = m.RoomPose();
++    transform.scale = {1.0f, 1.0f, 1.0f};
++    OpenXRExtensions::sXrGeometryInstanceSetTransformFB(m.room.geometry, &transform);
++    layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&m.room.composition));
++  }
++
+   submitEndFrame();
+ }
+ 
+@@ -1881,6 +2006,33 @@ float DeviceDelegateOpenXR::GetSelectThreshold(int32_t aControllerIndex) {
+   return m.input->GetSelectThreshold(aControllerIndex);
+ }
+ 
++void
++DeviceDelegateOpenXR::SetRoomWindow(const bool aShow, const float aYaw, const float aPitch) {
++  m.room.yaw = aYaw;
++  m.room.pitch = aPitch;
++  if (aShow == m.room.wanted) {
++    return;
++  }
++  if (aShow && !m.CreateRoomWindow()) {
++    m.room.wanted = false;
++    return;
++  }
++  m.room.wanted = aShow;
++  if (m.room.layer != XR_NULL_HANDLE) {
++    if (aShow) {
++      OpenXRExtensions::sXrPassthroughLayerResumeFB(m.room.layer);
++    } else {
++      OpenXRExtensions::sXrPassthroughLayerPauseFB(m.room.layer);
++    }
++  }
++  VRB_LOG("BitBrowser room window: %s", aShow ? "shown" : "hidden");
++}
++
++bool
++DeviceDelegateOpenXR::SupportsRoomWindow() const {
++  return m.RoomWindowSupported() && !m.room.failed;
++}
++
+ void
+ DeviceDelegateOpenXR::TogglePassthroughEnabled() {
+   DeviceDelegate::TogglePassthroughEnabled();
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.h b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+index 7d3deed..a9c1d2f 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.h
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+@@ -64,6 +64,8 @@ public:
+   void UpdateHandMesh(const uint32_t aControllerIndex, const std::vector<vrb::Matrix>& handJointTransforms,
+                       const vrb::GroupPtr& aRoot, const bool aEnabled, const bool leftHanded) override;
+   void DrawHandMesh(const uint32_t aControllerIndex, const vrb::Camera&) override;
++  void SetRoomWindow(const bool aShow, const float aYaw, const float aPitch) override;
++  bool SupportsRoomWindow() const override;
+   void SetHitDistance(const float) override;
+   void SetPointerMode(const PointerMode mode) override;
+   bool IsPassthroughEnabled() const override;
+diff --git a/app/src/openxr/cpp/OpenXRExtensions.cpp b/app/src/openxr/cpp/OpenXRExtensions.cpp
+index ec83406..5c73a66 100644
+--- a/app/src/openxr/cpp/OpenXRExtensions.cpp
++++ b/app/src/openxr/cpp/OpenXRExtensions.cpp
+@@ -21,6 +21,11 @@ PFN_xrCreatePassthroughLayerFB OpenXRExtensions::sXrCreatePassthroughLayerFB = n
+ PFN_xrDestroyPassthroughLayerFB OpenXRExtensions::sXrDestroyPassthroughLayerFB = nullptr;
+ PFN_xrPassthroughLayerResumeFB OpenXRExtensions::sXrPassthroughLayerResumeFB = nullptr;
+ PFN_xrPassthroughLayerPauseFB OpenXRExtensions::sXrPassthroughLayerPauseFB = nullptr;
++PFN_xrCreateGeometryInstanceFB OpenXRExtensions::sXrCreateGeometryInstanceFB = nullptr;
++PFN_xrDestroyGeometryInstanceFB OpenXRExtensions::sXrDestroyGeometryInstanceFB = nullptr;
++PFN_xrGeometryInstanceSetTransformFB OpenXRExtensions::sXrGeometryInstanceSetTransformFB = nullptr;
++PFN_xrCreateTriangleMeshFB OpenXRExtensions::sXrCreateTriangleMeshFB = nullptr;
++PFN_xrDestroyTriangleMeshFB OpenXRExtensions::sXrDestroyTriangleMeshFB = nullptr;
+ PFN_xrCreateHandMeshSpaceMSFT OpenXRExtensions::sXrCreateHandMeshSpaceMSFT = nullptr;
+ PFN_xrUpdateHandMeshMSFT OpenXRExtensions::sXrUpdateHandMeshMSFT = nullptr;
+ PFN_xrCreateKeyboardSpaceFB OpenXRExtensions::xrCreateKeyboardSpaceFB = nullptr;
+@@ -128,6 +133,19 @@ void OpenXRExtensions::LoadExtensions(XrInstance instance) {
+                                           reinterpret_cast<PFN_xrVoidFunction *>(&sXrPassthroughLayerResumeFB)));
+         CHECK_XRCMD(xrGetInstanceProcAddr(instance, "xrPassthroughLayerPauseFB",
+                                             reinterpret_cast<PFN_xrVoidFunction *>(&sXrPassthroughLayerPauseFB)));
++        // BitBrowser (wolvic 0077): not fatal if missing; the room window is then not offered.
++        if (IsExtensionSupported(XR_FB_TRIANGLE_MESH_EXTENSION_NAME)) {
++            xrGetInstanceProcAddr(instance, "xrCreateGeometryInstanceFB",
++                                  reinterpret_cast<PFN_xrVoidFunction *>(&sXrCreateGeometryInstanceFB));
++            xrGetInstanceProcAddr(instance, "xrDestroyGeometryInstanceFB",
++                                  reinterpret_cast<PFN_xrVoidFunction *>(&sXrDestroyGeometryInstanceFB));
++            xrGetInstanceProcAddr(instance, "xrGeometryInstanceSetTransformFB",
++                                  reinterpret_cast<PFN_xrVoidFunction *>(&sXrGeometryInstanceSetTransformFB));
++            xrGetInstanceProcAddr(instance, "xrCreateTriangleMeshFB",
++                                  reinterpret_cast<PFN_xrVoidFunction *>(&sXrCreateTriangleMeshFB));
++            xrGetInstanceProcAddr(instance, "xrDestroyTriangleMeshFB",
++                                  reinterpret_cast<PFN_xrVoidFunction *>(&sXrDestroyTriangleMeshFB));
++        }
+     }
+ 
+     if (IsExtensionSupported(XR_FB_KEYBOARD_TRACKING_EXTENSION_NAME)) {
+diff --git a/app/src/openxr/cpp/OpenXRExtensions.h b/app/src/openxr/cpp/OpenXRExtensions.h
+index ec52e3f..944d31b 100644
+--- a/app/src/openxr/cpp/OpenXRExtensions.h
++++ b/app/src/openxr/cpp/OpenXRExtensions.h
+@@ -35,6 +35,12 @@ namespace crow {
+     static PFN_xrDestroyPassthroughLayerFB sXrDestroyPassthroughLayerFB;
+     static PFN_xrPassthroughLayerResumeFB sXrPassthroughLayerResumeFB;
+     static PFN_xrPassthroughLayerPauseFB sXrPassthroughLayerPauseFB;
++    // BitBrowser (wolvic 0077): the room window, a projected passthrough layer on a mesh.
++    static PFN_xrCreateGeometryInstanceFB sXrCreateGeometryInstanceFB;
++    static PFN_xrDestroyGeometryInstanceFB sXrDestroyGeometryInstanceFB;
++    static PFN_xrGeometryInstanceSetTransformFB sXrGeometryInstanceSetTransformFB;
++    static PFN_xrCreateTriangleMeshFB sXrCreateTriangleMeshFB;
++    static PFN_xrDestroyTriangleMeshFB sXrDestroyTriangleMeshFB;
+ 
+     static PFN_xrCreateHandMeshSpaceMSFT sXrCreateHandMeshSpaceMSFT;
+     static PFN_xrUpdateHandMeshMSFT sXrUpdateHandMeshMSFT;
+diff --git a/app/src/openxr/cpp/OpenXRPassthroughStrategy.h b/app/src/openxr/cpp/OpenXRPassthroughStrategy.h
+index 618f31e..82d372e 100644
+--- a/app/src/openxr/cpp/OpenXRPassthroughStrategy.h
++++ b/app/src/openxr/cpp/OpenXRPassthroughStrategy.h
+@@ -19,6 +19,8 @@ virtual HandleEventResult handleEvent(const XrEventDataBaseHeader&) { return Han
+ virtual ~OpenXRPassthroughStrategy() = default;
+ virtual bool isReady() const { return mIsInErrorState; };
+ virtual OpenXRLayerPassthroughPtr createLayerIfSupported() const;
++// BitBrowser (wolvic 0077): the passthrough instance, for the room window's own layer.
++virtual XrPassthroughFB passthrough() const { return XR_NULL_HANDLE; }
+ protected:
+ bool mIsInErrorState { false };
+ };
+@@ -35,6 +37,7 @@ bool usesCompositorLayer() const override { return true; }
+ HandleEventResult handleEvent(const XrEventDataBaseHeader&) override;
+ bool isReady() const override;
+ OpenXRLayerPassthroughPtr createLayerIfSupported() const override;
++XrPassthroughFB passthrough() const override { return passthroughHandle; }
+ 
+ XrPassthroughFB passthroughHandle { XR_NULL_HANDLE };
+ };
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
+new file mode 100644
+index 0000000..54027ba
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
+@@ -0,0 +1,54 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++/** BitBrowser (wolvic 0077): the window to the room while pairing (BitBrowserRoomWindow). */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserRoomWindowTest {
++    private static final String HEADSET = "https://bitlogin.network/headset/";
++    private static final String CONNECT = "https://bitlogin.network/connect/";
++
++    @Before
++    public void setUp() {
++        BitBrowserRoomWindow.reset();
++    }
++
++    @Test
++    public void upOnBitLoginsPairingPagesAndWhileScanning() {
++        assertTrue(BitBrowserRoomWindow.shouldShow(HEADSET, false, false));
++        assertTrue(BitBrowserRoomWindow.shouldShow(CONNECT, false, false));
++        assertTrue(BitBrowserRoomWindow.shouldShow("https://example.com/", true, false));
++        assertFalse(BitBrowserRoomWindow.shouldShow("https://example.com/", false, false));
++        assertFalse(BitBrowserRoomWindow.shouldShow("https://bitlogin.network/", false, false));
++        assertFalse(BitBrowserRoomWindow.shouldShow("http://bitlogin.network/headset/", false, false));
++        assertFalse(BitBrowserRoomWindow.shouldShow(null, false, false));
++        // Never in a world.
++        assertFalse(BitBrowserRoomWindow.shouldShow(HEADSET, true, true));
++    }
++
++    @Test
++    public void closedStaysClosedOnThatPageUntilItsLeft() {
++        BitBrowserRoomWindow.close(HEADSET);
++        assertFalse(BitBrowserRoomWindow.shouldShow(HEADSET, false, false));
++        // A scan opens it anyway.
++        assertTrue(BitBrowserRoomWindow.shouldShow(HEADSET, true, false));
++        assertFalse(BitBrowserRoomWindow.shouldShow("https://example.com/", false, false));
++        assertTrue(BitBrowserRoomWindow.shouldShow(HEADSET, false, false));
++    }
++
++    @Test
++    public void theScanTurnsOnFullPassthroughOnlyWithoutTheWindow() {
++        assertFalse(BitBrowserRoomWindow.scanNeedsFullPassthrough(true));
++        assertTrue(BitBrowserRoomWindow.scanNeedsFullPassthrough(false));
++    }
++}
+-- 
+2.43.0
+
