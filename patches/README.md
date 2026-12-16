@@ -232,6 +232,12 @@ through, outside private windows and under the default sharing setting;
 Forget answers clears it. The door card moved into the Airlock's body, as
 in 0084 it hid or was overwritten by the share box's explanation (wolvic
 0085).
+The Airlock warns of a world BitPortal's operators have blocked, or whose
+maker they have: their signed lists are read from a static file BitPortal
+publishes (never from relays), each checked against the pinned operator
+key, and a world is matched through its own site's manifest; with no
+manifest there is no warning. A blocked world never goes straight through;
+Go back and Go anyway; no door waits for the read (wolvic 0086).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
