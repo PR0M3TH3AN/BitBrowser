@@ -199,6 +199,9 @@ passthrough, 28 by 21 degrees, 15 degrees below the eye line, is drawn over
 every panel; Back closes it, and so does signing in. Without the runtime's
 triangle-mesh extension the scan uses full passthrough as before (wolvic
 0077).
+"Report this world" in the Menu opens BitPortal's report page (wolvic 0078).
+BitLogin's /device/ page, its new name for /headset/, may scan too (wolvic
+0079; the engine's half is chromium 0035, in a later build).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
