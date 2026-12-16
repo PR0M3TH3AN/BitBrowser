@@ -1,0 +1,362 @@
+From ee0125cac3cb6749647694ed786d16902829a286 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:27:34 -0500
+Subject: [PATCH] BitBrowser: an Agents button, over a world or beside the page
+
+The owner (2026-12-16, through the Orchestrator): "Yes, add the Agents
+button to BitBrowser". It opens BitPortal's Agents panel page, his Claude
+Code and Codex sessions, as a window:
+- in VR, from the Menu button's "Where to?": as the trusted panel over the
+  world, without leaving VR, pressed only by the visitor's controllers,
+  its address drawn above it, gone when closed. "Where to?" now also opens
+  with no page to go back to while Agents is offered (no Go back then);
+- otherwise, from the tray: a new window beside the one in front, or a new
+  tab when there's no room.
+The address is one constant, BitBrowserAgents.PANEL_URL: empty until
+BitPortal gives the page its own address, and the button stays hidden
+until then. Only a plain https address shows it. The browser keeps no
+agent state: the page is BitPortal's.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 43 +++++++++++++++++--
+ .../igalia/wolvic/ui/widgets/TrayWidget.java  | 17 ++++++++
+ .../wolvic/ui/widgets/VrMenuWidget.java       | 33 +++++++++++---
+ .../ui/widgets/WidgetManagerDelegate.java     |  2 +
+ .../igalia/wolvic/utils/BitBrowserAgents.java | 38 ++++++++++++++++
+ .../main/res/drawable/ic_icon_tray_agents.xml | 10 +++++
+ app/src/main/res/layout/tray.xml              | 11 +++++
+ app/src/main/res/values/strings.xml           |  2 +
+ .../wolvic/utils/BitBrowserAgentsTest.java    | 43 +++++++++++++++++++
+ 9 files changed, 190 insertions(+), 9 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+ create mode 100644 app/src/main/res/drawable/ic_icon_tray_agents.xml
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 77c9fbb..2b0b002 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2148,17 +2148,54 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             return false;
+         }
+         final Session session = mWindows.getFocusedWindow().getSession();
+-        if (session == null || !session.canGoBackInVr()) {
++        if (session == null) {
++            return false;
++        }
++        final boolean back = session.canGoBackInVr();
++        final boolean agents = com.igalia.wolvic.utils.BitBrowserAgents.isReady();
++        // With no page before and no Agents, Menu still leaves VR at once.
++        if (!back && !agents) {
+             return false;
+         }
+         if (mVrMenu == null) {
+             mVrMenu = new com.igalia.wolvic.ui.widgets.VrMenuWidget(this);
+         }
+-        mVrMenu.open(session::goBackInVr, () -> queueRunnable(this::exitImmersiveNative),
+-                this::openSettingsInVr, this::openTabsInVr);
++        mVrMenu.open(back ? session::goBackInVr : null, () -> queueRunnable(this::exitImmersiveNative),
++                this::openSettingsInVr, this::openTabsInVr, agents ? this::openAgents : null);
+         return true;
+     }
+ 
++    /**
++     * BitBrowser (wolvic 0068): BitPortal's Agents page as a window. Over a world it is the
++     * trusted panel (no leaving VR, the visitor's input only, its address drawn above it, gone
++     * when closed); otherwise a new window beside the one in front, or a new tab when there's
++     * no room for one. Nothing about agents is kept here: the page is BitPortal's.
++     */
++    @Override
++    public void openAgents() {
++        if (!com.igalia.wolvic.utils.BitBrowserAgents.isReady()) {
++            return;
++        }
++        final String url = com.igalia.wolvic.utils.BitBrowserAgents.panelUrl();
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("agents", "opened"
++                + (isWebXRPresenting() ? " over a world" : ""));
++        if (isWebXRPresenting()) {
++            Session panel = SessionStore.get().createSession(false);
++            panel.loadUri(url);
++            if (!showImmersivePanel(panel)) {
++                SessionStore.get().destroySession(panel);
++            }
++            return;
++        }
++        WindowWidget window = mWindows.addWindow();
++        if (window != null && window.getSession() != null) {
++            mWindows.focusWindow(window);
++            window.getSession().loadUri(url);
++        } else {
++            openNewTabForeground(url);
++        }
++    }
++
+     private @Nullable com.igalia.wolvic.ui.widgets.settings.VrSettingsWidget mVrSettings;
+ 
+     private @Nullable com.igalia.wolvic.ui.widgets.VrTabsWidget mVrTabs;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+index 78862fd..e314051 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+@@ -198,6 +198,23 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+             }
+         });
+ 
++        // BitBrowser (wolvic 0068): Agents, beside the page in front.
++        mBinding.agentsButton.setVisibility(
++                com.igalia.wolvic.utils.BitBrowserAgents.isReady() ? View.VISIBLE : View.GONE);
++        mBinding.agentsButton.setOnHoverListener(mButtonScaleHoverListener);
++        mBinding.agentsButton.setOnClickListener(view -> {
++            if (isImmersive()) {
++                return;
++            }
++            if (mAudio != null) {
++                mAudio.playSound(AudioEngine.Sound.CLICK);
++            }
++            view.requestFocusFromTouch();
++            if (mWidgetManager != null) {
++                mWidgetManager.openAgents();
++            }
++        });
++
+         mBinding.tabsButton.setOnHoverListener(mButtonScaleHoverListener);
+         mBinding.tabsButton.setOnClickListener(view -> {
+             if (isImmersive()) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index e88db7e..fefb956 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -33,6 +33,9 @@ public class VrMenuWidget extends UIWidget {
+     private @Nullable Runnable mLeave;
+     private @Nullable Runnable mSettings;
+     private @Nullable Runnable mTabs;
++    private @Nullable Runnable mAgents;
++    private boolean mOpen;
++    private final android.widget.Button mAgentsButton;
+ 
+     public VrMenuWidget(Context aContext) {
+         super(aContext);
+@@ -60,12 +63,20 @@ public class VrMenuWidget extends UIWidget {
+         tabs.setTextColor(aContext.getColorStateList(R.drawable.dialog_button_text_color));
+         tabs.setBackgroundResource(R.drawable.dialog_regular_button_background);
+         tabs.setOnClickListener(v -> choose(mTabs));
++        // BitBrowser (wolvic 0068): Agents, over the world, shown once its address is set.
++        mAgentsButton = new android.widget.Button(aContext);
++        mAgentsButton.setText(R.string.bitbrowser_agents);
++        mAgentsButton.setAllCaps(false);
++        mAgentsButton.setTextColor(aContext.getColorStateList(R.drawable.dialog_button_text_color));
++        mAgentsButton.setBackgroundResource(R.drawable.dialog_regular_button_background);
++        mAgentsButton.setOnClickListener(v -> choose(mAgents));
+         final float density = aContext.getResources().getDisplayMetrics().density;
+         android.widget.LinearLayout row = new android.widget.LinearLayout(aContext);
+         row.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+         android.widget.LinearLayout.LayoutParams each = new android.widget.LinearLayout.LayoutParams(
+-                (int) (120 * density), (int) (36 * density));
+-        each.setMargins((int) (6 * density), 0, (int) (6 * density), 0);
++                (int) (110 * density), (int) (36 * density));
++        each.setMargins((int) (4 * density), 0, (int) (4 * density), 0);
++        row.addView(mAgentsButton, new android.widget.LinearLayout.LayoutParams(each));
+         row.addView(tabs, each);
+         row.addView(settings, new android.widget.LinearLayout.LayoutParams(each));
+         android.widget.FrameLayout.LayoutParams lp = new android.widget.FrameLayout.LayoutParams(
+@@ -95,15 +106,23 @@ public class VrMenuWidget extends UIWidget {
+     }
+ 
+     public boolean isOpen() {
+-        return mGoBack != null;
++        return mOpen;
+     }
+ 
+-    public void open(@NonNull Runnable aGoBack, @NonNull Runnable aLeave, @NonNull Runnable aSettings,
+-                     @NonNull Runnable aTabs) {
++    /** `aGoBack` null: no page before (the menu then offers Agents, Tabs, Settings and Leave VR).
++     *  `aAgents` null: no Agents button. */
++    public void open(@Nullable Runnable aGoBack, @NonNull Runnable aLeave, @NonNull Runnable aSettings,
++                     @NonNull Runnable aTabs, @Nullable Runnable aAgents) {
++        mOpen = true;
+         mGoBack = aGoBack;
+         mLeave = aLeave;
+         mSettings = aSettings;
+         mTabs = aTabs;
++        mAgents = aAgents;
++        mAgentsButton.setVisibility(aAgents != null ? VISIBLE : GONE);
++        mBinding.rightButton.setVisibility(aGoBack != null ? VISIBLE : GONE);
++        mBinding.body.setText(aGoBack != null ? R.string.bitbrowser_vr_menu_body
++                : R.string.bitbrowser_vr_menu_body_no_back);
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(getHandle());
+@@ -119,9 +138,11 @@ public class VrMenuWidget extends UIWidget {
+     }
+ 
+     public void close() {
+-        if (mGoBack == null) {
++        if (!mOpen) {
+             return;
+         }
++        mOpen = false;
++        mAgents = null;
+         mGoBack = null;
+         mLeave = null;
+         mSettings = null;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 92a7b62..79b1e76 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -160,6 +160,8 @@ public interface WidgetManagerDelegate {
+     void openNewWindow(String uri);
+     void openNewTab(@NonNull String uri);
+     void openNewTabForeground(@NonNull String uri);
++    /** BitBrowser (wolvic 0068): BitPortal's Agents page, as a window over what's in front. */
++    default void openAgents() {}
+     void openNewPageNoInterrupt(@NonNull String uri);
+     WindowWidget getFocusedWindow();
+     TrayWidget getTray();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+new file mode 100644
+index 0000000..15cb2b4
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+@@ -0,0 +1,38 @@
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser (wolvic 0068): the Agents button. It opens BitPortal's Agents panel page, the
++ * owner's Claude Code and Codex sessions, as a window: over a world as the trusted panel,
++ * without leaving VR; beside the page in front otherwise. The browser keeps no agent state:
++ * the page is BitPortal's, and the browser only knows its address.
++ */
++public final class BitBrowserAgents {
++    private BitBrowserAgents() {}
++
++    /**
++     * BitPortal's Agents panel page (BitPortal 526); empty hides the button. It goes in as
++     * "https://portal.bitblocks.network/agents/" once that page is live (2026-12-16: not yet).
++     */
++    public static final String PANEL_URL = "";
++
++    /** Whether the button is shown: an https address with no port, user or fragment. */
++    public static boolean isReady() {
++        return isPanelAddress(PANEL_URL);
++    }
++
++    static boolean isPanelAddress(@Nullable String url) {
++        if (url == null || url.isEmpty()) {
++            return false;
++        }
++        android.net.Uri uri = android.net.Uri.parse(url);
++        return "https".equals(uri.getScheme()) && uri.getHost() != null && !uri.getHost().isEmpty()
++                && uri.getPort() == -1 && uri.getUserInfo() == null && uri.getFragment() == null;
++    }
++
++    public static @NonNull String panelUrl() {
++        return PANEL_URL;
++    }
++}
+diff --git a/app/src/main/res/drawable/ic_icon_tray_agents.xml b/app/src/main/res/drawable/ic_icon_tray_agents.xml
+new file mode 100644
+index 0000000..89d3704
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_icon_tray_agents.xml
+@@ -0,0 +1,10 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++    <!-- BitBrowser: Agents, two speech bubbles. -->
++    <path
++        android:fillColor="@color/white"
++        android:pathData="M3,4h12a2,2 0,0 1,2 2v6a2,2 0,0 1,-2 2H8l-4,3v-3H3a2,2 0,0 1,-2 -2V6a2,2 0,0 1,2 -2zM3,6v6h3v1.2L7.6,12H15V6H3zM19,8h1a2,2 0,0 1,2 2v6a2,2 0,0 1,-2 2h-1v3l-4,-3h-5a2,2 0,0 1,-1.7,-1H16a3,3 0,0 0,3 -3V8z"/>
++</vector>
+diff --git a/app/src/main/res/layout/tray.xml b/app/src/main/res/layout/tray.xml
+index 890db5c..e392f9b 100644
+--- a/app/src/main/res/layout/tray.xml
++++ b/app/src/main/res/layout/tray.xml
+@@ -232,6 +232,17 @@
+                     visibleGone="@{traymodel.downloadsNumber > 0}"/>
+             </RelativeLayout>
+ 
++            <!-- BitBrowser (wolvic 0068): Agents, shown once its address is set. -->
++            <com.igalia.wolvic.ui.views.UIButton
++                android:id="@+id/agentsButton"
++                style="@style/trayButtonMiddleTheme"
++                android:tooltipText="@string/bitbrowser_agents"
++                app:tooltipDensity="@dimen/tray_tooltip_density"
++                app:tooltipPosition="bottom"
++                app:tooltipLayout="@layout/tooltip_tray"
++                android:visibility="gone"
++                android:src="@drawable/ic_icon_tray_agents"/>
++
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/settingsButton"
+                 style="@style/trayButtonEndTheme"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 1cf7d38..a5aa168 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2811,6 +2811,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_vr_menu_title" translatable="false">Where to?</string>
+     <string name="bitbrowser_vr_menu_body" translatable="false">Go back to the place before this one and stay in VR, or leave VR.</string>
+     <string name="bitbrowser_vr_menu_settings" translatable="false">Settings</string>
++    <string name="bitbrowser_agents" translatable="false">Agents</string>
++    <string name="bitbrowser_vr_menu_body_no_back" translatable="false">Open Agents, Tabs or Settings over this world, or leave VR.</string>
+     <string name="bitbrowser_picker_headset_files" translatable="false">Headset files…</string>
+     <string name="bitbrowser_vr_menu_stay" translatable="false">The Menu button again keeps you here.</string>
+     <string name="bitbrowser_permission_storage_access_title" translatable="false">Use its saved sign-in here?</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+new file mode 100644
+index 0000000..ab38846
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+@@ -0,0 +1,43 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++/** BitBrowser (wolvic 0068): the Agents button's one address. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserAgentsTest {
++
++    @Test
++    public void onlyAPlainHttpsAddressShowsTheButton() {
++        assertTrue(BitBrowserAgents.isPanelAddress("https://example.org/agents/"));
++        assertFalse(BitBrowserAgents.isPanelAddress(""));
++        assertFalse(BitBrowserAgents.isPanelAddress(null));
++        assertFalse(BitBrowserAgents.isPanelAddress("http://example.org/agents/"));
++        assertFalse(BitBrowserAgents.isPanelAddress("https://example.org:8443/agents/"));
++        assertFalse(BitBrowserAgents.isPanelAddress("https://user@example.org/agents/"));
++        assertFalse(BitBrowserAgents.isPanelAddress("https://example.org/agents/#key"));
++        assertFalse(BitBrowserAgents.isPanelAddress("javascript:alert(1)"));
++    }
++
++    @Test
++    public void theButtonFollowsTheAddress() {
++        assertEquals(BitBrowserAgents.isPanelAddress(BitBrowserAgents.PANEL_URL),
++                BitBrowserAgents.isReady());
++        assertEquals(BitBrowserAgents.PANEL_URL, BitBrowserAgents.panelUrl());
++    }
++
++    @Test
++    public void theButtonIsHiddenUntilBitPortalsAgentsPageIsLive() {
++        assertFalse(BitBrowserAgents.isReady());
++        assertTrue(BitBrowserAgents.isPanelAddress("https://portal.bitblocks.network/agents/"));
++    }
++}
+-- 
+2.43.0
+

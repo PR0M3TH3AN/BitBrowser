@@ -164,6 +164,31 @@ the headset's, and Settings › BitLogin says plainly it can't see who is
 signed in (wolvic 0069).
 BitLogin's own top-level pages see `window.nswp.storageAccess ===
 "granted-for-bitlogin"` while that holds (chromium 0033).
+They also tell the browser who is signed in, `nswp.signedIn({npub, name,
+picture} | null)`: a confirmation, a profile area in Settings › BitLogin, and
+their round picture in the address bar, which opens a menu (chromium 0034,
+wolvic 0070; only public fields are kept, and the picture is loaded with no
+cookies, size-capped).
+An Agents button opens BitPortal's Agents page as a window: the trusted
+panel over a world, or beside the page in front. Hidden until that page is
+live (wolvic 0068; BitBrowserAgents.PANEL_URL).
+For our worlds (docs/plans/ecosystem-ux.md): Places on the home page, the
+worlds entered in VR lately and those saved from Menu; a world that has the
+microphone says so on arrival and in Menu, which can stop allowing it; the
+world's name and load under the door while it loads; a frame-rate badge for
+world makers in Developer options; and "Report this world", hidden until
+BitPortal's report page is live (wolvic 0071).
+A downloaded app keeps its own name (GitHub's redirect had made it ".bin")
+and opens in the headset's installer from the downloads list (wolvic 0072).
+Coming back to BitBrowser checks for a newer build again, at most every two
+minutes; it used to ask once a launch, and the headset keeps it running for
+hours (wolvic 0073).
+Every update check reads the public feed and, when a laptop is set, the
+laptop too, and offers the newer build; an unreachable laptop is skipped and
+said so (wolvic 0074).
+A QR scan that ends without a code says why on screen, with a short tag to
+read out (no permission, no camera, camera error, no pictures, too dark, no
+code); each scan asks the system for the camera again (wolvic 0075).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

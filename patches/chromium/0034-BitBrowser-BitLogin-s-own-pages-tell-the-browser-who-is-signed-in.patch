@@ -1,0 +1,354 @@
+From e106e35024bdb5b6b39cb5b5bf14064b6fced0ed Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:45:33 -0500
+Subject: [PATCH] BitBrowser: BitLogin's own pages tell the browser who is
+ signed in
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The owner (2026-12-16) signed in on 19f, pressed Done, and Settings ›
+BitLogin showed no profile: the browser can't see BitLogin's state. He
+then asked for a profile area, a confirmation, and his Nostr picture in the
+address bar (NSWP backlog #1768). Now BitLogin's own top-level pages
+(https://bitlogin.network only) have window.nswp.signedIn({npub, name,
+picture} | null). The browser keeps only a public npub ("npub1" + 58
+bech32 characters), a display name (control characters dropped, at most
+64) and a picture's https address (no user or password, at most 2048);
+null clears them. Refused (false) on any other page, in a private window,
+or for anything that isn't an npub. Display only: nothing signs or grants
+with it. The log says whether someone is signed in, never who.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ wolvic/bitbrowser/nswp.mojom                  |  7 ++
+ wolvic/bitbrowser/nswp_host.cc                | 41 +++++++++++
+ wolvic/bitbrowser/nswp_host.h                 |  4 ++
+ wolvic/bitbrowser/nswp_scan.h                 | 40 +++++++++++
+ .../browser/wolvic_web_contents_delegate.cc   | 11 +++
+ wolvic/browser/wolvic_web_contents_delegate.h |  4 ++
+ .../wolvic/WolvicWebContentsDelegate.java     | 21 ++++++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     | 69 ++++++++++++++++++-
+ 8 files changed, 195 insertions(+), 2 deletions(-)
+
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index c2dc877c08..4b85403153 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -31,6 +31,13 @@ interface NswpHost {
+   // 4096 characters, or null if the scan was cancelled, timed out, the camera
+   // was refused, or another scan replaced it. Never an image.
+   ScanCode() => (string? text);
++
++  // chromium 0034: BitLogin's own top-level pages (https://bitlogin.network
++  // only) tell the browser who is signed in, for Settings and the address bar
++  // to show: a public npub, a display name and a picture's https address ("" for
++  // none), or null for no one. Display only; nothing signs or grants with it.
++  // False if refused (another page, a private window, not an npub).
++  SignedIn(string? npub, string name, string picture) => (bool kept);
+ };
+ 
+ // The kit meter's summary of a visit (NSWP @nswp/core, "nswp-meter-visit/1"),
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 174a579847..07afc79c18 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -9,9 +9,14 @@
+ #include "base/logging.h"
+ #include "base/strings/string_util.h"
+ #include "base/values.h"
++#include "base/strings/utf_string_conversions.h"
++#include "content/public/browser/browser_context.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
++#include "url/gurl.h"
++#include "url/origin.h"
++#include "url/url_constants.h"
+ #include "wolvic/bitbrowser/nswp_carried.h"
+ #include "wolvic/bitbrowser/nswp_destination.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+@@ -115,6 +120,42 @@ bool NswpHostImpl::MayAsk(const char* what, bool need_press) {
+   return true;
+ }
+ 
++void NswpHostImpl::SignedIn(const std::optional<std::string>& npub,
++                            const std::string& name,
++                            const std::string& picture,
++                            SignedInCallback callback) {
++  // Only BitLogin's own page being shown, in a profile that keeps things.
++  if (!MayAsk("signedIn", /*need_press=*/false) ||
++      !render_frame_host().GetLastCommittedOrigin().IsSameOriginWith(
++          url::Origin::Create(GURL(kBitLoginOrigin))) ||
++      render_frame_host().GetBrowserContext()->IsOffTheRecord()) {
++    LOG(WARNING) << "BitBrowser nswp.signedIn: refused";
++    std::move(callback).Run(false);
++    return;
++  }
++  if (npub && !IsNpub(*npub)) {
++    LOG(WARNING) << "BitBrowser nswp.signedIn: not an npub";
++    std::move(callback).Run(false);
++    return;
++  }
++  // Whether someone is, never who: the log can be read on the network.
++  LOG(INFO) << "BitBrowser nswp.signedIn: " << (npub ? "someone" : "no one");
++  // The picture only as an https address with no user or password; the app
++  // loads it with no cookies, size-capped.
++  const GURL picture_url(picture);
++  const bool picture_ok = npub && picture.size() <= 2048 &&
++                          picture_url.is_valid() &&
++                          picture_url.SchemeIs(url::kHttpsScheme) &&
++                          picture_url.has_host() &&
++                          !picture_url.has_username() &&
++                          !picture_url.has_password();
++  wolvic::WolvicWebContentsDelegate::OnNswpSignedIn(
++      npub.value_or(std::string()),
++      npub ? base::UTF16ToUTF8(DisplayName(name)) : std::string(),
++      picture_ok ? picture_url.spec() : std::string());
++  std::move(callback).Run(true);
++}
++
+ void NswpHostImpl::ShowArrival(ShowArrivalCallback callback) {
+   if (!MayAsk("showArrival", /*need_press=*/false)) {
+     std::move(callback).Run(false);
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 19ed50a904..94043d7ce4 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -35,6 +35,10 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   void Home() override;
+   void ShowArrival(ShowArrivalCallback callback) override;
+   void ScanCode(ScanCodeCallback callback) override;
++  void SignedIn(const std::optional<std::string>& npub,
++                const std::string& name,
++                const std::string& picture,
++                SignedInCallback callback) override;
+ 
+   // The browser says the door the shown page asked for won't open: the page's
+   // nswp.navigate settles false.
+diff --git a/wolvic/bitbrowser/nswp_scan.h b/wolvic/bitbrowser/nswp_scan.h
+index 9f6389fd08..dc2e70338b 100644
+--- a/wolvic/bitbrowser/nswp_scan.h
++++ b/wolvic/bitbrowser/nswp_scan.h
+@@ -15,6 +15,10 @@
+ 
+ #include <cstddef>
+ #include <string>
++#include <string_view>
++
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
+ 
+ class GURL;
+ 
+@@ -46,6 +50,42 @@ void AppendScanSwitch(base::CommandLine* command_line);
+ inline constexpr char kBitLoginGrantedSwitch[] = "bitbrowser-bitlogin-granted";
+ inline constexpr char kBitLoginOrigin[] = "https://bitlogin.network";
+ 
++// chromium 0034: a Nostr public key as BitLogin shows it: "npub1" and 58
++// characters of the bech32 alphabet (the checksum isn't checked: display only).
++inline bool IsNpub(const std::string& text) {
++  if (text.size() != 63 || text.compare(0, 5, "npub1") != 0) {
++    return false;
++  }
++  constexpr std::string_view kBech32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
++  for (size_t i = 5; i < text.size(); ++i) {
++    if (kBech32.find(text[i]) == std::string_view::npos) {
++      return false;
++    }
++  }
++  return true;
++}
++
++// The display name kept: control characters dropped, spaces trimmed, at most
++// 64 characters (UTF-16 units, never splitting a pair).
++inline std::u16string DisplayName(const std::string& name) {
++  std::u16string in = base::UTF8ToUTF16(name);
++  std::u16string out;
++  for (char16_t c : in) {
++    if (c >= 0x20 && c != 0x7f && !(c >= 0x80 && c < 0xa0) && c != 0x2028 &&
++        c != 0x2029) {
++      out.push_back(c);
++    }
++  }
++  out = std::u16string(base::TrimWhitespace(out, base::TRIM_ALL));
++  if (out.size() > 64) {
++    out.resize(64);
++    if ((out.back() & 0xFC00) == 0xD800) {
++      out.pop_back();
++    }
++  }
++  return out;
++}
++
+ }  // namespace bitbrowser
+ 
+ #endif  // WOLVIC_BITBROWSER_NSWP_SCAN_H_
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index e5aca4e4c4..d319e947f3 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -120,6 +120,17 @@ void WolvicWebContentsDelegate::OnNswpScanGone() {
+       base::android::AttachCurrentThread());
+ }
+ 
++// static
++void WolvicWebContentsDelegate::OnNswpSignedIn(const std::string& npub,
++                                               const std::string& name,
++                                               const std::string& picture) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  Java_WolvicWebContentsDelegate_onNswpSignedIn(
++      env, base::android::ConvertUTF8ToJavaString(env, npub),
++      base::android::ConvertUTF8ToJavaString(env, name),
++      base::android::ConvertUTF8ToJavaString(env, picture));
++}
++
+ void WolvicWebContentsDelegate::OnImmersiveDoorFailed(
+     content::WebContents* web_contents,
+     const std::string& url,
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 692bed311e..2b0f1d470e 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -52,6 +52,10 @@ class WolvicWebContentsDelegate
+   void OnNswpScanCode(content::WebContents* web_contents);
+   // The page whose scan was running has gone: the app stops the camera.
+   static void OnNswpScanGone();
++  // chromium 0034: BitLogin's page said who is signed in ("" for no one).
++  static void OnNswpSignedIn(const std::string& npub,
++                             const std::string& name,
++                             const std::string& picture);
+   // BitBrowser: a door taken in VR failed, or the world stopped. VR is held;
+   // the browser shows its own panel there, and the visitor chooses.
+   // BitBrowser (chromium 0026): the page that arrived through a crossing is
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index f21f397e3e..28cab7e3c5 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -80,6 +80,27 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+         }
+     }
+ 
++    /** BitBrowser (chromium 0034): who BitLogin's own page says is signed in. */
++    public interface SignedInListener {
++        /** {@code npub} null: no one. {@code name} and {@code picture} (an https address) may
++         *  be empty. Display only. */
++        void onSignedIn(String npub, String name, String picture);
++    }
++
++    private static SignedInListener sSignedIn;
++
++    public static void setSignedInListener(SignedInListener listener) {
++        sSignedIn = listener;
++    }
++
++    @CalledByNative
++    private static void onNswpSignedIn(String npub, String name, String picture) {
++        if (sSignedIn != null) {
++            sSignedIn.onSignedIn(npub == null || npub.isEmpty() ? null : npub,
++                    name == null ? "" : name, picture == null ? "" : picture);
++        }
++    }
++
+     /**
+      * BitBrowser: a door taken in VR failed to open, or the world stopped ({@code crashed}).
+      * VR is held; the browser shows its own panel there and the visitor chooses: go back, try
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 6097ac3aed..3a1267cc31 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -1,6 +1,7 @@
+ #include "wolvic/renderer/bitbrowser_nswp_bridge.h"
+ 
+ #include <memory>
++#include <optional>
+ #include <string>
+ 
+ #include "base/command_line.h"
+@@ -193,6 +194,65 @@ void ShowArrival(const v8::FunctionCallbackInfo<v8::Value>& info) {
+       v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
++// signedIn({npub, name, picture} | null) (chromium 0034): BitLogin's own top-level
++// pages tell the browser who is signed in, for Settings to show. Resolves true
++// if kept; false if refused. Defined only on https://bitlogin.network.
++std::string StringField(v8::Isolate* isolate,
++                        v8::Local<v8::Context> context,
++                        v8::Local<v8::Object> object,
++                        const char* name,
++                        size_t max) {
++  v8::Local<v8::Value> value;
++  if (!object->Get(context, v8::String::NewFromUtf8(isolate, name).ToLocalChecked())
++           .ToLocal(&value) ||
++      !value->IsString()) {
++    return std::string();
++  }
++  v8::Local<v8::String> string = value.As<v8::String>();
++  if (static_cast<size_t>(string->Length()) > max) {
++    return std::string();
++  }
++  v8::String::Utf8Value utf8(isolate, string);
++  return *utf8 ? std::string(*utf8, utf8.length()) : std::string();
++}
++
++void SignedIn(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Promise::Resolver> resolver;
++  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
++    return;
++  }
++  info.GetReturnValue().Set(resolver->GetPromise());
++  std::optional<std::string> npub;
++  std::string name;
++  std::string picture;
++  if (info.Length() >= 1 && info[0]->IsObject()) {
++    v8::Local<v8::Object> object = info[0].As<v8::Object>();
++    npub = StringField(isolate, context, object, "npub", 63);
++    name = StringField(isolate, context, object, "name", 256);
++    picture = StringField(isolate, context, object, "picture", 2048);
++  } else if (info.Length() < 1 || !(info[0]->IsNull() || info[0]->IsUndefined())) {
++    resolver->Resolve(context, v8::False(isolate)).FromMaybe(false);
++    return;
++  }
++  if (!FrameFor(info) || (npub && npub->empty())) {
++    resolver->Resolve(context, v8::False(isolate)).FromMaybe(false);
++    return;
++  }
++  BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
++      info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
++  bridge->Host()->SignedIn(
++      npub, name, picture,
++      base::BindOnce(
++          [](v8::Isolate* isolate, v8::Global<v8::Context> context,
++             v8::Global<v8::Promise::Resolver> resolver, bool kept) {
++            Settle(isolate, std::move(context), std::move(resolver), kept);
++          },
++          isolate, v8::Global<v8::Context>(isolate, context),
++          v8::Global<v8::Promise::Resolver>(isolate, resolver)));
++}
++
+ // scanCode() (chromium 0029): BitLogin's headset sign-in page asks for the
+ // phone's QR code. Resolves with its text, or null. Defined only on that page.
+ void ScanCode(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -326,10 +386,15 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   if (MeterOn()) {
+     AddMethod(context, nswp, "meter", &Meter, this);
+   }
++  const bool bitlogin = url::Origin::Create(GURL(frame->GetDocument().Url())) ==
++                        url::Origin::Create(GURL(bitbrowser::kBitLoginOrigin));
++  // chromium 0034: BitLogin's own pages say who is signed in.
++  if (bitlogin) {
++    AddMethod(context, nswp, "signedIn", &SignedIn, this);
++  }
+   // chromium 0033: on BitLogin's own top-level pages, whether BitBrowser
+   // gives BitLogin's frames their saved data in every world.
+-  if (url::Origin::Create(GURL(frame->GetDocument().Url())) ==
+-          url::Origin::Create(GURL(bitbrowser::kBitLoginOrigin)) &&
++  if (bitlogin &&
+       base::CommandLine::ForCurrentProcess()->HasSwitch(
+           bitbrowser::kBitLoginGrantedSwitch)) {
+     nswp->Set(context, v8::String::NewFromUtf8Literal(isolate, "storageAccess"),
+-- 
+2.43.0
+

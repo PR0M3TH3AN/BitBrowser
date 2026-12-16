@@ -1,0 +1,251 @@
+From 0823747ba88c37d013bbe4f0918d2051292e0e46 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 01:52:04 -0500
+Subject: [PATCH 75/76] BitBrowser: a scan that ends without a code says why,
+ on screen
+
+The owner's scans on 19h ended with nothing to read, away from the laptop
+log (2026-12-16). Now:
+- Every scan that ends without a code shows the reason in front of the
+  visitor for 15 s, ending in a short tag ("scan: no permission", "scan:
+  no camera", "scan: camera error 3", "scan: no pictures", "scan: too
+  dark", "scan: no code") he can read out. Back, a new scan or leaving the
+  page say nothing.
+- The 60 s limit says which it was: no pictures from the camera, pictures
+  too dark, or pictures with no code in them.
+- A refusal is no longer remembered by the browser: each scan asks the
+  system, which asks again or, if told not to, answers no at once, and
+  the words say where to allow the camera. A cancelled dialog (an empty
+  answer) is not a refusal.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/utils/BitBrowserQrScan.java | 120 +++++++++++++++++-
+ .../wolvic/utils/BitBrowserQrScanTest.java    |  30 +++++
+ 2 files changed, 143 insertions(+), 7 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+index 578a167..29b6911 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+@@ -102,17 +102,87 @@ public final class BitBrowserQrScan {
+     private static volatile int sGeneration;
+     private static boolean sPassthroughOurs;
+     private static final Runnable sBack = () -> cancel("Back");
+-    private static final Runnable sTimeout = () -> cancel("no code in 60 s");
++    // wolvic 0075: how many pictures the camera gave this scan, and how many were too dark to
++    // read, so the time limit can say which it was.
++    private static volatile int sFrames;
++    private static volatile int sDarkFrames;
++    private static final Runnable sTimeout = () -> cancel(timeoutWhy(sFrames, sDarkFrames));
+ 
+     private static @Nullable HandlerThread sThread;
+     private static @Nullable CameraDevice sCamera;
+     private static @Nullable ImageReader sReader;
+     private static volatile boolean sDecoding;
++    /** A picture whose mean grey is below this is too dark to find a code in. */
++    static final int DARK = 24;
+ 
+     private BitBrowserQrScan() {}
+ 
+     // ---- Pure rules (tested in BitBrowserQrScanTest) ----
+ 
++    /** Why the time limit ended a scan: no pictures, pictures too dark, or no code in them. */
++    @VisibleForTesting
++    static @NonNull String timeoutWhy(int frames, int darkFrames) {
++        if (frames == 0) {
++            return "no pictures in 60 s";
++        }
++        if (darkFrames * 2 > frames) {
++            return "too dark";
++        }
++        return "no code in 60 s";
++    }
++
++    /**
++     * wolvic 0075: the words the visitor reads when a scan ends without a code, or null when they
++     * ended it themselves. Each ends with a short tag ("scan: no permission") they can read out.
++     */
++    @VisibleForTesting
++    static @Nullable String words(@NonNull String why) {
++        if (why.equals("Back") || why.equals("replaced by a new scan") || why.equals("the page went away")) {
++            return null;
++        }
++        if (why.equals("camera refused") || (why.startsWith("camera refused") && why.contains("permission"))) {
++            return "BitBrowser isn't allowed to use the headset's cameras. In the headset's own Settings, "
++                    + "open BitBrowser's app permissions, allow the camera, then scan again. (scan: no permission)";
++        }
++        if (why.equals("no usable camera")) {
++            return "The headset doesn't offer BitBrowser a camera. Scanning needs a Quest 3 or 3S with "
++                    + "up-to-date system software. (scan: no camera)";
++        }
++        if (why.equals("camera taken by the system")) {
++            return "The headset took the camera back; something else is using it. Try again. (scan: camera taken)";
++        }
++        if (why.startsWith("camera error ")) {
++            return "The headset's camera reported an error. Try again; restarting the headset may help. (scan: "
++                    + why + ")";
++        }
++        if (why.equals("no pictures in 60 s")) {
++            return "The camera opened but sent no pictures. Try again; restarting the headset may help. "
++                    + "(scan: no pictures)";
++        }
++        if (why.equals("too dark")) {
++            return "It was too dark for the cameras to see the code. Turn on a light, then scan again. "
++                    + "(scan: too dark)";
++        }
++        if (why.equals("no code in 60 s")) {
++            return "No code found in 60 seconds. Hold the phone about 30 cm away, screen bright and steady, "
++                    + "with the code filling about a third of your view. (scan: no code)";
++        }
++        String shortWhy = why.length() > 80 ? why.substring(0, 80) : why;
++        return "The camera couldn't start. (scan: " + shortWhy + ")";
++    }
++
++    /** The mean of every 16th grey byte: enough to tell a dark picture. */
++    @VisibleForTesting
++    static int meanGrey(@NonNull byte[] grey) {
++        long sum = 0;
++        int n = 0;
++        for (int i = 0; i < grey.length; i += 16) {
++            sum += grey[i] & 0xff;
++            n++;
++        }
++        return n == 0 ? 0 : (int) (sum / n);
++    }
++
+     /**
+      * BitLogin's sign-in pages: https, bitlogin.network or login.bitportal.network, no port or
+      * user, path starting /headset/ or /connect/ (opened top-level; BitLogin's PR 195). The
+@@ -193,14 +263,16 @@ public final class BitBrowserQrScan {
+         Activity activity = (Activity) context;
+         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
+         boolean granted = hasAll(activity);
++        // wolvic 0075: a refusal is no longer remembered here; the system asks again or, if the
++        // visitor told it not to, answers no at once, and the scan says where to allow it.
+         if (!granted && prefs.getBoolean(PREF_REFUSED, false)) {
+-            log("the camera was refused before; answered null (Settings, Privacy, Forget answers asks again)");
+-            answer.answer(null);
+-            return;
++            log("the camera was refused before; asking the system again");
+         }
+         sAnswer = answer;
+         sActivity = activity;
+         sGeneration++;
++        sFrames = 0;
++        sDarkFrames = 0;
+         log("asked; camera " + (granted ? "allowed" : "not yet allowed, asking"));
+         // wolvic 0067: the time limit first, so nothing below can leave the page waiting; and
+         // anything that fails here answers null at once.
+@@ -224,8 +296,12 @@ public final class BitBrowserQrScan {
+             return;
+         }
+         boolean granted = allGranted(results);
+-        PreferenceManager.getDefaultSharedPreferences(activity).edit()
+-                .putBoolean(PREF_REFUSED, !granted).apply();
++        // An empty answer is a dialog that was cancelled or never shown: not a refusal.
++        if (results.length > 0) {
++            PreferenceManager.getDefaultSharedPreferences(activity).edit()
++                    .putBoolean(PREF_REFUSED, !granted).apply();
++        }
++        log("camera answer: " + (results.length == 0 ? "none (dialog cancelled)" : granted ? "allowed" : "refused"));
+         if (sAnswer == null) {
+             return;
+         }
+@@ -271,6 +347,25 @@ public final class BitBrowserQrScan {
+         }
+     }
+ 
++    /** wolvic 0075: the reason, in front of the visitor for 15 s, so they can read it out. */
++    private static void sayWhy(@Nullable Activity activity, @Nullable String text) {
++        if (text == null || !(activity instanceof WidgetManagerDelegate)) {
++            return;
++        }
++        try {
++            WindowWidget window = ((WidgetManagerDelegate) activity).getFocusedWindow();
++            if (window != null) {
++                NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
++                        .withString(text)
++                        .withPosition(NotificationManager.Notification.MIDDLE)
++                        .withDuration(15_000)
++                        .build());
++            }
++        } catch (Throwable e) {
++            Log.w(TAG, "saying why: " + e);
++        }
++    }
++
+     private static void hideScanning() {
+         Activity activity = sActivity;
+         if (activity instanceof WidgetManagerDelegate) {
+@@ -300,9 +395,14 @@ public final class BitBrowserQrScan {
+         } catch (Throwable e) {
+             Log.w(TAG, "ending the scan: " + e);
+         }
++        Activity activity = sActivity;
+         sActivity = null;
+         String clean = cleanText(text);
+-        log(clean != null ? "read a code (" + clean.length() + " characters)" : "ended: " + why);
++        log(clean != null ? "read a code (" + clean.length() + " characters)"
++                : "ended: " + why + " (" + sFrames + " pictures, " + sDarkFrames + " dark)");
++        if (clean == null) {
++            sayWhy(activity, words(why));
++        }
+         answer.answer(clean);
+     }
+ 
+@@ -484,6 +584,12 @@ public final class BitBrowserQrScan {
+         } finally {
+             image.close();
+         }
++        if (grey != null) {
++            sFrames++;
++            if (meanGrey(grey) < DARK) {
++                sDarkFrames++;
++            }
++        }
+         Decoder decoder = sDecoder;
+         if (decoder == null || grey == null) {
+             return;
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+index f6d0bbd..f2ccb97 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+@@ -108,4 +108,34 @@ public class BitBrowserQrScanTest {
+         org.junit.Assert.assertFalse(BitBrowserQrScan.allGranted(new int[]{no, yes}));
+         org.junit.Assert.assertFalse(BitBrowserQrScan.allGranted(new int[]{}));
+     }
++
++    @Test
++    public void everyFailureHasWordsTheVisitorCanReadOut() {
++        String[] whys = {"camera refused", "camera refused: java.lang.SecurityException: cannot open camera \"1\" without corresponding camera permission",
++                "no usable camera", "camera taken by the system", "camera error 3", "no pictures in 60 s",
++                "too dark", "no code in 60 s", "the camera session failed", "couldn't start: x"};
++        for (String why : whys) {
++            String words = BitBrowserQrScan.words(why);
++            org.junit.Assert.assertNotNull(why, words);
++            org.junit.Assert.assertTrue(why, words.contains("(scan: "));
++        }
++        org.junit.Assert.assertTrue(BitBrowserQrScan.words("camera refused").contains("no permission"));
++        org.junit.Assert.assertTrue(BitBrowserQrScan.words(whys[1]).contains("no permission"));
++        // What the visitor ended themselves says nothing.
++        org.junit.Assert.assertNull(BitBrowserQrScan.words("Back"));
++        org.junit.Assert.assertNull(BitBrowserQrScan.words("the page went away"));
++        org.junit.Assert.assertNull(BitBrowserQrScan.words("replaced by a new scan"));
++    }
++
++    @Test
++    public void theTimeLimitSaysWhetherTheCameraSawAnything() {
++        org.junit.Assert.assertEquals("no pictures in 60 s", BitBrowserQrScan.timeoutWhy(0, 0));
++        org.junit.Assert.assertEquals("too dark", BitBrowserQrScan.timeoutWhy(100, 80));
++        org.junit.Assert.assertEquals("no code in 60 s", BitBrowserQrScan.timeoutWhy(100, 10));
++        byte[] dark = new byte[1024];
++        byte[] light = new byte[1024];
++        java.util.Arrays.fill(light, (byte) 200);
++        org.junit.Assert.assertTrue(BitBrowserQrScan.meanGrey(dark) < BitBrowserQrScan.DARK);
++        org.junit.Assert.assertEquals(200, BitBrowserQrScan.meanGrey(light));
++    }
+ }
+-- 
+2.43.0
+
