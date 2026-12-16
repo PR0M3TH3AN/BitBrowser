@@ -20,8 +20,13 @@ live passthrough floats in front of the visitor:
   and when a scan starts.
 - **Closes** when the page is left, when BitLogin's pages say someone is
   signed in (chromium 0034's `signedIn` hint), when the scan ends, or when
-  the visitor closes it (Back, or the ✕ on its bar).
-- **Moves**: the bar under it can be dragged. The offset is kept in a pref,
+  the visitor closes it (Back; the ✕ on a bar is a later option).
+- **Moves** (as built, wolvic 0082): hold grip and point; it follows the ray
+  within ±30° sideways and −40° to +10° up and down. Letting go keeps the place
+  in a pref. The first two times it opens, a notice says "Hold grip and point
+  to move this window". The drawn bar below was the first design; the BitPortal
+  Orchestrator chose grip to move for the owner on 2026-12-16, and the bar is a
+  later option in TODO.md. Originally: the bar under it can be dragged. The offset is kept in a pref,
   so next time it opens where the visitor left it.
 - The scan's "Hold your phone's code in front of you" notice no longer turns
   on full passthrough; the window replaces that.
