@@ -141,6 +141,10 @@ launch on the first world, only once the camera was allowed at a scan (wolvic
 `-PbitbrowserScanTest=<https origin>` lets that stand-in BitLogin scan, and a
 picture in the app's files stands in for the camera; never in a dev or
 release build (chromium 0031, wolvic 0060).
+The test log keeps a world's visit when the app pauses, closes or crashes
+mid-visit, and checkpoints it every minute marked "open" (the drop page keeps
+each visit's newest record); an impossible app CPU or GPU time is no reading
+(wolvic 0062).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
