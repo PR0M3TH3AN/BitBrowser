@@ -164,6 +164,13 @@ who is signed in, `nswp.signedIn({npub, name, picture} | null)`: a
 confirmation, a profile area in Settings › BitLogin, and their round
 picture in the address bar (chromium 0034, wolvic 0070; only public fields
 are kept, and the picture is loaded with no cookies, size-capped).
+That picture opens a menu: who, your BitLogin account, Agents, Switch account
+and Sign out (wolvic 0070).
+For our worlds (docs/plans/ecosystem-ux.md): Places on the home page, the
+worlds entered in VR lately and those saved from Menu; a world that has the
+microphone says so on arrival and in Menu, which can stop allowing it; the
+world's name and load under the door while it loads; and a frame-rate badge
+for world makers in Developer options (wolvic 0071).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
