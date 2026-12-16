@@ -1,0 +1,379 @@
+From 0362e03caa2b74b0e7854b47b12799f78bd1af20 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 05:46:00 -0500
+Subject: [PATCH] BitBrowser: a world's microphone Off stops it; Forget answers
+ forgets; nswp.cancelScan
+
+- Tab.forgetMicrophone(url): the world (or the whole place, if it's in
+  it) loses any carried or remembered microphone, and its open
+  microphone streams stop, through the stop content gives each stream's
+  MediaStreamUI.
+- Tab.forgetAnswers(): every carried and remembered microphone and
+  every frame storage grant this run holds is dropped, and every open
+  microphone stream stops.
+- window.nswp.cancelScan() on BitLogin's scan pages: the same page stops
+  its own scan; scanCode() settles null and the app closes the camera.
+---
+ wolvic/bitbrowser/nswp.mojom              |   5 +
+ wolvic/bitbrowser/nswp_host.cc            |  11 ++
+ wolvic/bitbrowser/nswp_host.h             |   1 +
+ wolvic/browser/tab_jni.cc                 |  12 ++
+ wolvic/java/org/chromium/wolvic/Tab.java  |  19 +++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc |  14 +++
+ wolvic/wolvic_permission_manager.cc       | 138 +++++++++++++++++++++-
+ wolvic/wolvic_permission_manager.h        |  11 ++
+ 8 files changed, 207 insertions(+), 4 deletions(-)
+
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 4b85403153..5060680d3d 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -32,6 +32,11 @@ interface NswpHost {
+   // was refused, or another scan replaced it. Never an image.
+   ScanCode() => (string? text);
+ 
++  // chromium 0036: the same page stops its own scan (BitLogin's page closed
++  // its scan view, say): the camera closes and scanCode() settles null.
++  // Nothing if this page has no scan running.
++  CancelScan();
++
+   // chromium 0034: BitLogin's own top-level pages (https://bitlogin.network
+   // only) tell the browser who is signed in, for Settings and the address bar
+   // to show: a public npub, a display name and a picture's https address ("" for
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 07afc79c18..4c2a156b3b 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -196,6 +196,17 @@ void NswpHostImpl::ScanCode(ScanCodeCallback callback) {
+       content::WebContents::FromRenderFrameHost(&render_frame_host()));
+ }
+ 
++void NswpHostImpl::CancelScan() {
++  if (g_scanning != this || !scan_pending_) {
++    return;
++  }
++  LOG(INFO) << "BitBrowser nswp.cancelScan: the page stopped its scan";
++  g_scanning = nullptr;
++  std::move(scan_pending_).Run(std::nullopt);
++  // The app stops the camera, as when the page goes away.
++  wolvic::WolvicWebContentsDelegate::OnNswpScanGone();
++}
++
+ // static
+ void NswpHostImpl::ScanResult(content::WebContents* web_contents,
+                               std::optional<std::string> text) {
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 94043d7ce4..76479b6bdb 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -35,6 +35,7 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   void Home() override;
+   void ShowArrival(ShowArrivalCallback callback) override;
+   void ScanCode(ScanCodeCallback callback) override;
++  void CancelScan() override;
+   void SignedIn(const std::optional<std::string>& npub,
+                 const std::string& name,
+                 const std::string& picture,
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 21d43d193a..b81aaea754 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -137,6 +137,18 @@ void JNI_Tab_SetSignInSites(JNIEnv* env,
+   WolvicPermissionManager::SetSignInSites(list);
+ }
+ 
++// BitBrowser (chromium 0036): the visitor turned off a world's microphone.
++void JNI_Tab_ForgetMicrophone(JNIEnv* env,
++                              const jni_zero::JavaRef<jstring>& url) {
++  WolvicPermissionManager::ForgetMicrophone(
++      GURL(base::android::ConvertJavaStringToUTF8(env, url)));
++}
++
++// BitBrowser (chromium 0036): Settings, Privacy, Forget answers.
++void JNI_Tab_ForgetAnswers(JNIEnv* env) {
++  WolvicPermissionManager::ForgetAnswers();
++}
++
+ // BitBrowser: the visitor chose Go back on the browser's panel in VR.
+ void JNI_Tab_CarryNextNavigation(JNIEnv* env) {
+   WolvicXrIntegrationClient::CarryNextNavigation();
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 12583e559b..d300ef1f46 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -266,6 +266,23 @@ public class Tab {
+         TabJni.get().setSignInSites(origins);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0036): the visitor turned off the microphone for the world at {@code
++     * url} (the whole place, if it's in the place): nothing carried or remembered there, and its
++     * open microphone streams stop.
++     */
++    public static void forgetMicrophone(String url) {
++        TabJni.get().forgetMicrophone(url);
++    }
++
++    /**
++     * BitBrowser (chromium 0036): Forget answers: every microphone and saved-data answer the
++     * engine remembers is dropped, and every open microphone stream stops.
++     */
++    public static void forgetAnswers() {
++        TabJni.get().forgetAnswers();
++    }
++
+     /** BitBrowser: the tab's next page load, chosen by the visitor in VR, is carried into VR. */
+     public static void carryNextNavigation() {
+         TabJni.get().carryNextNavigation();
+@@ -309,6 +326,8 @@ public class Tab {
+         void nswpScanResult(WebContents webContents, String text);
+         void endImmersiveHold();
+         void carryNextNavigation();
++        void forgetMicrophone(String url);
++        void forgetAnswers();
+         void attachWebContents(WebContents webContents);
+         void releaseWebContents(WebContents webContents);
+         void setWebContentsDelegate(WebContents webContents, WolvicWebContentsDelegate delegate);
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 3a1267cc31..33c7b2c187 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -253,6 +253,19 @@ void SignedIn(const v8::FunctionCallbackInfo<v8::Value>& info) {
+           v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
++// cancelScan() (chromium 0036): the same page stops its own scan; its
++// scanCode() settles null. Returns undefined.
++void CancelScan(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  content::RenderFrame* render_frame = FrameFor(info);
++  if (!render_frame ||
++      !bitbrowser::IsScanPage(GURL(render_frame->GetWebFrame()->GetDocument().Url()))) {
++    return;
++  }
++  BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
++      info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
++  bridge->Host()->CancelScan();
++}
++
+ // scanCode() (chromium 0029): BitLogin's headset sign-in page asks for the
+ // phone's QR code. Resolves with its text, or null. Defined only on that page.
+ void ScanCode(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -404,6 +417,7 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   // chromium 0029: only on BitLogin's headset sign-in page.
+   if (bitbrowser::IsScanPage(GURL(frame->GetDocument().Url()))) {
+     AddMethod(context, nswp, "scanCode", &ScanCode, this);
++    AddMethod(context, nswp, "cancelScan", &CancelScan, this);
+   }
+   context->Global()
+       ->Set(context, v8::String::NewFromUtf8Literal(isolate, "nswp"), nswp)
+diff --git a/wolvic/wolvic_permission_manager.cc b/wolvic/wolvic_permission_manager.cc
+index 48e26575a1..6b4afa9709 100644
+--- a/wolvic/wolvic_permission_manager.cc
++++ b/wolvic/wolvic_permission_manager.cc
+@@ -4,7 +4,10 @@
+ 
+ #include "wolvic/wolvic_permission_manager.h"
+ 
++#include "base/containers/flat_map.h"
+ #include "base/containers/flat_set.h"
++#include "base/functional/callback.h"
++#include "base/logging.h"
+ #include "base/no_destructor.h"
+ #include "url/url_constants.h"
+ 
+@@ -474,6 +477,98 @@ WolvicPermissionManager::GetPermissionResultForEmbeddedRequester(
+ void WolvicPermissionManager::UnsubscribeFromPermissionResultChange(
+     content::PermissionController::SubscriptionId subscription_id) {}
+ 
++namespace {
++// BitBrowser (chromium 0036): each open stream with the microphone, by its
++// page's origin, with the stop content gave it, so the visitor's Off ends it.
++struct MicStream {
++  url::Origin origin;
++  base::RepeatingClosure stop;
++};
++base::flat_map<int, MicStream>& MicStreams() {
++  static base::NoDestructor<base::flat_map<int, MicStream>> streams;
++  return *streams;
++}
++
++class MicStreamUI : public content::MediaStreamUI {
++ public:
++  explicit MicStreamUI(const url::Origin& origin) : origin_(origin) {
++    static int next_id = 0;
++    id_ = ++next_id;
++  }
++  ~MicStreamUI() override { MicStreams().erase(id_); }
++
++  gfx::NativeViewId OnStarted(
++      base::RepeatingClosure stop,
++      SourceCallback source,
++      const std::string& label,
++      std::vector<content::DesktopMediaID> screen_capture_ids,
++      StateChangeCallback state_change) override {
++    MicStreams()[id_] = MicStream{origin_, std::move(stop)};
++    return 0;
++  }
++  void OnDeviceStoppedForSourceChange(
++      const std::string& label,
++      const content::DesktopMediaID& old_media_id,
++      const content::DesktopMediaID& new_media_id,
++      bool captured_surface_control_active) override {}
++  void OnDeviceStopped(const std::string& label,
++                       const content::DesktopMediaID& media_id) override {
++    MicStreams().erase(id_);
++  }
++
++ private:
++  url::Origin origin_;
++  int id_;
++};
++
++// Stops the open microphone streams of |origins|, or all of them.
++void StopMicStreams(const base::flat_set<url::Origin>& origins, bool all) {
++  std::vector<base::RepeatingClosure> stops;
++  for (const auto& [id, stream] : MicStreams()) {
++    if (all || origins.contains(stream.origin)) {
++      stops.push_back(stream.stop);
++    }
++  }
++  // Run after the loop: a stop may end the stream and erase it from the map.
++  for (auto& stop : stops) {
++    stop.Run();
++  }
++  if (!stops.empty()) {
++    LOG(WARNING) << "BitBrowser: " << stops.size()
++                 << " microphone stream(s) stopped by the visitor";
++  }
++}
++
++std::unique_ptr<content::MediaStreamUI> MicUIFor(
++    const blink::mojom::StreamDevicesSet& set,
++    const GURL& security_origin) {
++  for (const auto& devices : set.stream_devices) {
++    if (devices && devices->audio_device.has_value()) {
++      return std::make_unique<MicStreamUI>(
++          url::Origin::Create(security_origin));
++    }
++  }
++  return nullptr;
++}
++}  // namespace
++
++void WolvicPermissionManager::ForgetMicrophoneHere(
++    const base::flat_set<url::Origin>& origins,
++    bool all) {
++  if (all) {
++    carried_microphone_.clear();
++  } else {
++    for (const url::Origin& origin : origins) {
++      carried_microphone_.erase(origin);
++    }
++  }
++  for (auto& [url, types] : allowed_media_permissions_cache_) {
++    if (all || origins.contains(url::Origin::Create(url))) {
++      types.erase(blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE);
++    }
++  }
++}
++
+ bool WolvicPermissionManager::MicrophoneAllowed(
+     const url::Origin& origin) const {
+   if (carried_microphone_.contains(origin)) {
+@@ -535,6 +630,39 @@ bool WolvicPermissionManager::InPlace(const url::Origin& origin) {
+   return !origin.opaque() && Place().contains(origin);
+ }
+ 
++// static
++void WolvicPermissionManager::ForgetMicrophone(const GURL& url) {
++  if (!url.is_valid()) {
++    return;
++  }
++  const url::Origin origin = url::Origin::Create(url);
++  base::flat_set<url::Origin> origins = {origin};
++  if (InPlace(origin)) {
++    // One answer covers every world of the place.
++    origins.insert(Place().begin(), Place().end());
++  }
++  for (WolvicPermissionManager* manager : {g_instance, g_off_the_record_instance}) {
++    if (manager) {
++      manager->ForgetMicrophoneHere(origins, false);
++    }
++  }
++  StopMicStreams(origins, false);
++  LOG(WARNING) << "BitBrowser: microphone forgotten for " << origins.size()
++               << " origin(s)";
++}
++
++// static
++void WolvicPermissionManager::ForgetAnswers() {
++  for (WolvicPermissionManager* manager : {g_instance, g_off_the_record_instance}) {
++    if (manager) {
++      manager->ForgetMicrophoneHere({}, true);
++      manager->storage_access_grants_.clear();
++    }
++  }
++  StopMicStreams({}, true);
++  LOG(WARNING) << "BitBrowser: answers forgotten";
++}
++
+ // static
+ bool WolvicPermissionManager::InPlace(const GURL& url) {
+   return url.is_valid() && InPlace(url::Origin::Create(url));
+@@ -620,8 +748,8 @@ void WolvicPermissionManager::RequestMediaAccessPermission(
+           request.audio_type);
+       result = blink::mojom::MediaStreamRequestResult::OK;
+     }
+-    std::move(callback).Run(set, result,
+-                            std::unique_ptr<content::MediaStreamUI>());
++    auto ui = MicUIFor(set, request.security_origin);
++    std::move(callback).Run(set, result, std::move(ui));
+     return;
+   }
+   std::vector<blink::PermissionType> permissions;
+@@ -759,9 +887,11 @@ void WolvicPermissionManager::OnMediaPermissionResult(
+   if (result == blink::mojom::MediaStreamRequestResult::NO_HARDWARE)
+     stream_devices_set.stream_devices.clear();
+ 
++  // chromium 0036: a stream with the microphone can be stopped by the visitor.
++  auto ui = MicUIFor(stream_devices_set,
++                     in_progress_request->media_request->security_origin);
+   std::move(in_progress_request->media_callback.value())
+-      .Run(stream_devices_set, result,
+-           std::unique_ptr<content::MediaStreamUI>());
++      .Run(stream_devices_set, result, std::move(ui));
+   CompleteRequest(in_progress_request);
+ }
+ 
+diff --git a/wolvic/wolvic_permission_manager.h b/wolvic/wolvic_permission_manager.h
+index b682a4abc5..34ea4c7a90 100644
+--- a/wolvic/wolvic_permission_manager.h
++++ b/wolvic/wolvic_permission_manager.h
+@@ -122,6 +122,14 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+   // granted, after a restart too); permissions are carried through doors only
+   // between worlds of the place.
+   static void SetPlace(const std::vector<std::string>& origins);
++  // BitBrowser (chromium 0036): the visitor turned off the microphone for the
++  // world at |url| (for the whole place, if it's in the place): no carried or
++  // remembered microphone there, and its open microphone streams stop.
++  static void ForgetMicrophone(const GURL& url);
++  // BitBrowser (chromium 0036): Settings, Privacy, Forget answers: every
++  // microphone and saved-data answer this run remembers, and every open
++  // microphone stream stops.
++  static void ForgetAnswers();
+   static bool InPlace(const url::Origin& origin);
+   static bool InPlace(const GURL& url);
+ 
+@@ -151,6 +159,9 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+       allowed_media_permissions_cache_;
+ 
+   bool MicrophoneAllowed(const url::Origin& origin) const;
++  // chromium 0036: |all|, or the origins in |origins|.
++  void ForgetMicrophoneHere(const base::flat_set<url::Origin>& origins,
++                            bool all);
+   // Origins that may use the microphone because it was carried to them.
+   base::flat_set<url::Origin> carried_microphone_;
+ 
+-- 
+2.43.0
+
