@@ -153,6 +153,9 @@ timed on the GPU, logged once a minute (wolvic 0063).
 The copy's log also gives the frame and eye-buffer sizes, and once what the
 headset's own GL offers for foveation and multiview; the copy samples with
 highp coordinates (wolvic 0064).
+The welcome offers "Sign in with your phone" (BitLogin's headset page) beside
+"Not now", and Settings has a BitLogin section first: sign in, and your
+BitLogin account (wolvic 0065).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
