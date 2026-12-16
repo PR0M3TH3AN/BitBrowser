@@ -1,0 +1,1119 @@
+From 24b0579229be5b070d846ede0992c627c94f206a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:46:29 -0500
+Subject: [PATCH] BitBrowser: who is signed in with BitLogin: a confirmation, a
+ profile area, and the picture in the address bar
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+With chromium 0034, BitLogin's own pages tell the browser who is signed in
+(window.nswp.signedIn({npub, name, picture})). The owner (2026-12-16,
+NSWP backlog #1768): "some animation or confirmation and a new profile
+area ... Load in their profile image from nostr on the search bar and
+have that a clickable link to their bitbrowser page for bitlogin".
+- The app keeps only the public npub, display name and picture address,
+  checked again here.
+- Someone new signed in: "Signed in as <name>" with their round picture,
+  for 4 s, growing in with a short pop; over the window in front, or over
+  the world in VR.
+- Settings › BitLogin: a profile area (picture, name, short npub), Your
+  account, Switch account and Sign out (each opens BitLogin's /connect/,
+  where it is one press of the person's own); or "Not signed in" and
+  Sign in with your phone.
+- The address bar: their round picture, or a person icon when no one is
+  signed in. It opens a menu (docs/plans/ecosystem-ux.md item 3): who,
+  Your BitLogin account, Agents, Switch account and Sign out; or Sign in
+  with your phone.
+- The picture is loaded by the app, never by a page: no cookies,
+  credentials or Referer; https only, at most 3 redirects (each https),
+  10 s timeouts, at most 2 MB, shrunk to 192 px round and kept by address
+  in the app's own files. Failing that, initials on BitBrowser's colours.
+- Settings › Privacy › Forget answers forgets who and their kept picture.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |   3 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  35 +++
+ .../wolvic/browser/BitBrowserPlace.java       |   6 +-
+ .../wolvic/ui/views/NavigationURLBar.java     |  36 +++
+ .../wolvic/ui/widgets/SignedInWidget.java     | 102 +++++++
+ .../ui/widgets/WidgetManagerDelegate.java     |   2 +
+ .../ui/widgets/menus/ProfileMenuWidget.java   |  82 ++++++
+ .../widgets/settings/BitLoginOptionsView.java |  43 ++-
+ .../wolvic/utils/BitBrowserBitLogin.java      | 119 +++++++-
+ .../utils/BitBrowserProfilePicture.java       | 273 ++++++++++++++++++
+ app/src/main/res/layout/navigation_url.xml    |  13 +
+ app/src/main/res/layout/options_bitlogin.xml  |  54 ++++
+ app/src/main/res/values/strings.xml           |   6 +-
+ .../wolvic/utils/BitBrowserBitLoginTest.java  |  40 +++
+ .../utils/BitBrowserProfilePictureTest.java   |  63 ++++
+ 15 files changed, 872 insertions(+), 5 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserProfilePictureTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index c7dc271..32a8918 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -82,6 +82,9 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         }
+         com.igalia.wolvic.browser.BitBrowserPlace.addListener(SessionImpl::tellEngineThePlace);
+         // BitBrowser (wolvic 0057): the page whose scan is running went away: stop the camera.
++        // BitBrowser (wolvic 0070): who BitLogin's own page says is signed in, for Settings.
++        org.chromium.wolvic.WolvicWebContentsDelegate.setSignedInListener((npub, name, picture) ->
++                com.igalia.wolvic.utils.BitBrowserBitLogin.setSignedIn(app, npub, name, picture));
+         org.chromium.wolvic.WolvicWebContentsDelegate.setScanGoneListener(
+                 () -> com.igalia.wolvic.utils.BitBrowserQrScan.cancel("the page went away"));
+         final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 2b0b002..21ce273 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -718,6 +718,40 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+         // BitBrowser, test builds: a newer build on the laptop's drop page is offered (once a launch).
+         com.igalia.wolvic.utils.BitBrowserDevUpdate.checkSoon(this);
++        // BitBrowser (wolvic 0070): someone new signed in with BitLogin: say who, with their picture.
++        com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(this::confirmSignedIn);
++    }
++
++    private @Nullable com.igalia.wolvic.ui.widgets.SignedInWidget mSignedIn;
++    private @Nullable com.igalia.wolvic.ui.widgets.menus.ProfileMenuWidget mProfileMenu;
++
++    /** wolvic 0070: the address bar's profile picture: who, their account, Agents, Sign out. */
++    @Override
++    public void openProfileMenu() {
++        if (mProfileMenu == null) {
++            mProfileMenu = new com.igalia.wolvic.ui.widgets.menus.ProfileMenuWidget(this, url -> {
++                if (url.equals(com.igalia.wolvic.utils.BitBrowserAgents.panelUrl())) {
++                    openAgents();
++                } else {
++                    openNewTabForeground(url);
++                }
++            });
++        }
++        if (mProfileMenu.isVisible()) {
++            mProfileMenu.hide(UIWidget.KEEP_WIDGET);
++            return;
++        }
++        mProfileMenu.openFor(mWindows != null ? mWindows.getFocusedWindow() : null);
++    }
++
++    /** wolvic 0070: "Signed in as <name>", with the round picture, over what's in front. */
++    private void confirmSignedIn(@NonNull String npub, @NonNull String name, @NonNull String picture) {
++        if (mSignedIn != null) {
++            mSignedIn.hide(UIWidget.REMOVE_WIDGET);
++        }
++        mSignedIn = new com.igalia.wolvic.ui.widgets.SignedInWidget(this);
++        mSignedIn.confirm(npub, name, picture,
++                mWindows != null ? mWindows.getFocusedWindow() : null, isWebXRPresenting());
+     }
+ 
+     // BitBrowser: the camera probe asks once per launch, in test builds made for it only.
+@@ -749,6 +783,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     protected void onDestroy() {
++        com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(null);
+         // BitBrowser (wolvic 0062): send what's waiting, the last visit included, before the app goes.
+         com.igalia.wolvic.utils.BitBrowserDebugLog.flushBeforeExit();
+         ((VRBrowserApplication)getApplication()).onActivityDestroy();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index bc70557..f7e1cc2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -483,7 +483,11 @@ public final class BitBrowserPlace {
+         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
+         Set<String> forgotten = new HashSet<>(prefs.getStringSet(PREF_SIGNIN_FORGOTTEN, Collections.emptySet()));
+         forgotten.addAll(withBuiltIn(sSignIn));
+-        prefs.edit()
++        SharedPreferences.Editor edit = prefs.edit();
++        // wolvic 0070: who BitLogin said is signed in.
++        com.igalia.wolvic.utils.BitBrowserBitLogin.forget(edit);
++        com.igalia.wolvic.utils.BitBrowserProfilePicture.forget(context);
++        edit
+                 .remove(PREF_PLACE_MIC)
+                 .remove(PREF_PLACE_MIC_FOR)
+                 .remove(PREF_SITE_ANSWERS)
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+index f4b2f35..042ed7e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+@@ -260,6 +260,16 @@ public class NavigationURLBar extends FrameLayout {
+         // Bookmarks
+         mBinding.bookmarkButton.setOnClickListener(v -> handleBookmarkClick());
+ 
++        // BitBrowser (wolvic 0070): the profile button opens the profile menu.
++        mBinding.profileButton.setOnClickListener(v -> {
++            if (mWidgetManager != null) {
++                mWidgetManager.openProfileMenu();
++            }
++        });
++        android.preference.PreferenceManager.getDefaultSharedPreferences(getContext())
++                .registerOnSharedPreferenceChangeListener(mProfileListener);
++        showProfile();
++
+         // Web app
+         mBinding.webAppButton.setOnClickListener(mWebAppButtonClick);
+ 
+@@ -284,6 +294,32 @@ public class NavigationURLBar extends FrameLayout {
+         });
+     }
+ 
++    // BitBrowser (wolvic 0070): redrawn whenever who is signed in changes.
++    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener mProfileListener =
++            (prefs, key) -> {
++                if (com.igalia.wolvic.utils.BitBrowserBitLogin.isSignedInKey(key)) {
++                    post(this::showProfile);
++                }
++            };
++
++    private void showProfile() {
++        final android.content.Context context = getContext();
++        final String npub = com.igalia.wolvic.utils.BitBrowserBitLogin.npub(context);
++        if (npub == null) {
++            mBinding.profileButton.setImageResource(R.drawable.ic_icon_settings_account);
++            mBinding.profileButton.setColorFilter(0xFFE2E6EB);
++            return;
++        }
++        mBinding.profileButton.clearColorFilter();
++        com.igalia.wolvic.utils.BitBrowserProfilePicture.get(context,
++                com.igalia.wolvic.utils.BitBrowserBitLogin.picture(context),
++                com.igalia.wolvic.utils.BitBrowserBitLogin.name(context), npub, picture -> {
++                    if (npub.equals(com.igalia.wolvic.utils.BitBrowserBitLogin.npub(getContext()))) {
++                        mBinding.profileButton.setImageBitmap(picture);
++                    }
++                });
++    }
++
+     public void detachFromWindow() {
+         if (mViewModel != null) {
+             mViewModel.setIsFocused(false);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
+new file mode 100644
+index 0000000..457c407
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
+@@ -0,0 +1,102 @@
++package com.igalia.wolvic.ui.widgets;
++
++import android.content.Context;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.view.Gravity;
++import android.view.ViewGroup;
++import android.view.animation.OvershootInterpolator;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import androidx.annotation.NonNull;
++
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.utils.BitBrowserBitLogin;
++import com.igalia.wolvic.utils.BitBrowserProfilePicture;
++
++/**
++ * BitBrowser (wolvic 0070): "Signed in as <name>" with the round picture, for 4 s, when someone
++ * new signs in with BitLogin (the owner, 2026-12-16: "some animation or confirmation"). Over the
++ * window in front; over the world in VR. It grows in with a short pop.
++ */
++public class SignedInWidget extends UIWidget {
++    private static final int WIDTH_DP = 360;
++    private static final int HEIGHT_DP = 64;
++    private static final long SHOWN_MS = 4000;
++
++    private final ImageView mImage;
++    private final TextView mText;
++    private final LinearLayout mRow;
++    private final Runnable mHide = () -> hide(REMOVE_WIDGET);
++
++    public SignedInWidget(Context aContext) {
++        super(aContext);
++        final float density = aContext.getResources().getDisplayMetrics().density;
++        mRow = new LinearLayout(aContext);
++        mRow.setOrientation(LinearLayout.HORIZONTAL);
++        mRow.setGravity(Gravity.CENTER_VERTICAL);
++        mRow.setPadding((int) (12 * density), (int) (8 * density), (int) (16 * density), (int) (8 * density));
++        GradientDrawable bg = new GradientDrawable();
++        bg.setColor(0xF004060B);
++        bg.setStroke((int) (2 * density), 0xFF37E6FF);
++        bg.setCornerRadius(28 * density);
++        mRow.setBackground(bg);
++        mImage = new ImageView(aContext);
++        mRow.addView(mImage, new LinearLayout.LayoutParams((int) (44 * density), (int) (44 * density)));
++        mText = new TextView(aContext);
++        mText.setTextColor(0xFFE8FDFF);
++        mText.setTextSize(17);
++        mText.setTypeface(Typeface.DEFAULT_BOLD);
++        mText.setSingleLine(true);
++        mText.setEllipsize(android.text.TextUtils.TruncateAt.END);
++        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
++                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
++        lp.setMarginStart((int) (12 * density));
++        mRow.addView(mText, lp);
++        addView(mRow, new LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
++                ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
++    }
++
++    @Override
++    protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
++        aPlacement.width = WIDTH_DP;
++        aPlacement.height = HEIGHT_DP;
++        aPlacement.anchorX = 0.5f;
++        aPlacement.anchorY = 0.5f;
++        aPlacement.parentAnchorX = 0.5f;
++        aPlacement.parentAnchorY = 0.5f;
++        aPlacement.visible = false;
++        aPlacement.layer = false;
++        aPlacement.cylinder = false;
++    }
++
++    /** Shows who signed in, once: over {@code aWindow}, or over the world when {@code aInVr}.
++     *  A new widget each time, so its place is set before it is first added. */
++    public void confirm(@NonNull String npub, @NonNull String name, @NonNull String picture,
++                        WindowWidget aWindow, boolean aInVr) {
++        mText.setText(getContext().getString(R.string.bitbrowser_bitlogin_signed_in_as,
++                name.isEmpty() ? BitBrowserBitLogin.shortNpub(npub) : name));
++        BitBrowserProfilePicture.get(getContext(), picture, name, npub, mImage::setImageBitmap);
++        if (aInVr) {
++            mWidgetPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++            mWidgetPlacement.parentHandle = -1;
++            mWidgetPlacement.worldWidth = 0.4f;
++            mWidgetPlacement.translationY = -WidgetPlacement.unitFromMeters(0.25f);
++            mWidgetPlacement.translationZ = -WidgetPlacement.unitFromMeters(1.1f);
++        } else {
++            mWidgetPlacement.scene = WidgetPlacement.SCENE_ROOT_TRANSPARENT;
++            mWidgetPlacement.parentHandle = aWindow != null ? aWindow.getHandle() : -1;
++            mWidgetPlacement.translationY = 0;
++            mWidgetPlacement.translationZ = WidgetPlacement.unitFromMeters(0.05f);
++        }
++        mRow.setAlpha(0f);
++        mRow.setScaleX(0.8f);
++        mRow.setScaleY(0.8f);
++        show(KEEP_FOCUS);
++        mRow.post(() -> mRow.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(350)
++                .setInterpolator(new OvershootInterpolator()).start());
++        postDelayed(mHide, SHOWN_MS);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 79b1e76..0adfd26 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -162,6 +162,8 @@ public interface WidgetManagerDelegate {
+     void openNewTabForeground(@NonNull String uri);
+     /** BitBrowser (wolvic 0068): BitPortal's Agents page, as a window over what's in front. */
+     default void openAgents() {}
++    /** BitBrowser (wolvic 0070): the menu on the address bar's profile picture. */
++    default void openProfileMenu() {}
+     void openNewPageNoInterrupt(@NonNull String uri);
+     WindowWidget getFocusedWindow();
+     TrayWidget getTray();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
+new file mode 100644
+index 0000000..b0b05d1
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
+@@ -0,0 +1,82 @@
++package com.igalia.wolvic.ui.widgets.menus;
++
++import android.content.Context;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.ui.widgets.WidgetPlacement;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
++import com.igalia.wolvic.utils.BitBrowserAgents;
++import com.igalia.wolvic.utils.BitBrowserBitLogin;
++
++import java.util.ArrayList;
++
++/**
++ * BitBrowser (wolvic 0070, docs/plans/ecosystem-ux.md item 3): the menu on the address bar's
++ * profile picture. Who is signed in, their BitLogin account, Agents, and Sign out; or Sign in
++ * with your phone. Each item opens a page: the browser signs no one in or out itself.
++ */
++public class ProfileMenuWidget extends MenuWidget {
++
++    public interface Opener {
++        void open(@NonNull String url);
++    }
++
++    private final Opener mOpener;
++
++    public ProfileMenuWidget(Context aContext, @NonNull Opener aOpener) {
++        super(aContext, R.layout.menu);
++        mOpener = aOpener;
++    }
++
++    @Override
++    protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
++        aPlacement.visible = false;
++        aPlacement.width = WidgetPlacement.dpDimension(getContext(), R.dimen.brightness_menu_width) * 3 / 2;
++        aPlacement.parentAnchorX = 1.0f;
++        aPlacement.parentAnchorY = 1.0f;
++        aPlacement.anchorX = 1.0f;
++        aPlacement.anchorY = 1.0f;
++        aPlacement.translationZ = 2.0f;
++    }
++
++    /** Fills the menu for who is signed in now, and shows it at the top right of {@code aWindow}. */
++    public void openFor(@Nullable WindowWidget aWindow) {
++        Context context = getContext();
++        ArrayList<MenuItem> items = new ArrayList<>();
++        String npub = BitBrowserBitLogin.npub(context);
++        if (npub != null) {
++            String name = BitBrowserBitLogin.name(context);
++            String who = name.isEmpty() ? BitBrowserBitLogin.shortNpub(npub)
++                    : name + "  ·  " + BitBrowserBitLogin.shortNpub(npub);
++            items.add(new MenuItem(who, 0, () -> choose(BitBrowserBitLogin.ACCOUNT_URL)));
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_account), 0,
++                    () -> choose(BitBrowserBitLogin.ACCOUNT_URL)));
++        } else {
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_sign_in_with_phone), 0,
++                    () -> choose(BitBrowserBitLogin.SIGN_IN_URL)));
++        }
++        if (BitBrowserAgents.isReady()) {
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_agents), 0,
++                    () -> choose(BitBrowserAgents.panelUrl())));
++        }
++        if (npub != null) {
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_switch), 0,
++                    () -> choose(BitBrowserBitLogin.SWITCH_URL)));
++            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_sign_out), 0,
++                    () -> choose(BitBrowserBitLogin.SIGN_OUT_URL)));
++        }
++        updateMenuItems(items);
++        mWidgetPlacement.height = items.size() * WidgetPlacement.dpDimension(context, R.dimen.menu_item_height)
++                + mBorderWidth * 2;
++        mWidgetPlacement.parentHandle = aWindow != null ? aWindow.getHandle() : -1;
++        show(REQUEST_FOCUS);
++    }
++
++    private void choose(@NonNull String url) {
++        hide(KEEP_WIDGET);
++        mOpener.open(url);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+index e456f87..a664047 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+@@ -11,10 +11,11 @@ import com.igalia.wolvic.databinding.OptionsBitloginBinding;
+ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+ import com.igalia.wolvic.utils.BitBrowserBitLogin;
++import com.igalia.wolvic.utils.BitBrowserProfilePicture;
+ 
+ /**
+  * BitBrowser (wolvic 0065): Settings › BitLogin. Two of BitLogin's own pages, opened in a tab;
+- * whether you're signed in is BitLogin's page to say, not BitBrowser's.
++ * and (wolvic 0070) who BitLogin's own page last said is signed in.
+  */
+ public class BitLoginOptionsView extends SettingsView {
+ 
+@@ -33,6 +34,46 @@ public class BitLoginOptionsView extends SettingsView {
+         mBinding.headerLayout.setBackClickListener(view -> onDismiss());
+         mBinding.signInButton.setOnClickListener(v -> open(BitBrowserBitLogin.SIGN_IN_URL));
+         mBinding.accountButton.setOnClickListener(v -> open(BitBrowserBitLogin.ACCOUNT_URL));
++        mBinding.switchButton.setOnClickListener(v -> open(BitBrowserBitLogin.SWITCH_URL));
++        mBinding.signOutButton.setOnClickListener(v -> open(BitBrowserBitLogin.SIGN_OUT_URL));
++        showProfile();
++    }
++
++    @Override
++    public void onShown() {
++        super.onShown();
++        // wolvic 0070: who BitLogin's page last said is signed in, read fresh each time.
++        showProfile();
++    }
++
++    /** wolvic 0070: the profile area: picture, name, short npub; or plainly no one. */
++    private void showProfile() {
++        if (mBinding == null) {
++            return;
++        }
++        Context context = getContext();
++        String npub = BitBrowserBitLogin.npub(context);
++        String name = BitBrowserBitLogin.name(context);
++        boolean someone = npub != null;
++        mBinding.profileName.setText(someone
++                ? (name.isEmpty() ? BitBrowserBitLogin.shortNpub(npub) : name)
++                : context.getString(R.string.bitbrowser_bitlogin_nobody));
++        mBinding.statusText.setText(someone ? BitBrowserBitLogin.shortNpub(npub)
++                : BitBrowserBitLogin.status(context));
++        mBinding.signInButton.setVisibility(someone ? GONE : VISIBLE);
++        mBinding.switchButton.setVisibility(someone ? VISIBLE : GONE);
++        mBinding.signOutButton.setVisibility(someone ? VISIBLE : GONE);
++        if (someone) {
++            final String shownFor = npub;
++            BitBrowserProfilePicture.get(context, BitBrowserBitLogin.picture(context), name, npub,
++                    picture -> {
++                        if (mBinding != null && shownFor.equals(BitBrowserBitLogin.npub(getContext()))) {
++                            mBinding.profilePicture.setImageBitmap(picture);
++                        }
++                    });
++        } else {
++            mBinding.profilePicture.setImageResource(R.drawable.ic_icon_settings_account);
++        }
+     }
+ 
+     private void open(String url) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+index 0bcf4c8..f65574e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+@@ -1,10 +1,22 @@
+ package com.igalia.wolvic.utils;
+ 
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.preference.PreferenceManager;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++
+ /**
+  * BitBrowser (wolvic 0065): the BitLogin pages BitBrowser opens, at first launch and from
+  * Settings › BitLogin (the owner, 2026-12-15). BitBrowser only opens them: it holds no key,
+- * signer, account or signed-in state. The sign-in page is one where the headset may read the
+- * phone's QR code (BitBrowserQrScan.isScanPage).
++ * signer or account. The sign-in page is one where the headset may read the phone's QR code
++ * (BitBrowserQrScan.isScanPage).
++ *
++ * <p>wolvic 0070 (chromium 0034): who BitLogin's own pages say is signed in
++ * (window.nswp.signedIn), for Settings to show: a public npub and a display name, nothing else.
++ * Display only. Settings › Privacy › Forget answers clears it.
+  */
+ public final class BitBrowserBitLogin {
+     /** Sign in with your phone: BitLogin's headset page, whose scan button reads the phone's code. */
+@@ -12,5 +24,108 @@ public final class BitBrowserBitLogin {
+     /** Your BitLogin account: BitLogin's own account page (its /connect/; there's no /account/). */
+     public static final String ACCOUNT_URL = "https://bitlogin.network/connect/";
+ 
++    static final String PREF_NPUB = "bitbrowser_bitlogin_npub";
++    static final String PREF_NAME = "bitbrowser_bitlogin_name";
++    static final String PREF_PICTURE = "bitbrowser_bitlogin_picture";
++    /** Switch account and Sign out: BitLogin's account page, where each is one press of the
++     *  person's own (BitLogin, 2026-12-16: no page acts on arrival). */
++    public static final String SWITCH_URL = ACCOUNT_URL;
++    public static final String SIGN_OUT_URL = ACCOUNT_URL;
++
++    /** Someone new is signed in: the browser confirms it (VRBrowserActivity). */
++    public interface Confirm {
++        void signedIn(@NonNull String npub, @NonNull String name, @NonNull String picture);
++    }
++
++    private static @Nullable Confirm sConfirm;
++
++    public static void setConfirm(@Nullable Confirm confirm) {
++        sConfirm = confirm;
++    }
++    private static final String BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
++
+     private BitBrowserBitLogin() {}
++
++    /** "npub1" and 58 bech32 characters, as the engine checks. */
++    @VisibleForTesting
++    static boolean isNpub(@Nullable String text) {
++        if (text == null || text.length() != 63 || !text.startsWith("npub1")) {
++            return false;
++        }
++        for (int i = 5; i < text.length(); i++) {
++            if (BECH32.indexOf(text.charAt(i)) < 0) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    /** What BitLogin's page said: {@code npub} null for no one. Each call replaces the last. */
++    public static void setSignedIn(@NonNull Context context, @Nullable String npub, @Nullable String name,
++                                   @Nullable String picture) {
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        String before = prefs.getString(PREF_NPUB, null);
++        SharedPreferences.Editor edit = prefs.edit();
++        String shown = name == null ? "" : name.trim();
++        shown = shown.length() > 64 ? shown.substring(0, 64) : shown;
++        String pic = BitBrowserProfilePicture.isPictureAddress(picture) ? picture : "";
++        if (npub == null) {
++            edit.remove(PREF_NPUB).remove(PREF_NAME).remove(PREF_PICTURE);
++        } else if (isNpub(npub)) {
++            edit.putString(PREF_NPUB, npub).putString(PREF_NAME, shown).putString(PREF_PICTURE, pic);
++        } else {
++            return;
++        }
++        edit.apply();
++        if (npub != null && !npub.equals(before) && sConfirm != null) {
++            sConfirm.signedIn(npub, shown, pic);
++        }
++        BitBrowserDebugLog.record("bitlogin", npub == null ? "told no one is signed in"
++                : "told someone is signed in");
++    }
++
++    /** Forget answers: who is signed in is forgotten too. */
++    public static void forget(@NonNull SharedPreferences.Editor edit) {
++        edit.remove(PREF_NPUB).remove(PREF_NAME).remove(PREF_PICTURE);
++    }
++
++    /** Who is signed in now, or null. */
++    public static @Nullable String npub(@NonNull Context context) {
++        String n = PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_NPUB, null);
++        return isNpub(n) ? n : null;
++    }
++
++    public static @NonNull String name(@NonNull Context context) {
++        return PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_NAME, "");
++    }
++
++    public static @NonNull String picture(@NonNull Context context) {
++        return PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_PICTURE, "");
++    }
++
++    /** Whether a change to these preferences is one of who is signed in. */
++    public static boolean isSignedInKey(@Nullable String key) {
++        return PREF_NPUB.equals(key) || PREF_NAME.equals(key) || PREF_PICTURE.equals(key);
++    }
++
++    /** npub1abcdef…wxyz */
++    public static @NonNull String shortNpub(@NonNull String npub) {
++        return npub.length() <= 16 ? npub : npub.substring(0, 11) + "…" + npub.substring(npub.length() - 4);
++    }
++
++    /** Settings' line: who is signed in, or plainly that BitBrowser hasn't been told. */
++    public static @NonNull String status(@NonNull Context context) {
++        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
++        return statusOf(prefs.getString(PREF_NPUB, null), prefs.getString(PREF_NAME, ""));
++    }
++
++    @VisibleForTesting
++    static @NonNull String statusOf(@Nullable String npub, @Nullable String name) {
++        if (!isNpub(npub)) {
++            return "BitBrowser hasn't been told who is signed in. \"Your BitLogin account\" shows it.";
++        }
++        String n = name == null ? "" : name.trim();
++        return n.isEmpty() ? "Signed in as " + shortNpub(npub)
++                : "Signed in as " + n + " (" + shortNpub(npub) + ")";
++    }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java
+new file mode 100644
+index 0000000..addbcbb
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserProfilePicture.java
+@@ -0,0 +1,273 @@
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.graphics.Bitmap;
++import android.graphics.BitmapFactory;
++import android.graphics.BitmapShader;
++import android.graphics.Canvas;
++import android.graphics.Matrix;
++import android.graphics.Paint;
++import android.graphics.Shader;
++import android.graphics.Typeface;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Log;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.InputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.security.MessageDigest;
++import java.util.Locale;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * BitBrowser (wolvic 0070): the signed-in person's Nostr picture, for the address bar, Settings
++ * and the sign-in confirmation (the owner, 2026-12-16, NSWP backlog #1768).
++ *
++ * <p>The address comes only from BitLogin's own page (nswp.signedIn), already checked https by
++ * the engine and again here. It is loaded by the app, never by a page: no cookies, no
++ * credentials, no Referer; https only, at most 3 redirects (each https), 10 s timeouts, at most
++ * 2 MB; shrunk to a small round picture and kept by address in the app's own files. Anything
++ * that fails gives the initials on BitBrowser's colours instead.
++ */
++public final class BitBrowserProfilePicture {
++    private static final String TAG = "BitBrowserPicture";
++    static final int MAX_BYTES = 2 * 1024 * 1024;
++    static final int SIZE = 192;
++    private static final int TIMEOUT_MS = 10_000;
++    private static final int MAX_REDIRECTS = 3;
++    private static final String DIR = "bitlogin";
++
++    /** BitBrowser's colours (docs/brand.md, the home page). */
++    static final int BACKGROUND = 0xFF04060B;
++    static final int RING = 0xFF37E6FF;
++    static final int LETTER = 0xFFE8FDFF;
++
++    public interface Callback {
++        void onPicture(@NonNull Bitmap round);
++    }
++
++    private static final ExecutorService sLoader = Executors.newSingleThreadExecutor();
++    private static final Handler sMain = new Handler(Looper.getMainLooper());
++
++    private BitBrowserProfilePicture() {}
++
++    /** An https address with a host and no user or password, at most 2048 characters. */
++    @VisibleForTesting
++    static boolean isPictureAddress(@Nullable String url) {
++        if (url == null || url.isEmpty() || url.length() > 2048) {
++            return false;
++        }
++        try {
++            URL u = new URL(url);
++            return "https".equals(u.getProtocol()) && u.getHost() != null && !u.getHost().isEmpty()
++                    && u.getUserInfo() == null;
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    /** The first letter of the name, or of the key after "npub1", upper case. */
++    @VisibleForTesting
++    static @NonNull String initial(@Nullable String name, @Nullable String npub) {
++        String n = name == null ? "" : name.trim();
++        if (!n.isEmpty()) {
++            return new String(Character.toChars(n.codePointAt(0))).toUpperCase(Locale.ROOT);
++        }
++        if (npub != null && npub.length() > 5) {
++            return npub.substring(5, 6).toUpperCase(Locale.ROOT);
++        }
++        return "?";
++    }
++
++    /** The initials picture: a dark disc with BitBrowser's cyan ring and the letter. */
++    public static @NonNull Bitmap initials(@Nullable String name, @Nullable String npub) {
++        Bitmap out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(out);
++        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        paint.setColor(BACKGROUND);
++        canvas.drawCircle(SIZE / 2f, SIZE / 2f, SIZE / 2f, paint);
++        paint.setStyle(Paint.Style.STROKE);
++        paint.setStrokeWidth(SIZE / 16f);
++        paint.setColor(RING);
++        canvas.drawCircle(SIZE / 2f, SIZE / 2f, SIZE / 2f - SIZE / 32f, paint);
++        paint.setStyle(Paint.Style.FILL);
++        paint.setColor(LETTER);
++        paint.setTypeface(Typeface.DEFAULT_BOLD);
++        paint.setTextSize(SIZE * 0.5f);
++        paint.setTextAlign(Paint.Align.CENTER);
++        Paint.FontMetrics m = paint.getFontMetrics();
++        canvas.drawText(initial(name, npub), SIZE / 2f, SIZE / 2f - (m.ascent + m.descent) / 2f, paint);
++        return out;
++    }
++
++    /** A square crop of {@code source}, round, SIZE across. */
++    static @NonNull Bitmap round(@NonNull Bitmap source) {
++        int side = Math.min(source.getWidth(), source.getHeight());
++        Bitmap out = Bitmap.createBitmap(SIZE, SIZE, Bitmap.Config.ARGB_8888);
++        Canvas canvas = new Canvas(out);
++        BitmapShader shader = new BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
++        Matrix matrix = new Matrix();
++        float scale = SIZE / (float) side;
++        matrix.setScale(scale, scale);
++        matrix.postTranslate(-(source.getWidth() - side) / 2f * scale, -(source.getHeight() - side) / 2f * scale);
++        shader.setLocalMatrix(matrix);
++        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
++        paint.setShader(shader);
++        canvas.drawCircle(SIZE / 2f, SIZE / 2f, SIZE / 2f, paint);
++        return out;
++    }
++
++    /**
++     * Gives the round picture for who is signed in: the kept one at once if there is one, else the
++     * initials at once and the picture when it has loaded. On the main thread.
++     */
++    public static void get(@NonNull Context context, @Nullable String url, @Nullable String name,
++                           @Nullable String npub, @NonNull Callback callback) {
++        final Context app = context.getApplicationContext();
++        if (!isPictureAddress(url)) {
++            callback.onPicture(initials(name, npub));
++            return;
++        }
++        final File file = new File(new File(app.getFilesDir(), DIR), keyOf(url) + ".png");
++        if (file.isFile()) {
++            Bitmap kept = BitmapFactory.decodeFile(file.getPath());
++            if (kept != null) {
++                callback.onPicture(kept);
++                return;
++            }
++        }
++        callback.onPicture(initials(name, npub));
++        sLoader.execute(() -> {
++            Bitmap loaded = null;
++            try {
++                byte[] bytes = fetch(url);
++                loaded = bytes == null ? null : decode(bytes);
++                if (loaded != null) {
++                    keep(file, loaded);
++                }
++            } catch (Throwable e) {
++                Log.w(TAG, "picture not loaded: " + e.getClass().getSimpleName());
++            }
++            final Bitmap picture = loaded;
++            if (picture != null) {
++                sMain.post(() -> callback.onPicture(picture));
++            }
++        });
++    }
++
++    /** Forget answers: kept pictures go too. */
++    public static void forget(@NonNull Context context) {
++        File dir = new File(context.getFilesDir(), DIR);
++        File[] files = dir.listFiles();
++        if (files != null) {
++            for (File f : files) {
++                //noinspection ResultOfMethodCallIgnored
++                f.delete();
++            }
++        }
++    }
++
++    @VisibleForTesting
++    static @NonNull String keyOf(@NonNull String url) {
++        try {
++            byte[] d = MessageDigest.getInstance("SHA-256").digest(url.getBytes("UTF-8"));
++            StringBuilder s = new StringBuilder();
++            for (int i = 0; i < 16; i++) {
++                s.append(String.format(Locale.ROOT, "%02x", d[i]));
++            }
++            return s.toString();
++        } catch (Exception e) {
++            return Integer.toHexString(url.hashCode());
++        }
++    }
++
++    private static @Nullable byte[] fetch(@NonNull String start) throws Exception {
++        String url = start;
++        for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
++            if (!isPictureAddress(url)) {
++                return null;
++            }
++            HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
++            try {
++                c.setInstanceFollowRedirects(false);
++                c.setUseCaches(false);
++                c.setConnectTimeout(TIMEOUT_MS);
++                c.setReadTimeout(TIMEOUT_MS);
++                // No cookies, credentials or Referer: none are set, and the app's connections
++                // have no cookie handler.
++                c.setRequestProperty("Accept", "image/*");
++                int code = c.getResponseCode();
++                if (code >= 300 && code < 400) {
++                    String next = c.getHeaderField("Location");
++                    if (next == null) {
++                        return null;
++                    }
++                    url = new URL(new URL(url), next).toString();
++                    continue;
++                }
++                if (code != 200 || c.getContentLengthLong() > MAX_BYTES) {
++                    return null;
++                }
++                try (InputStream in = c.getInputStream()) {
++                    ByteArrayOutputStream out = new ByteArrayOutputStream();
++                    byte[] buf = new byte[16 * 1024];
++                    int n;
++                    while ((n = in.read(buf)) > 0) {
++                        out.write(buf, 0, n);
++                        if (out.size() > MAX_BYTES) {
++                            return null;
++                        }
++                    }
++                    return out.toByteArray();
++                }
++            } finally {
++                c.disconnect();
++            }
++        }
++        return null;
++    }
++
++    private static @Nullable Bitmap decode(@NonNull byte[] bytes) {
++        BitmapFactory.Options bounds = new BitmapFactory.Options();
++        bounds.inJustDecodeBounds = true;
++        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
++        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
++            return null;
++        }
++        BitmapFactory.Options opts = new BitmapFactory.Options();
++        opts.inSampleSize = sampleFor(bounds.outWidth, bounds.outHeight);
++        Bitmap b = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
++        return b == null ? null : round(b);
++    }
++
++    /** The power of two that brings the shorter side down to at most twice SIZE. */
++    @VisibleForTesting
++    static int sampleFor(int width, int height) {
++        int sample = 1;
++        int side = Math.min(width, height);
++        while (side / (sample * 2) >= SIZE * 2) {
++            sample *= 2;
++        }
++        return sample;
++    }
++
++    private static void keep(@NonNull File file, @NonNull Bitmap bitmap) {
++        //noinspection ResultOfMethodCallIgnored
++        file.getParentFile().mkdirs();
++        try (FileOutputStream out = new FileOutputStream(file)) {
++            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
++        } catch (Exception e) {
++            Log.w(TAG, "picture not kept");
++        }
++    }
++
++}
+diff --git a/app/src/main/res/layout/navigation_url.xml b/app/src/main/res/layout/navigation_url.xml
+index b185eca..09229ed 100644
+--- a/app/src/main/res/layout/navigation_url.xml
++++ b/app/src/main/res/layout/navigation_url.xml
+@@ -225,6 +225,19 @@
+                 app:visibleGone="@{!viewmodel.isFindInPage}"
+                 android:orientation="horizontal">
+ 
++                <!-- BitBrowser (wolvic 0070): who is signed in with BitLogin: their round
++                     picture, or a person icon; opens their BitLogin page. -->
++                <ImageButton
++                    android:id="@+id/profileButton"
++                    android:layout_width="@dimen/url_bar_item_width"
++                    android:layout_height="match_parent"
++                    android:background="@drawable/url_button"
++                    android:padding="5dp"
++                    android:scaleType="fitCenter"
++                    android:contentDescription="@string/bitbrowser_bitlogin_title"
++                    android:tooltipText="@string/bitbrowser_bitlogin_title"
++                    app:visibleGone="@{!viewmodel.isFocused}" />
++
+                 <com.igalia.wolvic.ui.views.UIButton
+                     android:id="@+id/microphoneButton"
+                     style="@style/urlBarIconTheme"
+diff --git a/app/src/main/res/layout/options_bitlogin.xml b/app/src/main/res/layout/options_bitlogin.xml
+index ca90ee3..c8bb987 100644
+--- a/app/src/main/res/layout/options_bitlogin.xml
++++ b/app/src/main/res/layout/options_bitlogin.xml
+@@ -36,6 +36,46 @@
+                 android:paddingBottom="10dp"
+                 android:text="@string/bitbrowser_bitlogin_explain" />
+ 
++            <!-- wolvic 0070: the profile area: who BitLogin's page says is signed in. -->
++            <LinearLayout
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:gravity="center_vertical"
++                android:orientation="horizontal"
++                android:paddingBottom="10dp">
++
++                <ImageView
++                    android:id="@+id/profilePicture"
++                    android:layout_width="56dp"
++                    android:layout_height="56dp"
++                    android:layout_marginEnd="14dp"
++                    android:contentDescription="@string/bitbrowser_bitlogin_title"
++                    android:scaleType="fitCenter" />
++
++                <LinearLayout
++                    android:layout_width="0dp"
++                    android:layout_height="wrap_content"
++                    android:layout_weight="1"
++                    android:orientation="vertical">
++
++                    <TextView
++                        android:id="@+id/profileName"
++                        style="@style/settingsText"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content"
++                        android:ellipsize="end"
++                        android:maxLines="1"
++                        android:textSize="18sp"
++                        android:textStyle="bold" />
++
++                    <TextView
++                        android:id="@+id/statusText"
++                        style="@style/settingsText"
++                        android:layout_width="match_parent"
++                        android:layout_height="wrap_content" />
++                </LinearLayout>
++            </LinearLayout>
++
+             <com.igalia.wolvic.ui.views.settings.ButtonSetting
+                 android:id="@+id/signInButton"
+                 android:layout_width="match_parent"
+@@ -49,6 +89,20 @@
+                 android:layout_height="wrap_content"
+                 app:buttonText="@string/bitbrowser_bitlogin_open"
+                 app:description="@string/bitbrowser_bitlogin_account" />
++
++            <com.igalia.wolvic.ui.views.settings.ButtonSetting
++                android:id="@+id/switchButton"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:buttonText="@string/bitbrowser_bitlogin_open"
++                app:description="@string/bitbrowser_bitlogin_switch" />
++
++            <com.igalia.wolvic.ui.views.settings.ButtonSetting
++                android:id="@+id/signOutButton"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                app:buttonText="@string/bitbrowser_bitlogin_open"
++                app:description="@string/bitbrowser_bitlogin_sign_out" />
+         </LinearLayout>
+     </androidx.constraintlayout.widget.ConstraintLayout>
+ </layout>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 71e01c8..d723e8e 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2614,8 +2614,12 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_sign_in_with_phone">Sign in with your phone</string>
+     <string name="bitbrowser_welcome_not_now">Not now</string>
+     <string name="bitbrowser_bitlogin_title">BitLogin</string>
+-    <string name="bitbrowser_bitlogin_explain">Sign in once with BitLogin, and it works in every world that uses BitLogin. BitBrowser can\'t see whether you\'re signed in, and keeps no account or key: \"Your BitLogin account\" shows who is signed in.</string>
++    <string name="bitbrowser_bitlogin_explain">Sign in once with BitLogin, and it works in every world that uses BitLogin. BitBrowser keeps no account or key: only the name and public npub BitLogin\'s own page tells it, shown below.</string>
+     <string name="bitbrowser_bitlogin_account">Your BitLogin account</string>
++    <string name="bitbrowser_bitlogin_switch">Switch account</string>
++    <string name="bitbrowser_bitlogin_sign_out">Sign out</string>
++    <string name="bitbrowser_bitlogin_signed_in_as">Signed in as %1$s</string>
++    <string name="bitbrowser_bitlogin_nobody">Not signed in</string>
+     <string name="bitbrowser_bitlogin_open">Open</string>
+     <string name="bitbrowser_welcome_title">Welcome to BitBrowser</string>
+     <string name="bitbrowser_welcome_title_dev">Welcome to BitBrowser Dev</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+index f7a938a..5e1fb5a 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+@@ -37,4 +37,44 @@ public class BitBrowserBitLoginTest {
+     public void theyAreTwoDifferentPages() {
+         assertFalse(BitBrowserBitLogin.SIGN_IN_URL.equals(BitBrowserBitLogin.ACCOUNT_URL));
+     }
++
++    // wolvic 0070: who BitLogin's page says is signed in.
++    private static final String NPUB = "npub1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7lqpzry9x8gf2tvdw0s3jn54khc";
++
++    @Test
++    public void onlyAnNpubIsKept() {
++        assertEquals(63, NPUB.length());
++        assertTrue(BitBrowserBitLogin.isNpub(NPUB));
++        assertFalse(BitBrowserBitLogin.isNpub(null));
++        assertFalse(BitBrowserBitLogin.isNpub("nsec1" + NPUB.substring(5)));
++        assertFalse(BitBrowserBitLogin.isNpub(NPUB.toUpperCase()));
++        assertFalse(BitBrowserBitLogin.isNpub(NPUB + "q"));
++        assertFalse(BitBrowserBitLogin.isNpub(NPUB.substring(0, 62) + "b"));
++    }
++
++    @Test
++    public void settingsSaysWhoOrPlainlyThatItWasntTold() {
++        assertTrue(BitBrowserBitLogin.statusOf(null, "").startsWith("BitBrowser hasn't been told"));
++        assertEquals("npub1qpzry9…" + NPUB.substring(59), BitBrowserBitLogin.shortNpub(NPUB));
++        assertEquals("Signed in as Ada (" + BitBrowserBitLogin.shortNpub(NPUB) + ")",
++                BitBrowserBitLogin.statusOf(NPUB, " Ada "));
++        assertEquals("Signed in as " + BitBrowserBitLogin.shortNpub(NPUB), BitBrowserBitLogin.statusOf(NPUB, ""));
++    }
++
++    @Test
++    public void signedInIsKeptAndForgotten() {
++        android.content.Context context = androidx.test.core.app.ApplicationProvider.getApplicationContext();
++        BitBrowserBitLogin.setSignedIn(context, NPUB, "Ada", "");
++        assertTrue(BitBrowserBitLogin.status(context).startsWith("Signed in as Ada"));
++        BitBrowserBitLogin.setSignedIn(context, "not an npub", "Mallory", "");
++        assertTrue(BitBrowserBitLogin.status(context).startsWith("Signed in as Ada"));
++        android.content.SharedPreferences.Editor edit =
++                android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit();
++        BitBrowserBitLogin.forget(edit);
++        edit.commit();
++        assertTrue(BitBrowserBitLogin.status(context).startsWith("BitBrowser hasn't been told"));
++        BitBrowserBitLogin.setSignedIn(context, NPUB, "Ada", "");
++        BitBrowserBitLogin.setSignedIn(context, null, null, null);
++        assertTrue(BitBrowserBitLogin.status(context).startsWith("BitBrowser hasn't been told"));
++    }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserProfilePictureTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserProfilePictureTest.java
+new file mode 100644
+index 0000000..3855836
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserProfilePictureTest.java
+@@ -0,0 +1,63 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotEquals;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++/** BitBrowser (wolvic 0070): the signed-in person's picture. Nothing here touches the network. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class BitBrowserProfilePictureTest {
++
++    @Test
++    public void onlyAPlainHttpsAddressIsLoaded() {
++        assertTrue(BitBrowserProfilePicture.isPictureAddress("https://example.org/me.jpg"));
++        assertFalse(BitBrowserProfilePicture.isPictureAddress(null));
++        assertFalse(BitBrowserProfilePicture.isPictureAddress(""));
++        assertFalse(BitBrowserProfilePicture.isPictureAddress("http://example.org/me.jpg"));
++        assertFalse(BitBrowserProfilePicture.isPictureAddress("data:image/png;base64,AAAA"));
++        assertFalse(BitBrowserProfilePicture.isPictureAddress("https://user:pw@example.org/me.jpg"));
++        assertFalse(BitBrowserProfilePicture.isPictureAddress("file:///sdcard/me.jpg"));
++        StringBuilder long1 = new StringBuilder("https://example.org/");
++        while (long1.length() <= 2048) {
++            long1.append('a');
++        }
++        assertFalse(BitBrowserProfilePicture.isPictureAddress(long1.toString()));
++    }
++
++    @Test
++    public void initialsComeFromTheNameOrTheKey() {
++        assertEquals("A", BitBrowserProfilePicture.initial(" ada ", null));
++        assertEquals("Q", BitBrowserProfilePicture.initial("", "npub1qpzry"));
++        assertEquals("?", BitBrowserProfilePicture.initial(null, null));
++    }
++
++    @Test
++    public void bigPicturesAreReadSmall() {
++        assertEquals(1, BitBrowserProfilePicture.sampleFor(400, 400));
++        assertEquals(2, BitBrowserProfilePicture.sampleFor(800, 1200));
++        assertEquals(4, BitBrowserProfilePicture.sampleFor(4000, 3000));
++    }
++
++    @Test
++    public void eachAddressIsKeptApart() {
++        String a = BitBrowserProfilePicture.keyOf("https://example.org/a.jpg");
++        assertEquals(32, a.length());
++        assertNotEquals(a, BitBrowserProfilePicture.keyOf("https://example.org/b.jpg"));
++    }
++
++    @Test
++    public void theInitialsPictureIsRound() {
++        android.graphics.Bitmap b = BitBrowserProfilePicture.initials("Ada", null);
++        assertEquals(BitBrowserProfilePicture.SIZE, b.getWidth());
++        assertEquals(BitBrowserProfilePicture.SIZE, b.getHeight());
++    }
++}
+-- 
+2.43.0
+
