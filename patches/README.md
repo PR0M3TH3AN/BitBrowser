@@ -129,6 +129,18 @@ Signed in once, known in every world: the place file may name its sign-in site
 allowed its saved data, have their own saved data in every https page with
 nothing pressed; never in a private window; Settings' Forget forgets it
 (chromium 0028, wolvic 0056, [docs/place.md](../docs/place.md)).
+`window.nswp.scanCode()`: BitLogin's headset sign-in page asks the headset to
+read the phone's QR code; only that page, at a press, one scan at a time, with
+the room shown and Back to cancel (chromium 0029, wolvic 0057,
+[docs/qr-scan.md](../docs/qr-scan.md)); ZXing's Java core reads the code
+(wolvic 0061, Apache-2.0);
+BitLogin's top-level `/connect/` page may ask too (chromium 0030, wolvic 0058).
+Build E's camera probe also runs in a dev build with the test log on, once a
+launch on the first world, only once the camera was allowed at a scan (wolvic
+0059). The QR trial on the test runner: a debug build made with
+`-PbitbrowserScanTest=<https origin>` lets that stand-in BitLogin scan, and a
+picture in the app's files stands in for the camera; never in a dev or
+release build (chromium 0031, wolvic 0060).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

@@ -1,0 +1,204 @@
+From 63260bfba6aa7efa0303d82e108fdc1f8cc40d01 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 18:35:13 -0500
+Subject: [PATCH] BitBrowser: the QR trial's stand-in BitLogin and stand-in
+ camera
+
+A debug build made with -PbitbrowserScanTest=<https origin> (the trial on
+the test runner, never a dev or release build) names a stand-in BitLogin:
+the engine is told (chromium 0031), its /headset/ and /connect/ pages may
+scan under the same rules, and a picture in the app's files
+(scan-picture.png) stands in for the camera, decoded as a frame would be.
+Without the flag, nothing changes.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/build.gradle                              |  8 ++
+ .../wolvic/browser/api/impl/SessionImpl.java  |  5 ++
+ .../igalia/wolvic/utils/BitBrowserQrScan.java | 75 ++++++++++++++++++-
+ .../wolvic/utils/BitBrowserQrScanTest.java    | 20 +++++
+ 4 files changed, 104 insertions(+), 4 deletions(-)
+
+diff --git a/app/build.gradle b/app/build.gradle
+index 77a7ae8..3cd9068 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -135,6 +135,9 @@ android {
+         // BitBrowser: the passthrough-camera probe (BitBrowserCameraSpike), only in a debug build
+         // made with -PbitbrowserCameraSpike.
+         buildConfigField "boolean", "BITBROWSER_CAMERA_SPIKE", "false"
++        // BitBrowser (wolvic 0060): the QR trial's stand-in BitLogin, an https origin on the test
++        // runner (never live). Only in a debug build made with -PbitbrowserScanTest=<origin>.
++        buildConfigField "String", "BITBROWSER_SCAN_TEST", "\"\""
+         buildConfigField "long", "BITBROWSER_BUILT_MS", "${bitbrowserBuiltMs}L"
+         buildConfigField "Boolean", "CN_FIRST_RUN_IN_PHONE_UI", "false"
+         buildConfigField "Boolean", "FXA_USE_CHINA_SERVER", "false"
+@@ -227,6 +230,11 @@ android {
+             buildConfigField "boolean", "BITBROWSER_TEST_LOG", noLog ? "false" : "true"
+             buildConfigField "boolean", "BITBROWSER_CAMERA_SPIKE",
+                     project.hasProperty('bitbrowserCameraSpike') ? "true" : "false"
++            def scanTest = project.findProperty('bitbrowserScanTest') ?: ''
++            if (scanTest && !scanTest.startsWith('https://')) {
++                throw new GradleException("-PbitbrowserScanTest must be an https origin")
++            }
++            buildConfigField "String", "BITBROWSER_SCAN_TEST", "\"${scanTest}\""
+             // BitBrowser: a build with a debug-log address is a dev build, and says so in the
+             // headset's library (the owner, 2026-12-11). Release builds keep "BitBrowser".
+             // -PbitbrowserBuildTag=<tag> names a test build apart from the others ("BitBrowser
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 94de822..c7dc271 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -113,6 +113,11 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+             // summary of each visit, only while the test log is on. Told as each tab is made;
+             // renderers started after a change see it.
+             org.chromium.wolvic.Tab.setMeterOn(com.igalia.wolvic.utils.BitBrowserDebugLog.enabled());
++            // BitBrowser (wolvic 0060): the QR trial's stand-in BitLogin, in a trial build only.
++            if (com.igalia.wolvic.BuildConfig.DEBUG
++                    && !com.igalia.wolvic.BuildConfig.BITBROWSER_SCAN_TEST.isEmpty()) {
++                org.chromium.wolvic.Tab.setScanTestOrigin(com.igalia.wolvic.BuildConfig.BITBROWSER_SCAN_TEST);
++            }
+             mTab = new TabImpl(
+                     mRuntime.getContainerView().getContext(), SessionImpl.this, mWebContents);
+             mSettings.setWebContents(mTab.getWebContents());
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+index b27639c..fee593c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+@@ -96,16 +96,34 @@ public final class BitBrowserQrScan {
+      * engine checks the same (nswp_scan.cc).
+      */
+     public static boolean isScanPage(@Nullable String url) {
++        return isScanPage(url, com.igalia.wolvic.BuildConfig.DEBUG
++                ? com.igalia.wolvic.BuildConfig.BITBROWSER_SCAN_TEST : "");
++    }
++
++    /**
++     * The same, with a trial build's stand-in BitLogin ({@code testOrigin}, an https origin on
++     * the test runner; empty for none), whose two pages may scan too (wolvic 0060).
++     */
++    public static boolean isScanPage(@Nullable String url, @Nullable String testOrigin) {
+         if (url == null) {
+             return false;
+         }
+         Uri uri = Uri.parse(url);
+         String host = uri.getHost();
+         String path = uri.getPath();
+-        return "https".equals(uri.getScheme()) && host != null && uri.getPort() == -1
+-                && uri.getUserInfo() == null
+-                && (host.equals("bitlogin.network") || host.equals("login.bitportal.network"))
+-                && path != null && (path.startsWith("/headset/") || path.startsWith("/connect/"));
++        if (!"https".equals(uri.getScheme()) || host == null || uri.getUserInfo() != null
++                || path == null || !(path.startsWith("/headset/") || path.startsWith("/connect/"))) {
++            return false;
++        }
++        if (testOrigin != null && !testOrigin.isEmpty()) {
++            Uri test = Uri.parse(testOrigin);
++            if ("https".equals(test.getScheme()) && host.equalsIgnoreCase(test.getHost())
++                    && uri.getPort() == test.getPort()) {
++                return true;
++            }
++        }
++        return uri.getPort() == -1
++                && (host.equals("bitlogin.network") || host.equals("login.bitportal.network"));
+     }
+ 
+     /** What the page may be given: null for nothing, an empty read or one over MAX_TEXT. */
+@@ -260,7 +278,17 @@ public final class BitBrowserQrScan {
+         return new Handler(sThread.getLooper());
+     }
+ 
++    /** The QR trial's stand-in camera: a picture in the app's files, in a trial build only. */
++    static final String TRIAL_PICTURE = "scan-picture.png";
++
+     private static void open(@NonNull Context context, int generation) {
++        java.io.File picture = new java.io.File(context.getFilesDir(), TRIAL_PICTURE);
++        if (com.igalia.wolvic.BuildConfig.DEBUG
++                && !com.igalia.wolvic.BuildConfig.BITBROWSER_SCAN_TEST.isEmpty() && picture.isFile()) {
++            log("trial build: reading the stand-in picture instead of the camera");
++            cameraHandler().post(() -> readPicture(picture, generation));
++            return;
++        }
+         CameraManager manager = (CameraManager) context.getSystemService(Context.CAMERA_SERVICE);
+         String chosen = null;
+         Size size = null;
+@@ -349,6 +377,45 @@ public final class BitBrowserQrScan {
+         }
+     }
+ 
++    /** On the camera thread: the trial's picture, decoded once, as a camera frame would be. */
++    private static void readPicture(@NonNull java.io.File file, int generation) {
++        android.graphics.Bitmap bitmap = android.graphics.BitmapFactory.decodeFile(file.getPath());
++        String text = null;
++        Decoder decoder = sDecoder;
++        if (bitmap != null && decoder != null) {
++            int w = bitmap.getWidth();
++            int h = bitmap.getHeight();
++            int[] argb = new int[w * h];
++            bitmap.getPixels(argb, 0, w, 0, 0, w, h);
++            bitmap.recycle();
++            try {
++                text = decoder.decode(greyOf(argb), w, h);
++            } catch (Throwable e) {
++                Log.w(TAG, "decode: " + e);
++            }
++        }
++        final String read = text;
++        sMain.post(() -> {
++            if (generation == sGeneration) {
++                finish(read, read != null ? "read" : "no code in the stand-in picture");
++            }
++        });
++    }
++
++    /** ARGB pixels as grey bytes (the luma a camera's Y plane would hold). */
++    @VisibleForTesting
++    static @NonNull byte[] greyOf(@NonNull int[] argb) {
++        byte[] grey = new byte[argb.length];
++        for (int i = 0; i < argb.length; i++) {
++            int p = argb[i];
++            int r = (p >> 16) & 0xff;
++            int g = (p >> 8) & 0xff;
++            int b = p & 0xff;
++            grey[i] = (byte) ((r * 299 + g * 587 + b * 114) / 1000);
++        }
++        return grey;
++    }
++
+     /** The largest size up to 1280 wide: enough for a phone's code, no more. */
+     private static Size pick(Size[] sizes) {
+         Size best = null;
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+index 0d7be1e..aa8b47e 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+@@ -46,6 +46,26 @@ public class BitBrowserQrScanTest {
+         assertFalse(BitBrowserQrScan.isScanPage("https://world.example/connect/"));
+     }
+ 
++    @Test
++    public void aTrialBuildsStandInMayAskButOnlyItsTwoPages() {
++        String standIn = "https://bitlogin.test:8443";
++        assertTrue(BitBrowserQrScan.isScanPage("https://bitlogin.test:8443/headset/", standIn));
++        assertTrue(BitBrowserQrScan.isScanPage("https://bitlogin.test:8443/connect/", standIn));
++        assertFalse(BitBrowserQrScan.isScanPage("https://bitlogin.test:8443/", standIn));
++        assertFalse(BitBrowserQrScan.isScanPage("https://bitlogin.test/headset/", standIn));
++        assertFalse(BitBrowserQrScan.isScanPage("https://other.test:8443/headset/", standIn));
++        assertFalse(BitBrowserQrScan.isScanPage("http://bitlogin.test:8443/headset/", standIn));
++        // Live BitLogin still may, and with no stand-in only live may.
++        assertTrue(BitBrowserQrScan.isScanPage("https://bitlogin.network/headset/", standIn));
++        assertFalse(BitBrowserQrScan.isScanPage("https://bitlogin.test:8443/headset/", ""));
++    }
++
++    @Test
++    public void aPictureBecomesGreyAsACameraWouldGiveIt() {
++        assertArrayEquals(new byte[]{0, (byte) 255, 76, (byte) 149, 29},
++                BitBrowserQrScan.greyOf(new int[]{0xff000000, 0xffffffff, 0xffff0000, 0xff00ff00, 0xff0000ff}));
++    }
++
+     @Test
+     public void thePageGetsTextOrNothing() {
+         assertNull(BitBrowserQrScan.cleanText(null));
+-- 
+2.43.0
+
