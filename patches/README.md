@@ -186,6 +186,9 @@ hours (wolvic 0073).
 Every update check reads the public feed and, when a laptop is set, the
 laptop too, and offers the newer build; an unreachable laptop is skipped and
 said so (wolvic 0074).
+A QR scan that ends without a code says why on screen, with a short tag to
+read out (no permission, no camera, camera error, no pictures, too dark, no
+code); each scan asks the system for the camera again (wolvic 0075).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
