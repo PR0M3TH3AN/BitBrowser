@@ -1,4 +1,4 @@
-From 9f7fd471955f1d0750493ff5fa3f51ee06acb808 Mon Sep 17 00:00:00 2001
+From e33f3efeea7dd4530cf0d83b679227dcd956a3cf Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 16 Dec 2026 07:13:41 -0500
 Subject: [PATCH 86/87] BitBrowser: the Airlock warns of worlds BitPortal's
@@ -28,12 +28,12 @@ so. Manifests fetched for doors are kept 5 minutes and shared with the
 share box's check.
 ---
  .../wolvic/ui/widgets/AirlockWidget.java      | 133 +++++-
- .../wolvic/utils/BitBrowserBlockLists.java    | 412 ++++++++++++++++++
+ .../wolvic/utils/BitBrowserBlockLists.java    | 420 ++++++++++++++++++
  .../utils/BitBrowserWorldAnnouncement.java    |  70 ++-
  app/src/main/res/values/strings.xml           |   6 +
- .../utils/BitBrowserBlockListsTest.java       | 158 +++++++
+ .../utils/BitBrowserBlockListsTest.java       | 164 +++++++
  app/src/test/resources/nswp/block-lists.json  | 309 +++++++++++++
- 6 files changed, 1070 insertions(+), 18 deletions(-)
+ 6 files changed, 1084 insertions(+), 18 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
  create mode 100644 app/src/test/resources/nswp/block-lists.json
@@ -230,10 +230,10 @@ index 893e407..9e6a996 100644
  
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
 new file mode 100644
-index 0000000..64f1cc1
+index 0000000..84b3018
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,420 @@
 +package com.igalia.wolvic.utils;
 +
 +import android.os.Handler;
@@ -292,6 +292,7 @@ index 0000000..64f1cc1
 +    static final long REFRESH_MS = 5 * 60 * 1000;
 +    private static final Pattern COORDINATE = Pattern.compile("^0*(\\d{1,5}):([0-9a-f]{64}):(.+)$",
 +            Pattern.DOTALL);
++    private static final Pattern CONTROL = Pattern.compile("[\\x00-\\x1f\\x7f]");
 +
 +    /** What the lists say, as read and checked. */
 +    public static final class Lists {
@@ -475,7 +476,14 @@ index 0000000..64f1cc1
 +            return null;
 +        }
 +        int kind = Integer.parseInt(m.group(1));
-+        return kind > 65535 ? null : kind + ":" + m.group(2) + ":" + m.group(3);
++        String name = m.group(3);
++        // As BitPortal's own reader (bitfeed's cleanCoordinate): no control characters, at most
++        // 512 bytes, so the two never disagree about what's on a list.
++        if (kind > 65535 || CONTROL.matcher(name).find()
++                || name.getBytes(StandardCharsets.UTF_8).length > 512) {
++            return null;
++        }
++        return kind + ":" + m.group(2) + ":" + name;
 +    }
 +
 +    /**
@@ -776,10 +784,10 @@ index 1f29cfa..1c206c0 100644
      <string name="bitbrowser_airlock_warn_unknown_suffix" translatable="false">This address doesn\'t end in a name the browser knows.</string>
 diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
 new file mode 100644
-index 0000000..b057609
+index 0000000..8ae204c
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
-@@ -0,0 +1,158 @@
+@@ -0,0 +1,164 @@
 +package com.igalia.wolvic.utils;
 +
 +import static org.junit.Assert.assertEquals;
@@ -907,6 +915,12 @@ index 0000000..b057609
 +        assertNull(BitBrowserBlockLists.coordinate("37300:" + W.toUpperCase() + ":x"));
 +        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":"));
 +        assertNull(BitBrowserBlockLists.coordinate("99999:" + W + ":x"));
++        // As BitPortal reads them: no control characters in the name, at most 512 bytes.
++        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":a\nb"));
++        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":a\u007fb"));
++        String longest = "n".repeat(512);
++        assertEquals("37300:" + W + ":" + longest, BitBrowserBlockLists.coordinate("37300:" + W + ":" + longest));
++        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":" + longest + "n"));
 +    }
 +
 +    @Test
