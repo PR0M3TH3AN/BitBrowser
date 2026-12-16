@@ -1,0 +1,63 @@
+From 6f4b0f64df29cd2fcaf9282abcdbef07d8f99479 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 11:37:49 -0500
+Subject: [PATCH] BitBrowser: block-list entries are read exactly as BitPortal
+ reads them
+
+A world's name with control characters or over 512 bytes is dropped, as
+BitPortal's own reader (bitfeed's cleanCoordinate) drops it, so the
+browser and BitPortal's Airlock never disagree about whether a world is
+blocked.
+---
+ .../com/igalia/wolvic/utils/BitBrowserBlockLists.java  | 10 +++++++++-
+ .../igalia/wolvic/utils/BitBrowserBlockListsTest.java  |  6 ++++++
+ 2 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
+index 64f1cc1..84b3018 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBlockLists.java
+@@ -56,6 +56,7 @@ public final class BitBrowserBlockLists {
+     static final long REFRESH_MS = 5 * 60 * 1000;
+     private static final Pattern COORDINATE = Pattern.compile("^0*(\\d{1,5}):([0-9a-f]{64}):(.+)$",
+             Pattern.DOTALL);
++    private static final Pattern CONTROL = Pattern.compile("[\\x00-\\x1f\\x7f]");
+ 
+     /** What the lists say, as read and checked. */
+     public static final class Lists {
+@@ -239,7 +240,14 @@ public final class BitBrowserBlockLists {
+             return null;
+         }
+         int kind = Integer.parseInt(m.group(1));
+-        return kind > 65535 ? null : kind + ":" + m.group(2) + ":" + m.group(3);
++        String name = m.group(3);
++        // As BitPortal's own reader (bitfeed's cleanCoordinate): no control characters, at most
++        // 512 bytes, so the two never disagree about what's on a list.
++        if (kind > 65535 || CONTROL.matcher(name).find()
++                || name.getBytes(StandardCharsets.UTF_8).length > 512) {
++            return null;
++        }
++        return kind + ":" + m.group(2) + ":" + name;
+     }
+ 
+     /**
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
+index b057609..8ae204c 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBlockListsTest.java
+@@ -125,6 +125,12 @@ public class BitBrowserBlockListsTest {
+         assertNull(BitBrowserBlockLists.coordinate("37300:" + W.toUpperCase() + ":x"));
+         assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":"));
+         assertNull(BitBrowserBlockLists.coordinate("99999:" + W + ":x"));
++        // As BitPortal reads them: no control characters in the name, at most 512 bytes.
++        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":a\nb"));
++        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":a\u007fb"));
++        String longest = "n".repeat(512);
++        assertEquals("37300:" + W + ":" + longest, BitBrowserBlockLists.coordinate("37300:" + W + ":" + longest));
++        assertNull(BitBrowserBlockLists.coordinate("37300:" + W + ":" + longest + "n"));
+     }
+ 
+     @Test
+-- 
+2.43.0
+

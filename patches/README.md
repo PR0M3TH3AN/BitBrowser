@@ -242,6 +242,9 @@ Go back and Go anyway; no door waits for the read (wolvic 0086).
 A door to the page's own site (same https origin) always goes straight
 through, with no Airlock, card, share box or block warning, even with Ask
 at doors on and on the first door: nothing new is entered (wolvic 0087).
+List entries are read exactly as BitPortal reads them: a kind with leading
+zeros is the same number, and a name with control characters or over 512
+bytes is dropped, so the two never disagree about a world (wolvic 0088).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
