@@ -1,0 +1,133 @@
+From d9025809e224285b0d72d67492ee905631d52a70 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 00:43:13 -0500
+Subject: [PATCH] BitBrowser: the QR scan asks for the system camera too;
+ Settings says plainly it can't see the profile
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The owner's 19f log (2026-12-16):
+- Every scan ended at once with "camera refused: ... cannot open camera
+  "1" without corresponding camera permission". The scan asked only for
+  horizonos.permission.HEADSET_CAMERA; the system also wants
+  android.permission.CAMERA granted at run time (the manifest declares
+  both). Now it asks for both, and opens the camera only when both are
+  granted.
+- After signing in, Settings › BitLogin showed no profile and he took
+  that to mean it hadn't worked. The section can't know: BitLogin's state
+  is the site's own. It now says so, and points to "Your BitLogin
+  account", until BitLogin's pages can tell the browser who is signed in.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/utils/BitBrowserQrScan.java | 32 +++++++++++++++++--
+ app/src/main/res/values/strings.xml           |  2 +-
+ .../wolvic/utils/BitBrowserQrScanTest.java    | 16 ++++++++++
+ 3 files changed, 46 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+index 727a866..578a167 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+@@ -51,6 +51,32 @@ import java.util.Locale;
+ public final class BitBrowserQrScan {
+     private static final String TAG = "BitBrowserQr";
+     public static final String PERMISSION = "horizonos.permission.HEADSET_CAMERA";
++    /** wolvic 0069: the system's camera permission too. With only the headset's, opening the
++     *  camera is refused ("cannot open camera without corresponding camera permission"). */
++    static final String[] PERMISSIONS = {android.Manifest.permission.CAMERA, PERMISSION};
++
++    /** Whether every result is a grant (an empty answer, a cancelled dialog, is not). */
++    @VisibleForTesting
++    static boolean allGranted(@NonNull int[] results) {
++        if (results.length == 0) {
++            return false;
++        }
++        for (int r : results) {
++            if (r != PackageManager.PERMISSION_GRANTED) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    private static boolean hasAll(@NonNull Activity activity) {
++        for (String p : PERMISSIONS) {
++            if (activity.checkSelfPermission(p) != PackageManager.PERMISSION_GRANTED) {
++                return false;
++            }
++        }
++        return true;
++    }
+     public static final int REQUEST = 7303;
+     public static final String PREF_REFUSED = "bitbrowser_camera_refused";
+     static final long TIMEOUT_MS = 60_000;
+@@ -166,7 +192,7 @@ public final class BitBrowserQrScan {
+         }
+         Activity activity = (Activity) context;
+         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(activity);
+-        boolean granted = activity.checkSelfPermission(PERMISSION) == PackageManager.PERMISSION_GRANTED;
++        boolean granted = hasAll(activity);
+         if (!granted && prefs.getBoolean(PREF_REFUSED, false)) {
+             log("the camera was refused before; answered null (Settings, Privacy, Forget answers asks again)");
+             answer.answer(null);
+@@ -184,7 +210,7 @@ public final class BitBrowserQrScan {
+             if (granted) {
+                 open(activity.getApplicationContext(), sGeneration);
+             } else {
+-                activity.requestPermissions(new String[]{PERMISSION}, REQUEST);
++                activity.requestPermissions(PERMISSIONS, REQUEST);
+             }
+         } catch (Throwable e) {
+             finish(null, "couldn't start: " + e);
+@@ -197,7 +223,7 @@ public final class BitBrowserQrScan {
+         if (requestCode != REQUEST) {
+             return;
+         }
+-        boolean granted = results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED;
++        boolean granted = allGranted(results);
+         PreferenceManager.getDefaultSharedPreferences(activity).edit()
+                 .putBoolean(PREF_REFUSED, !granted).apply();
+         if (sAnswer == null) {
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 1cf7d38..6f878e1 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2614,7 +2614,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_sign_in_with_phone">Sign in with your phone</string>
+     <string name="bitbrowser_welcome_not_now">Not now</string>
+     <string name="bitbrowser_bitlogin_title">BitLogin</string>
+-    <string name="bitbrowser_bitlogin_explain">Sign in once with BitLogin, and it works in every world that uses BitLogin. BitLogin\'s own pages say whether you\'re signed in; BitBrowser keeps no account or key.</string>
++    <string name="bitbrowser_bitlogin_explain">Sign in once with BitLogin, and it works in every world that uses BitLogin. BitBrowser can\'t see whether you\'re signed in, and keeps no account or key: \"Your BitLogin account\" shows who is signed in.</string>
+     <string name="bitbrowser_bitlogin_account">Your BitLogin account</string>
+     <string name="bitbrowser_bitlogin_open">Open</string>
+     <string name="bitbrowser_welcome_title">Welcome to BitBrowser</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+index aa8b47e..f6d0bbd 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserQrScanTest.java
+@@ -92,4 +92,20 @@ public class BitBrowserQrScanTest {
+         // Too short a buffer: nothing.
+         assertNull(BitBrowserQrScan.greyOf(ByteBuffer.wrap(new byte[4]), 3, 1, 3, 2));
+     }
++
++    @Test
++    public void theScanAsksForTheSystemCameraAndTheHeadsetCamera() {
++        org.junit.Assert.assertArrayEquals(new String[]{android.Manifest.permission.CAMERA,
++                "horizonos.permission.HEADSET_CAMERA"}, BitBrowserQrScan.PERMISSIONS);
++    }
++
++    @Test
++    public void onlyEveryPermissionGrantedOpensTheCamera() {
++        int yes = android.content.pm.PackageManager.PERMISSION_GRANTED;
++        int no = android.content.pm.PackageManager.PERMISSION_DENIED;
++        org.junit.Assert.assertTrue(BitBrowserQrScan.allGranted(new int[]{yes, yes}));
++        org.junit.Assert.assertFalse(BitBrowserQrScan.allGranted(new int[]{yes, no}));
++        org.junit.Assert.assertFalse(BitBrowserQrScan.allGranted(new int[]{no, yes}));
++        org.junit.Assert.assertFalse(BitBrowserQrScan.allGranted(new int[]{}));
++    }
+ }
+-- 
+2.43.0
+

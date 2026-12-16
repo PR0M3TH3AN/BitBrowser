@@ -158,6 +158,10 @@ The welcome offers "Sign in with your phone" (BitLogin's headset page) beside
 BitLogin account (wolvic 0065).
 BitLogin's own site is a sign-in site in every world from the start, so its
 frame never asks Allow in BitBrowser (wolvic 0066).
+Every `nswp.scanCode()` answers, even if starting or ending the scan fails
+(wolvic 0067). The scan asks for the system camera as well as
+the headset's, and Settings › BitLogin says plainly it can't see who is
+signed in (wolvic 0069).
 BitLogin's own top-level pages see `window.nswp.storageAccess ===
 "granted-for-bitlogin"` while that holds (chromium 0033).
 
