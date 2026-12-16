@@ -150,6 +150,9 @@ decoder and GL run and whether Qualcomm's foveation and OVR_multiview2 are
 offered; each session's start logs whether "layers" is offered (chromium
 0032); and the copy of a world's frame into the headset's eye buffers is
 timed on the GPU, logged once a minute (wolvic 0063).
+The copy's log also gives the frame and eye-buffer sizes, and once what the
+headset's own GL offers for foveation and multiview; the copy samples with
+highp coordinates (wolvic 0064).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
