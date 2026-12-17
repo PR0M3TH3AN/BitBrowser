@@ -245,6 +245,12 @@ at doors on and on the first door: nothing new is entered (wolvic 0087).
 List entries are read exactly as BitPortal reads them: a kind with leading
 zeros is the same number, and a name with control characters or over 512
 bytes is dropped, so the two never disagree about a world (wolvic 0088).
+Settings › BitLogin › Agents tab, off by default: on, BitPortal's Agents
+page is a tab of its own, in a window beside the one in front, and opens
+again each time BitBrowser starts, where it was left; only one, never over a
+world or in private windows. The headset log says once whether the headset
+has speech recognition and text-to-speech, and the Agents page's title as it
+changes (wolvic 0089).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
