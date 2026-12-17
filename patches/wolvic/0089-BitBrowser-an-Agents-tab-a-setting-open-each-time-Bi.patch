@@ -1,0 +1,534 @@
+From 697dbefe5b7ca5a86df23759cf3f1a7e758a5654 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 23:03:10 -0500
+Subject: [PATCH] BitBrowser: an Agents tab, a setting, open each time
+ BitBrowser starts
+
+Settings > BitLogin > Agents tab, off by default. On, BitPortal's Agents
+page is a tab of its own: in a window beside the one in front (that one
+stays in front), or a tab when all three windows are taken; never over
+a world (the Agents button shows it there) and not in private windows.
+Each start, with it on, it opens again where it was left: still in its
+window if tab restore kept it, else at the page's last address. Only one:
+a kept Agents tab is reused. Turned off, tabs showing the page close.
+The page is still BitPortal's: the browser keeps the setting and the
+page's last address (Forget answers forgets the address).
+
+For the headset log, once: whether the headset has a speech recognition
+service and text-to-speech engines (a page's Web Speech uses them; the
+manifest now asks Android to show them), and the Agents page's title as
+it changes, which says whether it opened signed in. Nothing on screen
+mentions speech.
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 129 ++++++++++++++++++
+ .../wolvic/browser/BitBrowserPlace.java       |   2 +
+ .../ui/widgets/WidgetManagerDelegate.java     |   2 +
+ .../widgets/settings/BitLoginOptionsView.java |   6 +
+ .../igalia/wolvic/utils/BitBrowserAgents.java | 124 +++++++++++++++++
+ app/src/main/AndroidManifest.xml              |  11 ++
+ app/src/main/res/layout/options_bitlogin.xml  |  19 ++-
+ app/src/main/res/values/strings.xml           |   2 +
+ .../wolvic/utils/BitBrowserAgentsTest.java    |  60 ++++++++
+ 9 files changed, 352 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 7b488fd..c9af656 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -506,6 +506,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             mPlatformPlugin.registerListener(this);
+ 
+         mWindows.restoreSessions();
++        // BitBrowser (wolvic 0089): the Agents tab, when it's on, opens with BitBrowser.
++        if (com.igalia.wolvic.utils.BitBrowserAgents.isTabOn(this)) {
++            showAgentsTab(true);
++        }
+     }
+ 
+     private void onPresentingImmersiveChange(boolean presenting) {
+@@ -666,6 +670,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // closing, or the headset coming off.
+         com.igalia.wolvic.utils.BitBrowserPerf.endVisit(300);
+         mHandler.removeCallbacks(mPairingTick);
++        // BitBrowser (wolvic 0089): where the Agents tab is, for the next start.
++        Session agentsNow = findAgentsTab();
++        if (agentsNow != null) {
++            com.igalia.wolvic.utils.BitBrowserAgents.keepAddress(this, agentsNow.getCurrentUri());
++        }
+         if (mIsPresentingImmersive.getValue()) {
+             // This needs to be sync to ensure that WebVR is correctly paused.
+             // Also prevents a deadlock in onDestroy when the BrowserWidget is released.
+@@ -2274,6 +2283,126 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         openInVr(url);
+     }
+ 
++    /** wolvic 0089: Settings › BitLogin › Agents tab, turned on or off. */
++    @Override
++    public void setAgentsTab(boolean on) {
++        com.igalia.wolvic.utils.BitBrowserAgents.setTabOn(this, on);
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("agents", "Agents tab turned " + (on ? "on" : "off"));
++        if (on) {
++            showAgentsTab(false);
++        } else {
++            closeAgentsTabs();
++        }
++    }
++
++    /** wolvic 0089: the tab showing BitPortal's Agents page, a window's first, or null. */
++    private @Nullable Session findAgentsTab() {
++        if (mWindows == null) {
++            return null;
++        }
++        for (WindowWidget window : mWindows.getCurrentWindows(false)) {
++            Session session = window.getSession();
++            if (session != null && com.igalia.wolvic.utils.BitBrowserAgents.isAgentsAddress(session.getCurrentUri())) {
++                return session;
++            }
++        }
++        for (Session session : SessionStore.get().getSessions(false)) {
++            if (com.igalia.wolvic.utils.BitBrowserAgents.isAgentsAddress(session.getCurrentUri())) {
++                return session;
++            }
++        }
++        return null;
++    }
++
++    private @Nullable WindowWidget windowShowing(@NonNull Session session) {
++        for (WindowWidget window : mWindows.getCurrentWindows(false)) {
++            if (window.getSession() == session) {
++                return window;
++            }
++        }
++        return null;
++    }
++
++    private final java.util.Set<Session> mAgentsWatched =
++            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
++
++    /**
++     * wolvic 0089: the Agents tab, shown: one only. Already in a window, it stays where it was
++     * left; a tab with no window gets one beside the window in front; none, a new one at the
++     * page's last address. The window in front stays in front. With all windows taken, it's a
++     * tab. Not in private windows, and not over a world (the Agents button shows it there).
++     */
++    private void showAgentsTab(boolean atStart) {
++        if (mWindows == null || mWindows.isInPrivateMode() || isWebXRPresenting()) {
++            return;
++        }
++        WindowWidget front = mWindows.getFocusedWindow();
++        Session agents = findAgentsTab();
++        String how;
++        if (agents != null && windowShowing(agents) != null) {
++            how = "already in a window";
++        } else {
++            WindowWidget window = mWindows.addWindow();
++            if (window == null) {
++                if (agents == null) {
++                    openNewTab(com.igalia.wolvic.utils.BitBrowserAgents.startAddress(this));
++                    agents = findAgentsTab();
++                }
++                how = "a tab (no room for a window)";
++            } else {
++                Session blank = window.getSession();
++                if (agents != null) {
++                    window.setSession(agents, WindowWidget.DEACTIVATE_CURRENT_SESSION);
++                    agents.setActive(true);
++                    if (blank != null && blank != agents) {
++                        SessionStore.get().destroySession(blank);
++                    }
++                } else if (blank != null) {
++                    blank.loadUri(com.igalia.wolvic.utils.BitBrowserAgents.startAddress(this));
++                    agents = blank;
++                }
++                // The new window opens in front; the one that was in front goes back there.
++                if (front != null && front != window && mWindows.getCurrentWindows().size() == 2) {
++                    mWindows.moveWindowRight(window);
++                }
++                if (front != null) {
++                    mWindows.focusWindow(front);
++                }
++                how = "a window beside";
++            }
++        }
++        if (agents != null && mAgentsWatched.add(agents)) {
++            final Session watched = agents;
++            watched.addContentListener(new com.igalia.wolvic.browser.api.WSession.ContentDelegate() {
++                @Override
++                public void onTitleChange(@NonNull com.igalia.wolvic.browser.api.WSession session,
++                                          @Nullable String title) {
++                    com.igalia.wolvic.utils.BitBrowserAgents.logTitle(watched.getCurrentUri(), title);
++                }
++            });
++        }
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("agents", "Agents tab "
++                + (atStart ? "at start" : "turned on") + ": " + how);
++        com.igalia.wolvic.utils.BitBrowserAgents.logSpeechOnce(this);
++    }
++
++    /** wolvic 0089: the Agents tab turned off: tabs showing the Agents page close. */
++    private void closeAgentsTabs() {
++        if (mWindows == null) {
++            return;
++        }
++        java.util.List<Session> agents = new java.util.ArrayList<>();
++        for (Session session : SessionStore.get().getSessions(false)) {
++            if (com.igalia.wolvic.utils.BitBrowserAgents.isAgentsAddress(session.getCurrentUri())) {
++                agents.add(session);
++            }
++        }
++        if (!agents.isEmpty()) {
++            com.igalia.wolvic.utils.BitBrowserAgents.keepAddress(this, agents.get(0).getCurrentUri());
++            mWindows.onTabsClose(agents);
++        }
++    }
++
+     /** wolvic 0071: a page of ours (Agents, the report page) as the trusted panel over a
+      *  world, or a window beside the one in front. */
+     private void openInVr(@NonNull String url) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+index 454f7a9..2df71b2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/BitBrowserPlace.java
+@@ -512,6 +512,8 @@ public final class BitBrowserPlace {
+         com.igalia.wolvic.utils.BitBrowserWorldAnnouncement.forget(edit);
+         // wolvic 0085: the share box's choice for each site.
+         com.igalia.wolvic.utils.BitBrowserShareMemory.forget(edit);
++        // wolvic 0089: where the Agents tab was left.
++        com.igalia.wolvic.utils.BitBrowserAgents.forget(edit);
+         edit
+                 .remove(PREF_PLACE_MIC)
+                 .remove(PREF_PLACE_MIC_FOR)
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index b6dc3e2..2fb1dba 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -162,6 +162,8 @@ public interface WidgetManagerDelegate {
+     void openNewTabForeground(@NonNull String uri);
+     /** BitBrowser (wolvic 0068): BitPortal's Agents page, as a window over what's in front. */
+     default void openAgents() {}
++    /** wolvic 0089: Settings › BitLogin › Agents tab, turned on or off. */
++    default void setAgentsTab(boolean on) {}
+     /** BitBrowser (wolvic 0070): the menu on the address bar's profile picture. */
+     default void openProfileMenu() {}
+     /** BitBrowser (wolvic 0077): whether this runtime can show the window to the room. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+index a664047..b11dfa9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+@@ -10,6 +10,7 @@ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.databinding.OptionsBitloginBinding;
+ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
++import com.igalia.wolvic.utils.BitBrowserAgents;
+ import com.igalia.wolvic.utils.BitBrowserBitLogin;
+ import com.igalia.wolvic.utils.BitBrowserProfilePicture;
+ 
+@@ -36,6 +37,11 @@ public class BitLoginOptionsView extends SettingsView {
+         mBinding.accountButton.setOnClickListener(v -> open(BitBrowserBitLogin.ACCOUNT_URL));
+         mBinding.switchButton.setOnClickListener(v -> open(BitBrowserBitLogin.SWITCH_URL));
+         mBinding.signOutButton.setOnClickListener(v -> open(BitBrowserBitLogin.SIGN_OUT_URL));
++        // wolvic 0089: the Agents tab, shown only while BitPortal's Agents page has an address.
++        mBinding.agentsTabSwitch.setVisibility(BitBrowserAgents.isReady() ? VISIBLE : GONE);
++        mBinding.agentsTabSwitch.setValue(BitBrowserAgents.isTabOn(getContext()), false);
++        mBinding.agentsTabSwitch.setOnCheckedChangeListener((button, on, apply) ->
++                mWidgetManager.setAgentsTab(on));
+         showProfile();
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+index c28b918..95a6550 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+@@ -1,7 +1,19 @@
+ package com.igalia.wolvic.utils;
+ 
++import android.content.Context;
++import android.content.Intent;
++import android.content.SharedPreferences;
++import android.provider.Settings;
++import android.speech.RecognitionService;
++import android.speech.SpeechRecognizer;
++import android.speech.tts.TextToSpeech;
++
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++import androidx.preference.PreferenceManager;
++
++import java.net.URI;
+ 
+ /**
+  * BitBrowser (wolvic 0068): the Agents button. It opens BitPortal's Agents panel page, the
+@@ -36,4 +48,116 @@ public final class BitBrowserAgents {
+     public static @NonNull String panelUrl() {
+         return PANEL_URL;
+     }
++
++    // wolvic 0089: the Agents tab, a setting in Settings › BitLogin, off by default. On, BitPortal's
++    // Agents page is a tab of its own, and opens again each time BitBrowser starts, where it was
++    // left. Still BitPortal's page: the browser keeps only the setting and the page's last address.
++
++    static final String PREF_TAB = "bitbrowser_agents_tab";
++    static final String PREF_LAST = "bitbrowser_agents_last";
++    private static final int MAX_ADDRESS = 2048;
++
++    public static boolean isTabOn(@NonNull Context context) {
++        return isReady() && PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_TAB, false);
++    }
++
++    public static void setTabOn(@NonNull Context context, boolean on) {
++        PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(PREF_TAB, on).apply();
++    }
++
++    /** Whether {@code url} is BitPortal's Agents page, or a page within it. */
++    public static boolean isAgentsAddress(@Nullable String url) {
++        if (url == null || url.isEmpty() || url.length() > MAX_ADDRESS) {
++            return false;
++        }
++        try {
++            URI panel = new URI(PANEL_URL);
++            URI uri = new URI(url);
++            String path = uri.getRawPath() == null || uri.getRawPath().isEmpty() ? "/" : uri.getRawPath();
++            return "https".equals(uri.getScheme()) && panel.getHost().equalsIgnoreCase(uri.getHost())
++                    && uri.getPort() == -1 && uri.getRawUserInfo() == null
++                    && (path + (path.endsWith("/") ? "" : "/")).startsWith(panel.getRawPath());
++        } catch (Exception e) {
++            return false;
++        }
++    }
++
++    /** Where the Agents tab opens: where it was left, if that's still the Agents page. */
++    public static @NonNull String startAddress(@NonNull Context context) {
++        return startAddress(PreferenceManager.getDefaultSharedPreferences(context).getString(PREF_LAST, null));
++    }
++
++    @VisibleForTesting
++    static @NonNull String startAddress(@Nullable String kept) {
++        return isAgentsAddress(kept) ? kept : PANEL_URL;
++    }
++
++    /** Keep where the Agents tab is now, for the next start; nothing else is kept. */
++    public static void keepAddress(@NonNull Context context, @Nullable String url) {
++        if (isAgentsAddress(url)) {
++            PreferenceManager.getDefaultSharedPreferences(context).edit().putString(PREF_LAST, url).apply();
++        }
++    }
++
++    /** Forget answers: the Agents tab's last address goes too (the setting stays). */
++    public static void forget(@NonNull SharedPreferences.Editor edit) {
++        edit.remove(PREF_LAST);
++    }
++
++    private static boolean sSpeechLogged;
++
++    /**
++     * wolvic 0089: once, for the headset log, whether the headset has what a page's speech needs.
++     * Chromium's Web Speech recognition on Android uses the system's speech recognition service,
++     * and speechSynthesis its text-to-speech engines. Nothing about speech is shown on screen.
++     */
++    public static void logSpeechOnce(@NonNull Context context) {
++        if (sSpeechLogged) {
++            return;
++        }
++        sSpeechLogged = true;
++        BitBrowserDebugLog.record("agents", speechReport(context));
++    }
++
++    static @NonNull String speechReport(@NonNull Context context) {
++        boolean recognition;
++        int recognizers;
++        int engines;
++        String defaultEngine;
++        try {
++            recognition = SpeechRecognizer.isRecognitionAvailable(context);
++            recognizers = context.getPackageManager().queryIntentServices(
++                    new Intent(RecognitionService.SERVICE_INTERFACE), 0).size();
++            engines = context.getPackageManager().queryIntentServices(
++                    new Intent(TextToSpeech.Engine.INTENT_ACTION_TTS_SERVICE), 0).size();
++            defaultEngine = Settings.Secure.getString(context.getContentResolver(), "tts_default_synth");
++        } catch (Exception e) {
++            return "speech: could not check (" + e.getClass().getSimpleName() + ")";
++        }
++        return "speech: recognition " + (recognition ? "available" : "not available") + " ("
++                + recognizers + " recognition service" + (recognizers == 1 ? "" : "s") + "); "
++                + engines + " text-to-speech engine" + (engines == 1 ? "" : "s")
++                + (defaultEngine == null || defaultEngine.isEmpty() ? ", none set as default"
++                        : ", default " + defaultEngine);
++    }
++
++    /** At most this many title changes of the Agents page are logged in a run. */
++    private static int sTitlesLeft = 8;
++    private static String sLastTitle;
++
++    /**
++     * wolvic 0089: the Agents page's title, for the headset log, when it changes. It shows whether
++     * the page opened signed in (BitPortal's page says so in its title), which answers whether
++     * BitLogin's frame on BitPortal's page reaches its sign-in under the engine's storage rules.
++     */
++    public static synchronized void logTitle(@Nullable String url, @Nullable String title) {
++        if (!isAgentsAddress(url) || title == null || title.isEmpty() || title.equals(sLastTitle)
++                || sTitlesLeft <= 0) {
++            return;
++        }
++        sLastTitle = title;
++        sTitlesLeft--;
++        String shown = title.length() > 80 ? title.substring(0, 80) : title;
++        BitBrowserDebugLog.record("agents", "page title: " + shown.replaceAll("\\p{Cntrl}", " "));
++    }
+ }
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 196b39d..b38e77c 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -24,6 +24,17 @@
+     <uses-permission android:name="android.permission.WAKE_LOCK" tools:node="remove"/>
+     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" tools:node="remove"/>
+ 
++    <!-- BitBrowser (wolvic 0089): a page's speech uses the system's speech recognition and
++         text-to-speech services; Android 11 and later show them to an app only when asked here. -->
++    <queries>
++        <intent>
++            <action android:name="android.speech.RecognitionService" />
++        </intent>
++        <intent>
++            <action android:name="android.intent.action.TTS_SERVICE" />
++        </intent>
++    </queries>
++
+     <application
+         android:name="com.igalia.wolvic.VRBrowserApplication"
+         android:allowBackup="false"
+diff --git a/app/src/main/res/layout/options_bitlogin.xml b/app/src/main/res/layout/options_bitlogin.xml
+index c8bb987..c8eb12a 100644
+--- a/app/src/main/res/layout/options_bitlogin.xml
++++ b/app/src/main/res/layout/options_bitlogin.xml
+@@ -20,14 +20,19 @@
+             app:layout_constraintTop_toTopOf="parent"
+             app:title="@string/bitbrowser_bitlogin_title" />
+ 
+-        <LinearLayout
++        <!-- wolvic 0089: scrolls, so the Agents tab switch always fits. -->
++        <ScrollView
+             android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
++            android:layout_height="0dp"
+             android:layout_marginTop="10dp"
+-            android:orientation="vertical"
++            app:layout_constraintBottom_toBottomOf="parent"
+             app:layout_constraintEnd_toEndOf="parent"
+             app:layout_constraintStart_toStartOf="parent"
+             app:layout_constraintTop_toBottomOf="@id/header_layout">
++        <LinearLayout
++            android:layout_width="match_parent"
++            android:layout_height="wrap_content"
++            android:orientation="vertical">
+ 
+             <TextView
+                 style="@style/settingsText"
+@@ -103,6 +108,14 @@
+                 android:layout_height="wrap_content"
+                 app:buttonText="@string/bitbrowser_bitlogin_open"
+                 app:description="@string/bitbrowser_bitlogin_sign_out" />
++            <!-- wolvic 0089: the Agents tab. -->
++            <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                android:id="@+id/agentsTabSwitch"
++                android:layout_width="match_parent"
++                android:layout_height="wrap_content"
++                android:visibility="gone"
++                app:description="@string/bitbrowser_agents_tab" />
+         </LinearLayout>
++        </ScrollView>
+     </androidx.constraintlayout.widget.ConstraintLayout>
+ </layout>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 1c206c0..4d87014 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2618,6 +2618,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_bitlogin_account">Your BitLogin account</string>
+     <string name="bitbrowser_bitlogin_switch">Switch account</string>
+     <string name="bitbrowser_bitlogin_sign_out">Sign out</string>
++    <!-- wolvic 0089: Settings › BitLogin: BitPortal's Agents page as a tab of its own. -->
++    <string name="bitbrowser_agents_tab">Agents tab: BitPortal\'s Agents page in a tab of its own, open each time BitBrowser starts</string>
+     <string name="bitbrowser_bitlogin_signed_in_as">Signed in as %1$s</string>
+     <string name="bitbrowser_bitlogin_nobody">Not signed in</string>
+     <string name="bitbrowser_bitlogin_open">Open</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+index b11ff62..e6d1325 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+@@ -4,6 +4,11 @@ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
++import android.content.Context;
++
++import androidx.preference.PreferenceManager;
++import androidx.test.core.app.ApplicationProvider;
++
+ import com.igalia.wolvic.VRBrowserApplication;
+ 
+ import org.junit.Test;
+@@ -40,4 +45,59 @@ public class BitBrowserAgentsTest {
+         assertTrue(BitBrowserAgents.isReady());
+         assertEquals("https://portal.bitblocks.network/agents/", BitBrowserAgents.panelUrl());
+     }
++
++    // wolvic 0089: the Agents tab.
++
++    @Test
++    public void theAgentsTabIsOffUntilTurnedOn() {
++        Context context = ApplicationProvider.getApplicationContext();
++        assertFalse(BitBrowserAgents.isTabOn(context));
++        BitBrowserAgents.setTabOn(context, true);
++        assertTrue(BitBrowserAgents.isTabOn(context));
++        BitBrowserAgents.setTabOn(context, false);
++        assertFalse(BitBrowserAgents.isTabOn(context));
++    }
++
++    @Test
++    public void onlyBitPortalsAgentsPageIsTheAgentsTab() {
++        assertTrue(BitBrowserAgents.isAgentsAddress(BitBrowserAgents.PANEL_URL));
++        assertTrue(BitBrowserAgents.isAgentsAddress("https://portal.bitblocks.network/agents"));
++        assertTrue(BitBrowserAgents.isAgentsAddress("https://portal.bitblocks.network/agents/thread?x=1#s"));
++        assertTrue(BitBrowserAgents.isAgentsAddress("https://PORTAL.bitblocks.network/agents/"));
++        assertFalse(BitBrowserAgents.isAgentsAddress("https://portal.bitblocks.network/agentsx/"));
++        assertFalse(BitBrowserAgents.isAgentsAddress("https://portal.bitblocks.network/"));
++        assertFalse(BitBrowserAgents.isAgentsAddress("http://portal.bitblocks.network/agents/"));
++        assertFalse(BitBrowserAgents.isAgentsAddress("https://portal.bitblocks.network:444/agents/"));
++        assertFalse(BitBrowserAgents.isAgentsAddress("https://u@portal.bitblocks.network/agents/"));
++        assertFalse(BitBrowserAgents.isAgentsAddress("https://portal.bitblocks.network.evil.example/agents/"));
++        assertFalse(BitBrowserAgents.isAgentsAddress("https://evil.example/agents/"));
++        assertFalse(BitBrowserAgents.isAgentsAddress(null));
++        assertFalse(BitBrowserAgents.isAgentsAddress("not a url"));
++    }
++
++    @Test
++    public void theAgentsTabOpensWhereItWasLeftAndNowhereElse() {
++        assertEquals(BitBrowserAgents.PANEL_URL, BitBrowserAgents.startAddress((String) null));
++        assertEquals(BitBrowserAgents.PANEL_URL, BitBrowserAgents.startAddress("https://evil.example/agents/"));
++        String left = "https://portal.bitblocks.network/agents/#thread-1";
++        assertEquals(left, BitBrowserAgents.startAddress(left));
++
++        Context context = ApplicationProvider.getApplicationContext();
++        BitBrowserAgents.keepAddress(context, "https://evil.example/");
++        assertEquals(BitBrowserAgents.PANEL_URL, BitBrowserAgents.startAddress(context));
++        BitBrowserAgents.keepAddress(context, left);
++        assertEquals(left, BitBrowserAgents.startAddress(context));
++        // Forget answers forgets where it was left.
++        android.content.SharedPreferences.Editor edit =
++                PreferenceManager.getDefaultSharedPreferences(context).edit();
++        BitBrowserAgents.forget(edit);
++        edit.apply();
++        assertEquals(BitBrowserAgents.PANEL_URL, BitBrowserAgents.startAddress(context));
++    }
++
++    @Test
++    public void theSpeechCheckSaysWhatItFoundInWords() {
++        String report = BitBrowserAgents.speechReport(ApplicationProvider.getApplicationContext());
++        assertTrue(report, report.startsWith("speech: "));
++    }
+ }
+-- 
+2.43.0
+
