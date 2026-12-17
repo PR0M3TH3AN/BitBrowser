@@ -1,0 +1,134 @@
+From bd10a2faf7eef1fe248d71391e343519c99c640a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 17:06:06 -0500
+Subject: [PATCH] BitBrowser: one Agents client, over any world or beside you
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The Agents button and the VR menu's Agents (left Menu, in any world)
+open BitPortal's Agents page where the Agents tab or panel was last
+left, so a thread carries on between the desk and a world. Closing the
+panel over a world keeps its place. The headset log follows the page's
+title wherever it opens ("Agents" signed in, "Agents · Sign in" not),
+and gives the speech line once.
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 45 ++++++++++++-------
+ .../ui/widgets/ImmersivePanelWidget.java      |  4 ++
+ 2 files changed, 34 insertions(+), 15 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index c9af656..d342f07 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2277,10 +2277,16 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (!com.igalia.wolvic.utils.BitBrowserAgents.isReady()) {
+             return;
+         }
+-        final String url = com.igalia.wolvic.utils.BitBrowserAgents.panelUrl();
++        // wolvic 0090: one Agents client: over any world or beside you, it opens where the Agents
++        // tab or panel was left, and the headset log follows its title (signed in or not).
++        final String url = com.igalia.wolvic.utils.BitBrowserAgents.startAddress(this);
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("agents", "opened"
+                 + (isWebXRPresenting() ? " over a world" : ""));
+-        openInVr(url);
++        Session opened = openInVr(url);
++        if (opened != null) {
++            watchAgentsTitle(opened);
++        }
++        com.igalia.wolvic.utils.BitBrowserAgents.logSpeechOnce(this);
+     }
+ 
+     /** wolvic 0089: Settings › BitLogin › Agents tab, turned on or off. */
+@@ -2371,21 +2377,28 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 how = "a window beside";
+             }
+         }
+-        if (agents != null && mAgentsWatched.add(agents)) {
+-            final Session watched = agents;
+-            watched.addContentListener(new com.igalia.wolvic.browser.api.WSession.ContentDelegate() {
+-                @Override
+-                public void onTitleChange(@NonNull com.igalia.wolvic.browser.api.WSession session,
+-                                          @Nullable String title) {
+-                    com.igalia.wolvic.utils.BitBrowserAgents.logTitle(watched.getCurrentUri(), title);
+-                }
+-            });
++        if (agents != null) {
++            watchAgentsTitle(agents);
+         }
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("agents", "Agents tab "
+                 + (atStart ? "at start" : "turned on") + ": " + how);
+         com.igalia.wolvic.utils.BitBrowserAgents.logSpeechOnce(this);
+     }
+ 
++    /** wolvic 0089: the Agents page's title, to the headset log as it changes (once per tab). */
++    private void watchAgentsTitle(@NonNull Session agents) {
++        if (!mAgentsWatched.add(agents)) {
++            return;
++        }
++        agents.addContentListener(new com.igalia.wolvic.browser.api.WSession.ContentDelegate() {
++            @Override
++            public void onTitleChange(@NonNull com.igalia.wolvic.browser.api.WSession session,
++                                      @Nullable String title) {
++                com.igalia.wolvic.utils.BitBrowserAgents.logTitle(agents.getCurrentUri(), title);
++            }
++        });
++    }
++
+     /** wolvic 0089: the Agents tab turned off: tabs showing the Agents page close. */
+     private void closeAgentsTabs() {
+         if (mWindows == null) {
+@@ -2405,22 +2418,24 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     /** wolvic 0071: a page of ours (Agents, the report page) as the trusted panel over a
+      *  world, or a window beside the one in front. */
+-    private void openInVr(@NonNull String url) {
++    private @Nullable Session openInVr(@NonNull String url) {
+         if (isWebXRPresenting()) {
+             Session panel = SessionStore.get().createSession(false);
+             panel.loadUri(url);
+             if (!showImmersivePanel(panel)) {
+                 SessionStore.get().destroySession(panel);
++                return null;
+             }
+-            return;
++            return panel;
+         }
+         WindowWidget window = mWindows.addWindow();
+         if (window != null && window.getSession() != null) {
+             mWindows.focusWindow(window);
+             window.getSession().loadUri(url);
+-        } else {
+-            openNewTabForeground(url);
++            return window.getSession();
+         }
++        openNewTabForeground(url);
++        return null;
+     }
+ 
+     private @Nullable com.igalia.wolvic.ui.widgets.settings.VrSettingsWidget mVrSettings;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index ddf0585..531a1d9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -149,6 +149,8 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }
+         Session session = mSession;
+         mSession = null;
++        // BitBrowser (wolvic 0090): the Agents page's place, for the next time it's opened.
++        com.igalia.wolvic.utils.BitBrowserAgents.keepAddress(getContext(), session.getCurrentUri());
+         if (mWidgetManager != null) {
+             if (mWidgetManager.getKeyboard() != null) {
+                 mWidgetManager.getKeyboard().detachFromPanel();
+@@ -180,6 +182,8 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }
+         Session session = mSession;
+         mSession = null;
++        // BitBrowser (wolvic 0090): the Agents page's place, for the next time it's opened.
++        com.igalia.wolvic.utils.BitBrowserAgents.keepAddress(getContext(), session.getCurrentUri());
+         mArrival = false;
+         if (mWidgetManager != null) {
+             if (mWidgetManager.getKeyboard() != null) {
+-- 
+2.43.0
+
