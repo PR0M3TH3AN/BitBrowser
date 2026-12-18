@@ -254,6 +254,8 @@ changes (wolvic 0089).
 One Agents client: the Agents button and the VR menu's Agents (left Menu,
 in any world) open the page where the Agents tab or panel was last left,
 and closing the panel over a world keeps its place (wolvic 0090).
+The page that adds a computer to Agents (BitPortal's /agents/add, a
+one-time code in its address) is never kept (wolvic 0091).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first

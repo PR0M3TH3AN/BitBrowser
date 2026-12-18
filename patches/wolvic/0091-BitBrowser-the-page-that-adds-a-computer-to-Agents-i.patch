@@ -1,0 +1,76 @@
+From 9e5bbdf67dc8605b38f12c677ddc2fea4806f6da Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 17 Dec 2026 23:24:07 -0500
+Subject: [PATCH] BitBrowser: the page that adds a computer to Agents is never
+ kept
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+BitPortal's /agents/add#host=…&code=… carries a one-time pairing code in
+its fragment. The Agents tab and panel keep their last address to open
+where they were left; that page's address is never kept, and a kept one
+is never opened at start.
+---
+ .../igalia/wolvic/utils/BitBrowserAgents.java   | 17 +++++++++++++++--
+ .../wolvic/utils/BitBrowserAgentsTest.java      | 12 ++++++++++++
+ 2 files changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+index 95a6550..51d3d96 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+@@ -89,12 +89,25 @@ public final class BitBrowserAgents {
+ 
+     @VisibleForTesting
+     static @NonNull String startAddress(@Nullable String kept) {
+-        return isAgentsAddress(kept) ? kept : PANEL_URL;
++        return isKeepable(kept) ? kept : PANEL_URL;
++    }
++
++    /**
++     * wolvic 0091: an Agents address worth keeping: not the page that adds a computer, whose
++     * address carries a one-time code (BitPortal's /agents/add#…).
++     */
++    @VisibleForTesting
++    static boolean isKeepable(@Nullable String url) {
++        if (!isAgentsAddress(url)) {
++            return false;
++        }
++        String path = URI.create(url).getRawPath();
++        return path == null || !(path + "/").startsWith(URI.create(PANEL_URL).getRawPath() + "add/");
+     }
+ 
+     /** Keep where the Agents tab is now, for the next start; nothing else is kept. */
+     public static void keepAddress(@NonNull Context context, @Nullable String url) {
+-        if (isAgentsAddress(url)) {
++        if (isKeepable(url)) {
+             PreferenceManager.getDefaultSharedPreferences(context).edit().putString(PREF_LAST, url).apply();
+         }
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+index e6d1325..e335787 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+@@ -95,6 +95,18 @@ public class BitBrowserAgentsTest {
+         assertEquals(BitBrowserAgents.PANEL_URL, BitBrowserAgents.startAddress(context));
+     }
+ 
++    @Test
++    public void theAddAComputerPageIsNeverKept() {
++        String add = "https://portal.bitblocks.network/agents/add#host=npub1x&code=123456";
++        assertFalse(BitBrowserAgents.isKeepable(add));
++        assertFalse(BitBrowserAgents.isKeepable("https://portal.bitblocks.network/agents/add"));
++        assertTrue(BitBrowserAgents.isKeepable("https://portal.bitblocks.network/agents/added-later"));
++        assertEquals(BitBrowserAgents.PANEL_URL, BitBrowserAgents.startAddress(add));
++        Context context = ApplicationProvider.getApplicationContext();
++        BitBrowserAgents.keepAddress(context, add);
++        assertEquals(BitBrowserAgents.PANEL_URL, BitBrowserAgents.startAddress(context));
++    }
++
+     @Test
+     public void theSpeechCheckSaysWhatItFoundInWords() {
+         String report = BitBrowserAgents.speechReport(ApplicationProvider.getApplicationContext());
+-- 
+2.43.0
+
