@@ -41,6 +41,7 @@ a payment, never learns what BitLogin is.
 
 ## 3. Keeping the visitor's place on the way out and back
 
+- [ ] **Verify the native door cover on Quest 3S.** Run the [paired Chromium 0038 and Wolvic 0092 checks](carry-frames.md), including both eyes, redirects, panels, recovery and twenty hops.
 - [ ] **Instant return through a door.** Let a world that ended its VR session into the back-forward cache and carry VR back into it. Weeks, and unknown whether it can be made safe.
 
 ## 4. Passkeys in VR
