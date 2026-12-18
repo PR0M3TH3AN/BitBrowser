@@ -259,7 +259,7 @@ one-time code in its address) is never kept (wolvic 0091).
 In VR only, Agents opens at 1024 × 576 dp (16∶9), 1.28 metres wide at the
 same distance and text scale. The address bar follows its width and the
 keyboard attaches below. Sign-in, reports and arrivals still use 480 × 760
-dp, including after closing Agents (wolvic 0092).
+dp, including after closing Agents (wolvic 0094).
 
 **Backed out for now (2026-12-15).** The owner's headset has shown no browser
 window on every build since 2026-12-14 (the bar draws; the window's first
