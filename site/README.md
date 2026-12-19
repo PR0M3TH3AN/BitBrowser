@@ -1,6 +1,6 @@
 # browser.bitblocks.network
 
-BitBrowser's landing page: static HTML with a same-site usage script. The public landing page counts views at 10 and 30 visible seconds with an off switch. The browser, updates, and downloads never run the script. Its look is the home page's
+BitBrowser's landing page: static HTML with a same-site usage script. The public landing page counts views at 10 and 30 visible seconds with an off switch under Privacy in the footer. The browser, updates, and downloads never run the script. Its look is the home page's
 (`docs/brand.md`): the dark room, the blue floor grid, the neon door.
 
 - Edit `index.html.in`, then run `python3 site/build.py`, which draws the floor
