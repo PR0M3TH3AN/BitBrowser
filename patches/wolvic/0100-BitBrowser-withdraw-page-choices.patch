@@ -1,0 +1,159 @@
+From c2828257fc05e98eecfa2c8c28590344989dfc48 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 08:15:34 -0500
+Subject: [PATCH] Withdraw page choices immediately when the active page
+ cancels its offer
+
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  | 23 ++++++++++--------
+ .../wolvic/browser/api/PageActions.java       | 20 ++++++++++++++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  6 ++++-
+ .../wolvic/ui/widgets/PageActionsTest.java    | 24 +++++++++++++++++++
+ 4 files changed, 62 insertions(+), 11 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index ff9d324..90f46e0 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -196,30 +196,30 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         MessagePort port = ports[0];
+         long opened = android.os.SystemClock.elapsedRealtime();
+         class Reply implements PageActions.Channel {
+-            int count = -1;
+-            boolean form;
++            final PageActions.Offer offer = new PageActions.Offer();
+             @Override public boolean current() {
+-                return !port.isClosed() && android.os.SystemClock.elapsedRealtime()-opened<(form?180000:30000) &&
++                return !port.isClosed() && android.os.SystemClock.elapsedRealtime()-opened<(offer.profile()?180000:30000) &&
+                         isOpen() && mTab.getActiveWebContents()==wc && !wc.isDestroyed() &&
+                         !wc.isIncognito() && !wc.hasUncommittedNavigationInPrimaryMainFrame() &&
+                         wc.getMainFrame()==frame && address.equals(wc.getLastCommittedUrl().getSpec()) &&
+                         address.equals(wc.getVisibleUrl().getSpec());
+             }
+             @Override public void close() {
++                offer.revoke();
+                 if (!port.isClosed()) port.close();
+             }
+             @Override public boolean choose(int index) {
+-                if (form || !current() || index<0 || index>=count) { close(); return false; }
++                if (!current() || !offer.allows(index)) { close(); return false; }
+                 return send(Integer.toString(index));
+             }
+             @Override public boolean review(String reply) {
+-                if (!form || !current() || reply==null) { close(); return false; }
++                if (!offer.profile() || !current() || reply==null) { close(); return false; }
+                 List<PageActions> parsed=PageActions.parse(reply);
+                 if (parsed.size()!=3 || !parsed.get(0).profile) { close(); return false; }
+                 return send(reply);
+             }
+             private boolean send(String value) {
+-                count=0;
++                offer.revoke();
+                 try {
+                     port.postMessage(new MessagePayload(value),null);
+                     return true;
+@@ -232,14 +232,17 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         try {
+             port.setMessageCallback((payload,extra)->{
+                 if (extra!=null) for (MessagePort p:extra) if (!p.isClosed()) p.close();
+-                if (channel.count!=-1 || !channel.current() || (extra!=null && extra.length!=0)
++                if (port.isClosed()) return;
++                if (!channel.current() || (extra!=null && extra.length!=0)
+                         || payload==null || payload.getType()!=MessagePayloadType.STRING) {
+                     channel.close();
++                    receive.accept(java.util.Collections.emptyList());
+                     return;
+                 }
+-                List<PageActions> rows=PageActions.parse(payload.getAsString());
+-                channel.form=!rows.isEmpty() && rows.get(0).profile;
+-                channel.count=rows.size();
++                boolean withdraw = channel.offer.answered();
++                List<PageActions> rows = channel.offer.accept(withdraw ? null : payload.getAsString());
++                // Notify the view in the same main-loop callback, before another input event.
++                if (withdraw) channel.close();
+                 receive.accept(rows);
+             },new android.os.Handler(android.os.Looper.getMainLooper()));
+             wc.postMessageToMainFrame(new MessagePayload(PageActions.REQUEST),PageActions.SOURCE,
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/PageActions.java b/app/src/common/shared/com/igalia/wolvic/browser/api/PageActions.java
+index ac3789b..3f14597 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/PageActions.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/PageActions.java
+@@ -42,6 +42,26 @@ public final class PageActions {
+         } catch (IllegalArgumentException ex) { return null; }
+     }
+ 
++    /** One immutable offer per port. A later message withdraws it, never relabels an index. */
++    public static final class Offer {
++        private int count = -1;
++        private boolean form;
++        public boolean answered() { return count >= 0; }
++        public boolean profile() { return form; }
++        public boolean allows(int index) { return !form && index >= 0 && index < count; }
++        public void revoke() { count = 0; form = false; }
++        public List<PageActions> accept(String value) {
++            if (answered()) {
++                revoke();
++                return java.util.Collections.emptyList();
++            }
++            List<PageActions> rows = parse(value);
++            count = rows.size();
++            form = count > 0 && rows.get(0).profile;
++            return rows;
++        }
++    }
++
+     public static List<PageActions> parse(String value) {
+         List<PageActions> actions=new ArrayList<>();
+         if(value==null || value.isEmpty() || value.length()>4096) return actions;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 555b5fa..4ff09de 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -755,7 +755,11 @@ final class BitMenuView extends LinearLayout {
+         boolean[] answered={false};
+         pageChannel=tab.getWSession().pageActions(url,rows->{
+             if(!state.current(ticket) || !host.isOpen() || !isAttachedToWindow() || pageChannel==null) return;
+-            if(tab!=activePage() || !pageChannel.current()) { host.close(); return; }
++            if(tab!=activePage() || !pageChannel.current()) {
++                list.removeAllViews();
++                host.close();
++                return;
++            }
+             answered[0]=true;
+             if(rows.isEmpty()) { unavailable.run(); return; }
+             list.removeAllViews();
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PageActionsTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PageActionsTest.java
+index 4217388..28b7aa8 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/PageActionsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/PageActionsTest.java
+@@ -17,6 +17,30 @@ public class PageActionsTest {
+                 "x".repeat(97)+"\t","x\t"+"d".repeat(57),"a\tb\n".repeat(25),"a".repeat(5000)})
+             assertTrue(PageActions.parse("Valid\tItem\n"+row).isEmpty());
+     }
++    @Test public void aSecondMessageCanOnlyWithdrawTheOriginalSelection() {
++        for (String next : new String[]{"", "Other\tThread", "public-profile/1\nname\n\n", null}) {
++            var offer=new PageActions.Offer();
++            assertFalse(offer.allows(0));
++            assertEquals(1,offer.accept("One\tThread").size());
++            assertTrue(offer.allows(0));
++            assertFalse(offer.allows(1));
++            assertTrue(offer.accept(next).isEmpty());
++            assertFalse(offer.allows(0));
++            assertFalse(offer.profile());
++            assertTrue(offer.accept("One\tThread").isEmpty());
++        }
++    }
++    @Test public void withdrawalAlsoClearsAProfileOrPendingOffer() {
++        var offer=new PageActions.Offer();
++        offer.accept("public-profile/1\nname\n\n");
++        assertTrue(offer.profile());
++        assertFalse(offer.allows(0));
++        offer.revoke();
++        assertFalse(offer.profile());
++        var pending=new PageActions.Offer();
++        pending.revoke();
++        assertTrue(pending.accept("One\tThread").isEmpty());
++    }
+     @Test public void filenamesArePlainLabels() {
+         var parsed=PageActions.parse("Résumé.zip\tPrivate · 1 MB\n<report.html>\t");
+         assertEquals(2,parsed.size());
