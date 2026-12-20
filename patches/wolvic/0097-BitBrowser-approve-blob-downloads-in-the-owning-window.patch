@@ -1,0 +1,444 @@
+From af829c4aaea971597cb3e41ca13884ff606e5b36 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:37:57 -0500
+Subject: [PATCH] BitBrowser: confirm a blob save in its owning tab or panel
+
+On Chromium 0039, offer one save at a time and reserve a pending MediaStore row after confirmation. Discard stale targets and keep blob URLs and names out of download logs.
+---
+ .../api/impl/TabWebContentsDelegate.java      |  13 +++
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 107 ++++++++++++++++++
+ .../wolvic/downloads/BlobDestination.java     |  42 +++++++
+ .../com/igalia/wolvic/downloads/BlobSave.java |  69 +++++++++++
+ .../wolvic/downloads/DownloadsManager.java    |   8 +-
+ .../ui/widgets/ImmersivePanelWidget.java      |   4 +
+ .../igalia/wolvic/downloads/BlobSaveTest.java |  78 +++++++++++++
+ 7 files changed, 316 insertions(+), 5 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/downloads/BlobDestination.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/downloads/BlobSave.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/downloads/BlobSaveTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index eb0769d..8b71372 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -47,6 +47,19 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         mWebContents = webContents;
+     }
+ 
++    // Overrides Chromium 0039. The previous AAR has no such hook.
++    protected void onBlobDownload(String name, java.util.function.Consumer<String> reply) {
++        android.view.View container = mSession.mRuntime.getContainerView();
++        if (container == null || mWebContents.isDestroyed() || mSession.getTab() == null
++                || mSession.getTab().getActiveWebContents() != mWebContents
++                || !(container.getContext() instanceof com.igalia.wolvic.VRBrowserActivity)) {
++            reply.accept("");
++            return;
++        }
++        ((com.igalia.wolvic.VRBrowserActivity) container.getContext())
++                .offerBlobDownload(mSession, name, reply);
++    }
++
+    @Override
+    public boolean takeFocus(boolean reverse) {
+        @Nullable WSession.ContentDelegate delegate = mSession.getContentDelegate();
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 3ab03c6..bff4435 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -67,6 +67,8 @@ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.engine.EngineProvider;
+ import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
++import com.igalia.wolvic.downloads.BlobDestination;
++import com.igalia.wolvic.downloads.BlobSave;
+ import com.igalia.wolvic.geolocation.GeolocationWrapper;
+ import com.igalia.wolvic.input.MotionEventGenerator;
+ import com.igalia.wolvic.search.SearchEngineWrapper;
+@@ -680,6 +682,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // BitBrowser (wolvic 0062): the open visit's numbers are written now; the app may be
+         // closing, or the headset coming off.
+         com.igalia.wolvic.utils.BitBrowserPerf.endVisit(300);
++        mCanOfferBlob = false;
++        if (mBlobSave != null) dismissBlob(mBlobSave);
+         mHandler.removeCallbacks(mPairingTick);
+         // BitBrowser (wolvic 0089): where the Agents tab is, for the next start.
+         Session agentsNow = findAgentsTab();
+@@ -741,6 +745,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         super.onResume();
+         ((VRBrowserApplication)getApplication()).setCurrentActivity(this);
+         getLifecycleRegistry().setCurrentState(Lifecycle.State.RESUMED);
++        mCanOfferBlob = true;
+         // The camera probe's question waits for the microphone's answer: two at once cancel one.
+         if (!askForMicrophoneOnce()) {
+             askCameraSpikeOnce();
+@@ -2220,6 +2225,108 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         return true;
+     }
+ 
++    private boolean mCanOfferBlob;
++    private BlobSave mBlobSave;
++    private Runnable mDismissBlob;
++
++    private void dismissBlob(BlobSave save) {
++        if (mBlobSave == save && mDismissBlob != null) mDismissBlob.run();
++        cancelBlob(save);
++    }
++
++    private boolean ownsBlob(WSession source, boolean immersive) {
++        if (!mCanOfferBlob || isFinishing() || isDestroyed() || mWindows == null || isWebXRPresenting() != immersive
++                || !getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
++            return false;
++        }
++        if (immersive && mImmersivePanel != null && mImmersivePanel.isOpen()) {
++            return mImmersivePanel.ownsDownload(source);
++        }
++        WindowWidget window = mWindows.getFocusedWindow();
++        return window != null && window.getSession() != null
++                && window.getSession().getWSession() == source;
++    }
++
++    private void cancelBlob(BlobSave save) {
++        if (mBlobSave == save) mBlobSave = null;
++        save.cancel();
++    }
++
++    public void offerBlobDownload(WSession source, String suggested,
++                                  java.util.function.Consumer<String> reply) {
++        boolean vr = isWebXRPresenting();
++        if (mBlobSave != null || !ownsBlob(source, vr) || mActiveDialog != null
++                || (vr && ((mVrQuestion != null && mVrQuestion.isOpen())
++                || (mAirlock != null && mAirlock.isOpen()) || (mDoorFailed != null && mDoorFailed.isOpen())
++                || mImmersivePanelDismiss != null || (mVrMenu != null && mVrMenu.isOpen())))) {
++            reply.accept("");
++            return;
++        }
++        String name = BlobSave.filename(suggested);
++        BlobSave save = new BlobSave(reply);
++        mBlobSave = save;
++        Runnable expire = () -> dismissBlob(save);
++        mHandler.postDelayed(expire, 60000);
++        java.util.function.Consumer<Boolean> answer = yes -> {
++            if (mBlobSave != save) return;
++            mDismissBlob = null;
++            mHandler.removeCallbacks(expire);
++            boolean owner = ownsBlob(source, vr);
++            if (vr && owner && mImmersivePanel != null && mImmersivePanel.ownsDownload(source)) {
++                setImmersivePanel(mImmersivePanel.getHandle());
++            }
++            if (!yes || !save.approve(owner)) {
++                cancelBlob(save);
++                return;
++            }
++            android.content.ContentResolver resolver = getApplicationContext().getContentResolver();
++            java.util.concurrent.CompletableFuture.supplyAsync(() -> BlobDestination.create(resolver, name))
++                    .whenComplete((uri, error) -> runOnUiThread(() -> {
++                        boolean current = mBlobSave == save && ownsBlob(source, vr);
++                        if (mBlobSave == save) mBlobSave = null;
++                        boolean sent = save.deliver(current, uri == null ? null : uri.toString());
++                        if (!sent && uri != null) {
++                            java.util.concurrent.CompletableFuture.runAsync(() -> BlobDestination.discard(resolver, uri));
++                        }
++                        if (current && !sent) {
++                            String message = getString(R.string.download_error_output);
++                            if (vr) askInVr(getString(R.string.download_confirm_title), message, 0,
++                                    getString(R.string.ok_button), null, () -> {
++                                        if (mImmersivePanel != null && mImmersivePanel.ownsDownload(source))
++                                            setImmersivePanel(mImmersivePanel.getHandle());
++                                    }, null);
++                            else mWindows.getFocusedWindow().showAlert(getString(R.string.download_confirm_title), message, null);
++                        }
++                    }));
++        };
++        String title = getString(R.string.download_confirm_title);
++        String no = getString(R.string.download_confirm_cancel);
++        String yes = getString(R.string.download_confirm_download);
++        if (vr) {
++            mDismissBlob = () -> mVrQuestion.answer(false);
++            if (!askInVr(title, name, R.drawable.ic_icon_downloads, no, yes,
++                    () -> answer.accept(false), () -> answer.accept(true))) answer.accept(false);
++        } else {
++            PromptDialogWidget prompt = new PromptDialogWidget(this);
++            prompt.setTitle(title);
++            prompt.setBody((CharSequence) name); // Plain text, never markup.
++            prompt.setCheckboxVisible(false);
++            prompt.setDescriptionVisible(false);
++            prompt.setIcon(R.drawable.ic_icon_downloads);
++            prompt.setButtons(new String[]{no, yes});
++            java.util.function.Consumer<Boolean> finish = allowed -> {
++                if (mBlobSave != save || mDismissBlob == null) return;
++                prompt.hide(REMOVE_WIDGET);
++                prompt.releaseWidget();
++                answer.accept(allowed);
++            };
++            mDismissBlob = () -> finish.accept(false);
++            prompt.setDelegate(() -> finish.accept(false));
++            prompt.setButtonsDelegate((index, checked) -> finish.accept(index == PromptDialogWidget.POSITIVE));
++            prompt.show(UIWidget.REQUEST_FOCUS);
++        }
++    }
++
+     // BitBrowser: a page's question, asked over the world.
+     private com.igalia.wolvic.ui.widgets.VrQuestionWidget mVrQuestion;
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/BlobDestination.java b/app/src/common/shared/com/igalia/wolvic/downloads/BlobDestination.java
+new file mode 100644
+index 0000000..c09938b
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/BlobDestination.java
+@@ -0,0 +1,42 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.downloads;
++
++import android.content.ContentResolver;
++import android.content.ContentValues;
++import android.net.Uri;
++import android.os.Build;
++import android.os.Environment;
++import android.provider.MediaStore;
++import android.webkit.MimeTypeMap;
++
++import java.util.Locale;
++
++/** Run off the UI thread. No page address or referrer goes into the public collection. */
++public final class BlobDestination {
++    private BlobDestination() {}
++
++    public static Uri create(ContentResolver resolver, String name) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null;
++        int dot = name.lastIndexOf('.');
++        String type = dot < 0 ? null : MimeTypeMap.getSingleton()
++                .getMimeTypeFromExtension(name.substring(dot + 1).toLowerCase(Locale.ROOT));
++        ContentValues fields = new ContentValues();
++        fields.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
++        fields.put(MediaStore.MediaColumns.MIME_TYPE, type == null ? "application/octet-stream" : type);
++        fields.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/");
++        fields.put(MediaStore.MediaColumns.IS_PENDING, 1);
++        try {
++            return resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, fields);
++        } catch (RuntimeException unavailable) {
++            return null;
++        }
++    }
++
++    public static void discard(ContentResolver resolver, Uri row) {
++        try {
++            resolver.delete(row, null, null);
++        } catch (RuntimeException unavailable) {
++            // MediaStore expires unfinished pending rows.
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/BlobSave.java b/app/src/common/shared/com/igalia/wolvic/downloads/BlobSave.java
+new file mode 100644
+index 0000000..80410da
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/BlobSave.java
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.downloads;
++
++import java.nio.charset.StandardCharsets;
++import java.util.function.Consumer;
++
++/** A single browser prompt. All transitions run on the UI thread. */
++public final class BlobSave {
++    private Consumer<String> reply;
++    private boolean creating;
++
++    public BlobSave(Consumer<String> reply) {
++        this.reply = reply;
++    }
++
++    public boolean approve(boolean stillOwner) {
++        if (reply == null || creating) return false;
++        if (!stillOwner) {
++            cancel();
++            return false;
++        }
++        creating = true;
++        return true;
++    }
++
++    public void cancel() {
++        if (reply != null) answer("");
++    }
++
++    /** False means the caller must remove the unused pending row. */
++    public boolean deliver(boolean stillOwner, String uri) {
++        if (reply == null || !creating) return false;
++        if (!stillOwner || uri == null || !uri.startsWith("content://media/")) {
++            cancel();
++            return false;
++        }
++        answer(uri);
++        return true;
++    }
++
++    private void answer(String value) {
++        Consumer<String> once = reply;
++        reply = null;
++        once.accept(value);
++    }
++
++    /** Use one leaf name for both the prompt and MediaStore. Never take a path. */
++    public static String filename(String suggested) {
++        if (suggested == null || suggested.length() > 4096) return "download";
++        int slash = Math.max(suggested.lastIndexOf('/'), suggested.lastIndexOf('\\'));
++        String leaf = suggested.substring(slash + 1)
++                .replaceAll("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}<>:\"|?*&]", "_")
++                .replaceAll("^[.\\s\\p{Zs}]+|[.\\s\\p{Zs}]+$", "");
++        if (leaf.isEmpty()) return "download";
++        if (leaf.getBytes(StandardCharsets.UTF_8).length <= 180) return leaf;
++        int last = leaf.lastIndexOf('.');
++        String extension = last > 0 && leaf.length() - last <= 17 ? leaf.substring(last) : "";
++        String stem = leaf.substring(0, leaf.length() - extension.length());
++        int limit = 180 - extension.getBytes(StandardCharsets.UTF_8).length;
++        int i = 0;
++        while (i < stem.length()) {
++            int cp = stem.codePointAt(i);
++            limit -= cp < 128 ? 1 : cp < 2048 ? 2 : cp < 65536 ? 3 : 4;
++            if (limit < 0) break;
++            i += Character.charCount(cp);
++        }
++        return stem.substring(0, i) + extension;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
+index 5cb38e8..be5a6d1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadsManager.java
+@@ -168,13 +168,13 @@ public class DownloadsManager {
+ 
+     public void downloadBlobUri(DownloadJob job) {
+         if (job.getInputStream() == null) {
+-            Log.w(LOGTAG, "Failed to download Blob URI, missing input stream: " + job.getUri());
++            notifyDownloadError(mContext.getString(R.string.download_error_output), "Download");
+             return;
+         }
+ 
+         final File dir = new File(Environment.getExternalStorageDirectory() + "/" + Environment.DIRECTORY_DOWNLOADS);
+         if (dir == null) {
+-            Log.e(LOGTAG, "Error when saving " + job.getUri() + " : failed to get the Downloads directory");
++            notifyDownloadError(mContext.getString(R.string.download_error_output), "Download");
+             return;
+         }
+ 
+@@ -207,7 +207,6 @@ public class DownloadsManager {
+                 file = new File(dir, name + '-' + currentIndex + extension);
+             } while (file.exists() || file.isDirectory());
+         }
+-        Log.i(LOGTAG, "Will save " + job.getUri() + " to " + file.getName());
+ 
+         long readBytes = 0L;
+         byte[] buf = new byte[8192];
+@@ -219,10 +218,9 @@ public class DownloadsManager {
+                 readBytes += n;
+             }
+         } catch (IOException e) {
+-            Log.e(LOGTAG, "Error when saving " + job.getUri() + " : " + e.getMessage());
++            notifyDownloadError(mContext.getString(R.string.download_error_output), "Download");
+             return;
+         }
+-        Log.i(LOGTAG, "Saved " + job.getUri() + " to " + file.getName() + " (" + readBytes + " bytes)");
+ 
+         // TODO: Deprecated addCompletedDownload(...), see https://github.com/Igalia/wolvic/issues/798
+         long downloadId = mDownloadManager.addCompletedDownload(file.getName(), file.getName(),
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index b0ef8ec..adbb190 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -149,6 +149,10 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         return mArrival && mSession != null;
+     }
+ 
++    public boolean ownsDownload(WSession source) {
++        return isVisible() && mSession != null && mSession.getWSession() == source;
++    }
++
+     public boolean isArrival(@NonNull Session aSession) {
+         return mArrival && mSession == aSession;
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/downloads/BlobSaveTest.java b/app/src/test/java/com/igalia/wolvic/downloads/BlobSaveTest.java
+new file mode 100644
+index 0000000..1f36b10
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/downloads/BlobSaveTest.java
+@@ -0,0 +1,78 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.downloads;
++
++import org.junit.Test;
++
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.List;
++
++import static org.junit.Assert.*;
++
++public class BlobSaveTest {
++    private static final String ROW = "content://media/external/downloads/25";
++    private final List<String> replies = new ArrayList<>();
++    private final BlobSave save = new BlobSave(replies::add);
++
++    @Test public void keepsOrdinaryAndUnicodeNames() {
++        for (String filename : new String[]{"project.html", "résumé ②.pdf", "Notes 🪐.zip", "site.tar.gz"}) {
++            assertEquals(filename, BlobSave.filename(filename));
++        }
++    }
++
++    @Test public void treatsNameAsUntrustedText() {
++        assertEquals("report.pdf", BlobSave.filename("../folder\\report.pdf"));
++        assertEquals("x___.html", BlobSave.filename(" .x\n\u202e<.html... "));
++        for (String empty : new String[]{null, "", "..", "a/", "  "}) {
++            assertEquals("download", BlobSave.filename(empty));
++        }
++    }
++
++    @Test public void unicodeLengthIsBoundedInBytes() {
++        String longName = new String(new char[200]).replace("\0", "🌎") + ".zip";
++        String safe = BlobSave.filename(longName);
++        assertTrue(safe.endsWith(".zip"));
++        assertTrue(safe.getBytes(StandardCharsets.UTF_8).length <= 180);
++        assertEquals(safe, new String(safe.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
++    }
++
++    @Test public void rejectsUnapprovedAndRepeatedHandoffs() {
++        assertFalse(save.deliver(true, ROW));
++        assertTrue(save.approve(true));
++        assertFalse(save.approve(true));
++        assertTrue(save.deliver(true, ROW));
++        assertFalse(save.deliver(true, ROW));
++        save.cancel();
++        assertEquals(java.util.Collections.singletonList(ROW), replies);
++    }
++
++    @Test public void stalePromptCannotApprove() {
++        assertFalse(save.approve(false));
++        assertFalse(save.approve(true));
++        assertEquals(java.util.Collections.singletonList(""), replies);
++    }
++
++    @Test public void dismissWhileCreatingDiscardsDestination() {
++        assertTrue(save.approve(true));
++        save.cancel();
++        save.cancel();
++        assertFalse(save.deliver(true, ROW));
++        assertEquals(java.util.Collections.singletonList(""), replies);
++    }
++
++    @Test public void tabChangeWhileCreatingDiscardsDestination() {
++        assertTrue(save.approve(true));
++        assertFalse(save.deliver(false, ROW));
++        assertEquals(java.util.Collections.singletonList(""), replies);
++    }
++
++    @Test public void rejectsMissingAndNonMediaTargets() {
++        for (String invalid : new String[]{null, "", "file:///sdcard/test", "content://other/25"}) {
++            List<String> results = new ArrayList<>();
++            BlobSave pending = new BlobSave(results::add);
++            assertTrue(pending.approve(true));
++            assertFalse(pending.deliver(true, invalid));
++            assertEquals(java.util.Collections.singletonList(""), results);
++        }
++    }
++}
