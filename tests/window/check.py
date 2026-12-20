@@ -59,3 +59,43 @@ url = views("navigation_url")
 assert {"tracking", "insecureIcon", "drm", "popup", "webxr", "microphoneButton", "bookmarkButton", "urlEditText"} <= url.keys()
 assert "profileButton" not in url
 print("Tab controls, private and kiosk exclusions, dock fallback, and address controls present")
+
+# The artwork may shrink, the pointer targets must remain usable.
+def artwork(name, size):
+    item = ET.parse(res / "drawable" / (name + ".xml")).find("item")
+    assert dp(item.get(android + "width")) == dp(item.get(android + "height")) == size
+    assert (res / "drawable" / (item.get(android + "drawable").split("/")[-1] + ".xml")).is_file()
+
+
+artwork("bb_window_door", 24)
+assert tabs["brand"].get(android + "drawableStart") == "@drawable/bb_window_door"
+for name in destinations:
+    artwork(dock[name].get(android + "drawableTop").split("/")[-1], 20)
+assert not {"left_controller", "right_controller", "headset_battery_indicator"} & dock.keys()
+assert dock["headset_icon"].get(android + "src") == "@drawable/bb_power"
+assert ET.parse(res / "drawable/bb_power.xml").find(".//clip") is not None
+for name in ["bb_tab_strip", "bb_surface", "bb_window_selected", "bb_grip"]:
+    assert ET.parse(res / "drawable" / (name + ".xml")).find(".//gradient") is not None
+for name in ["bb_control_bg", "bb_tab"]:
+    states = ET.parse(res / "drawable" / (name + ".xml")).getroot()
+    assert states.find(f"item[@{android}state_selected='true']").get(android + "drawable") == "@drawable/bb_window_selected"
+    for state in ["pressed", "hovered", "focused"]:
+        assert states.find(f"item[@{android}state_{state}='true']") is not None
+
+# The APK review uses the new-window dimensions. Existing preferences and
+# restored windows must remain valid, including the old 16:9 preset.
+java = res.parents[1] / "common/shared/com/igalia/wolvic"
+settings = (java / "browser/SettingsStore.java").read_text()
+assert "WINDOW_HEIGHT_DEFAULT = 340;" in settings
+assert "WINDOW_WIDTH_DEFAULT = 800;" in settings
+assert "PRESET_4(800, 450)" in settings
+assert "CYLINDER_DENSITY_ENABLED_DEFAULT = 8400.0f;" in settings
+assert "CYLINDER_DENSITY_MULTIPLE = 4680.0f;" in settings
+windows = (java / "ui/widgets/Windows.java").read_text()
+assert "forcedCurvedMode ? SettingsStore.CYLINDER_DENSITY_MULTIPLE : density" in windows
+assert "newWindow.getPlacement().height = aState.textureHeight" in windows
+tray = (java / "ui/widgets/TrayWidget.java").read_text()
+for status in ["tray_status_left_controller", "tray_status_right_controller", "tray_status_headset"]:
+    assert status in tray
+assert "setContentDescription(batterySummary())" in tray
+print("Wide preset, compact artwork, power details, feedback and multiple-window geometry present")
