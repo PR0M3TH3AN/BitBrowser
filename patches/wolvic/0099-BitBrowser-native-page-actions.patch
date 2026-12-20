@@ -1,0 +1,645 @@
+From 3ec8652e7ef405bff5422634bffece7e48f82f5e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 08:03:24 -0500
+Subject: [PATCH] BitBrowser: present page choices and draft public profile
+ changes in native menus
+
+Request a one-use response from the active HTTPS document on a press. Keep the page origin visible. Never grant permissions, fetch URLs or accept transaction data from a response. Review and publication stay with the page.
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  73 +++++++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   9 +
+ .../wolvic/browser/api/PageActions.java       |  68 +++++++
+ .../igalia/wolvic/browser/api/WSession.java   |   3 +
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 181 +++++++++++++++++-
+ .../ui/widgets/ImmersivePanelWidget.java      |   4 +
+ .../wolvic/ui/widgets/PanelAddressWidget.java |  23 ++-
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  11 +-
+ .../wolvic/ui/widgets/PageActionsTest.java    |  40 ++++
+ 9 files changed, 403 insertions(+), 9 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/api/PageActions.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/PageActionsTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index ffa484a..ff9d324 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -20,6 +20,10 @@ import com.igalia.wolvic.browser.api.WSessionSettings;
+ import com.igalia.wolvic.browser.api.WSessionState;
+ import com.igalia.wolvic.browser.api.WTextInput;
+ import com.igalia.wolvic.browser.api.WWebResponse;
++import com.igalia.wolvic.browser.api.PageActions;
++import org.chromium.content_public.browser.MessagePayload;
++import org.chromium.content_public.browser.MessagePayloadType;
++import org.chromium.content_public.browser.MessagePort;
+ import org.chromium.content_public.browser.Visibility;
+ import org.chromium.content_public.browser.WebContents;
+ import org.chromium.wolvic.DownloadManagerBridge;
+@@ -179,6 +183,75 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+             mTab.loadData(Base64.encodeToString(data, Base64.NO_WRAP), mimeType, "base64");
+     }
+ 
++    @Override public PageActions.Channel pageActions(String address,
++            java.util.function.Consumer<List<PageActions>> receive) {
++        String origin = PageActions.origin(address);
++        if (origin == null || !isOpen() || mSettings == null || mSettings.getUsePrivateMode()) return null;
++        WebContents wc = mTab.getActiveWebContents();
++        if (wc == null || wc.isDestroyed() || wc.isIncognito() || wc.hasUncommittedNavigationInPrimaryMainFrame()
++                || !address.equals(wc.getLastCommittedUrl().getSpec()) || !address.equals(wc.getVisibleUrl().getSpec())) return null;
++        org.chromium.content_public.browser.RenderFrameHost frame = wc.getMainFrame();
++        if (frame == null) return null;
++        MessagePort[] ports = wc.createMessageChannel();
++        MessagePort port = ports[0];
++        long opened = android.os.SystemClock.elapsedRealtime();
++        class Reply implements PageActions.Channel {
++            int count = -1;
++            boolean form;
++            @Override public boolean current() {
++                return !port.isClosed() && android.os.SystemClock.elapsedRealtime()-opened<(form?180000:30000) &&
++                        isOpen() && mTab.getActiveWebContents()==wc && !wc.isDestroyed() &&
++                        !wc.isIncognito() && !wc.hasUncommittedNavigationInPrimaryMainFrame() &&
++                        wc.getMainFrame()==frame && address.equals(wc.getLastCommittedUrl().getSpec()) &&
++                        address.equals(wc.getVisibleUrl().getSpec());
++            }
++            @Override public void close() {
++                if (!port.isClosed()) port.close();
++            }
++            @Override public boolean choose(int index) {
++                if (form || !current() || index<0 || index>=count) { close(); return false; }
++                return send(Integer.toString(index));
++            }
++            @Override public boolean review(String reply) {
++                if (!form || !current() || reply==null) { close(); return false; }
++                List<PageActions> parsed=PageActions.parse(reply);
++                if (parsed.size()!=3 || !parsed.get(0).profile) { close(); return false; }
++                return send(reply);
++            }
++            private boolean send(String value) {
++                count=0;
++                try {
++                    port.postMessage(new MessagePayload(value),null);
++                    return true;
++                } catch (IllegalStateException expired) {
++                    return false;
++                } finally { close(); }
++            }
++        }
++        Reply channel = new Reply();
++        try {
++            port.setMessageCallback((payload,extra)->{
++                if (extra!=null) for (MessagePort p:extra) if (!p.isClosed()) p.close();
++                if (channel.count!=-1 || !channel.current() || (extra!=null && extra.length!=0)
++                        || payload==null || payload.getType()!=MessagePayloadType.STRING) {
++                    channel.close();
++                    return;
++                }
++                List<PageActions> rows=PageActions.parse(payload.getAsString());
++                channel.form=!rows.isEmpty() && rows.get(0).profile;
++                channel.count=rows.size();
++                receive.accept(rows);
++            },new android.os.Handler(android.os.Looper.getMainLooper()));
++            wc.postMessageToMainFrame(new MessagePayload(PageActions.REQUEST),PageActions.SOURCE,
++                    origin,new MessagePort[]{ports[1]});
++            return channel;
++        } catch (IllegalStateException expired) {
++            channel.close();
++            if (!ports[1].isTransferred() && !ports[1].isClosed()) ports[1].close();
++            return null;
++        }
++    }
++
+     @Override
+     public void reload(int flags) {
+         if (!isOpen()) return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index bff4435..d9894dc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2347,6 +2347,15 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     // BitBrowser: the browser's own question in VR when Menu is pressed and there's history.
+     private com.igalia.wolvic.ui.widgets.VrMenuWidget mVrMenu;
+ 
++    public void openPanelActions() {
++        if (!isWebXRPresenting() || mWindows==null || mWindows.isInPrivateMode() ||
++                mImmersivePanel==null || mImmersivePanel.menuSession()==null || mActiveDialog!=null ||
++                mImmersivePanelDismiss!=null || mBlobSave!=null || (mVrQuestion!=null && mVrQuestion.isOpen()) ||
++                (mAirlock!=null && mAirlock.isOpen()) || (mDoorFailed!=null && mDoorFailed.isOpen())) return;
++        if (mVrMenu==null) mVrMenu=new VrMenuWidget(this);
++        mVrMenu.pageMenu(mImmersivePanel);
++    }
++
+     private boolean showVrMenu() {
+         if (mVrMenu != null && mVrMenu.isOpen()) {
+             mVrMenu.close();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/PageActions.java b/app/src/common/shared/com/igalia/wolvic/browser/api/PageActions.java
+new file mode 100644
+index 0000000..ac3789b
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/PageActions.java
+@@ -0,0 +1,68 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.browser.api;
++
++import java.net.URI;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.regex.Pattern;
++
++/** Optional, one-shot navigation choices from the current document. See docs/page-actions.md. */
++public final class PageActions {
++    public interface Channel {
++        boolean current();
++        boolean choose(int index);
++        boolean review(String reply);
++        void close();
++    }
++    public static final String REQUEST = "page-actions/1";
++    public static final String SOURCE = "https://menu.bitbrowser.invalid";
++    private static final Pattern UNSAFE = Pattern.compile("[\\p{Cc}\\p{Cf}\\p{Cs}\\p{Zl}\\p{Zp}]");
++    public final String title, detail;
++    public final boolean profile;
++    private static final String PROFILE="public-profile/1\n";
++    private PageActions(String field) { title=field; detail=""; profile=true; }
++    public static String profileReply(String[] values) {
++        if(values==null || values.length!=3 || values[0]==null || values[0].trim().isEmpty()) return null;
++        for(int i=0;i<3;i++) if(!validField(values[i],i)) return null;
++        return PROFILE+String.join("\n",values);
++    }
++    private static boolean validField(String value,int position) {
++        return value!=null && value.length()<=(position==2?280:48) && !UNSAFE.matcher(value).find();
++    }
++    private PageActions(String title, String detail) { this.title=title; this.detail=detail; profile=false; }
++
++    public static String origin(String url) {
++        if (url==null || url.length()>4096) return null;
++        try {
++            URI u=URI.create(url);
++            if (!"https".equals(u.getScheme()) || u.getHost()==null || u.getRawUserInfo()!=null ||
++                    u.getPort()==0 || u.getPort()>65535 || u.getHost().length()>90 ||
++                    u.getRawAuthority().endsWith(":")) return null;
++            return "https://"+u.getHost()+(u.getPort()<0 || u.getPort()==443 ? "" : ":"+u.getPort());
++        } catch (IllegalArgumentException ex) { return null; }
++    }
++
++    public static List<PageActions> parse(String value) {
++        List<PageActions> actions=new ArrayList<>();
++        if(value==null || value.isEmpty() || value.length()>4096) return actions;
++        String[] rows=value.split("\n",-1);
++        if(value.startsWith(PROFILE)) {
++            if(rows.length!=4) return actions;
++            for(int i=1;i<=3;i++) {
++                if(!validField(rows[i],i-1)) return java.util.Collections.emptyList();
++                actions.add(new PageActions(rows[i]));
++            }
++            return actions;
++        }
++        if(rows.length>24) return actions;
++        for(String row:rows) {
++            int at=row.indexOf('\t');
++            if(at<1 || at>96 || row.length()-at-1>56) return java.util.Collections.emptyList();
++            String title=row.substring(0,at), detail=row.substring(at+1);
++            if(title.trim().isEmpty() || UNSAFE.matcher(title).find() || UNSAFE.matcher(detail).find())
++                return java.util.Collections.emptyList();
++            actions.add(new PageActions(title,detail));
++        }
++        return actions;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 2347dff..2ab5d81 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -29,6 +29,9 @@ import java.util.Collection;
+ import java.util.List;
+ 
+ public interface WSession {
++    default @Nullable PageActions.Channel pageActions(String address,
++            java.util.function.Consumer<List<PageActions>> receive) { return null; }
++
+ 
+     @Retention(RetentionPolicy.SOURCE)
+     @IntDef(
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index bf235bd..555b5fa 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -2,6 +2,7 @@
+ package com.igalia.wolvic.ui.widgets;
+ 
+ import android.content.Context;
++import com.igalia.wolvic.browser.api.PageActions;
+ import android.graphics.Typeface;
+ import android.graphics.drawable.GradientDrawable;
+ import android.graphics.drawable.StateListDrawable;
+@@ -70,6 +71,7 @@ final class BitMenuView extends LinearLayout {
+     private void endPreview() { host.close(); }
+ 
+     void dispose() {
++        stopPage();
+         state.invalidate();
+         backToList=null;
+         if (cancelDownload != null) {
+@@ -153,6 +155,9 @@ final class BitMenuView extends LinearLayout {
+         add(body,button(ic,text,true,fn),MATCH_PARENT,55);
+     }
+     private void item(int ic,String title,String info,Runnable fn) {
++        addItem(body,ic,title,info,fn);
++    }
++    private void addItem(LinearLayout parent,int ic,String title,String info,Runnable fn) {
+         LinearLayout r=group(false);
+         click(r,CARD,LINE,fn);
+         pad(r,18,8,15,8);
+@@ -167,8 +172,8 @@ final class BitMenuView extends LinearLayout {
+         fill(r,names);
+         add(r,icon(bb_next,SOFT),22,22);
+         r.setMinimumHeight(dp(78));
+-        add(body,r,MATCH_PARENT,WRAP_CONTENT);
+-        gap(body,8);
++        add(parent,r,MATCH_PARENT,WRAP_CONTENT);
++        gap(parent,8);
+     }
+     private void note(String text) {
+         TextView t=label(text,19,0xffd1e3f7,false);
+@@ -231,6 +236,7 @@ final class BitMenuView extends LinearLayout {
+         nav(rail,bb_gear,"Settings",Page.SETTINGS,0);
+         nav(rail,bb_update,"Updates",Page.UPDATES,0);
+ 
++        if(host.panelSource!=null) rail.setVisibility(GONE);
+         main=group(true);
+         add(this,main,MATCH_PARENT,MATCH_PARENT);
+         LinearLayout header=group(false);
+@@ -246,6 +252,7 @@ final class BitMenuView extends LinearLayout {
+             case SETTINGS: heading="Settings"; break;
+             default: heading=vr?"World controls":"Browser";
+         }
++        if(host.panelSource!=null) heading="Page actions";
+         fill(header,label(heading,31,TEXT,true));
+         BatteryManager battery=(BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
+         int level=battery==null?-1:battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+@@ -304,6 +311,7 @@ final class BitMenuView extends LinearLayout {
+     private void refreshIdentity() {
+         if(!host.isOpen() || !isAttachedToWindow()) return;
+         if(!state.matches(activity.getWindows().isInPrivateMode())) { host.close(); return; }
++        if(pageChannel!=null) { host.close(); return; }
+         if(state.page()==Page.PROFILE) select(Page.PROFILE,0);
+         else if(state.allows(Page.PROFILE)) profileNav.setText(BitBrowserBitLogin.npub(activity)==null?"Sign in":"Profile");
+     }
+@@ -390,6 +398,9 @@ final class BitMenuView extends LinearLayout {
+         gap(body,20);
+         title("Account on this headset");
+         note(BitBrowserBitLogin.status(activity));
++        if(!pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#profile","Edit here"))
++            item(bb_user,"Edit public profile","Review and publish in BitLogin",
++                ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#profile"));
+         item(bb_key,"Manage account","Account settings in BitLogin",
+                 ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL));
+         item(bb_users,"Switch account","Choose another identity in BitLogin",
+@@ -450,7 +461,9 @@ final class BitMenuView extends LinearLayout {
+             copyKey(key,display);
+             display.postDelayed(()->display.setText(name.isEmpty()?"BitLogin account":name),1500);
+         });
+-        item(bb_users,"Account options","Manage your account, switch or sign out",()->select(Page.PROFILE,2));
++        if(!pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#profile","Edit here"))
++            item(bb_user,"Edit public profile","Public username, display name and bio",
++                ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#profile"));
+     }
+ 
+     private void agents() {
+@@ -481,6 +494,7 @@ final class BitMenuView extends LinearLayout {
+             note("Connect a computer in BitPortal Agents to see its Claude and Codex conversations. Approvals stay on the computer.");
+         } else {
+             title("Conversations");
++            if(pageShortcut(BitBrowserAgents.PANEL_URL,"Show threads")) return;
+             note(vr?"Open your conversations above this world.":"Choose a conversation in BitPortal Agents.");
+         }
+         Session existing=vr?null:SessionStore.get().getSortedSessions(false).stream()
+@@ -531,6 +545,7 @@ final class BitMenuView extends LinearLayout {
+         int section=state.section();
+         if (section==MenuLibrary.CLOUD) {
+             title("BitLogin Files");
++            if(pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#files","Browse this folder")) return;
+             note("Open your account to view encrypted files or manage public links. Headset downloads stay separate.");
+             action(bb_folder,"Open BitLogin Files",this::openFiles);
+             return;
+@@ -614,11 +629,168 @@ final class BitMenuView extends LinearLayout {
+     private void wallet() {
+         title("Your BitLogin wallet");
+         note("BitLogin manages your wallet. Review your balance and confirm actions there.");
+-        item(bb_wallet,"Open wallet","bitlogin.network",() -> host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#wallet"));
++        if(!pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#wallet","Wallet actions"))
++            item(bb_wallet,"Open wallet","bitlogin.network",() -> host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#wallet"));
+         item(bb_history,"Purchases","View your library in BitLogin",() -> host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#purchases"));
+     }
+ 
++    private PageActions.Channel pageChannel;
++    private Runnable checkPage;
++
++    private void stopPage() {
++        if(checkPage!=null) removeCallbacks(checkPage);
++        checkPage=null;
++        if(pageChannel!=null) pageChannel.close();
++        pageChannel=null;
++    }
++
++    private Session activePage() {
++        if(activity.getWindows().isInPrivateMode() || vr!=activity.isWebXRPresenting()) return null;
++        if(vr) return host.panelSource==null?null:host.panelSource.menuSession();
++        WindowWidget w=activity.getWindows().getFocusedWindow();
++        return w==null?null:w.getSession();
++    }
++
++    private boolean pageShortcut(String exact, String caption) {
++        Session tab=activePage();
++        if(tab==null || tab.isPrivateMode()) return false;
++        String url=tab.getCurrentUri();
++        String origin=PageActions.origin(url);
++        if(origin==null || (exact!=null && !exact.equals(url))) return false;
++        item(bb_sliders,caption,origin,()->readPage(tab,url));
++        return true;
++    }
++
++    private void profileDraft(LinearLayout list,Session tab,int ticket,List<PageActions> rows) {
++        add(list,label("Edit public profile",25,TEXT,true),MATCH_PARENT,44);
++        TextView caution=label("Only enter public information. Review sends these fields to the site shown above.",17,SOFT,false);
++        caution.setMaxLines(4);
++        add(list,caution,MATCH_PARENT,WRAP_CONTENT);
++        String[] titles={"Public username","Display name","About you"};
++        android.widget.EditText[] fields=new android.widget.EditText[3];
++        for(int i=0;i<3;i++) {
++            add(list,label(titles[i],17,ICE,true),MATCH_PARENT,32);
++            android.widget.EditText input=new android.widget.EditText(activity);
++            input.setSaveEnabled(false);
++            input.setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
++            input.setPrivateImeOptions("nm");
++            input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING |
++                    android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
++            input.setTextColor(TEXT);
++            input.setTypeface(font);
++            input.setTextSize(TypedValue.COMPLEX_UNIT_DIP,20);
++            input.setSingleLine(true);
++            input.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(i==2?280:48)});
++            input.setContentDescription(titles[i]);
++            input.setText(rows.get(i).title);
++            android.graphics.drawable.StateListDrawable bg=new android.graphics.drawable.StateListDrawable();
++            bg.addState(new int[]{android.R.attr.state_focused},box(ON,13,ICE));
++            bg.addState(new int[]{android.R.attr.state_hovered},box(CARD,13,ICE));
++            bg.addState(new int[]{},box(RAIL,13,LINE));
++            input.setBackground(bg);
++            pad(input,14,0,14,0);
++            add(list,input,MATCH_PARENT,54);
++            fields[i]=input;
++        }
++        gap(list,12);
++        add(list,button(bb_next,"Review on site",true,()->{
++            if(!state.current(ticket) || tab!=activePage() || pageChannel==null) { host.close(); return; }
++            String[] values=new String[3];
++            for(int i=0;i<3;i++) values[i]=fields[i].getText().toString().trim();
++            String response=PageActions.profileReply(values);
++            if(response==null) {
++                caution.setText("Enter a public username and use plain, single-line text.");
++                return;
++            }
++            pageChannel.review(response);
++            host.close();
++        }),MATCH_PARENT,55);
++    }
++
++
++    private void pagePanel() {
++        Session tab=activePage();
++        if(tab==null || tab.isPrivateMode()) { note("This page is no longer available."); return; }
++        String url=tab.getCurrentUri();
++        int ticket=state.revision();
++        post(()->{
++            if(state.current(ticket) && host.isOpen() && isAttachedToWindow()) readPage(tab,url);
++        });
++    }
++
++    private void readPage(Session tab,String url) {
++        stopPage();
++        state.invalidate();
++        int ticket=state.revision();
++        String origin=PageActions.origin(url);
++        if(origin==null || tab!=activePage() || tab.isPrivateMode() || !url.equals(tab.getCurrentUri())
++                || tab.getWSession()==null) { host.close(); return; }
++        Runnable back=()->{
++            if(host.panelSource!=null) host.close();
++            else select(state.page(),state.section());
++        };
++        backToList=back;
++        body.removeAllViews();
++        scroller.scrollTo(0,0);
++        add(body,button(bb_back,host.panelSource==null?"Back":"Return to page",false,back),WRAP_CONTENT,52);
++        gap(body,14);
++        TextView source=label(origin,19,ICE,true);
++        source.setMaxLines(6);
++        source.setTextDirection(TEXT_DIRECTION_LTR);
++        add(body,source,MATCH_PARENT,WRAP_CONTENT);
++        gap(body,12);
++        LinearLayout list=group(true);
++        add(body,list,MATCH_PARENT,WRAP_CONTENT);
++        add(list,label("Checking page actions…",19,SOFT,false),MATCH_PARENT,58);
++        long start=android.os.SystemClock.elapsedRealtime();
++        Runnable unavailable=()->{
++            stopPage();
++            list.removeAllViews();
++            TextView hint=label("No actions available. Return to the page or refresh this list.",19,SOFT,false);
++            hint.setMaxLines(4);
++            add(list,hint,MATCH_PARENT,WRAP_CONTENT);
++            gap(list,12);
++            add(list,button(bb_update,"Refresh",false,()->readPage(tab,url)),WRAP_CONTENT,52);
++        };
++        boolean[] answered={false};
++        pageChannel=tab.getWSession().pageActions(url,rows->{
++            if(!state.current(ticket) || !host.isOpen() || !isAttachedToWindow() || pageChannel==null) return;
++            if(tab!=activePage() || !pageChannel.current()) { host.close(); return; }
++            answered[0]=true;
++            if(rows.isEmpty()) { unavailable.run(); return; }
++            list.removeAllViews();
++            if(rows.get(0).profile) {
++                profileDraft(list,tab,ticket,rows);
++                return;
++            }
++            for(int i=0;i<rows.size();i++) {
++                int index=i;
++                PageActions choice=rows.get(i);
++                addItem(list,bb_next,choice.title,choice.detail,()->{
++                    if(!state.current(ticket) || tab!=activePage() || pageChannel==null ||
++                            !pageChannel.choose(index)) { host.close(); return; }
++                    host.close();
++                });
++            }
++        });
++        if(pageChannel==null) { unavailable.run(); return; }
++        checkPage=new Runnable() {
++            @Override public void run() {
++                if(!state.current(ticket) || pageChannel==null) return;
++                if(tab!=activePage() || !url.equals(tab.getCurrentUri())) { host.close(); return; }
++                if(!pageChannel.current() || (!answered[0] && android.os.SystemClock.elapsedRealtime()-start>=2000)) {
++                    unavailable.run();
++                    return;
++                }
++                postDelayed(this,400);
++            }
++        };
++        postDelayed(checkPage,400);
++    }
++
++
+     private void browser() {
++        if(host.panelSource!=null) { pagePanel(); return; }
+         if(vr) {
+             LinearLayout actions=group(false);
+             add(body,actions,MATCH_PARENT,56);
+@@ -647,6 +819,7 @@ final class BitMenuView extends LinearLayout {
+         bar.addView(button(bb_lock,privateMode?"Exit private browsing":"Private browsing",false,
+                 () -> host.runAction(windows::onPrivateBrowsingClicked)),new LayoutParams(0,MATCH_PARENT,1));
+         gap(body,16);
++        pageShortcut(null,"Page actions");
+         item(bb_sliders,"Page tools","Find on page, resize and more",()->host.runAction(activity.getNavigationBar()::showPageTools));
+         item(bb_tabs,"Manage tabs","All open tabs",()->host.runAction(host.tabs));
+         if (!privateMode) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index adbb190..ab6a76d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -94,6 +94,10 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         if (dictationBar() != null) mAddress.reportMic();
+     }
+ 
++    public @Nullable Session menuSession() {
++        return !mArrival && isVisible() && mSession!=null && !mSession.isPrivateMode() ? mSession : null;
++    }
++
+     public boolean isOpen() {
+         return mSession != null;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index f125064..7ad7156 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -28,7 +28,7 @@ import androidx.annotation.Nullable;
+ public class PanelAddressWidget extends UIWidget {
+     private static final int HEIGHT_DP = 44;
+     private final TextView mText;
+-    private final Button mDictate;
++    private final Button mDictate, mActions;
+     private final TextView mStatus;
+     private boolean mAgents;
+ 
+@@ -51,7 +51,7 @@ public class PanelAddressWidget extends UIWidget {
+         mStatus.setEllipsize(TextUtils.TruncateAt.END);
+         mStatus.setVisibility(GONE);
+         LayoutParams status = new LayoutParams(dp(485), LayoutParams.MATCH_PARENT, Gravity.END);
+-        status.setMarginEnd(dp(154));
++        status.setMarginEnd(dp(238));
+         addView(mStatus, status);
+ 
+         mDictate = new Button(aContext);
+@@ -64,7 +64,22 @@ public class PanelAddressWidget extends UIWidget {
+             KeyboardWidget keyboard = mWidgetManager.getKeyboard();
+             if (keyboard != null) keyboard.togglePanelDictation(this);
+         });
+-        addView(mDictate, new LayoutParams(dp(154), LayoutParams.MATCH_PARENT, Gravity.END));
++        LayoutParams dictate = new LayoutParams(dp(134), LayoutParams.MATCH_PARENT, Gravity.END);
++        dictate.setMarginEnd(dp(104));
++        addView(mDictate, dictate);
++        mActions=new Button(aContext);
++        mActions.setFocusable(false);
++        mActions.setText("Menu");
++        mActions.setTextSize(TypedValue.COMPLEX_UNIT_DIP,17);
++        mActions.setAllCaps(false);
++        mActions.setPadding(0,0,0,0);
++        mActions.setBackgroundColor(Color.rgb(23,40,66));
++        mActions.setTextColor(Color.rgb(101,229,255));
++        mActions.setOnClickListener(v -> {
++            if(mWidgetManager.getKeyboard()!=null) mWidgetManager.getKeyboard().cancelPanelDictation();
++            ((com.igalia.wolvic.VRBrowserActivity)getContext()).openPanelActions();
++        });
++        addView(mActions,new LayoutParams(dp(104),LayoutParams.MATCH_PARENT,Gravity.END));
+     }
+ 
+     boolean offersDictation() {
+@@ -147,7 +162,7 @@ public class PanelAddressWidget extends UIWidget {
+         mAgents = mWidgetPlacement.width == ImmersivePanelSize.AGENTS.width
+                 && BitBrowserAgents.isAgentsAddress(aUrl)
+                 && ("/agents/".equals(uri.getEncodedPath()) || "/agents".equals(uri.getEncodedPath()));
+-        mText.setPaddingRelative(dp(14), 0, dp(mAgents ? 640 : 14), 0);
++        mText.setPaddingRelative(dp(14), 0, dp(mAgents ? 723 : 118), 0);
+         mDictate.setVisibility(mAgents ? VISIBLE : GONE);
+         mStatus.setVisibility(mAgents ? VISIBLE : GONE);
+         reportMic();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 817a168..9cfb387 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -76,6 +76,13 @@ public class VrMenuWidget extends UIWidget {
+         present(Page.BROWSER);
+     }
+ 
++    ImmersivePanelWidget panelSource;
++    public void pageMenu(ImmersivePanelWidget panel) {
++        if(isOpen() || !immersive() || panel.menuSession()==null) return;
++        panelSource=panel;
++        present(Page.BROWSER);
++    }
++
+     void present(Page page) {
+         content = new BitMenuView(this, page);
+         addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+@@ -113,7 +120,9 @@ public class VrMenuWidget extends UIWidget {
+         removeView(content);
+         content = null;
+         goBack = leave = tabs = micOff = save = report = null;
+-        if (immersive()) mWidgetManager.setImmersivePanel(0);
++        if (immersive()) mWidgetManager.setImmersivePanel(panelSource!=null && panelSource.menuSession()!=null
++                ? panelSource.getHandle() : 0);
++        panelSource=null;
+         hide(REMOVE_WIDGET);
+     }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PageActionsTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PageActionsTest.java
+new file mode 100644
+index 0000000..4217388
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/PageActionsTest.java
+@@ -0,0 +1,40 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++import com.igalia.wolvic.browser.api.PageActions;
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class PageActionsTest {
++    @Test public void secureOriginsAreExact() {
++        assertEquals("https://example.test:8443",PageActions.origin("https://example.test:8443/a?q#b"));
++        assertEquals("https://example.test",PageActions.origin("https://example.test:443/a"));
++        for(String url:new String[]{null,"file:///a","http://a.test/","https://a.test@b.test","data:,test",
++                "https://a.test:0/","https://a.test:65536","https://a.test:/","https://a.test\\@b.test"})
++            assertNull(PageActions.origin(url));
++    }
++    @Test public void invalidRowsDiscardTheWholeResponseToPreserveIndices() {
++        for(String row:new String[]{"\tno title","\t","title\ttwo\ttabs","one","\u202eabc\t","x\tn\r",
++                "x".repeat(97)+"\t","x\t"+"d".repeat(57),"a\tb\n".repeat(25),"a".repeat(5000)})
++            assertTrue(PageActions.parse("Valid\tItem\n"+row).isEmpty());
++    }
++    @Test public void filenamesArePlainLabels() {
++        var parsed=PageActions.parse("Résumé.zip\tPrivate · 1 MB\n<report.html>\t");
++        assertEquals(2,parsed.size());
++        assertEquals("Résumé.zip",parsed.get(0).title);
++        assertEquals("<report.html>",parsed.get(1).title);
++    }
++    @Test public void publicDraftHasOnlyThreeSingleLineFields() {
++        String[] values={"sample","Sample Visitor","About"};
++        String payload=PageActions.profileReply(values);
++        assertEquals("public-profile/1\nsample\nSample Visitor\nAbout",payload);
++        var parsed=PageActions.parse(payload);
++        assertEquals(3,parsed.size());
++        assertTrue(parsed.get(0).profile);
++        assertEquals("Sample Visitor",parsed.get(1).title);
++        assertTrue(PageActions.parse(payload+"\nextra").isEmpty());
++        assertNull(PageActions.profileReply(new String[]{"","name","bio"}));
++        assertNull(PageActions.profileReply(new String[]{"a","name","bio\nhidden"}));
++        assertNull(PageActions.profileReply(new String[]{"a","x".repeat(49),"bio"}));
++        assertEquals(3,PageActions.parse("public-profile/1\n\n\n").size());
++    }
++}
