@@ -14,7 +14,7 @@ With Playwright and its Chromium binary already installed, run `node tests/blob-
 
 1. Build both patches together. The previous AAR can compile the shell but lacks the new callback. No APK built against the previous AAR can fix this issue.
 2. Serve this folder on a trusted HTTPS test origin. Test in a normal tab and an immersive panel, including with another tab created afterward. Each Save must prompt in its own context. Verify the panel receives input again after confirming or cancelling.
-3. Compare each downloaded file to the decoded base64 in the fixture. Save a duplicate and check the first copy remains unchanged. Look in Android Downloads. MediaStore rows may be absent from the browser's separate DownloadManager history.
+3. Compare each downloaded file to the decoded base64 in the fixture. Save a duplicate and check the first copy remains unchanged. Look in Android Downloads. Use Files → All downloads and Refresh to check the saved rows. The older DownloadManager history alone can omit MediaStore rows.
 4. Cancel and try Back, timeout, closing the source, navigation while prompting and taking the headset off. Confirm no partial file becomes public. Verify a background tab, cross-origin frame and unactivated click cannot save. Confirm regular HTTPS downloads still use the existing route.
 5. Repeat with Agents after the encrypted transfer finishes. Check that only the expected saved file appears and no private URL, name or contents appear in app logs.
 
