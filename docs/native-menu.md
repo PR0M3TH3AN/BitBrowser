@@ -1,6 +1,25 @@
 # BitBrowser native menu
 
-The address bar menu and the left Menu button in a world open the same Android view on separate browser-owned surfaces. The profile button opens the account section and the tray gear opens Settings. Page tools preserves the original page commands. The panel uses the menu study’s artwork, Ubuntu Sans, navy palette and cyan selection treatment. It contains no HTML, embedded BitLogin frame or injected page script.
+The browser dock and the left Menu button in a world open the same Android view on separate browser-owned surfaces. The profile button opens the account section. The dock's Menu button opens Settings with the full navigation rail available. Page tools preserves the original page commands. The panel uses the menu study’s artwork, Ubuntu Sans, navy palette and cyan selection treatment. It contains no HTML, embedded BitLogin frame or injected page script.
+
+## Main window and dock
+
+Wolvic patch 0102 uses the browser's existing Android widgets and the current page surface. The sample world, fox, conversations and account data in the design study are illustrative. Websites still draw their own content. The address bar shows the current URL and the profile button uses the existing BitLogin account picture or a person icon.
+
+- The default top strip has the BitBrowser door, page titles and favicons, close controls, a new tab button, tab overview and full screen. The strip follows the focused window and keeps the selected tab in view. Private mode has a separate set of tabs.
+- The navigation bar below the page provides Back, Forward, Reload or Stop, Home, address entry, site controls, dictation when available, bookmarking, downloads and profile. The existing site indicators, permissions, autocomplete provider and keyboard are retained. Older suggestion results and profile images are discarded when the user switches tabs.
+- Browser opens the browser section or returns to the page from a menu. Agents, Files, Wallet and Phone open their corresponding native sections. Menu opens Settings. The grip under the dock moves the front window. The clock, connectivity and battery indicators use the headset's data.
+- In private mode the dock keeps Private, Phone and Menu. Profile and downloads are omitted. Only the flat browser menu permits switching sections through the dock while a dialog is open. Permission and other dialogs retain their input restrictions.
+- Settings → Display & comfort provides Bottom dock and Tab position. The defaults are shown and above the page. Existing saved preferences take precedence. With the dock hidden, use Menu beside the address bar to restore it. Full screen, kiosk mode, the keyboard and immersive worlds retain their own controls.
+
+After applying the patches run `python3 tests/window/check.py /path/to/patched-wolvic` from BitBrowser and include `BitMenuStateTest` in the shell tests.
+
+### Quest checks for the window
+
+1. Try both fresh settings and saved tab and dock preferences. Hide the dock, reopen it from the address menu, change tab location and restart. Check the grip, text size and pointer targets at the nearest and farthest window distances.
+2. Open enough tabs to scroll. Switch windows, resize, close the current and last tabs, select from overview and try full screen and Back. Confirm only the focused tab is highlighted and no panels cover each other.
+3. Type quickly, switch tabs, and verify suggestions and the keyboard follow focus. Test Stop, Reload, bookmark state, downloads and the signed-out and signed-in profile buttons. Use a disposable account.
+4. Switch sections with the dock and return to the page. Test private mode, a pending site permission dialog, headset sleep, Phone dismissal, and returning from WebXR. Confirm private mode never shows a prior picture, tab or download name.
 
 ## What lives where
 
