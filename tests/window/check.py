@@ -99,3 +99,11 @@ for status in ["tray_status_left_controller", "tray_status_right_controller", "t
     assert status in tray
 assert "setContentDescription(batterySummary())" in tray
 print("Wide preset, compact artwork, power details, feedback and multiple-window geometry present")
+
+# The icon layer starts without drawable state before first hover.
+tint = attrs["android:drawableTint"].split("/")[-1]
+palette = ET.parse(res / "color" / (tint + ".xml")).getroot()
+assert not any(item.get(android + "state_enabled") == "false" for item in palette)
+assert palette[-1].get(android + "color") == "#DEECFF"
+assert dp(attrs["android:paddingTop"]) >= 6
+print("Dock glyphs have an enabled resting color and upper inset")
