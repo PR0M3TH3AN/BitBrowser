@@ -1,0 +1,591 @@
+From edbd535386281983d2d39d5e9f32f68977745c5a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 18:02:52 -0500
+Subject: [PATCH] BitBrowser: dictate into a focused Agents editor from the
+ trusted panel
+
+Use an installed native Vosk model on an explicit browser gesture. Keep audio out of the page, show the app and saved site mic states separately and cancel stale results when input ownership changes.
+---
+ .../wolvic/speech/VoskSpeechRecognizer.java   |  12 +-
+ .../ui/widgets/ImmersivePanelWidget.java      |  22 ++++
+ .../wolvic/ui/widgets/KeyboardWidget.java     |  84 +++++++++++-
+ .../wolvic/ui/widgets/PanelAddressWidget.java |  59 +++++++++
+ .../wolvic/ui/widgets/PanelDictation.java     | 114 +++++++++++++++++
+ .../wolvic/ui/widgets/PanelDictationTest.java | 121 ++++++++++++++++++
+ 6 files changed, 405 insertions(+), 7 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelDictation.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/PanelDictationTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java b/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
+index 3935494..674a85e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
++++ b/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
+@@ -175,9 +175,10 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+     private void recognitionLoop() {
+         short[] buffer = new short[SAMPLE_RATE / 10];
+ 
+-        mAudioRecord.startRecording();
+-
+         try {
++            // Closing a panel can cancel while the model is still loading.
++            if (mStopRecognition.get()) return;
++            mAudioRecord.startRecording();
+             while (!mStopRecognition.get() && mAudioRecord.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
+                 int nbytes = mAudioRecord.read(buffer, 0, buffer.length);
+ 
+@@ -286,7 +287,6 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+     }
+ 
+     private void dispatchNoVoice() {
+-        mIsActive = false;
+         mMainHandler.post(() -> {
+             if (mCallback != null) {
+                 mCallback.onNoVoice();
+@@ -295,7 +295,6 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+     }
+ 
+     private void dispatchError(String error) {
+-        mIsActive = false;
+         mMainHandler.post(() -> {
+             if (mCallback != null) {
+                 mCallback.onError(Callback.SPEECH_ERROR, error != null ? error : "Unknown error");
+@@ -346,11 +345,12 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+             mModel = null;
+         }
+ 
++        // Retire the old callback before permitting another start. Queued results
++        // must never see a replacement editor's callback.
+         mMainHandler.post(() -> {
+             mCallback = null;
++            mIsActive = false;
+         });
+-
+-        mIsActive = false;
+         Log.d(TAG, "Cleanup complete");
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index 3ef0479..b0ef8ec 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -74,6 +74,26 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         placement.worldWidth = size.meters;
+     }
+ 
++    @Nullable PanelAddressWidget dictationBar() {
++        return mSession != null && mAddress != null && mAddress.offersDictation() ? mAddress : null;
++    }
++
++    private void cancelDictation() {
++        if (mWidgetManager != null && mWidgetManager.getKeyboard() != null) {
++            mWidgetManager.getKeyboard().cancelPanelDictation();
++        }
++    }
++
++    @Override public void onPause() {
++        cancelDictation();
++        super.onPause();
++    }
++
++    @Override public void onResume() {
++        super.onResume();
++        if (dictationBar() != null) mAddress.reportMic();
++    }
++
+     public boolean isOpen() {
+         return mSession != null;
+     }
+@@ -289,6 +309,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+             return;
+         }
+         if (aEvent.getActionMasked() == MotionEvent.ACTION_DOWN) {
++            cancelDictation();
+             requestFocus();
+             requestFocusFromTouch();
+         }
+@@ -307,6 +328,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     @Override
+     public void onLocationChange(@NonNull WSession aSession, @Nullable String aUrl) {
+         if (mAddress != null && mSession != null && mSession.getWSession() == aSession) {
++            cancelDictation();
+             mAddress.setAddress(aUrl);
+         }
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 1e4f61a..46c4837 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -540,6 +540,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     /** BitBrowser: the panel went: the keyboard is the window's again. */
+     public void detachFromPanel() {
++        cancelPanelDictation();
+         if (mPanel == null) {
+             return;
+         }
+@@ -567,6 +568,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     }
+ 
+     public void updateFocusedView(View aFocusedView) {
++        cancelPanelDictation();
+         if (mFocusedView != null && mFocusedView instanceof TextView) {
+             ((TextView)mFocusedView).removeTextChangedListener(this);
+         }
+@@ -609,6 +611,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     }
+ 
+     public void dismiss() {
++        cancelPanelDictation();
+         if (mPopupKeyboardLayer.getVisibility() == VISIBLE ||
+                 mAutocompletionLayer.getVisibility() == VISIBLE ||
+                 mKeyboardNumericLayer.getVisibility() == VISIBLE) {
+@@ -1239,7 +1242,72 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         updateCandidates(ResetComposingText.Yes);
+     }
+ 
++    private final PanelDictation mDictation = new PanelDictation();
++    private volatile long mEditorGeneration;
++    private final Runnable mDictationTimeout = this::cancelPanelDictation;
++
++    void cancelPanelDictation() {
++        ++mEditorGeneration;
++        removeCallbacks(mDictationTimeout);
++        if (mDictation.listening()) {
++            mDictation.cancel();
++            if (mPanel != null && mPanel.dictationBar() != null) mPanel.dictationBar().reportMic();
++        }
++    }
++
++    void togglePanelDictation(PanelAddressWidget bar) {
++        if (mPanel == null || mPanel.dictationBar() != bar) return;
++        if (mDictation.listening()) {
++            cancelPanelDictation();
++            return;
++        }
++        cancelPanelDictation();
++        final long generation = mEditorGeneration;
++        final InputConnection connection = mInputConnection;
++        final WSession session = mPanelSession.getWSession();
++        com.igalia.wolvic.VRBrowserApplication app =
++                (com.igalia.wolvic.VRBrowserApplication) getContext().getApplicationContext();
++        SpeechRecognizer recognizer = app.getSpeechRecognizer();
++        // Panel dictation is a keyboard action. Never start a remote service or a model download.
++        if (!(recognizer instanceof com.igalia.wolvic.speech.VoskSpeechRecognizer)) recognizer = null;
++        mDictation.start(recognizer, com.igalia.wolvic.utils.LocaleUtils.getVoiceSearchLanguageId(getContext()),
++                mWidgetManager.isPermissionGranted(android.Manifest.permission.RECORD_AUDIO),
++                new PanelDictation.Target() {
++                    @Override public boolean current() {
++                        return generation == mEditorGeneration && mPanel != null && mPanel.dictationBar() == bar
++                                && session != null && session == mPanelSession.getWSession()
++                                && mPanelSession.isInputActive() && mFocusedView == mPanel
++                                && connection != null && connection == mInputConnection && !mInputRestarted
++                                && PanelDictation.accepts(mEditorInfo.inputType);
++                    }
++
++                    @Override public void status(String text) {
++                        if (!mDictation.listening()) removeCallbacks(mDictationTimeout);
++                        bar.voiceStatus(text, mDictation.listening());
++                    }
++
++                    @Override public void insert(String text) {
++                        removeCallbacks(mDictationTimeout);
++                        bar.reportMic();
++                        if (!current()) return;
++                        // Chromium may supply a dedicated IME handler. Invalidate even queued
++                        // commits on an editor restart, navigation, close or focus change.
++                        Runnable commit = () -> {
++                            if (mEditorGeneration == generation) connection.commitText(text, 1);
++                        };
++                        Handler handler = connection.getHandler();
++                        if (handler == null) commit.run();
++                        else handler.post(commit);
++                    }
++                });
++        if (mDictation.listening()) postDelayed(mDictationTimeout, 30000);
++    }
++
+     private void handleVoiceInput() {
++        if (mPanel != null && mPanel.dictationBar() != null) {
++            togglePanelDictation(mPanel.dictationBar());
++            return;
++        }
+         if (mIsInVoiceInput) {
+             return;
+         }
+@@ -1490,24 +1558,38 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     @Override
+     public void restartInput(@NonNull WSession session, int reason) {
++        if (!ownsInput(session)) return;
++        cancelPanelDictation();
+         resetKeyboardLayout();
+         mInputRestarted = true;
+     }
+ 
++    private boolean ownsInput(WSession session) {
++        Session owner = mPanel != null ? mPanelSession : mSession;
++        return owner != null && owner.getWSession() == session;
++    }
++
+     @Override
+     public void showSoftInput(@NonNull WSession session) {
++        if (!ownsInput(session)) return;
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "a page asked for the keyboard; attached="
+                 + (mAttachedWindow != null) + " focused=" + (mFocusedView == null ? "none"
+                 : mFocusedView == pageView() ? "the page" : mFocusedView.getClass().getSimpleName())
+                 + " visible=" + (getVisibility() == View.VISIBLE) + " restarted=" + mInputRestarted);
+         if (mFocusedView != pageView() || getVisibility() != View.VISIBLE || mInputRestarted) {
+-            post(() -> updateFocusedView(pageView()));
++            View requested = pageView();
++            post(() -> {
++                if (ownsInput(session) && requested == pageView() && requested != null
++                        && requested.onCheckIsTextEditor()) updateFocusedView(requested);
++            });
+         }
+         mInputRestarted = false;
+     }
+ 
+     @Override
+     public void hideSoftInput(@NonNull WSession session) {
++        if (!ownsInput(session)) return;
++        cancelPanelDictation();
+         if (mFocusedView == pageView() && getVisibility() == View.VISIBLE) {
+             dismiss();
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index f2df2be..f125064 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -12,6 +12,10 @@ import android.text.style.StyleSpan;
+ import android.util.TypedValue;
+ import android.view.Gravity;
+ import android.widget.TextView;
++import android.widget.Button;
++
++import com.igalia.wolvic.browser.BitBrowserPlace;
++import com.igalia.wolvic.utils.BitBrowserAgents;
+ 
+ import androidx.annotation.Nullable;
+ 
+@@ -24,6 +28,9 @@ import androidx.annotation.Nullable;
+ public class PanelAddressWidget extends UIWidget {
+     private static final int HEIGHT_DP = 44;
+     private final TextView mText;
++    private final Button mDictate;
++    private final TextView mStatus;
++    private boolean mAgents;
+ 
+     public PanelAddressWidget(Context aContext) {
+         super(aContext);
+@@ -36,6 +43,51 @@ public class PanelAddressWidget extends UIWidget {
+         mText.setPadding(dp(14), 0, dp(14), 0);
+         mText.setBackgroundColor(Color.rgb(16, 20, 28));
+         addView(mText, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
++        mStatus = new TextView(aContext);
++        mStatus.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
++        mStatus.setTextColor(Color.rgb(203, 224, 247));
++        mStatus.setGravity(Gravity.CENTER);
++        mStatus.setSingleLine(true);
++        mStatus.setEllipsize(TextUtils.TruncateAt.END);
++        mStatus.setVisibility(GONE);
++        LayoutParams status = new LayoutParams(dp(485), LayoutParams.MATCH_PARENT, Gravity.END);
++        status.setMarginEnd(dp(154));
++        addView(mStatus, status);
++
++        mDictate = new Button(aContext);
++        mDictate.setFocusable(false); // The panel editor must retain its input connection.
++        mDictate.setAllCaps(false);
++        mDictate.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
++        mDictate.setPadding(0, 0, 0, 0);
++        mDictate.setVisibility(GONE);
++        mDictate.setOnClickListener(v -> {
++            KeyboardWidget keyboard = mWidgetManager.getKeyboard();
++            if (keyboard != null) keyboard.togglePanelDictation(this);
++        });
++        addView(mDictate, new LayoutParams(dp(154), LayoutParams.MATCH_PARENT, Gravity.END));
++    }
++
++    boolean offersDictation() {
++        return mAgents;
++    }
++
++    void voiceStatus(String text, boolean listening) {
++        mStatus.setText(text);
++        mDictate.setText(listening ? "Cancel" : "Dictate");
++        mDictate.setTextColor(Color.rgb(12, 29, 50));
++        mDictate.setBackgroundColor(listening ? Color.rgb(255, 197, 124) : Color.rgb(114, 226, 255));
++    }
++
++    void reportMic() {
++        if (!mAgents) return;
++        String url = BitBrowserAgents.panelUrl();
++        BitBrowserPlace.Decision web = BitBrowserPlace.decide(BitBrowserPlace.contains(url),
++                BitBrowserPlace.placeMicAnswer(getContext()),
++                BitBrowserPlace.siteAnswer(getContext(), "mic", url));
++        String saved = web == BitBrowserPlace.Decision.GRANT ? "allowed"
++                : web == BitBrowserPlace.Decision.REJECT ? "blocked" : "ask";
++        boolean app = mWidgetManager.isPermissionGranted(android.Manifest.permission.RECORD_AUDIO);
++        voiceStatus("App mic: " + (app ? "allowed" : "not granted") + "   ·   Site mic setting: " + saved, false);
+     }
+ 
+     private int dp(int aDp) {
+@@ -92,5 +144,12 @@ public class PanelAddressWidget extends UIWidget {
+             }
+         }
+         mText.setText(b);
++        mAgents = mWidgetPlacement.width == ImmersivePanelSize.AGENTS.width
++                && BitBrowserAgents.isAgentsAddress(aUrl)
++                && ("/agents/".equals(uri.getEncodedPath()) || "/agents".equals(uri.getEncodedPath()));
++        mText.setPaddingRelative(dp(14), 0, dp(mAgents ? 640 : 14), 0);
++        mDictate.setVisibility(mAgents ? VISIBLE : GONE);
++        mStatus.setVisibility(mAgents ? VISIBLE : GONE);
++        reportMic();
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelDictation.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelDictation.java
+new file mode 100644
+index 0000000..2ef3a21
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelDictation.java
+@@ -0,0 +1,114 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
++ * If a copy of the MPL was not distributed with this file, You can obtain one at
++ * http://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic.ui.widgets;
++
++import android.text.InputType;
++
++import com.igalia.wolvic.speech.SpeechRecognizer;
++
++import java.util.List;
++import java.util.Locale;
++
++/** One user-initiated utterance. All callbacks are on the UI thread. */
++final class PanelDictation {
++    interface Target {
++        boolean current();
++        void insert(String text);
++        void status(String message);
++    }
++
++    private SpeechRecognizer active;
++    private long request;
++
++    boolean listening() {
++        return active != null;
++    }
++
++    static boolean accepts(int type) {
++        if ((type & InputType.TYPE_MASK_CLASS) != InputType.TYPE_CLASS_TEXT) return false;
++        int variation = type & InputType.TYPE_MASK_VARIATION;
++        return variation == InputType.TYPE_TEXT_VARIATION_NORMAL
++                || variation == InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT
++                || variation == InputType.TYPE_TEXT_VARIATION_SHORT_MESSAGE
++                || variation == InputType.TYPE_TEXT_VARIATION_LONG_MESSAGE;
++    }
++
++    void cancel() {
++        SpeechRecognizer running = active;
++        ++request;
++        active = null;
++        if (running != null) running.stop();
++    }
++
++    void start(SpeechRecognizer voice, String language, boolean permitted, Target target) {
++        if (active != null) return;
++        if (!target.current()) {
++            target.status("Select a text field first");
++            return;
++        }
++        if (!permitted) {
++            target.status("Allow BitBrowser microphone access in Quest settings");
++            return;
++        }
++        if (voice == null || voice.isActive()) {
++            target.status(voice == null ? "Keyboard voice unavailable" : "Microphone busy. Try again");
++            return;
++        }
++        SpeechRecognizer.Settings settings = new SpeechRecognizer.Settings();
++        List<String> supported = voice.getSupportedLanguages();
++        String device = Locale.getDefault().getLanguage();
++        settings.locale = !"default".equals(language) ? language
++                : supported.contains(device) ? device : supported.isEmpty() ? "en" : supported.get(0);
++        if (!voice.isModelDownloaded(settings.locale)) {
++            target.status("Set up keyboard voice in a regular tab first");
++            return;
++        }
++
++        final long id = ++request;
++        active = voice;
++        target.status("Starting keyboard microphone…");
++        try {
++            voice.start(settings, new SpeechRecognizer.Callback() {
++                private boolean valid() {
++                    if (id != request || active != voice) return false;
++                    if (target.current()) return true;
++                    cancel();
++                    return false;
++                }
++
++                @Override public void onStartListening() {
++                    if (valid()) target.status("Listening… Pause to insert text");
++                }
++
++                @Override public void onMicActivity(int level) {}
++
++                @Override public void onResult(String text, float confidence) {
++                    if (!valid()) return;
++                    cancel();
++                    if (text != null && !text.trim().isEmpty()) {
++                        target.insert(text);
++                    } else {
++                        target.status("No speech detected. Try again");
++                    }
++                }
++
++                private void finish(String message) {
++                    if (!valid()) return;
++                    cancel();
++                    target.status(message);
++                }
++
++                @Override public void onNoVoice() { finish("No speech detected. Try again"); }
++                @Override public void onCanceled() { finish("Dictation canceled"); }
++                @Override public void onError(int code, String error) {
++                    finish(code == ERROR_AUDIO_PERMISSION ? "Microphone permission denied"
++                            : "Dictation unavailable. Try typing");
++                }
++            });
++        } catch (RuntimeException error) {
++            cancel();
++            target.status("Could not start dictation. Try typing");
++        }
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelDictationTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelDictationTest.java
+new file mode 100644
+index 0000000..5681cf9
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelDictationTest.java
+@@ -0,0 +1,121 @@
++package com.igalia.wolvic.ui.widgets;
++
++import android.text.InputType;
++import com.igalia.wolvic.speech.SpeechRecognizer;
++import org.junit.Test;
++import java.util.Arrays;
++import java.util.List;
++import static org.junit.Assert.*;
++
++public class PanelDictationTest {
++    private static class Voice implements SpeechRecognizer {
++        Callback result;
++        boolean busy, installed = true;
++        int starts, stops;
++        String lang;
++        @Override public void start(Settings s, Callback cb) {
++            starts++;
++            lang = s.locale;
++            busy = true;
++            result = cb;
++            cb.onStartListening();
++        }
++        @Override public boolean isModelDownloaded(String s) { return installed; }
++        @Override public void stop() { stops++; busy = false; }
++        @Override public List<String> getSupportedLanguages() { return Arrays.asList("en", "es"); }
++        @Override public boolean isActive() { return busy; }
++    }
++    private static class Editor implements PanelDictation.Target {
++        boolean focused = true;
++        String draft = "", hint = "";
++        @Override public boolean current() { return focused; }
++        @Override public void insert(String text) { draft += text; }
++        @Override public void status(String message) { hint = message; }
++    }
++
++    private final PanelDictation panel = new PanelDictation();
++    private final Voice mic = new Voice();
++    private final Editor editor = new Editor();
++
++    @Test public void textOnly() {
++        int text = InputType.TYPE_CLASS_TEXT;
++        assertTrue(PanelDictation.accepts(text | InputType.TYPE_TEXT_FLAG_MULTI_LINE));
++        assertTrue(PanelDictation.accepts(text | InputType.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT));
++        assertFalse(PanelDictation.accepts(text | InputType.TYPE_TEXT_VARIATION_PASSWORD));
++        assertFalse(PanelDictation.accepts(text | InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD));
++        assertFalse(PanelDictation.accepts(text | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD));
++        assertFalse(PanelDictation.accepts(InputType.TYPE_CLASS_NUMBER));
++        assertFalse(PanelDictation.accepts(InputType.TYPE_NULL));
++    }
++
++    @Test public void noEditorNoCapture() {
++        editor.focused = false;
++        panel.start(mic, "en", true, editor);
++        assertEquals(0, mic.starts);
++        assertTrue(editor.hint.contains("text field"));
++    }
++
++    @Test public void deniedDoesNotStart() {
++        panel.start(mic, "en", false, editor);
++        assertTrue(editor.hint.contains("microphone access"));
++        assertEquals(0, mic.starts);
++    }
++
++    @Test public void missingModelNeverDownloads() {
++        mic.installed = false;
++        panel.start(mic, "en", true, editor);
++        assertEquals(0, mic.starts);
++        assertTrue(editor.hint.contains("regular tab"));
++    }
++
++    @Test public void busyDoesNotStopOtherVoice() {
++        mic.busy = true;
++        panel.start(mic, "en", true, editor);
++        panel.cancel();
++        assertEquals(0, mic.starts);
++        assertEquals(0, mic.stops);
++    }
++
++    @Test public void onlyFirstFinalResultInserts() {
++        panel.start(mic, "es", true, editor);
++        assertEquals("es", mic.lang);
++        mic.result.onPartialResult("hol");
++        assertTrue(editor.draft.isEmpty());
++        mic.result.onResult("hola", 1);
++        mic.result.onResult("again", 1);
++        assertEquals("hola", editor.draft);
++        assertEquals(1, mic.stops);
++        assertFalse(panel.listening());
++    }
++
++    @Test public void focusLossDropsResult() {
++        panel.start(mic, "default", true, editor);
++        editor.focused = false;
++        mic.result.onResult("late", 1);
++        assertFalse(panel.listening());
++        assertTrue(editor.draft.isEmpty());
++    }
++
++    @Test public void canceledRequestCannotFinishNextOne() {
++        panel.start(mic, "en", true, editor);
++        SpeechRecognizer.Callback old = mic.result;
++        panel.cancel();
++        panel.start(mic, "en", true, editor);
++        old.onResult("wrong field", 1);
++        old.onError(0, "late failure");
++        assertTrue(panel.listening());
++        mic.result.onResult("right field", 1);
++        assertEquals("right field", editor.draft);
++    }
++
++    @Test public void noSpeechAndPermissionRevocationLeaveDraftAlone() {
++        panel.start(mic, "en", true, editor);
++        mic.result.onNoVoice();
++        assertFalse(panel.listening());
++        panel.start(mic, "en", true, editor);
++        mic.result.onError(SpeechRecognizer.Callback.ERROR_AUDIO_PERMISSION, "error");
++        assertTrue(editor.hint.contains("denied"));
++        assertFalse(panel.listening());
++        assertTrue(editor.draft.isEmpty());
++    }
++}

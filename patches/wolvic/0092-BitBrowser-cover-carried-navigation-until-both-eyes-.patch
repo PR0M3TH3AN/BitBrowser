@@ -1,0 +1,391 @@
+From 6b3d4687882fe133980faa8bc61480671d236ed0 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:15:15 -0500
+Subject: [PATCH] BitBrowser: cover carried navigation until both eyes have a
+ fresh frame
+
+Reuse the OpenXR clear below the existing interstitial. Keep both eyes under one owner while waiting for an acquired buffer on the current surface. Requires chromium 0038 for the new path.
+---
+ app/src/main/cpp/BrowserWorld.cpp         | 42 +++++++++++++++++--
+ app/src/main/cpp/CarryFrame.h             | 50 +++++++++++++++++++++++
+ app/src/main/cpp/EngineSurfaceTexture.cpp | 30 ++++++++++++++
+ app/src/main/cpp/EngineSurfaceTexture.h   |  3 ++
+ app/src/main/cpp/ExternalBlitter.cpp      | 24 ++++++++---
+ app/src/main/cpp/ExternalBlitter.h        |  2 +-
+ app/src/main/cpp/ExternalVR.cpp           | 18 +++++++-
+ app/src/main/cpp/ExternalVR.h             |  3 +-
+ 8 files changed, 159 insertions(+), 13 deletions(-)
+ create mode 100644 app/src/main/cpp/CarryFrame.h
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index f74d41f..c1d2f4a 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -12,6 +12,7 @@
+ #include "EngineSurfaceTexture.h"
+ #include "ExternalBlitter.h"
+ #include "BitBrowserPerf.h"
++#include "CarryFrame.h"
+ #include "ExternalVR.h"
+ #include "Skybox.h"
+ #include "SplashAnimation.h"
+@@ -216,6 +217,7 @@ struct BrowserWorld::State {
+   WebXRInterstialState webXRInterstialState;
+   vrb::Matrix widgetsYaw;
+   bool wasWebXRRendering = false;
++  CarryFrame carry;
+   // BitBrowser (wolvic 0077): while BitLogin's pairing is up, no hand or controller models (the
+   // pointer ray stays), so they can't cover the phone.
+   bool handsHidden = false;
+@@ -1404,6 +1406,7 @@ BrowserWorld::StartFrame() {
+   if (BitBrowserPerf::Wanted()) {
+     BitBrowserPerf::OnPageFrame(frameId, m.externalVR->IsPresenting());
+   }
++  if (!m.externalVR->IsPresenting()) m.carry.reset();
+   m.CheckExitImmersive();
+ 
+   auto createPassthroughLayerIfNeeded = [this]() {
+@@ -2213,7 +2216,16 @@ BrowserWorld::TickImmersive() {
+   }
+   int32_t surfaceHandle, textureWidth, textureHeight = 0;
+   device::EyeRect leftEye, rightEye;
+-  bool aDiscardFrame = !m.externalVR->WaitFrameResult();
++  const auto observeCarry = [&]() {
++    if (m.externalVR->GetVRState() == ExternalVR::VRState::LinkTraversal &&
++        EngineSurfaceTexture::SupportsFreshFrames()) {
++      m.carry.observe(true, m.context->GetTimestamp());
++    }
++  };
++  observeCarry();
++  bool aDiscardFrame = !m.externalVR->WaitFrameResult(m.carry.owner() == CarryFrame::Owner::Cover);
++  observeCarry(); // a transition can start while waiting
++  const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
+   m.externalVR->GetFrameResult(surfaceHandle, textureWidth, textureHeight, leftEye, rightEye);
+   ExternalVR::VRState state = m.externalVR->GetVRState();
+   if (supportsFrameAhead) {
+@@ -2221,7 +2233,7 @@ BrowserWorld::TickImmersive() {
+           // StartFrame() has been already called to render the spinner, do not call it again.
+           // Instead, repeat the XR frame and render the spinner while we transition
+           // to one frame ahead prediction.
+-          state = ExternalVR::VRState::Loading;
++          if (!covering) state = ExternalVR::VRState::Loading;
+       } else {
+           // Predict poses for one frame ahead and push the data to shmem so Gecko
+           // can start the next XR RAF ASAP.
+@@ -2237,14 +2249,31 @@ BrowserWorld::TickImmersive() {
+   // DeviceDelegate::StartFrame() might have failed and then we should discard the frame.
+   aDiscardFrame = aDiscardFrame || !m.device->ShouldRender();
+ 
++  // Pick one background on this thread, before installing either eye's
++  // draw handler. The same native interstitial still owns trusted panels.
++  if (covering && state == ExternalVR::VRState::Rendering &&
++      (aDiscardFrame || m.webXRInterstialState != WebXRInterstialState::HIDDEN ||
++       !m.carry.candidate(surfaceHandle, textureWidth, textureHeight,
++         {leftEye.mX, leftEye.mY, leftEye.mWidth, leftEye.mHeight},
++         {rightEye.mX, rightEye.mY, rightEye.mWidth, rightEye.mHeight}))) {
++    state = ExternalVR::VRState::Loading;
++  }
+   if (state == ExternalVR::VRState::Rendering) {
+     if (!aDiscardFrame) {
+       if (textureWidth > 0 && textureHeight > 0) {
+         m.device->SetImmersiveSize((uint32_t) textureWidth/2, (uint32_t) textureHeight);
+         m.blitter->SetSourceSize(textureWidth, textureHeight);
+       }
+-      m.blitter->StartFrame(surfaceHandle, leftEye, rightEye);
+-      if (m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
++      const bool acquired = m.blitter->StartFrame(surfaceHandle, leftEye, rightEye, covering) &&
++                            (!covering || m.externalVR->StillPresentingFrame());
++      if (covering) {
++        m.carry.acquired(acquired, m.context->GetTimestamp());
++        if (acquired && BitBrowserPerf::Wanted()) {
++          VRB_LOG("BitBrowser carry: acquired %u, incomplete %u, stale %u, last %.1f ms",
++                  m.carry.accepted, m.carry.incomplete, m.carry.rejected, m.carry.lastMs);
++        }
++      }
++      if (!acquired || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+         TickWebXRInterstitial();
+       } else {
+         if (!m.wasWebXRRendering) {
+@@ -2332,7 +2361,12 @@ void
+ BrowserWorld::DrawWebXRInterstitial(crow::device::Eye aEye) {
+   ASSERT(m.device->ShouldRender());
+   const CameraPtr camera = aEye == device::Eye::Left ? m.leftCamera : m.rightCamera;
++  // BindEye already clears the whole OpenXR swapchain. Reuse that clear
++  // with opaque #050d20 instead of a shader or another full-screen pass.
++  const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
++  if (covering) m.device->SetClearColor(vrb::Color(5.f/255, 13.f/255, 32.f/255, 1.f));
+   m.device->BindEye(aEye);
++  if (covering) m.device->SetClearColor(vrb::Color(0, 0, 0, 0));
+   VRB_GL_CHECK(glDepthMask(GL_FALSE));
+   m.drawList->Reset();
+   m.rootWebXRInterstitial->Cull(*m.cullVisitor, *m.drawList);
+diff --git a/app/src/main/cpp/CarryFrame.h b/app/src/main/cpp/CarryFrame.h
+new file mode 100644
+index 0000000..4295986
+--- /dev/null
++++ b/app/src/main/cpp/CarryFrame.h
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: MIT
++// Render-thread state only. Nothing here initiates a navigation or grants XR.
++#pragma once
++#include <cstdint>
++
++namespace crow {
++class CarryFrame {
++public:
++  enum class Owner { Page, Cover };
++  struct Rect { float x, y, w, h; };
++
++  void observe(bool aTraversal, double aNow) {
++    if (aTraversal && !waiting) {
++      waiting = true;
++      since = aNow;
++    }
++  }
++  void reset() { waiting = false; }
++  Owner owner() const { return waiting ? Owner::Cover : Owner::Page; }
++
++  // Chromium's WvrApi and ExternalBlitter agree on these exact side-by-side
++  // halves. Never select one eye independently or accept an empty texture.
++  bool candidate(int32_t aHandle, int32_t aWidth, int32_t aHeight, Rect l, Rect r) {
++    if (aHandle > 0 && aWidth > 1 && aHeight > 0 &&
++        l.x == 0 && l.y == 0 && l.w == .5f && l.h == 1 &&
++        r.x == .5f && r.y == 0 && r.w == .5f && r.h == 1)
++      return true;
++    ++incomplete;
++    return false;
++  }
++
++  void acquired(bool aFresh, double aNow) {
++    if (!waiting) return;
++    if (!aFresh) {
++      ++rejected;
++      return;
++    }
++    ++accepted;
++    lastMs = (aNow - since) * 1000.0;
++    waiting = false;
++  }
++
++  // Aggregate local diagnostics only. No surface, page, tab or user data.
++  uint32_t incomplete = 0, rejected = 0, accepted = 0;
++  double lastMs = 0;
++private:
++  bool waiting = false;
++  double since = 0;
++};
++} // namespace crow
+diff --git a/app/src/main/cpp/EngineSurfaceTexture.cpp b/app/src/main/cpp/EngineSurfaceTexture.cpp
+index 9135d2a..207d037 100644
+--- a/app/src/main/cpp/EngineSurfaceTexture.cpp
++++ b/app/src/main/cpp/EngineSurfaceTexture.cpp
+@@ -22,6 +22,7 @@ jmethodID sAttachToGLContext;
+ jmethodID sIsAttachedToGLContext;
+ jmethodID sDetachFromGLContext;
+ jmethodID sUpdateTexImage;
++jmethodID sAcquireFreshFrame;
+ jmethodID sReleaseTexImage;
+ jmethodID sIncrementUse;
+ jmethodID sDecrementUse;
+@@ -97,6 +98,10 @@ EngineSurfaceTexture::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+   sIsAttachedToGLContext = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, kIsAttachedToGLContextName, kIsAttachedToGLContextSignature);
+   sDetachFromGLContext = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, kDetachFromGLContextName, kDetachFromGLContextSignature);
+   sUpdateTexImage = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, kUpdateTexImageName, kUpdateTexImageSignature);
++#if CHROMIUM
++  // An older engine retains the original interstitial path.
++  sAcquireFreshFrame = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, "acquireFreshFrame", "()Z");
++#endif
+   sReleaseTexImage = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, kReleaseTexImageName, kReleaseTexImageSignature);
+   sIncrementUse = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, kIncrementUseName, kIncrementUseSignature);
+   sDecrementUse = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, kDecrementUseName, kDecrementUseSignature);
+@@ -121,6 +126,7 @@ EngineSurfaceTexture::ShutdownJava() {
+     sAttachToGLContext = nullptr;
+     sReleaseTexImage = nullptr;
+     sUpdateTexImage = nullptr;
++    sAcquireFreshFrame = nullptr;
+     sIncrementUse = nullptr;
+     sDecrementUse = nullptr;
+     sEnv = nullptr;
+@@ -192,6 +198,30 @@ EngineSurfaceTexture::UpdateTexImage() {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++bool
++EngineSurfaceTexture::SupportsFreshFrames() {
++  return sAcquireFreshFrame != nullptr;
++}
++
++bool
++EngineSurfaceTexture::StillRegistered(int32_t aHandle) const {
++  if (!sEnv || !sLookup) return false;
++  jobject current = sEnv->CallStaticObjectMethod(sEngineSurfaceTextureClass, sLookup, (jlong)aHandle);
++  CheckJNIException(sEnv, __FUNCTION__);
++  if (!current) return false;
++  const bool same = sEnv->IsSameObject(current, m.surface);
++  sEnv->DeleteLocalRef(current);
++  return same;
++}
++
++bool
++EngineSurfaceTexture::AcquireFreshFrame() {
++  if (!ValidateMethodID(sEnv, m.surface, sAcquireFreshFrame, __FUNCTION__)) return false;
++  const jboolean result = sEnv->CallBooleanMethod(m.surface, sAcquireFreshFrame);
++  CheckJNIException(sEnv, __FUNCTION__);
++  return result == JNI_TRUE;
++}
++
+ void
+ EngineSurfaceTexture::ReleaseTexImage() {
+   if (!ValidateMethodID(sEnv, m.surface, sReleaseTexImage, __FUNCTION__)) { return; }
+diff --git a/app/src/main/cpp/EngineSurfaceTexture.h b/app/src/main/cpp/EngineSurfaceTexture.h
+index b0e7f97..f4fab41 100644
+--- a/app/src/main/cpp/EngineSurfaceTexture.h
++++ b/app/src/main/cpp/EngineSurfaceTexture.h
+@@ -27,6 +27,9 @@ public:
+   bool IsAttachedToGLContext(EGLContext aContext) const;
+   void DetachFromGLContext();
+   void UpdateTexImage();
++  static bool SupportsFreshFrames();
++  bool AcquireFreshFrame();
++  bool StillRegistered(int32_t aHandle) const;
+   void ReleaseTexImage();
+   void IncrementUse();
+   void DecrementUse();
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index 919f574..e8075c1 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -249,22 +249,29 @@ ExternalBlitter::Create(vrb::CreationContextPtr& aContext) {
+   return std::make_shared<vrb::ConcreteClass<ExternalBlitter, ExternalBlitter::State> >(aContext);
+ }
+ 
+-void
++bool
+ ExternalBlitter::StartFrame(const int32_t aSurfaceHandle, const device::EyeRect& aLeftEye,
+-                            const device::EyeRect& aRightEye) {
++                            const device::EyeRect& aRightEye, bool aRequireFresh) {
+   std::map<const int32_t, EngineSurfaceTexturePtr>::iterator iter = m.surfaceMap.find(aSurfaceHandle);
+ 
++  if (aRequireFresh && iter != m.surfaceMap.end() && !iter->second->StillRegistered(aSurfaceHandle)) {
++    // The same numeric handle can refer to a replacement Java object.
++    m.surfaceMap.erase(iter);
++    iter = m.surfaceMap.end();
++  }
+   if (iter == m.surfaceMap.end()) {
++    // The previous session is gone if Chromium has supplied another surface.
++    if (aRequireFresh) m.surfaceMap.clear();
+     VRB_LOG("Creating EngineSurfaceTexture for handle: %d", aSurfaceHandle);
+     m.surface = EngineSurfaceTexture::Create(aSurfaceHandle);
+-    m.surfaceMap[aSurfaceHandle] = m.surface;
++    if (m.surface) m.surfaceMap[aSurfaceHandle] = m.surface;
+   } else {
+     m.surface = iter->second;
+   }
+ 
+   if (!m.surface) {
+     VRB_ERROR("Failed to find EngineSurfaceTexture for handle: %d", aSurfaceHandle);
+-    return;
++    return false;
+   }
+ 
+ 
+@@ -273,11 +280,16 @@ ExternalBlitter::StartFrame(const int32_t aSurfaceHandle, const device::EyeRect&
+     m.surface->AttachToGLContext(ctx);
+   }
+ 
+-  m.surface->UpdateTexImage();
++  if (aRequireFresh) {
++    if (!m.surface->IsAttachedToGLContext(ctx) || !m.surface->AcquireFreshFrame()) return false;
++  } else {
++    m.surface->UpdateTexImage();
++  }
+   sBlitTimer.sourceWidth = m.sourceWidth;
+   sBlitTimer.sourceHeight = m.sourceHeight;
+   m.eyes[device::EyeIndex(device::Eye::Left)] = aLeftEye;
+   m.eyes[device::EyeIndex(device::Eye::Right)] = aRightEye;
++  return m.program != 0;
+ }
+ 
+ void
+@@ -335,7 +347,7 @@ ExternalBlitter::CancelFrame(const int32_t aSurfaceHandle) {
+     surface = iter->second;
+   } else {
+     surface = EngineSurfaceTexture::Create(aSurfaceHandle);
+-    m.surfaceMap[aSurfaceHandle] = surface;
++    if (surface) m.surfaceMap[aSurfaceHandle] = surface;
+   }
+ 
+   if (surface) {
+diff --git a/app/src/main/cpp/ExternalBlitter.h b/app/src/main/cpp/ExternalBlitter.h
+index 15fe78e..19a2115 100644
+--- a/app/src/main/cpp/ExternalBlitter.h
++++ b/app/src/main/cpp/ExternalBlitter.h
+@@ -21,7 +21,7 @@ typedef std::shared_ptr<ExternalBlitter> ExternalBlitterPtr;
+ class ExternalBlitter : protected vrb::ResourceGL {
+ public:
+   static ExternalBlitterPtr Create(vrb::CreationContextPtr& aContext);
+-  void StartFrame(const int32_t aSurfaceHandle, const device::EyeRect& aLeftEye, const device::EyeRect& aRightEye);
++  bool StartFrame(const int32_t aSurfaceHandle, const device::EyeRect& aLeftEye, const device::EyeRect& aRightEye, bool aRequireFresh = false);
+   void Draw(const device::Eye aEye);
+   void EndFrame();
+   void StopPresenting();
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 7ff8fc0..58f3f60 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -621,7 +621,7 @@ ExternalVR::PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<
+ }
+ 
+ bool
+-ExternalVR::WaitFrameResult() {
++ExternalVR::WaitFrameResult(bool aCover) {
+   Wait wait(m.browserMutex, m.browserCond);
+   wait.Lock();
+   // browserMutex is locked in wait.lock().
+@@ -642,6 +642,9 @@ ExternalVR::WaitFrameResult() {
+     }
+ #endif
+ 
++    // During carry there is already a complete background. Do not block
++    // head tracking for the normal 250 ms while waiting for a producer.
++    if (aCover || m.browser.navigationTransitionActive) return false;
+     if (m.firstPresentingFrame || m.waitingForExit) {
+       return true; // Do not block to show loading screen until the first frame arrives.
+     }
+@@ -661,6 +664,19 @@ ExternalVR::WaitFrameResult() {
+   return true;
+ }
+ 
++// A redirect, exit or replacement may arrive while acquiring the first
++// buffer. Recheck the live publication before choosing either eye. The
++// producer may already have acknowledged the handle and cleared it.
++bool
++ExternalVR::StillPresentingFrame() const {
++  Lock lock(m.browserMutex);
++  if (!lock.IsLocked()) return false;
++  const auto& live = *m.sourceBrowserState;
++  return live.presentationActive && !live.navigationTransitionActive &&
++         live.layerState[0].type == mozilla::gfx::VRLayerType::LayerType_Stereo_Immersive &&
++         live.layerState[0].layer_stereo_immersive.frameId == m.lastFrameId;
++}
++
+ void
+ ExternalVR::CompleteEnumeration()
+ {
+diff --git a/app/src/main/cpp/ExternalVR.h b/app/src/main/cpp/ExternalVR.h
+index ad2d110..e489a98 100644
+--- a/app/src/main/cpp/ExternalVR.h
++++ b/app/src/main/cpp/ExternalVR.h
+@@ -58,7 +58,8 @@ public:
+   bool IsPresenting() const;
+   VRState GetVRState() const;
+   void PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<Controller>& aControllers, const double aTimestamp);
+-  bool WaitFrameResult();
++  bool WaitFrameResult(bool aCover = false);
++  bool StillPresentingFrame() const;
+   void GetFrameResult(int32_t& aSurfaceHandle,
+                       int32_t& aTextureWidth,
+                       int32_t& aTextureHeight,
+-- 
+2.43.0
+

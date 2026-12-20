@@ -1,0 +1,235 @@
+From 3fcef37e67b48828012c7ae94d60f73175eef1c7 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:10:57 -0500
+Subject: [PATCH] BitBrowser: open Agents in a 16 by 9 panel above the world
+
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 15 ++++++++----
+ .../wolvic/ui/widgets/ImmersivePanelSize.java | 18 ++++++++++++++
+ .../ui/widgets/ImmersivePanelWidget.java      | 24 ++++++++++---------
+ .../wolvic/ui/widgets/PanelAddressWidget.java |  8 +++----
+ .../ui/widgets/ImmersivePanelSizeTest.java    | 19 +++++++++++++++
+ 5 files changed, 64 insertions(+), 20 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/ImmersivePanelSizeTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index d342f07..755f0e1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -84,6 +84,7 @@ import com.igalia.wolvic.ui.widgets.UISurfaceTextureRenderer;
+ import com.igalia.wolvic.ui.widgets.UIWidget;
+ import com.igalia.wolvic.ui.widgets.VerticalTabsBar;
+ import com.igalia.wolvic.ui.widgets.ImmersivePanelWidget;
++import com.igalia.wolvic.ui.widgets.ImmersivePanelSize;
+ import com.igalia.wolvic.ui.widgets.WebXRInterstitialWidget;
+ import com.igalia.wolvic.ui.widgets.Widget;
+ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+@@ -2129,13 +2130,17 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     public boolean showImmersivePanel(@NonNull Session aSession) {
++        return showImmersivePanel(aSession, ImmersivePanelSize.DEFAULT);
++    }
++
++    private boolean showImmersivePanel(@NonNull Session aSession, ImmersivePanelSize size) {
+         if (!isWebXRPresenting()) {
+             return false;
+         }
+         if (mImmersivePanel == null) {
+             mImmersivePanel = new ImmersivePanelWidget(this);
+         }
+-        mImmersivePanel.open(aSession);
++        mImmersivePanel.open(aSession, size);
+         return true;
+     }
+ 
+@@ -2262,7 +2267,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                     } else {
+                         com.igalia.wolvic.utils.BitBrowserPlaces.save(this, world, session.getCurrentTitle());
+                     }
+-                } : null, saved, reportUrl != null ? () -> openInVr(reportUrl) : null);
++                } : null, saved, reportUrl != null ? () -> openInVr(reportUrl, ImmersivePanelSize.DEFAULT) : null);
+         return true;
+     }
+ 
+@@ -2282,7 +2287,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         final String url = com.igalia.wolvic.utils.BitBrowserAgents.startAddress(this);
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("agents", "opened"
+                 + (isWebXRPresenting() ? " over a world" : ""));
+-        Session opened = openInVr(url);
++        Session opened = openInVr(url, ImmersivePanelSize.AGENTS);
+         if (opened != null) {
+             watchAgentsTitle(opened);
+         }
+@@ -2418,11 +2423,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     /** wolvic 0071: a page of ours (Agents, the report page) as the trusted panel over a
+      *  world, or a window beside the one in front. */
+-    private @Nullable Session openInVr(@NonNull String url) {
++    private @Nullable Session openInVr(@NonNull String url, ImmersivePanelSize size) {
+         if (isWebXRPresenting()) {
+             Session panel = SessionStore.get().createSession(false);
+             panel.loadUri(url);
+-            if (!showImmersivePanel(panel)) {
++            if (!showImmersivePanel(panel, size)) {
+                 SessionStore.get().destroySession(panel);
+                 return null;
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+new file mode 100644
+index 0000000..280a8f2
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+@@ -0,0 +1,18 @@
++package com.igalia.wolvic.ui.widgets;
++
++/** Geometry selected by the browser before navigation, never by the page. */
++public enum ImmersivePanelSize {
++    DEFAULT(480, 760),
++    AGENTS(1024, 576);
++
++    final int width;
++    final int height;
++    final float meters;
++
++    ImmersivePanelSize(int width, int height) {
++        this.width = width;
++        this.height = height;
++        // Retain the original 0.6 m per 480 dp so a wider panel keeps the same type size.
++        meters = width / 800.0f;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index 531a1d9..3ef0479 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -35,10 +35,6 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         WSession.NavigationDelegate {
+     private static final String LOGTAG = "BitBrowserPanel";
+ 
+-    // A sign-in page is laid out for about 480 by 760 CSS pixels.
+-    private static final int PANEL_WIDTH_DP = 480;
+-    private static final int PANEL_HEIGHT_DP = 760;
+-    private static final float PANEL_WIDTH_METERS = 0.6f;
+     private static final float PANEL_DISTANCE_METERS = 1.2f;
+ 
+     private Session mSession;
+@@ -60,9 +56,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         // Drawn with the WebXR interstitial's scene, which is the one drawn
+         // during an immersive session.
+         aPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
+-        aPlacement.width = PANEL_WIDTH_DP;
+-        aPlacement.height = PANEL_HEIGHT_DP;
+-        aPlacement.worldWidth = PANEL_WIDTH_METERS; // world units are metres; translations are dp
++        setSize(aPlacement, ImmersivePanelSize.DEFAULT);
+         aPlacement.translationY = 0.0f;
+         aPlacement.translationZ = -WidgetPlacement.unitFromMeters(PANEL_DISTANCE_METERS);
+         aPlacement.anchorX = 0.5f;
+@@ -74,15 +68,23 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         aPlacement.layer = false;
+     }
+ 
++    private static void setSize(WidgetPlacement placement, ImmersivePanelSize size) {
++        placement.width = size.width;
++        placement.height = size.height;
++        placement.worldWidth = size.meters;
++    }
++
+     public boolean isOpen() {
+         return mSession != null;
+     }
+ 
+     /** Shows `aSession`, a window the VR page opened, as the panel. */
+-    public void open(@NonNull Session aSession) {
++    public void open(@NonNull Session aSession, @NonNull ImmersivePanelSize size) {
+         if (mSession != null) {
+             close();
+         }
++        // The widget is reused for sign-in and arrivals after the Agents panel closes.
++        setSize(mWidgetPlacement, size);
+         mArrival = false;
+         mSession = aSession;
+         mSession.addContentListener(this);
+@@ -98,9 +100,9 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+             }
+         }
+         if (mAddress == null) {
+-            mAddress = new PanelAddressWidget(getContext(), PANEL_WIDTH_DP, PANEL_WIDTH_METERS);
++            mAddress = new PanelAddressWidget(getContext());
+         }
+-        mAddress.showFor(getHandle(), aSession.getCurrentUri());
++        mAddress.showFor(getHandle(), aSession.getCurrentUri(), size);
+         Log.i(LOGTAG, "panel opened over the immersive session");
+     }
+ 
+@@ -119,7 +121,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+                 close();
+             }
+         }
+-        open(aSession);
++        open(aSession, ImmersivePanelSize.DEFAULT);
+         mArrival = true;
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index 1a486a0..f2df2be 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -25,7 +25,7 @@ public class PanelAddressWidget extends UIWidget {
+     private static final int HEIGHT_DP = 44;
+     private final TextView mText;
+ 
+-    public PanelAddressWidget(Context aContext, int aWidthDp, float aWorldWidth) {
++    public PanelAddressWidget(Context aContext) {
+         super(aContext);
+         mText = new TextView(aContext);
+         mText.setSingleLine(true);
+@@ -36,8 +36,6 @@ public class PanelAddressWidget extends UIWidget {
+         mText.setPadding(dp(14), 0, dp(14), 0);
+         mText.setBackgroundColor(Color.rgb(16, 20, 28));
+         addView(mText, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+-        mWidgetPlacement.width = aWidthDp;
+-        mWidgetPlacement.worldWidth = aWorldWidth;
+     }
+ 
+     private int dp(int aDp) {
+@@ -60,7 +58,9 @@ public class PanelAddressWidget extends UIWidget {
+     }
+ 
+     /** Shows the window's true address, `aUrl`, over the panel with handle `aPanelHandle`. */
+-    public void showFor(int aPanelHandle, @Nullable String aUrl) {
++    public void showFor(int aPanelHandle, @Nullable String aUrl, ImmersivePanelSize size) {
++        mWidgetPlacement.width = size.width;
++        mWidgetPlacement.worldWidth = size.meters;
+         mWidgetPlacement.parentHandle = aPanelHandle;
+         setAddress(aUrl);
+         show(KEEP_FOCUS);
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/ImmersivePanelSizeTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/ImmersivePanelSizeTest.java
+new file mode 100644
+index 0000000..c5271ac
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/ImmersivePanelSizeTest.java
+@@ -0,0 +1,19 @@
++package com.igalia.wolvic.ui.widgets;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++public class ImmersivePanelSizeTest {
++    @Test public void agentsIsLandscapeAtTheOriginalTextScale() {
++        ImmersivePanelSize agents = ImmersivePanelSize.AGENTS;
++        ImmersivePanelSize other = ImmersivePanelSize.DEFAULT;
++        assertEquals(480, other.width);
++        assertEquals(760, other.height);
++        assertEquals(0.6f, other.meters, 0.0001f);
++        assertEquals(agents.width * 9, agents.height * 16);
++        assertTrue(agents.width >= 960);
++        assertEquals(other.meters / other.width, agents.meters / agents.width, 0.000001f);
++    }
++}
+-- 
+2.43.0
+

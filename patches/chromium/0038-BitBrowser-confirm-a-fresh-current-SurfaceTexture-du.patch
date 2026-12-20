@@ -1,0 +1,98 @@
+From 9d121213310af72f9cb7faa97f23e6e63c6d13ec Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:15:15 -0500
+Subject: [PATCH] BitBrowser: confirm a fresh current SurfaceTexture during VR
+ carry
+
+Allow the shell to tell a newly acquired frame from an unchanged texture or a failed update. Serialize the transition flag read with publication so that a late source frame cannot overwrite a newer carry.
+---
+ wolvic/browser/vr/wvr_api.cc                  |  4 ++-
+ .../chromium/wolvic/WVRSurfaceTexture.java    | 31 ++++++++++++++++---
+ 2 files changed, 30 insertions(+), 5 deletions(-)
+
+diff --git a/wolvic/browser/vr/wvr_api.cc b/wolvic/browser/vr/wvr_api.cc
+index 7e80063..ab9ce9e 100644
+--- a/wolvic/browser/vr/wvr_api.cc
++++ b/wolvic/browser/vr/wvr_api.cc
+@@ -46,8 +46,10 @@ WvrApi::WvrApi() {
+ void WvrApi::PushState(NotifyCondition notify_cond) {
+   DCHECK(shmem_);
+ 
+-  browser_state_.navigationTransitionActive = g_navigation_transition.load();
+   if (pthread_mutex_lock((pthread_mutex_t*)&(shmem_->geckoMutex)) == 0) {
++    // Read inside the publication lock. A late source submission must not
++    // overwrite the carry bit that SetNavigationTransition just published.
++    browser_state_.navigationTransitionActive = g_navigation_transition.load();
+     shmem_->geckoState = browser_state_;
+     if (notify_cond == NotifyCondition::YES) {
+       pthread_cond_signal((pthread_cond_t*)&(shmem_->geckoCond));
+diff --git a/wolvic/java/org/chromium/wolvic/WVRSurfaceTexture.java b/wolvic/java/org/chromium/wolvic/WVRSurfaceTexture.java
+index a1dad33..8b53ec1 100644
+--- a/wolvic/java/org/chromium/wolvic/WVRSurfaceTexture.java
++++ b/wolvic/java/org/chromium/wolvic/WVRSurfaceTexture.java
+@@ -19,6 +19,9 @@ import java.util.concurrent.atomic.AtomicInteger;
+     private static final LongSparseArray<WVRSurfaceTexture> sSurfaceTextures =
+             new LongSparseArray<WVRSurfaceTexture>();
+ 
++    // One graphics delegate per immersive session. WvrDevice serializes
++    // shutdown and replacement. A handle can be reused, so compare objects.
++    private static WVRSurfaceTexture sCurrent;
+     private long mHandle;
+     private SurfaceTexture mSurfaceTexture;
+ 
+@@ -38,6 +41,7 @@ import java.util.concurrent.atomic.AtomicInteger;
+ 
+         synchronized (sSurfaceTextures) {
+             sSurfaceTextures.put(mHandle, this);
++            sCurrent = this;
+         }
+ 
+         mUseCount = new AtomicInteger(1);
+@@ -75,13 +79,33 @@ import java.util.concurrent.atomic.AtomicInteger;
+         }
+     }
+ 
++    // Synchronous JNI from the shell GL thread, only during a carried handoff.
++    // updateTexImage may leave the old buffer attached without throwing.
++    // Compare only within this SurfaceTexture, never across origins or clocks.
++    public synchronized boolean acquireFreshFrame() {
++        synchronized (sSurfaceTextures) {
++            if (sCurrent != this) return false;
++        }
++        try {
++            long before = mSurfaceTexture.getTimestamp();
++            mSurfaceTexture.updateTexImage();
++            long after = mSurfaceTexture.getTimestamp();
++            synchronized (sSurfaceTextures) {
++                return sCurrent == this && after > before;
++            }
++        } catch (RuntimeException failed) {
++            return false;
++        }
++    }
++
+     @CalledByNative
+     public synchronized void release() {
++        synchronized (sSurfaceTextures) {
++            if (sCurrent == this) sCurrent = null;
++            if (sSurfaceTextures.get(mHandle) == this) sSurfaceTextures.remove(mHandle);
++        }
+         try {
+             mSurfaceTexture.release();
+-            synchronized (sSurfaceTextures) {
+-                sSurfaceTextures.remove(mHandle);
+-            }
+         } catch (final Exception e) {
+             Log.w(TAG, "release() failed", e);
+         }
+@@ -105,7 +129,6 @@ import java.util.concurrent.atomic.AtomicInteger;
+         if (useCount == 0) {
+             if (mAttachedContext == 0) {
+                 release();
+-                sSurfaceTextures.remove(mHandle);
+                 return;
+             }
+         }
+-- 
+2.43.0
+
