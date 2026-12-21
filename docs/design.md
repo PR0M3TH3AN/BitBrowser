@@ -81,6 +81,9 @@ Hovered and focused look the same, so pointing shows exactly what the trigger wi
 - **Switches and choices:** the settings theme (`bb_settings_knob`, `_track`, `_choice`): ice when on, soft when off.
 - **Prompts and dialogs:** an ink panel, the title centred, an ordinary button for the way back and one primary button
   44 tall (`bb_prompt_primary`). The Airlock, permissions, Save and sign-in questions all use these (wolvic 0115).
+  The buttons sit centred under the text, the way back first. A panel is as tall as what it says, set once as it
+  opens, so its buttons never move under a controller. A line beside a tick box says what is true for the box as it
+  stands. Say what will happen, not which settings are on.
 - **The trusted panel's address bar:** the window's surface, the site's name in bold and the rest of the address soft.
   Dictate is primary, and takes the selected look while it listens.
 - **Notes:** `#102F48` fill, no edge, `#D1E3F7` text, for status and explanations, never for actions.
