@@ -272,7 +272,8 @@ stereo texture acquisition during carried navigation. See
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
-and the engine's own multisampling. 0115 is a separate change (the prompts).
+and the engine's own multisampling. Developer options, 'Faster drawing in VR
+worlds', turns this off after a restart, to compare the two. 0115 is a separate change (the prompts).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
