@@ -1,8 +1,8 @@
-From 482e3778dedad771bc11c5738da7a154efaa409a Mon Sep 17 00:00:00 2001
+From 1b4319ae898ba31597e21b4b55d3ea5166da6b0d Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 16:47:59 -0500
-Subject: [PATCH 117/121] BitBrowser: Clear empties the caches, and a switch
- for compiled code
+Subject: [PATCH] BitBrowser: Clear empties the caches, and a switch for
+ compiled code
 
 The Clear button for cached web content now empties the engine's
 caches: downloads, compiled code (chromium 0040) and shaders. Developer options gains
@@ -12,14 +12,14 @@ with and without it.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  .../wolvic/browser/api/impl/RuntimeImpl.java  | 19 +++++++++++++++++--
- .../settings/DeveloperOptionsView.java        | 14 ++++++++++++++
+ .../settings/DeveloperOptionsView.java        | 13 +++++++++++++
  .../igalia/wolvic/utils/BitBrowserPerf.java   | 14 ++++++++++++++
  app/src/main/res/layout/options_developer.xml |  6 ++++++
  app/src/main/res/values/strings.xml           |  1 +
- 5 files changed, 52 insertions(+), 2 deletions(-)
+ 5 files changed, 51 insertions(+), 2 deletions(-)
 
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
-index 1a459b0..772ba92 100644
+index 71ca763..bc6f1a7 100644
 --- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
 +++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
 @@ -37,6 +37,7 @@ import org.chromium.content_public.browser.BrowserStartupController;
@@ -50,9 +50,9 @@ index 1a459b0..772ba92 100644
      }
  
      @NonNull
-@@ -226,6 +236,11 @@ public class RuntimeImpl implements WRuntime {
-         // XRWebGLBinding stays. Remove this when the device offers layers.
-         CommandLine.getInstance().appendSwitchWithValue("disable-blink-features", "WebXRLayers");
+@@ -228,6 +238,11 @@ public class RuntimeImpl implements WRuntime {
+         if (com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(context))
+             CommandLine.getInstance().appendSwitchWithValue("disable-blink-features", "WebXRLayers");
  
 +        // BitBrowser: the engine keeps compiled code between visits (chromium 0040). Developer
 +        // options can turn that off, to measure a world with and without it.
@@ -63,19 +63,18 @@ index 1a459b0..772ba92 100644
          // built natively for requests that do not belong to a session.
          // BitBrowser: says its own name first; Wolvic's token stays for the sites
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
-index 29710b6..a8670f7 100644
+index 162f677..dc1baf2 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
-@@ -82,6 +82,8 @@ class DeveloperOptionsView extends SettingsView {
-         mBinding.fpsBadgeSwitch.setOnCheckedChangeListener((button, value, doApply) ->
+@@ -83,6 +83,7 @@ class DeveloperOptionsView extends SettingsView {
                  com.igalia.wolvic.utils.BitBrowserPerf.setBadge(getContext(), value));
  
+         setBaseLayer(com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(getContext()), false);
 +        setCodeCache(com.igalia.wolvic.utils.BitBrowserPerf.keepsCompiledCode(getContext()), false);
-+
+ 
          mBinding.performanceMonitorSwitch.setOnCheckedChangeListener(mPerformanceListener);
          setPerformance(SettingsStore.getInstance(getContext()).isPerformanceMonitorEnabled(), false);
-         // Hide Performance Monitor switch until it can handle multiple windows.
-@@ -237,6 +239,18 @@ class DeveloperOptionsView extends SettingsView {
+@@ -251,6 +252,18 @@ class DeveloperOptionsView extends SettingsView {
          }
      }
  
@@ -95,11 +94,11 @@ index 29710b6..a8670f7 100644
          mBinding.bypassCacheOnReloadSwitch.setOnCheckedChangeListener(null);
          mBinding.bypassCacheOnReloadSwitch.setValue(value, false);
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
-index f129a1a..6a57ba7 100644
+index 0720e21..00e67d2 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
-@@ -76,6 +76,20 @@ public final class BitBrowserPerf {
-         return sLastFps;
+@@ -90,6 +90,20 @@ public final class BitBrowserPerf {
+                 .putBoolean(PREF_BASE_LAYER, on).commit();
      }
  
 +    // wolvic 0117: whether the engine keeps compiled code between visits. Read at launch.
@@ -120,12 +119,12 @@ index f129a1a..6a57ba7 100644
          return BitBrowserDebugLog.enabled() || (sContext != null && badgeOn(sContext));
      }
 diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
-index f2ffb4b..15a6659 100644
+index ee2c8f3..3fe4baa 100644
 --- a/app/src/main/res/layout/options_developer.xml
 +++ b/app/src/main/res/layout/options_developer.xml
-@@ -79,6 +79,12 @@
+@@ -85,6 +85,12 @@
                      android:layout_height="wrap_content"
-                     app:description="@string/bitbrowser_fps_badge" />
+                     app:description="@string/bitbrowser_base_layer" />
  
 +                <com.igalia.wolvic.ui.views.settings.SwitchSetting
 +                    android:id="@+id/code_cache_switch"
@@ -137,17 +136,14 @@ index f2ffb4b..15a6659 100644
                      android:id="@+id/performance_monitor_switch"
                      android:layout_width="match_parent"
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 773cd6a..9d4dd01 100644
+index f002b54..2bb3bbc 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
-@@ -2821,6 +2821,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
-     <string name="bitbrowser_world_loading" translatable="false">Loading %1$d%%</string>
+@@ -2822,6 +2822,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
      <string name="bitbrowser_world_starting" translatable="false">Starting VR…</string>
+     <string name="bitbrowser_base_layer" translatable="false">Faster drawing in VR worlds</string>
      <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
 +    <string name="bitbrowser_code_cache" translatable="false">Keep compiled code between visits</string>
      <string name="bitbrowser_world_mic_on" translatable="false">This world can use your microphone.</string>
      <string name="bitbrowser_world_report" translatable="false">Report this world</string>
      <string name="bitbrowser_places_save" translatable="false">Save to Places</string>
--- 
-2.43.0
-
