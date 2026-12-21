@@ -269,6 +269,11 @@ Chromium 0038 and Wolvic 0092 pair the native interstitial with fresh
 stereo texture acquisition during carried navigation. See
 [the handoff and host checks](../docs/carry-frames.md).
 
+WebXR Layers stay hidden from pages while the headset device doesn't offer
+them (wolvic 0116). three.js picks its frame path by whether
+`XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
+and the engine's own multisampling. 0115 is a separate change (the prompts).
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
