@@ -265,6 +265,11 @@ chromium 0021 and 0023 (by chromium 0024 and 0025), wolvic 0036 (by 0043)
 and 0035's -O2 (by 0044). Wolvic 0045 turns off Android's backup and gives a
 fresh install Wolvic's developer defaults once.
 
+Prompts (alerts, confirms, text, sign-in, choice, saved logins), the shared
+dialog that the Airlock and questions in VR use, and the address bar over a
+trusted panel follow [docs/design.md](../docs/design.md) (wolvic 0115). Looks
+only: no wording or behaviour changes.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

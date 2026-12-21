@@ -79,6 +79,10 @@ Hovered and focused look the same, so pointing shows exactly what the trigger wi
 - **Ordinary button and row:** card fill and line edge; hovered `#305170` with an ice edge; pressed `#4481A1`.
 - **Navigation:** the selected item has the On fill, ice icon and text, bold.
 - **Switches and choices:** the settings theme (`bb_settings_knob`, `_track`, `_choice`): ice when on, soft when off.
+- **Prompts and dialogs:** an ink panel, the title centred, an ordinary button for the way back and one primary button
+  44 tall (`bb_prompt_primary`). The Airlock, permissions, Save and sign-in questions all use these (wolvic 0115).
+- **The trusted panel's address bar:** the window's surface, the site's name in bold and the rest of the address soft.
+  Dictate is primary, and takes the selected look while it listens.
 - **Notes:** `#102F48` fill, no edge, `#D1E3F7` text, for status and explanations, never for actions.
 - **No motion:** state changes are immediate. No sliding, fading or bouncing in the headset.
 
@@ -111,14 +115,11 @@ Hovered and focused look the same, so pointing shows exactly what the trigger wi
 
 ## Not yet in this style (to fix)
 
-- **Prompts:** alerts, confirms and permission questions (`prompt_alert`, `prompt_confirm`, `prompt_permission`)
-  still have Wolvic's old look. The download Save question and the BitLogin approval go through these.
-- **The trusted panel's address bar** (`PanelAddressWidget`, shown above BitLogin's popup and the Agents panel over a
-  world) uses flat colours: `#10141C`, `#172842` and a flat Dictate button in `#72E2FF` / `#FFC57C`. It should use the
-  address field and controls above.
+- **Small leftovers:** the date and colour pickers inside their prompts, and the old-version and voice-search dialogs,
+  keep Android's or Wolvic's own look.
 - **The home page** (`brand/home/index.html`) has its own web palette (`#04060B`, cyan `#37E6FF`, Inter and Space
   Grotesk). It is the door into Cyberspace and may stay brighter, but its search field and buttons should match the
   native ones.
 
-Screenshots are not committed. Headset screenshots of each screen above can be kept by path on the build machine
-and listed here.
+Screenshots are not committed. The native views can be drawn to pictures on a computer (Robolectric's native graphics,
+against a finished build), so a change of look is checked by eye before it reaches a headset.
