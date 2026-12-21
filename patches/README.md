@@ -269,6 +269,12 @@ Chromium 0038 and Wolvic 0092 pair the native interstitial with fresh
 stereo texture acquisition during carried navigation. See
 [the handoff and host checks](../docs/carry-frames.md).
 
+Prompts (alerts, confirms, text, sign-in, choice, saved logins), the shared
+dialog that the Airlock and questions in VR use, and the address bar over a
+trusted panel follow [docs/design.md](../docs/design.md) (wolvic 0115). The
+Airlock says what goes with you as its box is ticked, panels in VR fit what they
+say, and the Agents bar says what Dictate will do.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
