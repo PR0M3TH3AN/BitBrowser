@@ -1,0 +1,198 @@
+From a1f73dfc802f00ef92f948cf6ac4889e6a1dbe6f Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:53:15 -0500
+Subject: [PATCH 42/43] BitBrowser: worlds in VR obey the visitor's
+ anti-aliasing setting
+
+--bitbrowser-xr-samples (0, 2 or 4) reaches the page's process and sets
+the samples of XRWebGLLayer's framebuffer, which was 2 on Android. Four
+only where the GPU resolves in tile memory (EXT_multisampled_render_to_
+texture); an explicit resolve stays at two. As a world enters VR the
+console says which route it took, its size and its samples.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../renderer/modules/xr/xr_webgl_binding.cc   | 12 +++++++++
+ .../renderer/modules/xr/xr_webgl_layer.cc     | 13 ++++++++++
+ .../graphics/gpu/xr_webgl_drawing_buffer.cc   | 26 +++++++++++++++++++
+ .../graphics/gpu/xr_webgl_drawing_buffer.h    |  5 ++++
+ wolvic/wolvic_content_browser_client.cc       | 11 ++++++++
+ 5 files changed, 67 insertions(+)
+
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+index 4edb2ca316..78729decfa 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_binding.cc
+@@ -11,6 +11,7 @@
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_xr_eye.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_xr_projection_layer_init.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_xr_quad_layer_init.h"
++#include "third_party/blink/renderer/core/inspector/console_message.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_rendering_context_base.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_texture.h"
+ #include "third_party/blink/renderer/modules/webgl/webgl_unowned_texture.h"
+@@ -39,6 +40,7 @@
+ #include "third_party/blink/renderer/modules/xr/xr_webgl_swap_chain.h"
+ #include "third_party/blink/renderer/modules/xr/xr_webgl_texture_array_swap_chain.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/extensions_3d_util.h"
+ #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+ #include "ui/gfx/geometry/size.h"
+@@ -226,6 +228,16 @@ XRProjectionLayer* XRWebGLBinding::createProjectionLayer(
+ 
+   gfx::Size texture_size = gfx::ToFlooredSize(scaled_size);
+ 
++  // BitBrowser: how this world is drawn, said once as it enters VR.
++  session()->GetExecutionContext()->AddConsoleMessage(
++      MakeGarbageCollected<ConsoleMessage>(
++          mojom::blink::ConsoleMessageSource::kRendering,
++          mojom::blink::ConsoleMessageLevel::kInfo,
++          StrCat({"BitBrowser draws this world on a projection layer, ",
++                  String::Number(texture_size.width()), " x ",
++                  String::Number(texture_size.height()),
++                  ", samples as the page chooses"})));
++
+   XRWebGLSwapChain* color_swap_chain = CreateColorSwapchain(
+       init->colorFormat(), texture_size, init->textureType(), final_layout,
+       init->clearOnAccess());
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+index 92ada0b9d9..8f80538faf 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+@@ -22,6 +22,7 @@
+ #include "third_party/blink/renderer/modules/xr/xr_viewport.h"
+ #include "third_party/blink/renderer/modules/xr/xr_webgl_frame_transport_context_impl.h"
+ #include "third_party/blink/renderer/platform/bindings/exception_state.h"
++#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/geometry/size_conversions.h"
+@@ -149,6 +150,18 @@ XRWebGLLayer* XRWebGLLayer::Create(XRSession* session,
+     return nullptr;
+   }
+ 
++  // BitBrowser: how this world is drawn, said once as it enters VR.
++  session->GetExecutionContext()->AddConsoleMessage(
++      MakeGarbageCollected<ConsoleMessage>(
++          mojom::blink::ConsoleMessageSource::kRendering,
++          mojom::blink::ConsoleMessageLevel::kInfo,
++          StrCat({"BitBrowser draws this world on the base layer, ",
++                  String::Number(desired_size.width()), " x ",
++                  String::Number(desired_size.height()), ", samples ",
++                  String::Number(drawing_buffer->sample_count()),
++                  drawing_buffer->resolves_in_place() ? ", resolved in place"
++                                                      : ""})));
++
+   auto* result = MakeGarbageCollected<XRWebGLLayer>(
+       session, webgl_context, std::move(drawing_buffer), framebuffer,
+       framebuffer_scale, ignore_depth_values);
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index 0fb55e81f7..f72489abcc 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -4,9 +4,11 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h"
+ 
++#include "base/command_line.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
++#include "base/strings/string_number_conversions.h"
+ #include "build/build_config.h"
+ #include "components/viz/common/resources/shared_image_format.h"
+ #include "gpu/GLES2/gl2extchromium.h"
+@@ -27,6 +29,20 @@
+ 
+ namespace {
+ 
++// BitBrowser: how many samples a world in VR gets, from the visitor's setting:
++// 0 (none), 2 or 4. -1 when it isn't said.
++int SamplesFromVisitor() {
++  int samples = -1;
++  if (!base::StringToInt(
++          base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++              "bitbrowser-xr-samples"),
++          &samples) ||
++      (samples != 0 && samples != 2 && samples != 4)) {
++    return -1;
++  }
++  return samples;
++}
++
+ class ScopedPixelLocalStorageInterrupt {
+  public:
+   explicit ScopedPixelLocalStorageInterrupt(
+@@ -184,6 +200,11 @@ bool XRWebGLDrawingBuffer::Initialize(const gfx::Size& size,
+   gl->GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size_);
+   DVLOG(2) << __func__ << ": max_texture_size_=" << max_texture_size_;
+ 
++  const int visitor_samples = SamplesFromVisitor();
++  if (visitor_samples == 0) {
++    use_multisampling = false;
++  }
++
+   // Check context capabilities
+   int max_sample_count = 0;
+   anti_aliasing_mode_ = kNone;
+@@ -212,6 +233,11 @@ bool XRWebGLDrawingBuffer::Initialize(const gfx::Size& size,
+ #else
+   sample_count_ = std::min(4, max_sample_count);
+ #endif
++  // BitBrowser: four samples only where the GPU resolves them in its own tile
++  // memory, so nothing more is stored; an explicit resolve keeps the above.
++  if (visitor_samples > 0 && (visitor_samples == 2 || resolves_in_place())) {
++    sample_count_ = std::min(visitor_samples, max_sample_count);
++  }
+ 
+   Resize(size);
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+index 535444c34c..6ac81cdbcd 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+@@ -38,6 +38,11 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+   const gfx::Size& size() const { return size_; }
+ 
+   bool antialias() const { return anti_aliasing_mode_ != kNone; }
++  // BitBrowser: for the log line said once as a world enters VR.
++  int sample_count() const { return antialias() ? sample_count_ : 0; }
++  bool resolves_in_place() const {
++    return anti_aliasing_mode_ == kMSAAImplicitResolve;
++  }
+   bool depth() const { return depth_; }
+   bool stencil() const { return stencil_; }
+   bool alpha() const { return alpha_; }
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index 194466cb41..7e768e2472 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -42,6 +42,9 @@ WolvicContentBrowserClient* g_instance = nullptr;
+ // Turns the compiled-code cache off, to measure with and without it.
+ constexpr char kNoCodeCacheSwitch[] = "bitbrowser-no-code-cache";
+ 
++// Samples for worlds in VR: 0, 2 or 4 (read in xr_webgl_drawing_buffer.cc).
++constexpr char kXrSamplesSwitch[] = "bitbrowser-xr-samples";
++
+ // The most each of the two caches (JavaScript, WebAssembly) may hold on disk.
+ constexpr int kCodeCacheBytes = 64 * 1024 * 1024;
+ 
+@@ -96,6 +99,14 @@ void WolvicContentBrowserClient::AppendExtraCommandLineSwitches(
+     int child_process_id) {
+   bitbrowser::NswpMeterImpl::AppendSwitch(command_line);
+   bitbrowser::AppendScanSwitch(command_line);
++  // chromium 0042: the anti-aliasing the visitor chose for worlds in VR.
++  const base::CommandLine& own = *base::CommandLine::ForCurrentProcess();
++  if (own.HasSwitch(kXrSamplesSwitch) &&
++      command_line->GetSwitchValueASCII(switches::kProcessType) ==
++          switches::kRendererProcess) {
++    command_line->AppendSwitchASCII(kXrSamplesSwitch,
++                                    own.GetSwitchValueASCII(kXrSamplesSwitch));
++  }
+   // chromium 0033: whether BitLogin's frames have their saved data in every
+   // world, for BitLogin's own pages to read (nswp.storageAccess).
+   if (command_line->GetSwitchValueASCII(switches::kProcessType) ==
+-- 
+2.43.0
+

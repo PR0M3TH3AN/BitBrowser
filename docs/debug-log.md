@@ -71,7 +71,12 @@ Nothing new leaves the headset: these lines go only where the log goes.
 - **The headset's counters** (XR_META_performance_metrics) are asked for only when the log was on when
   BitBrowser started: turning the log on later gives the frame rate and Android's numbers at once, and the
   counters after a restart. The first `perf counters …` line lists every counter the headset offers.
-- **Not yet:** a counter on screen (from the "..." menu), and the engine's page processes' memory.
+- **`memory`, every 15 seconds (wolvic 0118):** each process, private/resident MB: `browser=310/471 page=280/402 gpu=95/160`.
+- **`BitBrowser door: press to first frame … ms` (wolvic 0118):** from the trigger's press to the next world's first
+  drawn frame, on one clock, with the part before the old page left and the part after.
+- **`BitBrowser draws this world on …` (chromium 0042):** a console line as a world enters VR, with its route, size
+  and samples. The one `BitBrowser gpu:` line names the renderer, which shows ANGLE's backend (chromium 0041).
+- **Not yet:** a counter on screen (from the "..." menu).
 
 ## Sending it out (the Quest blocks the server)
 

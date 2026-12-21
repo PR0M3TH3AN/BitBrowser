@@ -1,0 +1,225 @@
+From 27be7074b187fc94ecf2c91bf015bdd52648a400 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:47:00 -0500
+Subject: [PATCH 40/43] BitBrowser: keep compiled JavaScript and WebAssembly
+ between visits
+
+GetGeneratedCodeCacheSettings was never answered, so Chromium kept no
+compiled code and each visit compiled a world's scripts again. On now, at
+most 64 MB for JavaScript and 64 MB for WebAssembly, never in a private
+window; --bitbrowser-no-code-cache turns it off to measure. ClearCaches
+empties downloads, compiled code and shaders for the app's Clear button,
+and leaves cookies and sites' saved data alone.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../chromium/wolvic/WolvicBrowserContext.java | 11 ++++
+ wolvic/wolvic_browser_context.cc              | 58 +++++++++++++++++++
+ wolvic/wolvic_content_browser_client.cc       | 22 +++++++
+ wolvic/wolvic_content_browser_client.h        |  4 ++
+ 4 files changed, 95 insertions(+)
+
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java b/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
+index 3571c849b9..2b7281d07d 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
+@@ -8,6 +8,7 @@ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JNINamespace;
+ import org.jni_zero.NativeMethods;
+ 
++import org.chromium.base.Callback;
+ import org.chromium.content_public.browser.BrowserContextHandle;
+ import org.chromium.content_public.browser.RenderFrameHost;
+ import org.chromium.content_public.browser.WebContents;
+@@ -43,6 +44,15 @@ public class WolvicBrowserContext implements BrowserContextHandle {
+         mNativeWolvicBrowserContext = 0;
+     }
+ 
++    /**
++     * BitBrowser (chromium 0040): empties what is kept only to load pages faster: downloads,
++     * compiled code and compiled shaders. Cookies and what sites saved stay. UI thread; the
++     * callback gets whether all of it went.
++     */
++    public static void clearCaches(Callback<Boolean> done) {
++        WolvicBrowserContextJni.get().clearCaches(done);
++    }
++
+     @Override
+     public long getNativeBrowserContextPointer() {
+         return WolvicBrowserContextJni.get().getBrowserContextPointer(
+@@ -53,5 +63,6 @@ public class WolvicBrowserContext implements BrowserContextHandle {
+     public interface Natives {
+         Object fromWebContents(WebContents webContents);
+         long getBrowserContextPointer(long nativeWolvicBrowserContext);
++        void clearCaches(Callback<Boolean> done);
+     }
+ }
+diff --git a/wolvic/wolvic_browser_context.cc b/wolvic/wolvic_browser_context.cc
+index 1d29a82111..e2055244d6 100644
+--- a/wolvic/wolvic_browser_context.cc
++++ b/wolvic/wolvic_browser_context.cc
+@@ -6,12 +6,17 @@
+ 
+ #include <memory>
+ #include <utility>
++#include <vector>
+ 
++#include "base/android/callback_android.h"
++#include "base/barrier_callback.h"
+ #include "base/command_line.h"
+ #include "base/environment.h"
+ #include "base/files/file_util.h"
+ #include "base/functional/bind.h"
++#include "base/functional/callback.h"
+ #include "base/logging.h"
++#include "base/memory/raw_ptr.h"
+ #include "base/path_service.h"
+ #include "base/threading/thread.h"
+ #include "build/build_config.h"
+@@ -41,6 +46,7 @@
+ #include "components/visitedlink/browser/visitedlink_writer.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/browsing_data_remover.h"
+ #include "content/public/browser/network_service_instance.h"
+ #include "content/public/browser/origin_trials_controller_delegate.h"
+ #include "content/public/browser/storage_partition.h"
+@@ -58,10 +64,43 @@
+ #include "wolvic/browser/autocomplete/wolvic_password_store_backend.h"
+ #include "wolvic/browser/downloads/wolvic_download_manager_delegate.h"
+ #include "wolvic/jni_headers/WolvicBrowserContext_jni.h"
++#include "wolvic/wolvic_content_browser_client.h"
+ #include "wolvic/wolvic_permission_manager.h"
+ 
+ namespace wolvic {
+ 
++namespace {
++
++// Clears one context's caches, answers, and deletes itself.
++class CacheClearer : public content::BrowsingDataRemover::Observer {
++ public:
++  CacheClearer(content::BrowserContext* context,
++               base::OnceCallback<void(bool)> done)
++      : remover_(context->GetBrowsingDataRemover()), done_(std::move(done)) {
++    remover_->AddObserver(this);
++    remover_->RemoveAndReply(
++        base::Time(), base::Time::Max(),
++        content::BrowsingDataRemover::DATA_TYPE_CACHE,
++        content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
++            content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB,
++        this);
++  }
++
++  void OnBrowsingDataRemoverDone(uint64_t failed_data_types) override {
++    remover_->RemoveObserver(this);
++    std::move(done_).Run(failed_data_types == 0);
++    delete this;
++  }
++
++ private:
++  ~CacheClearer() override = default;
++
++  raw_ptr<content::BrowsingDataRemover> remover_;
++  base::OnceCallback<void(bool)> done_;
++};
++
++}  // namespace
++
+ WolvicBrowserContext::WolvicBrowserContext(const base::FilePath& path,
+                                            bool off_the_record)
+       : off_the_record_(off_the_record),
+@@ -400,4 +439,23 @@ JNI_WolvicBrowserContext_FromWebContents(
+       ->GetJavaObject();
+ }
+ 
++// static
++void JNI_WolvicBrowserContext_ClearCaches(
++    JNIEnv* env,
++    const base::android::JavaRef<jobject>& jdone) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  base::android::ScopedJavaGlobalRef<jobject> done(env, jdone);
++  auto* client = WolvicContentBrowserClient::Get();
++  auto both = base::BarrierCallback<bool>(
++      2, base::BindOnce(
++             [](base::android::ScopedJavaGlobalRef<jobject> done,
++                std::vector<bool> cleared) {
++               base::android::RunBooleanCallbackAndroid(
++                   done, cleared[0] && cleared[1]);
++             },
++             std::move(done)));
++  new CacheClearer(client->browser_context(), both);
++  new CacheClearer(client->off_the_record_browser_context(), both);
++}
++
+ }  // namespace wolvic
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index a586aa974b..194466cb41 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -5,12 +5,15 @@
+ #include "wolvic/wolvic_content_browser_client.h"
+ #include <memory>
+ 
++#include "base/command_line.h"
++#include "base/files/file_path.h"
+ #include "base/path_service.h"
+ #include "components/autofill/content/browser/content_autofill_driver_factory.h"
+ #include "components/cdm/browser/media_drm_storage_impl.h"
+ #include "components/embedder_support/user_agent_utils.h"
+ #include "components/password_manager/content/browser/content_password_manager_driver_factory.h"
+ #include "components/prefs/pref_service.h"
++#include "content/public/browser/generated_code_cache_settings.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_process_host.h"
+ #include "content/public/common/content_switches.h"
+@@ -36,6 +39,12 @@ namespace {
+ 
+ WolvicContentBrowserClient* g_instance = nullptr;
+ 
++// Turns the compiled-code cache off, to measure with and without it.
++constexpr char kNoCodeCacheSwitch[] = "bitbrowser-no-code-cache";
++
++// The most each of the two caches (JavaScript, WebAssembly) may hold on disk.
++constexpr int kCodeCacheBytes = 64 * 1024 * 1024;
++
+ void CreateOriginId(cdm::MediaDrmStorageImpl::OriginIdObtainedCB callback) {
+   std::move(callback).Run(true, base::UnguessableToken::Create());
+ }
+@@ -100,6 +109,19 @@ void WolvicContentBrowserClient::AppendExtraCommandLineSwitches(
+   }
+ }
+ 
++content::GeneratedCodeCacheSettings
++WolvicContentBrowserClient::GetGeneratedCodeCacheSettings(
++    content::BrowserContext* context) {
++  // A private window's storage is in memory, where content keeps no code cache
++  // either; said here as well so that it doesn't rest on that alone.
++  if (context->IsOffTheRecord() ||
++      base::CommandLine::ForCurrentProcess()->HasSwitch(kNoCodeCacheSwitch)) {
++    return content::GeneratedCodeCacheSettings(false, 0, base::FilePath());
++  }
++  return content::GeneratedCodeCacheSettings(true, kCodeCacheBytes,
++                                             context->GetPath());
++}
++
+ // static
+ WolvicContentBrowserClient* WolvicContentBrowserClient::Get() {
+   return g_instance;
+diff --git a/wolvic/wolvic_content_browser_client.h b/wolvic/wolvic_content_browser_client.h
+index 23ac509a79..3025e28b7d 100644
+--- a/wolvic/wolvic_content_browser_client.h
++++ b/wolvic/wolvic_content_browser_client.h
+@@ -48,6 +48,10 @@ class WolvicContentBrowserClient : public content::ContentBrowserClient {
+       network::mojom::NetworkContextParams* network_context_params,
+       cert_verifier::mojom::CertVerifierCreationParams*
+           cert_verifier_creation_params) override;
++  // BitBrowser (chromium 0040): compiled JavaScript and WebAssembly are kept
++  // between visits, except in private windows.
++  content::GeneratedCodeCacheSettings GetGeneratedCodeCacheSettings(
++      content::BrowserContext* context) override;
+   std::unique_ptr<content::BrowserMainParts> CreateBrowserMainParts(
+       bool is_integration_test) override;
+   std::unique_ptr<content::DevToolsManagerDelegate>
+-- 
+2.43.0
+

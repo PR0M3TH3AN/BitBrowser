@@ -1,0 +1,210 @@
+From 5a70457bab18af4fdd1a0eeedb0ac989dc523555 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:53:58 -0500
+Subject: [PATCH 43/43] BitBrowser: clear what sites saved, for all of them or
+ for one
+
+clearAllSiteData removes cookies and saved data in normal and private
+windows; clearOneSite does what the Clear-Site-Data header does for one
+address. The app asks first (wolvic 0120). Clearing the caches shares the
+same helper.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../chromium/wolvic/WolvicBrowserContext.java | 19 ++++
+ wolvic/wolvic_browser_context.cc              | 93 +++++++++++++++----
+ 2 files changed, 93 insertions(+), 19 deletions(-)
+
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java b/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
+index e30ae7c189..df7d14ee73 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
+@@ -53,6 +53,23 @@ public class WolvicBrowserContext implements BrowserContextHandle {
+         WolvicBrowserContextJni.get().clearCaches(done);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0043): removes every site's cookies and saved data, in normal and
++     * private windows. It signs the visitor out everywhere and can't be undone: ask first. UI
++     * thread; the callback gets whether all of it went.
++     */
++    public static void clearAllSiteData(Callback<Boolean> done) {
++        WolvicBrowserContextJni.get().clearAllSiteData(done);
++    }
++
++    /**
++     * BitBrowser (chromium 0043): the same for the site at {@code url} alone, in normal windows:
++     * what its origin saved, and the cookies of its whole domain. False if it isn't a web address.
++     */
++    public static void clearOneSite(String url, Callback<Boolean> done) {
++        WolvicBrowserContextJni.get().clearOneSite(url, done);
++    }
++
+     /**
+      * BitBrowser (chromium 0041): each process's memory, for the debug log, as in
+      * "browser=310/471 page=280/402 gpu=95/160": private / resident, in MB, one "page" for each
+@@ -73,6 +90,8 @@ public class WolvicBrowserContext implements BrowserContextHandle {
+         Object fromWebContents(WebContents webContents);
+         long getBrowserContextPointer(long nativeWolvicBrowserContext);
+         void clearCaches(Callback<Boolean> done);
++        void clearAllSiteData(Callback<Boolean> done);
++        void clearOneSite(String url, Callback<Boolean> done);
+         void readProcessMemory(Callback<String> done);
+     }
+ }
+diff --git a/wolvic/wolvic_browser_context.cc b/wolvic/wolvic_browser_context.cc
+index 8294744665..be9fe1f357 100644
+--- a/wolvic/wolvic_browser_context.cc
++++ b/wolvic/wolvic_browser_context.cc
+@@ -5,10 +5,12 @@
+ #include "wolvic/wolvic_browser_context.h"
+ 
+ #include <memory>
++#include <optional>
+ #include <utility>
+ #include <vector>
+ 
+ #include "base/android/callback_android.h"
++#include "base/android/jni_string.h"
+ #include "base/barrier_callback.h"
+ #include "base/command_line.h"
+ #include "base/environment.h"
+@@ -49,6 +51,7 @@
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
+ #include "content/public/browser/browsing_data_remover.h"
++#include "content/public/browser/clear_site_data_utils.h"
+ #include "content/public/browser/network_service_instance.h"
+ #include "content/public/browser/origin_trials_controller_delegate.h"
+ #include "content/public/browser/storage_partition.h"
+@@ -63,6 +66,9 @@
+ #include "content/test/mock_reduce_accept_language_controller_delegate.h"
+ #include "services/resource_coordinator/public/cpp/memory_instrumentation/memory_instrumentation.h"
+ #include "third_party/blink/public/common/origin_trials/trial_token_validator.h"
++#include "third_party/blink/public/common/storage_key/storage_key.h"
++#include "url/gurl.h"
++#include "url/origin.h"
+ #include "wolvic/browser/autocomplete/wolvic_image_decoder.h"
+ #include "wolvic/browser/autocomplete/wolvic_password_store_backend.h"
+ #include "wolvic/browser/downloads/wolvic_download_manager_delegate.h"
+@@ -74,16 +80,16 @@ namespace wolvic {
+ 
+ namespace {
+ 
+-// Clears one context's caches, answers, and deletes itself.
+-class CacheClearer : public content::BrowsingDataRemover::Observer {
++// Clears kinds of data in one context, answers, and deletes itself.
++class DataClearer : public content::BrowsingDataRemover::Observer {
+  public:
+-  CacheClearer(content::BrowserContext* context,
+-               base::OnceCallback<void(bool)> done)
++  DataClearer(content::BrowserContext* context,
++              content::BrowsingDataRemover::DataType types,
++              base::OnceCallback<void(bool)> done)
+       : remover_(context->GetBrowsingDataRemover()), done_(std::move(done)) {
+     remover_->AddObserver(this);
+     remover_->RemoveAndReply(
+-        base::Time(), base::Time::Max(),
+-        content::BrowsingDataRemover::DATA_TYPE_CACHE,
++        base::Time(), base::Time::Max(), types,
+         content::BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB |
+             content::BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB,
+         this);
+@@ -96,12 +102,31 @@ class CacheClearer : public content::BrowsingDataRemover::Observer {
+   }
+ 
+  private:
+-  ~CacheClearer() override = default;
++  ~DataClearer() override = default;
+ 
+   raw_ptr<content::BrowsingDataRemover> remover_;
+   base::OnceCallback<void(bool)> done_;
+ };
+ 
++// Clears `types` in the visitor's normal and private windows; `jdone` hears
++// whether all of it went.
++void ClearInBothContexts(JNIEnv* env,
++                         content::BrowsingDataRemover::DataType types,
++                         const base::android::JavaRef<jobject>& jdone) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  auto* client = WolvicContentBrowserClient::Get();
++  auto both = base::BarrierCallback<bool>(
++      2, base::BindOnce(
++             [](base::android::ScopedJavaGlobalRef<jobject> done,
++                std::vector<bool> cleared) {
++               base::android::RunBooleanCallbackAndroid(
++                   done, cleared[0] && cleared[1]);
++             },
++             base::android::ScopedJavaGlobalRef<jobject>(env, jdone)));
++  new DataClearer(client->browser_context(), types, both);
++  new DataClearer(client->off_the_record_browser_context(), types, both);
++}
++
+ std::string DescribeProcessMemory(
+     const memory_instrumentation::GlobalMemoryDump* dump) {
+   using memory_instrumentation::mojom::ProcessType;
+@@ -477,19 +502,49 @@ JNI_WolvicBrowserContext_FromWebContents(
+ void JNI_WolvicBrowserContext_ClearCaches(
+     JNIEnv* env,
+     const base::android::JavaRef<jobject>& jdone) {
++  ClearInBothContexts(env, content::BrowsingDataRemover::DATA_TYPE_CACHE,
++                      jdone);
++}
++
++// static
++void JNI_WolvicBrowserContext_ClearAllSiteData(
++    JNIEnv* env,
++    const base::android::JavaRef<jobject>& jdone) {
++  ClearInBothContexts(
++      env,
++      content::BrowsingDataRemover::DATA_TYPE_COOKIES |
++          content::BrowsingDataRemover::DATA_TYPE_DOM_STORAGE |
++          content::BrowsingDataRemover::DATA_TYPE_DEVICE_BOUND_SESSIONS,
++      jdone);
++}
++
++// static
++void JNI_WolvicBrowserContext_ClearOneSite(
++    JNIEnv* env,
++    const base::android::JavaRef<jstring>& jurl,
++    const base::android::JavaRef<jobject>& jdone) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+-  base::android::ScopedJavaGlobalRef<jobject> done(env, jdone);
+-  auto* client = WolvicContentBrowserClient::Get();
+-  auto both = base::BarrierCallback<bool>(
+-      2, base::BindOnce(
+-             [](base::android::ScopedJavaGlobalRef<jobject> done,
+-                std::vector<bool> cleared) {
+-               base::android::RunBooleanCallbackAndroid(
+-                   done, cleared[0] && cleared[1]);
+-             },
+-             std::move(done)));
+-  new CacheClearer(client->browser_context(), both);
+-  new CacheClearer(client->off_the_record_browser_context(), both);
++  const GURL url(base::android::ConvertJavaStringToUTF8(env, jurl));
++  if (!url.SchemeIsHTTPOrHTTPS()) {
++    base::android::RunBooleanCallbackAndroid(jdone, false);
++    return;
++  }
++  // As the Clear-Site-Data header does it: storage for this origin, cookies for
++  // its whole registrable domain.
++  content::ClearSiteData(
++      WolvicContentBrowserClient::Get()->browser_context()->GetWeakPtr(),
++      /*storage_partition_config=*/std::nullopt, url::Origin::Create(url),
++      {content::ClearSiteDataType::kCookies,
++       content::ClearSiteDataType::kStorage,
++       content::ClearSiteDataType::kCache},
++      /*storage_buckets_to_remove=*/{}, /*avoid_closing_connections=*/false,
++      /*cookie_partition_key=*/std::nullopt, /*storage_key=*/std::nullopt,
++      /*partitioned_state_allowed_only=*/false,
++      base::BindOnce(
++          [](base::android::ScopedJavaGlobalRef<jobject> done) {
++            base::android::RunBooleanCallbackAndroid(done, true);
++          },
++          base::android::ScopedJavaGlobalRef<jobject>(env, jdone)));
+ }
+ 
+ // static
+-- 
+2.43.0
+

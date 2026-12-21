@@ -1,0 +1,232 @@
+From 6bce28169bd74ed4ca159641624cd11b6aa89c79 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:54:25 -0500
+Subject: [PATCH 120/121] BitBrowser: clearing cookies and site data works, for
+ every site or one
+
+Settings, Privacy, Cookies & Site Data did nothing on this engine. It now
+asks first, saying that it signs you out everywhere and can lose a key or
+guest identity kept only in this browser, with the safe answer first. Menu,
+Browser gets Clear this site's data for the page that is open.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/RuntimeImpl.java  | 40 ++++++++++++++++---
+ .../igalia/wolvic/browser/api/WRuntime.java   | 10 +++++
+ .../wolvic/browser/engine/SessionStore.java   | 20 +++++++++-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 21 ++++++++++
+ .../widgets/settings/PrivacyOptionsView.java  | 21 ++++++++--
+ app/src/main/res/values/strings.xml           |  7 ++++
+ 6 files changed, 108 insertions(+), 11 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index bd2000d..e6b4d1e 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -78,14 +78,44 @@ public class RuntimeImpl implements WRuntime {
+     @NonNull
+     @Override
+     public WResult<Void> clearData(long flags) {
+-        // BitBrowser (wolvic 0117): the caches (downloads, compiled code, shaders), for the Clear
+-        // buttons in Settings, Privacy. TODO: cookies and what sites saved.
+-        if ((flags & ClearFlags.NETWORK_CACHE) == 0 || !mIsReady) {
++        // BitBrowser (wolvic 0117, 0120), for the Clear buttons in Settings, Privacy: the caches
++        // (downloads, compiled code, shaders), and what sites saved with their cookies.
++        boolean caches = (flags & ClearFlags.NETWORK_CACHE) != 0;
++        boolean sites = (flags & ClearFlags.COOKIES) != 0;
++        if (!mIsReady || !(caches || sites)) {
+             return WResult.fromValue(null);
+         }
+         WResult<Void> result = WResult.create();
+-        WolvicBrowserContext.clearCaches(all -> {
+-            if (!all) Log.w(LOGTAG, "Some of the cache couldn't be cleared");
++        Runnable clearSites = () -> {
++            if (!sites) {
++                result.complete(null);
++                return;
++            }
++            WolvicBrowserContext.clearAllSiteData(all -> {
++                if (!all) Log.w(LOGTAG, "Some of what sites saved couldn't be cleared");
++                result.complete(null);
++            });
++        };
++        if (caches) {
++            WolvicBrowserContext.clearCaches(all -> {
++                if (!all) Log.w(LOGTAG, "Some of the cache couldn't be cleared");
++                clearSites.run();
++            });
++        } else {
++            clearSites.run();
++        }
++        return result;
++    }
++
++    @NonNull
++    @Override
++    public WResult<Void> clearSite(@NonNull String url) {
++        if (!mIsReady) {
++            return WResult.fromValue(null);
++        }
++        WResult<Void> result = WResult.create();
++        WolvicBrowserContext.clearOneSite(url, done -> {
++            if (!done) Log.w(LOGTAG, "That site's data couldn't be cleared");
+             result.complete(null);
+         });
+         return result;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WRuntime.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WRuntime.java
+index 32bdf16..f7e80a3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WRuntime.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WRuntime.java
+@@ -110,6 +110,16 @@ public interface WRuntime {
+     @NonNull
+     WResult<Void> clearData(final @StorageControllerClearFlags long flags);
+ 
++    /**
++     * BitBrowser (wolvic 0120): removes what the site at {@code url} saved in normal windows, and
++     * the cookies of its whole domain. Can't be undone: ask first.
++     */
++    @UiThread
++    @NonNull
++    default WResult<Void> clearSite(@NonNull String url) {
++        return WResult.fromValue(null);
++    }
++
+     /**
+      * BitBrowser (wolvic 0118): each engine process's memory as one line, for the debug log. Not
+      * called back when the engine can't say.
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index d296869..6d2240c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -470,14 +470,30 @@ public class SessionStore implements
+     }
+ 
+     public void clearCache(long clearFlags) {
++        clearAndReopen(session -> true, () -> mRuntime.clearData(clearFlags));
++    }
++
++    /**
++     * BitBrowser (wolvic 0120): what the site at {@code url} saved, and its cookies. Its own tabs
++     * close while that happens, so that no open page writes its copy back, and open again after.
++     */
++    public void clearSite(@NonNull String url) {
++        String host = android.net.Uri.parse(url).getHost();
++        clearAndReopen(session -> !session.isPrivateMode() && host != null && session.getCurrentUri() != null
++                        && host.equalsIgnoreCase(android.net.Uri.parse(session.getCurrentUri()).getHost()),
++                () -> mRuntime.clearSite(url));
++    }
++
++    private void clearAndReopen(@NonNull java.util.function.Predicate<Session> which,
++                                @NonNull java.util.function.Supplier<WResult<Void>> clear) {
+         LinkedList<Session> activeSession = new LinkedList<>();
+         for (Session session: mSessions) {
+-            if (session.getWSession() != null) {
++            if (session.getWSession() != null && which.test(session)) {
+                 session.suspend();
+                 activeSession.add(session);
+             }
+         }
+-        mRuntime.clearData(clearFlags).then(aVoid -> {
++        clear.get().then(aVoid -> {
+             for (Session session: activeSession) {
+                 session.recreateSession();
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 190a5ab..ac09fa9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1380,6 +1380,20 @@ final class BitMenuView extends LinearLayout {
+     }
+ 
+ 
++    /** wolvic 0120: one site's data, after asking; the safe answer comes first. */
++    private void askToClearSite(String url,String site) {
++        WindowWidget window=activity.getWindows().getFocusedWindow();
++        if(window==null) return;
++        window.showConfirmPrompt(activity.getString(R.string.bitbrowser_clear_site_title,site),
++                activity.getString(R.string.bitbrowser_clear_site_body,site),
++                new String[]{activity.getString(R.string.bitbrowser_clear_keep),
++                        activity.getString(R.string.bitbrowser_clear_site_yes)},
++                (index,isChecked)->{
++                    if(index==com.igalia.wolvic.ui.widgets.dialogs.PromptDialogWidget.POSITIVE)
++                        SessionStore.get().clearSite(url);
++                });
++    }
++
+     private void browser() {
+         if(host.panelSource!=null) { pagePanel(); return; }
+         if(vr) {
+@@ -1417,6 +1431,13 @@ final class BitMenuView extends LinearLayout {
+         }
+         item(bb_tabs,"Manage tabs","All open tabs",()->host.runAction(host.tabs));
+         if (!privateMode) {
++            Session here=windows.getFocusedWindow()!=null?windows.getFocusedWindow().getSession():null;
++            String at=here!=null?here.getCurrentUri():null;
++            String site=at!=null && at.matches("(?i)https?://.*")?android.net.Uri.parse(at).getHost():null;
++            if (!TextUtils.isEmpty(site)) {
++                item(bb_x,"Clear this site’s data","Sign out of "+site+" and remove what it saved",
++                        ()->host.runAction(()->askToClearSite(at,site)));
++            }
+             item(bb_bookmark,"Bookmarks","Saved pages",()->host.runAction(windows::onBookmarksClicked));
+             item(bb_history,"History","Recently visited pages",()->host.runAction(() ->
+                     windows.getFocusedWindow().showLibrary(Windows.ContentType.HISTORY)));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+index 22c2c4e..5d68ae4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+@@ -26,6 +26,7 @@ import com.igalia.wolvic.databinding.OptionsPrivacyBinding;
+ import com.igalia.wolvic.search.SearchEngineWrapper;
+ import com.igalia.wolvic.ui.views.settings.RadioGroupSetting;
+ import com.igalia.wolvic.ui.views.settings.SwitchSetting;
++import com.igalia.wolvic.ui.widgets.dialogs.PromptDialogWidget;
+ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+ import com.igalia.wolvic.ui.widgets.WindowWidget;
+@@ -74,10 +75,22 @@ class PrivacyOptionsView extends SettingsView {
+         mBinding.showPrivacyButton.setVisibility(View.GONE);
+ 
+         mBinding.clearCookiesSite.setOnClickListener(v -> {
+-            SessionStore.get().clearCache(
+-                    WRuntime.ClearFlags.SITE_DATA |
+-                            WRuntime.ClearFlags.COOKIES |
+-                            WRuntime.ClearFlags.SITE_SETTINGS);
++            // BitBrowser (wolvic 0120): it works now, so it asks first; the safe answer comes first.
++            mWidgetManager.getFocusedWindow().showConfirmPrompt(
++                    getContext().getString(R.string.bitbrowser_clear_sites_title),
++                    getContext().getString(R.string.bitbrowser_clear_sites_body),
++                    new String[]{
++                            getContext().getString(R.string.bitbrowser_clear_keep),
++                            getContext().getString(R.string.bitbrowser_clear_sites_yes),
++                    },
++                    (index, isChecked) -> {
++                        if (index == PromptDialogWidget.POSITIVE) {
++                            SessionStore.get().clearCache(
++                                    WRuntime.ClearFlags.SITE_DATA |
++                                            WRuntime.ClearFlags.COOKIES |
++                                            WRuntime.ClearFlags.SITE_SETTINGS);
++                        }
++                    });
+         });
+ 
+         mBinding.clearWebContent.setOnClickListener(v -> {
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 9d4dd01..e98a4cf 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2802,6 +2802,13 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_forget_answers_button" translatable="false">Forget</string>
+     <string name="bitbrowser_menu_show_toolbar" translatable="false">Show toolbar</string>
+     <string name="bitbrowser_menu_hide_toolbar" translatable="false">Hide toolbar</string>
++    <string name="bitbrowser_clear_keep" translatable="false">Keep it</string>
++    <string name="bitbrowser_clear_sites_title" translatable="false">Clear every site\'s data?</string>
++    <string name="bitbrowser_clear_sites_body" translatable="false">This signs you out of every site and removes what they saved in BitBrowser. It can\'t be undone.&lt;br>&lt;br>Some sites keep a key or an identity only in this browser, such as who you are as a guest in BitPortal. Those are lost for good.&lt;br>&lt;br>To clear one site, open it, then choose Menu, Browser, Clear this site\'s data.</string>
++    <string name="bitbrowser_clear_sites_yes" translatable="false">Clear all</string>
++    <string name="bitbrowser_clear_site_title" translatable="false">Clear data for %1$s?</string>
++    <string name="bitbrowser_clear_site_body" translatable="false">This signs you out of %1$s, and of other sites under the same name, and removes what it saved in BitBrowser. It can\'t be undone.&lt;br>&lt;br>If this site keeps a key or a guest identity only in this browser, that is lost for good.</string>
++    <string name="bitbrowser_clear_site_yes" translatable="false">Clear</string>
+     <string name="bitbrowser_airlock_title" translatable="false">Going to another place</string>
+     <string name="bitbrowser_airlock_home_title" translatable="false">Going home</string>
+     <string name="bitbrowser_airlock_cannot_title" translatable="false">This door can\'t be opened</string>
+-- 
+2.43.0
+
