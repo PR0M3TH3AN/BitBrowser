@@ -25,7 +25,14 @@ The engine's own log (Chromium's stderr and the message log) is set when the
 app starts, so it follows at the next launch. Clear the row and all of it
 stops, what was kept is forgotten, and updates come from
 browser.bitblocks.network again (0040). A build made with `-PbitbrowserNoLog`
-or a release build has no row and no log.
+or a release build has no row and no log. From 2026-12-21 every dev build that is
+published keeps the log compiled in and off: no `-PbitbrowserNoLog`, and no
+`-PbitbrowserLogTo`. The 2026-12-21-picker build was made without it, so it can't
+send one.
+
+**How a world is drawn** (wolvic 0116): a `route` line as a world enters VR says
+whether WebXR Layers were hidden or shown when BitBrowser started. Hidden means
+the base layer. Shown means the page chose, and this line can't say which.
 
 The owner's way, since his headset's own browser won't download from the
 plain-http drop page: install the dev build from browser.bitblocks.network,
