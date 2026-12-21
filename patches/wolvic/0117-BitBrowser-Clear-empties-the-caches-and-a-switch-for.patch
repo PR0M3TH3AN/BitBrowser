@@ -1,0 +1,153 @@
+From 482e3778dedad771bc11c5738da7a154efaa409a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:47:59 -0500
+Subject: [PATCH 117/121] BitBrowser: Clear empties the caches, and a switch
+ for compiled code
+
+The Clear button for cached web content now empties the engine's
+caches: downloads, compiled code (chromium 0040) and shaders. Developer options gains
+'Keep compiled code between visits', on by default, to measure a world
+with and without it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/RuntimeImpl.java  | 19 +++++++++++++++++--
+ .../settings/DeveloperOptionsView.java        | 14 ++++++++++++++
+ .../igalia/wolvic/utils/BitBrowserPerf.java   | 14 ++++++++++++++
+ app/src/main/res/layout/options_developer.xml |  6 ++++++
+ app/src/main/res/values/strings.xml           |  1 +
+ 5 files changed, 52 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index 1a459b0..772ba92 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -37,6 +37,7 @@ import org.chromium.content_public.browser.BrowserStartupController;
+ import org.chromium.content_public.browser.DeviceUtils;
+ import org.chromium.ui.base.ResourceBundle;
+ import org.chromium.wolvic.VRManager;
++import org.chromium.wolvic.WolvicBrowserContext;
+ 
+ public class RuntimeImpl implements WRuntime {
+     static String LOGTAG = SystemUtils.createLogtag(RuntimeImpl.class);
+@@ -77,8 +78,17 @@ public class RuntimeImpl implements WRuntime {
+     @NonNull
+     @Override
+     public WResult<Void> clearData(long flags) {
+-        // TODO: Implement
+-        return WResult.fromValue(null);
++        // BitBrowser (wolvic 0117): the caches (downloads, compiled code, shaders), for the Clear
++        // buttons in Settings, Privacy. TODO: cookies and what sites saved.
++        if ((flags & ClearFlags.NETWORK_CACHE) == 0 || !mIsReady) {
++            return WResult.fromValue(null);
++        }
++        WResult<Void> result = WResult.create();
++        WolvicBrowserContext.clearCaches(all -> {
++            if (!all) Log.w(LOGTAG, "Some of the cache couldn't be cleared");
++            result.complete(null);
++        });
++        return result;
+     }
+ 
+     @NonNull
+@@ -226,6 +236,11 @@ public class RuntimeImpl implements WRuntime {
+         // XRWebGLBinding stays. Remove this when the device offers layers.
+         CommandLine.getInstance().appendSwitchWithValue("disable-blink-features", "WebXRLayers");
+ 
++        // BitBrowser: the engine keeps compiled code between visits (chromium 0040). Developer
++        // options can turn that off, to measure a world with and without it.
++        if (!com.igalia.wolvic.utils.BitBrowserPerf.keepsCompiledCode(context))
++            CommandLine.getInstance().appendSwitch("bitbrowser-no-code-cache");
++
+         // Every user agent Wolvic builds carries this token, including the ones
+         // built natively for requests that do not belong to a session.
+         // BitBrowser: says its own name first; Wolvic's token stays for the sites
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+index 29710b6..a8670f7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+@@ -82,6 +82,8 @@ class DeveloperOptionsView extends SettingsView {
+         mBinding.fpsBadgeSwitch.setOnCheckedChangeListener((button, value, doApply) ->
+                 com.igalia.wolvic.utils.BitBrowserPerf.setBadge(getContext(), value));
+ 
++        setCodeCache(com.igalia.wolvic.utils.BitBrowserPerf.keepsCompiledCode(getContext()), false);
++
+         mBinding.performanceMonitorSwitch.setOnCheckedChangeListener(mPerformanceListener);
+         setPerformance(SettingsStore.getInstance(getContext()).isPerformanceMonitorEnabled(), false);
+         // Hide Performance Monitor switch until it can handle multiple windows.
+@@ -237,6 +239,18 @@ class DeveloperOptionsView extends SettingsView {
+         }
+     }
+ 
++    // BitBrowser (wolvic 0117): compiled code kept between visits, or not, to compare the two.
++    private void setCodeCache(boolean value, boolean doApply) {
++        mBinding.codeCacheSwitch.setOnCheckedChangeListener(null);
++        mBinding.codeCacheSwitch.setValue(value, false);
++        mBinding.codeCacheSwitch.setOnCheckedChangeListener((button, on, apply) -> setCodeCache(on, apply));
++
++        if (doApply) {
++            com.igalia.wolvic.utils.BitBrowserPerf.setKeepsCompiledCode(getContext(), value);
++            showRestartDialog(() -> setCodeCache(!value, true));
++        }
++    }
++
+     private void setBypassCacheOnReload(boolean value, boolean doApply) {
+         mBinding.bypassCacheOnReloadSwitch.setOnCheckedChangeListener(null);
+         mBinding.bypassCacheOnReloadSwitch.setValue(value, false);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+index f129a1a..6a57ba7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -76,6 +76,20 @@ public final class BitBrowserPerf {
+         return sLastFps;
+     }
+ 
++    // wolvic 0117: whether the engine keeps compiled code between visits. Read at launch.
++    private static final String PREF_CODE_CACHE = "bitbrowser_keep_compiled_code";
++
++    public static boolean keepsCompiledCode(@NonNull Context context) {
++        return android.preference.PreferenceManager.getDefaultSharedPreferences(context)
++                .getBoolean(PREF_CODE_CACHE, true);
++    }
++
++    public static void setKeepsCompiledCode(@NonNull Context context, boolean on) {
++        // commit: the restart that follows ends the process.
++        android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
++                .putBoolean(PREF_CODE_CACHE, on).commit();
++    }
++
+     private static boolean wanted() {
+         return BitBrowserDebugLog.enabled() || (sContext != null && badgeOn(sContext));
+     }
+diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
+index f2ffb4b..15a6659 100644
+--- a/app/src/main/res/layout/options_developer.xml
++++ b/app/src/main/res/layout/options_developer.xml
+@@ -79,6 +79,12 @@
+                     android:layout_height="wrap_content"
+                     app:description="@string/bitbrowser_fps_badge" />
+ 
++                <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                    android:id="@+id/code_cache_switch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:description="@string/bitbrowser_code_cache" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/performance_monitor_switch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 773cd6a..9d4dd01 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2821,6 +2821,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_world_loading" translatable="false">Loading %1$d%%</string>
+     <string name="bitbrowser_world_starting" translatable="false">Starting VR…</string>
+     <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
++    <string name="bitbrowser_code_cache" translatable="false">Keep compiled code between visits</string>
+     <string name="bitbrowser_world_mic_on" translatable="false">This world can use your microphone.</string>
+     <string name="bitbrowser_world_report" translatable="false">Report this world</string>
+     <string name="bitbrowser_places_save" translatable="false">Save to Places</string>
+-- 
+2.43.0
+

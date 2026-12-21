@@ -1,0 +1,168 @@
+From 189087f22cc5ded4d1aa9035d57fc8e47db2ff1c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:52:57 -0500
+Subject: [PATCH 41/43] BitBrowser: each process's memory, and the GPU's name,
+ for the debug log
+
+readProcessMemory answers with one line, private and resident MB for the
+browser, each page process and the GPU process; no addresses. The one GPU
+log line also names the renderer, which shows ANGLE's backend, and whether
+multisampled render to texture is offered.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ gpu/command_buffer/service/feature_info.cc    |  8 ++-
+ wolvic/BUILD.gn                               |  1 +
+ .../chromium/wolvic/WolvicBrowserContext.java | 10 ++++
+ wolvic/wolvic_browser_context.cc              | 58 +++++++++++++++++++
+ 4 files changed, 76 insertions(+), 1 deletion(-)
+
+diff --git a/gpu/command_buffer/service/feature_info.cc b/gpu/command_buffer/service/feature_info.cc
+index 09019a59f6..b4458d4f3c 100644
+--- a/gpu/command_buffer/service/feature_info.cc
++++ b/gpu/command_buffer/service/feature_info.cc
+@@ -1541,7 +1541,13 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
+                    << (is_passthrough_cmd_decoder_ &&
+                                gfx::HasExtension(extensions, "GL_OVR_multiview2")
+                            ? "yes"
+-                           : "no");
++                           : "no")
++                   // chromium 0041: with ANGLE this names its backend (OpenGL
++                   // ES or Vulkan), which decides how foveation could be done.
++                   << " EXT_multisampled_render_to_texture="
++                   << has("GL_EXT_multisampled_render_to_texture")
++                   << " renderer="
++                   << reinterpret_cast<const char*>(glGetString(GL_RENDERER));
+     }
+   }
+ 
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 68cff74966..2108690f26 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -302,6 +302,7 @@ static_library("content_native_lib") {
+     "//net",
+     "//net:net_resources",
+     "//services/network/public/cpp",
++    "//services/resource_coordinator/public/cpp/memory_instrumentation:browser",
+     "//services/test/echo:lib",
+     "//services/test/echo/public/mojom",
+     "//third_party/blink/public:blink",
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java b/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
+index 2b7281d07d..e30ae7c189 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicBrowserContext.java
+@@ -53,6 +53,15 @@ public class WolvicBrowserContext implements BrowserContextHandle {
+         WolvicBrowserContextJni.get().clearCaches(done);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0041): each process's memory, for the debug log, as in
++     * "browser=310/471 page=280/402 gpu=95/160": private / resident, in MB, one "page" for each
++     * page process. No addresses. Empty when there's nothing to say yet. UI thread.
++     */
++    public static void readProcessMemory(Callback<String> done) {
++        WolvicBrowserContextJni.get().readProcessMemory(done);
++    }
++
+     @Override
+     public long getNativeBrowserContextPointer() {
+         return WolvicBrowserContextJni.get().getBrowserContextPointer(
+@@ -64,5 +73,6 @@ public class WolvicBrowserContext implements BrowserContextHandle {
+         Object fromWebContents(WebContents webContents);
+         long getBrowserContextPointer(long nativeWolvicBrowserContext);
+         void clearCaches(Callback<Boolean> done);
++        void readProcessMemory(Callback<String> done);
+     }
+ }
+diff --git a/wolvic/wolvic_browser_context.cc b/wolvic/wolvic_browser_context.cc
+index e2055244d6..8294744665 100644
+--- a/wolvic/wolvic_browser_context.cc
++++ b/wolvic/wolvic_browser_context.cc
+@@ -18,6 +18,8 @@
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/path_service.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/threading/thread.h"
+ #include "build/build_config.h"
+ #include "components/cdm/browser/media_drm_storage_impl.h"
+@@ -59,6 +61,7 @@
+ #include "content/shell/common/shell_switches.h"
+ #include "content/test/mock_background_sync_controller.h"
+ #include "content/test/mock_reduce_accept_language_controller_delegate.h"
++#include "services/resource_coordinator/public/cpp/memory_instrumentation/memory_instrumentation.h"
+ #include "third_party/blink/public/common/origin_trials/trial_token_validator.h"
+ #include "wolvic/browser/autocomplete/wolvic_image_decoder.h"
+ #include "wolvic/browser/autocomplete/wolvic_password_store_backend.h"
+@@ -99,6 +102,37 @@ class CacheClearer : public content::BrowsingDataRemover::Observer {
+   base::OnceCallback<void(bool)> done_;
+ };
+ 
++std::string DescribeProcessMemory(
++    const memory_instrumentation::GlobalMemoryDump* dump) {
++  using memory_instrumentation::mojom::ProcessType;
++  std::string out;
++  if (!dump) {
++    return out;
++  }
++  for (const auto& process : dump->process_dumps()) {
++    const char* name = "other";
++    switch (process.process_type()) {
++      case ProcessType::BROWSER:
++        name = "browser";
++        break;
++      case ProcessType::RENDERER:
++        name = "page";
++        break;
++      case ProcessType::GPU:
++        name = "gpu";
++        break;
++      default:
++        break;
++    }
++    const auto& os = process.os_dump();
++    base::StrAppend(&out, {out.empty() ? "" : " ", name, "=",
++                           base::NumberToString(os.private_footprint_kb / 1024),
++                           "/",
++                           base::NumberToString(os.resident_set_kb / 1024)});
++  }
++  return out;
++}
++
+ }  // namespace
+ 
+ WolvicBrowserContext::WolvicBrowserContext(const base::FilePath& path,
+@@ -458,4 +492,28 @@ void JNI_WolvicBrowserContext_ClearCaches(
+   new CacheClearer(client->off_the_record_browser_context(), both);
+ }
+ 
++// static
++void JNI_WolvicBrowserContext_ReadProcessMemory(
++    JNIEnv* env,
++    const base::android::JavaRef<jobject>& jdone) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  auto* memory = memory_instrumentation::MemoryInstrumentation::GetInstance();
++  if (!memory) {
++    base::android::RunStringCallbackAndroid(jdone, std::string());
++    return;
++  }
++  // Every process reads its own numbers: an isolated page process can't be
++  // read from here.
++  memory->RequestPrivateMemoryFootprint(
++      base::kNullProcessId,
++      base::BindOnce(
++          [](base::android::ScopedJavaGlobalRef<jobject> done,
++             memory_instrumentation::mojom::RequestOutcome outcome,
++             std::unique_ptr<memory_instrumentation::GlobalMemoryDump> dump) {
++            base::android::RunStringCallbackAndroid(
++                done, DescribeProcessMemory(dump.get()));
++          },
++          base::android::ScopedJavaGlobalRef<jobject>(env, jdone)));
++}
++
+ }  // namespace wolvic
+-- 
+2.43.0
+

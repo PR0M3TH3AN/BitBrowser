@@ -1,0 +1,233 @@
+From e11b7b0fec7f5735a257205670be9bb744b12575 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:47:59 -0500
+Subject: [PATCH 118/121] BitBrowser: log a door's press to first frame, and
+ each process's memory
+
+Only while the debug log is on. One 'BitBrowser door' line per door, on
+one clock, from the trigger press to the next world's first frame. One
+'memory' line every 15 seconds with the browser, page and GPU processes
+(chromium 0041). No addresses in either.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/RuntimeImpl.java  |  9 +++++
+ .../igalia/wolvic/browser/api/WRuntime.java   |  7 ++++
+ .../wolvic/browser/engine/SessionStore.java   |  7 ++++
+ .../igalia/wolvic/utils/BitBrowserPerf.java   |  6 +++
+ app/src/main/cpp/BitBrowserPerf.cpp           |  6 +++
+ app/src/main/cpp/BrowserWorld.cpp             | 24 ++++++++++-
+ app/src/main/cpp/DoorTimer.h                  | 40 +++++++++++++++++++
+ 7 files changed, 98 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/main/cpp/DoorTimer.h
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index 772ba92..bd2000d 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -91,6 +91,15 @@ public class RuntimeImpl implements WRuntime {
+         return result;
+     }
+ 
++    @Override
++    public void readProcessMemory(@NonNull java.util.function.Consumer<String> done) {
++        if (mIsReady) {
++            WolvicBrowserContext.readProcessMemory(line -> {
++                if (!line.isEmpty()) done.accept(line);
++            });
++        }
++    }
++
+     @NonNull
+     @Override
+     public WWebExtensionController getWebExtensionController() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WRuntime.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WRuntime.java
+index 8f3a28e..32bdf16 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WRuntime.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WRuntime.java
+@@ -110,6 +110,13 @@ public interface WRuntime {
+     @NonNull
+     WResult<Void> clearData(final @StorageControllerClearFlags long flags);
+ 
++    /**
++     * BitBrowser (wolvic 0118): each engine process's memory as one line, for the debug log. Not
++     * called back when the engine can't say.
++     */
++    @UiThread
++    default void readProcessMemory(@NonNull java.util.function.Consumer<String> done) {}
++
+ 
+     /**
+      * Returns a WebExtensionController for this WRuntime.
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 99cefe9..d296869 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -462,6 +462,13 @@ public class SessionStore implements
+         }
+     }
+ 
++    /** BitBrowser (wolvic 0118): the engine's processes, for the debug log. UI thread. */
++    public void readProcessMemory(@NonNull java.util.function.Consumer<String> done) {
++        if (mRuntime != null) {
++            mRuntime.readProcessMemory(done);
++        }
++    }
++
+     public void clearCache(long clearFlags) {
+         LinkedList<Session> activeSession = new LinkedList<>();
+         for (Session session: mSessions) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+index 6a57ba7..5ea8973 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -34,6 +34,7 @@ public final class BitBrowserPerf {
+     private static final String LOGTAG = "BitBrowserPerf";
+     private static final long TICK_MS = 1000;
+     private static final int SYSTEM_EVERY = 5;
++    private static final int MEMORY_EVERY = 15;
+ 
+     private static native void nativeSetWanted(boolean wanted);
+     private static native boolean nativeTake(double[] out);
+@@ -190,6 +191,11 @@ public final class BitBrowserPerf {
+         if (sTicks % SYSTEM_EVERY == 1) {
+             system(s);
+         }
++        // wolvic 0118: the page and GPU processes too, which only the engine can read.
++        if (sTicks % MEMORY_EVERY == 1 && s.displayFrames > 0 && BitBrowserDebugLog.enabled()) {
++            sMain.post(() -> SessionStore.get().readProcessMemory(line ->
++                    BitBrowserDebugLog.record("memory", line + " (MB, private/resident)")));
++        }
+         long now = System.currentTimeMillis();
+         String url = sUrl;
+         // Not drawing (the headset is off, or BitBrowser is in the background): the world's visit ends.
+diff --git a/app/src/main/cpp/BitBrowserPerf.cpp b/app/src/main/cpp/BitBrowserPerf.cpp
+index 63eaadc..08dc84e 100644
+--- a/app/src/main/cpp/BitBrowserPerf.cpp
++++ b/app/src/main/cpp/BitBrowserPerf.cpp
+@@ -126,6 +126,12 @@ void SetMetric(int aMetric, double aValue) {
+   if (aMetric < 0 || aMetric >= kMetrics) {
+     return;
+   }
++  // wolvic 0118: the headset's counter has given billions of ms (2026-12-16), which ruins any
++  // average. A time over a second, or any negative number, is no reading at all.
++  const bool time = aMetric == kMetricAppCpu || aMetric == kMetricAppGpu;
++  if (!std::isfinite(aValue) || aValue < 0 || (time && aValue > 1000)) {
++    aValue = NAN;
++  }
+   std::lock_guard<std::mutex> lock(sLock);
+   sWindow.metrics[aMetric] = aValue;
+ }
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index c1d2f4a..a784fbe 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -13,6 +13,7 @@
+ #include "ExternalBlitter.h"
+ #include "BitBrowserPerf.h"
+ #include "CarryFrame.h"
++#include "DoorTimer.h"
+ #include "ExternalVR.h"
+ #include "Skybox.h"
+ #include "SplashAnimation.h"
+@@ -218,6 +219,7 @@ struct BrowserWorld::State {
+   vrb::Matrix widgetsYaw;
+   bool wasWebXRRendering = false;
+   CarryFrame carry;
++  DoorTimer door;
+   // BitBrowser (wolvic 0077): while BitLogin's pairing is up, no hand or controller models (the
+   // pointer ray stays), so they can't cover the phone.
+   bool handsHidden = false;
+@@ -1406,7 +1408,17 @@ BrowserWorld::StartFrame() {
+   if (BitBrowserPerf::Wanted()) {
+     BitBrowserPerf::OnPageFrame(frameId, m.externalVR->IsPresenting());
+   }
+-  if (!m.externalVR->IsPresenting()) m.carry.reset();
++  if (!m.externalVR->IsPresenting()) {
++    m.carry.reset();
++    m.door.reset();
++  } else if (BitBrowserPerf::Wanted()) {
++    // Read before anything hides the controllers from the page.
++    bool trigger = false;
++    for (const Controller& controller: m.controllers->GetControllers()) {
++      trigger = trigger || (controller.enabled && (controller.buttonState & ControllerDelegate::BUTTON_TRIGGER));
++    }
++    m.door.trigger(trigger, BitBrowserPerf::Now());
++  }
+   m.CheckExitImmersive();
+ 
+   auto createPassthroughLayerIfNeeded = [this]() {
+@@ -2219,7 +2231,9 @@ BrowserWorld::TickImmersive() {
+   const auto observeCarry = [&]() {
+     if (m.externalVR->GetVRState() == ExternalVR::VRState::LinkTraversal &&
+         EngineSurfaceTexture::SupportsFreshFrames()) {
++      const bool leaving = m.carry.owner() == CarryFrame::Owner::Page;
+       m.carry.observe(true, m.context->GetTimestamp());
++      if (leaving) m.door.left(BitBrowserPerf::Now());
+     }
+   };
+   observeCarry();
+@@ -2271,6 +2285,14 @@ BrowserWorld::TickImmersive() {
+         if (acquired && BitBrowserPerf::Wanted()) {
+           VRB_LOG("BitBrowser carry: acquired %u, incomplete %u, stale %u, last %.1f ms",
+                   m.carry.accepted, m.carry.incomplete, m.carry.rejected, m.carry.lastMs);
++          if (m.door.arrived(BitBrowserPerf::Now())) {
++            if (m.door.hadPress) {
++              VRB_LOG("BitBrowser door: press to first frame %.0f ms (press to leaving %.0f, leaving to first frame %.0f)",
++                      m.door.pressToLeaveMs + m.door.leaveToFrameMs, m.door.pressToLeaveMs, m.door.leaveToFrameMs);
++            } else {
++              VRB_LOG("BitBrowser door: no press, leaving to first frame %.0f ms", m.door.leaveToFrameMs);
++            }
++          }
+         }
+       }
+       if (!acquired || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+diff --git a/app/src/main/cpp/DoorTimer.h b/app/src/main/cpp/DoorTimer.h
+new file mode 100644
+index 0000000..2beb85b
+--- /dev/null
++++ b/app/src/main/cpp/DoorTimer.h
+@@ -0,0 +1,40 @@
++// SPDX-License-Identifier: MIT
++// Render-thread state only, for the debug log: how long a door takes, from the trigger press to
++// the first frame of the next world, on one clock. No address, page or user data.
++#pragma once
++#include <cstdint>
++
++namespace crow {
++class DoorTimer {
++public:
++  // A press longer ago than this didn't open the door (a door can also be walked through).
++  static constexpr int64_t kPressCountsNs = 10000000000LL;
++
++  // Every frame in VR: whether any trigger is down now.
++  void trigger(bool aDown, int64_t aNow) {
++    if (aDown && !down) pressed = aNow;
++    down = aDown;
++  }
++  // The page is on its way out: the shell's cover took over.
++  void left(int64_t aNow) {
++    leaving = aNow;
++    hadPress = pressed > 0 && aNow >= pressed && aNow - pressed <= kPressCountsNs;
++    pressToLeaveMs = hadPress ? double(aNow - pressed) / 1e6 : 0;
++    pressed = 0; // one press opens one door
++  }
++  // The next world's first frame is about to be drawn. False when no door was open.
++  bool arrived(int64_t aNow) {
++    if (leaving == 0) return false;
++    leaveToFrameMs = double(aNow - leaving) / 1e6;
++    leaving = 0;
++    return true;
++  }
++  void reset() { leaving = pressed = 0; down = false; }
++
++  bool hadPress = false;
++  double pressToLeaveMs = 0, leaveToFrameMs = 0;
++private:
++  bool down = false;
++  int64_t pressed = 0, leaving = 0;
++};
++} // namespace crow
+-- 
+2.43.0
+
