@@ -57,6 +57,10 @@ It needs no network and loads no fonts or scripts from anywhere.
   of shortcuts takes its space from the door illustration. The lower margin
   keeps the buttons clear of the address bar. The tab strip supplies the name.
   Only the artwork retains the 1440×900 coordinate system (Wolvic 0108).
+- **Controls (2026-12-21, wolvic 0119):** the room and door are this page's
+  own; the search bar, its button and the place buttons wear the browser's
+  controls ([design.md](design.md)). The app puts its Ubuntu font beside the
+  page as `ubuntu.ttf`.
   The packaged page and `brand/home/index.html` must match.
 - To test locally, set `NSWP` to a checkout with Playwright and optionally
   `CHROME` to a local Chrome executable. Run `node tests/window/home.mjs`
