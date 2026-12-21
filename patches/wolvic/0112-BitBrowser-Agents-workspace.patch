@@ -1,0 +1,640 @@
+From d0fb760f2cf5f3a3dd2dafac6ae2f13c58109e80 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:22:36 -0500
+Subject: [PATCH] BitBrowser: match the native Agents workspace to BitPortal
+ and filter by original index
+
+---
+ .../igalia/wolvic/ui/widgets/AgentsStyle.java |  68 ++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 376 ++++++++++++++----
+ .../wolvic/ui/widgets/ConversationPolicy.java |  16 +
+ .../ui/widgets/ConversationPolicyTest.java    |  10 +
+ 4 files changed, 382 insertions(+), 88 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsStyle.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsStyle.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsStyle.java
+new file mode 100644
+index 0000000..2e465a2
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsStyle.java
+@@ -0,0 +1,68 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import android.graphics.Canvas;
++import android.graphics.ColorFilter;
++import android.graphics.Paint;
++import android.graphics.PixelFormat;
++import android.graphics.Rect;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.StateListDrawable;
++import android.view.View;
++
++/** Native paint for BitPortal's Agents surface. No web content or remote assets. */
++final class AgentsStyle {
++    static final int PAPER=0xff04070b, SURFACE=0xff0a1118, RAISED=0xff101a24;
++    static final int LIT=0xff3df2a0, DARK=0xff021a10, INK=0xffe9f3f2, QUIET=0xffb3c6ce;
++    static final int HAIRLINE=0xff30444e;
++
++    private AgentsStyle() {}
++
++    static void mark(View view, int unit) {
++        GradientDrawable door=new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
++                new int[]{LIT,0xff187052});
++        float r=unit*8;
++        door.setCornerRadii(new float[]{r,r,r,r,0,0,0,0});
++        view.setBackground(door);
++    }
++
++    static Drawable grid(int step) {
++        return new Shape(0,step);
++    }
++
++    static Drawable control(boolean primary, boolean active, int notch) {
++        StateListDrawable states=new StateListDrawable();
++        for(int state:new int[]{android.R.attr.state_pressed,android.R.attr.state_hovered,android.R.attr.state_focused})
++            states.addState(new int[]{state},new Shape(primary?0xffa2ffda:0xff25534a,primary?-notch:0));
++        states.addState(new int[]{},new Shape(primary?LIT:active?0xff0d2725:0,primary?-notch:0));
++        return states;
++    }
++
++    // Positive spacing draws the welcome grid. Negative spacing cuts square corners.
++    private static final class Shape extends Drawable {
++        private final Paint paint=new Paint();
++        private final int spacing;
++        Shape(int color,int spacing) {
++            this.spacing=spacing;
++            paint.setColor(spacing>0?0x0c3df2a0:color);
++        }
++        @Override public void draw(Canvas c) {
++            Rect b=getBounds();
++            if(spacing>0) {
++                for(int x=b.left;x<b.right;x+=spacing) c.drawLine(x,b.top,x,b.bottom,paint);
++                for(int y=b.top;y<b.bottom;y+=spacing) c.drawLine(b.left,y,b.right,y,paint);
++            } else {
++                int cut=-spacing;
++                c.drawRect(b.left+cut,b.top,b.right-cut,b.bottom,paint);
++                if(cut>0) {
++                    c.drawRect(b.left,b.top+cut,b.left+cut,b.bottom-cut,paint);
++                    c.drawRect(b.right-cut,b.top+cut,b.right,b.bottom-cut,paint);
++                }
++            }
++        }
++        @Override public void setAlpha(int alpha) { paint.setAlpha(alpha); invalidateSelf(); }
++        @Override public void setColorFilter(ColorFilter filter) { paint.setColorFilter(filter); invalidateSelf(); }
++        @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index f0f19b6..4af309e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -215,8 +215,33 @@ final class BitMenuView extends LinearLayout {
+     }
+     private void section(int ic,String name,int sub) { nav(sections,ic,name,state.page(),sub); }
+ 
++    private void systemStatus(LinearLayout header) {
++        if (vr || !activity.getTray().isVisible()) {
++            BatteryManager battery=(BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
++            int level=battery==null?-1:battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
++            if(level>=0 && level<=100) {
++                add(header,icon(bb_battery,SOFT),26,26);
++                gap(header,8);
++                add(header,label(level+"%",18,SOFT,false),WRAP_CONTENT,WRAP_CONTENT);
++                gap(header,20);
++            }
++            TextClock clock=new TextClock(activity);
++            clock.setTextSize(TypedValue.COMPLEX_UNIT_DIP,18);
++            clock.setTypeface(font);
++            clock.setTextColor(SOFT);
++            add(header,clock,WRAP_CONTENT,WRAP_CONTENT);
++            gap(header,20);
++        }
++    }
++
+     private void render() {
+         removeAllViews();
++        if (!vr) activity.getTray().updateDock(state.page());
++        if(state.page()==Page.AGENTS && state.section()==0 && host.panelSource==null) {
++            conversation=new ConversationPane();
++            conversation.mount();
++            return;
++        }
+         rail=group(true);
+         rail.setBackgroundColor(RAIL);
+         pad(rail,16,26,16,15);
+@@ -257,25 +282,9 @@ final class BitMenuView extends LinearLayout {
+             case SETTINGS: heading="Settings"; break;
+             default: heading=vr?"World controls":"Browser";
+         }
+-        if (!vr) activity.getTray().updateDock(state.page());
+         if(host.panelSource!=null && state.page()!=Page.FILES) heading=currentService().heading;
+         fill(header,label(heading,31,TEXT,true));
+-        if (vr || !activity.getTray().isVisible()) {
+-            BatteryManager battery=(BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
+-            int level=battery==null?-1:battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+-            if(level>=0 && level<=100) {
+-                add(header,icon(bb_battery,SOFT),26,26);
+-                gap(header,8);
+-                add(header,label(level+"%",18,SOFT,false),WRAP_CONTENT,WRAP_CONTENT);
+-                gap(header,20);
+-            }
+-            TextClock clock=new TextClock(activity);
+-            clock.setTextSize(TypedValue.COMPLEX_UNIT_DIP,18);
+-            clock.setTypeface(font);
+-            clock.setTextColor(SOFT);
+-            add(header,clock,WRAP_CONTENT,WRAP_CONTENT);
+-            gap(header,20);
+-        }
++        systemStatus(header);
+         ImageView close=icon(bb_x,TEXT);
+         click(close,0xff22334b,0,host::close);
+         close.setContentDescription("Close BitBrowser menu");
+@@ -479,53 +488,144 @@ final class BitMenuView extends LinearLayout {
+ 
+     private ConversationPane conversation;
+ 
+-    // This is the pane beside the two permanent menu columns, including the fixed composer.
++    // The dock opens the native workspace. An existing VR page keeps its navigation-only chooser.
+     private final class ConversationPane {
+         final int ticket=state.revision();
+-        final LinearLayout column=group(true), top=group(false), list=group(true), compose=group(false);
+-        final TextView status=label("",16,SOFT,false);
+-        final android.widget.EditText draft=new android.widget.EditText(activity);
+-        final View send=button(bb_next,"Send",true,this::submit);
+-        final ScrollView history=new ScrollView(activity);
++        final LinearLayout side=group(true), rows=group(true), tabs=group(false);
++        final LinearLayout column=group(true), top=group(false), list=group(true), compose=group(true);
++        final TextView status=label("",16,AgentsStyle.QUIET,false);
++        final android.widget.EditText draft=editor("Message",ConversationPolicy.LIMIT);
++        final android.widget.EditText search=editor("Search threads",64);
++        final ScrollView history=new ScrollView(activity), directory=new ScrollView(activity);
++        final View send=control(0,"Send",true,this::submit);
+         final long started=android.os.SystemClock.elapsedRealtime();
+         com.igalia.wolvic.browser.api.WSession engine;
+         com.igalia.wolvic.browser.api.WSession.Conversation pipe;
+         int revision, selected=-1;
+-        String provider, waiting="";
++        String provider, waiting="", filter="All";
+         long lastPress;
+         boolean writable, chat, pendingSeen;
+ 
++        android.widget.EditText editor(String hint,int limit) {
++            android.widget.EditText e=new android.widget.EditText(activity);
++            e.setSaveEnabled(false);
++            e.setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
++            e.setPrivateImeOptions("nm");
++            e.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING |
++                    android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
++            e.setTextColor(AgentsStyle.INK);
++            e.setHintTextColor(AgentsStyle.QUIET);
++            e.setTextSize(TypedValue.COMPLEX_UNIT_DIP,18);
++            e.setTypeface(font);
++            e.setHint(hint);
++            e.setContentDescription(hint);
++            e.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(limit)});
++            e.setBackground(null);
++            pad(e,12,6,12,6);
++            return e;
++        }
++
++        LinearLayout control(int ic,String text,boolean primary,Runnable action) {
++            LinearLayout b=group(false);
++            click(b,0,0,action);
++            b.setBackground(AgentsStyle.control(primary,false,dp(5)));
++            pad(b,12,0,12,0);
++            b.setGravity(Gravity.CENTER);
++            int tint=primary?AgentsStyle.DARK:AgentsStyle.INK;
++            if(ic!=0) {
++                add(b,icon(ic,tint),22,22);
++                if(!text.isEmpty()) gap(b,9);
++            }
++            if(!text.isEmpty()) add(b,label(text,18,tint,primary),WRAP_CONTENT,WRAP_CONTENT);
++            return b;
++        }
++
++        void door(LinearLayout parent) {
++            LinearLayout glyph=group(true);
++            View arch=new View(activity);
++            AgentsStyle.mark(arch,dp(1));
++            add(glyph,arch,16,21);
++            View threshold=new View(activity);
++            threshold.setBackgroundColor(AgentsStyle.INK);
++            add(glyph,threshold,16,3);
++            add(parent,glyph,16,24);
++        }
++
++        void divider(LinearLayout parent) {
++            View v=new View(activity);
++            v.setBackgroundColor(AgentsStyle.HAIRLINE);
++            add(parent,v,MATCH_PARENT,1);
++        }
++
+         void mount() {
+-            LinearLayout parent=(LinearLayout)scroller.getParent();
+-            parent.removeView(scroller);
+-            add(parent,column,MATCH_PARENT,MATCH_PARENT);
+-            pad(column,0,10,0,0);
+-            add(column,top,MATCH_PARENT,54);
+-            add(column,label(PageActions.origin(BitBrowserAgents.PANEL_URL),16,ICE,true),MATCH_PARENT,32);
+-            gap(column,8);
++            LinearLayout workspace=group(false);
++            add(BitMenuView.this,workspace,MATCH_PARENT,MATCH_PARENT);
++            workspace.setBackgroundColor(AgentsStyle.PAPER);
++            add(workspace,side,296,MATCH_PARENT);
++            add(workspace,column,MATCH_PARENT,MATCH_PARENT);
++            side.setBackground(box(AgentsStyle.PAPER,0,AgentsStyle.HAIRLINE));
++            LinearLayout bar=group(false);
++            bar.setBackgroundColor(AgentsStyle.RAISED);
++            pad(bar,18,0,8,0);
++            door(bar);
++            gap(bar,10);
++            fill(bar,label("Agents",22,AgentsStyle.INK,true));
++            View settings=control(bb_gear,"",false,()->select(Page.AGENTS,2));
++            settings.setContentDescription("Agent settings");
++            add(bar,settings,58,58);
++            add(side,bar,MATCH_PARENT,70);
++            divider(side);
++            LinearLayout tools=group(true);
++            pad(tools,12,12,12,4);
++            add(tools,control(bb_reload,"Refresh threads",true,()->select(Page.AGENTS,0)),MATCH_PARENT,58);
++            gap(tools,8);
++            add(tools,tabs,MATCH_PARENT,56);
++            filters();
++            gap(tools,8);
++            search.setSingleLine(true);
++            search.setBackground(box(AgentsStyle.RAISED,8,0));
++            search.setOnFocusChangeListener((v,on)->v.setBackground(box(AgentsStyle.RAISED,8,on?AgentsStyle.LIT:0)));
++            search.addTextChangedListener(new android.text.TextWatcher(){
++                public void beforeTextChanged(CharSequence s,int start,int count,int after) {}
++                public void onTextChanged(CharSequence s,int start,int before,int count) {}
++                public void afterTextChanged(android.text.Editable s) { applyFilter(); }
++            });
++            add(tools,search,MATCH_PARENT,56);
++            add(side,tools,MATCH_PARENT,WRAP_CONTENT);
++            directory.addView(rows,new ScrollView.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
++            fill(side,directory);
++            divider(side);
++            LinearLayout footer=group(false);
++            footer.addView(control(bb_screen,"Computers",false,()->select(Page.AGENTS,1)),new LayoutParams(0,dp(58),1));
++            View voice=control(bb_mic,"",false,()->select(Page.AGENTS,3));
++            voice.setContentDescription("Voice input");
++            add(footer,voice,64,58);
++            pad(footer,4,0,8,0);
++            add(side,footer,MATCH_PARENT,66);
++
++            top.setBackgroundColor(AgentsStyle.RAISED);
++            pad(top,16,0,10,0);
++            add(column,top,MATCH_PARENT,70);
++            divider(column);
+             history.addView(list,new ScrollView.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
++            history.setFillViewport(true);
+             fill(column,history);
+-            add(column,status,MATCH_PARENT,46);
+-            draft.setSaveEnabled(false);
+-            draft.setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+-            draft.setPrivateImeOptions("nm");
+-            draft.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING |
+-                    android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+-            draft.setTextColor(TEXT);
+-            draft.setHintTextColor(SOFT);
+-            draft.setTextSize(TypedValue.COMPLEX_UNIT_DIP,19);
+-            draft.setTypeface(font);
+-            draft.setHint("Message");
++            pad(status,22,0,22,0);
+             draft.setContentDescription("Message to selected agent");
+-            draft.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConversationPolicy.LIMIT)});
+             draft.setMaxLines(2);
+-            draft.setBackground(box(CARD,14,LINE));
+-            pad(draft,14,9,12,9);
+-            compose.addView(draft,new LinearLayout.LayoutParams(0,MATCH_PARENT,1));
+-            gap(compose,10);
+-            add(compose,send,128,62);
++            draft.setOnFocusChangeListener((v,on)->compose.setBackground(
++                    box(AgentsStyle.RAISED,7,on?AgentsStyle.LIT:0xff394e5d)));
++            compose.setBackground(box(AgentsStyle.RAISED,7,0xff394e5d));
++            pad(compose,10,6,10,10);
++            add(compose,draft,MATCH_PARENT,62);
++            divider(compose);
++            LinearLayout actions=group(false);
++            fill(actions,status);
++            add(actions,send,116,56);
++            gap(compose,7);
++            add(compose,actions,MATCH_PARENT,56);
+             header();
+-            status.setText("Connecting to your computers…");
++            welcome("Connecting…","Checking for recent threads.",false);
+             post(()->{
+                 if(!live()) return;
+                 engine=source();
+@@ -534,18 +634,71 @@ final class BitMenuView extends LinearLayout {
+             });
+         }
+ 
++        void filters() {
++            tabs.removeAllViews();
++            for(String name:new String[]{"All","Codex","Claude"}) {
++                boolean active=filter.equals(name);
++                LinearLayout tab=group(true);
++                click(tab,0,0,()->{
++                    filter=name;
++                    filters();
++                    applyFilter();
++                });
++                tab.setSelected(active);
++                tab.setBackground(AgentsStyle.control(false,active,0));
++                TextView t=label(name,17,active?AgentsStyle.LIT:AgentsStyle.QUIET,active);
++                t.setGravity(Gravity.CENTER);
++                fill(tab,t);
++                View line=new View(activity);
++                if(active) line.setBackgroundColor(AgentsStyle.LIT);
++                add(tab,line,MATCH_PARENT,3);
++                tabs.addView(tab,new LayoutParams(0,MATCH_PARENT,1));
++            }
++        }
++
+         void header() {
+             top.removeAllViews();
+             if(chat) {
+-                add(top,button(bb_back,"Threads",false,this::back),WRAP_CONTENT,50);
+-                gap(top,12);
+-                fill(top,label(provider+" thread "+(selected+1),21,TEXT,true));
++                add(top,control(bb_back,"Threads",false,this::back),WRAP_CONTENT,58);
++                gap(top,14);
+                 backToList=this::back;
+             } else {
+                 backToList=null;
+-                fill(top,label("Conversations",23,TEXT,true));
+-                add(top,button(bb_reload,"Refresh",false,()->select(Page.AGENTS,0)),WRAP_CONTENT,50);
++                add(top,icon(bb_chat,AgentsStyle.QUIET),24,24);
++                gap(top,14);
+             }
++            LinearLayout heading=group(true);
++            add(heading,label(chat?provider+" thread "+(selected+1):"Choose a thread",21,AgentsStyle.INK,true),MATCH_PARENT,28);
++            add(heading,label(PageActions.origin(BitBrowserAgents.PANEL_URL),15,AgentsStyle.QUIET,false),MATCH_PARENT,22);
++            fill(top,heading);
++            if(chat) add(top,control(bb_screen,"Computers",false,()->select(Page.AGENTS,1)),WRAP_CONTENT,58);
++            add(top,control(bb_menu,"BitBrowser",false,()->select(Page.BROWSER,0)),WRAP_CONTENT,58);
++            systemStatus(top);
++            View close=control(bb_x,"",false,host::close);
++            close.setContentDescription("Close BitBrowser menu");
++            add(top,close,58,58);
++        }
++
++        void welcome(String heading,String info,boolean canSearch) {
++            history.setBackground(AgentsStyle.grid(dp(44)));
++            list.removeAllViews();
++            list.setGravity(Gravity.CENTER);
++            pad(list,32,22,32,22);
++            door(list);
++            gap(list,16);
++            add(list,label(heading,28,AgentsStyle.INK,true),WRAP_CONTENT,WRAP_CONTENT);
++            gap(list,8);
++            TextView note=label(info,18,AgentsStyle.QUIET,false);
++            note.setGravity(Gravity.CENTER);
++            note.setMaxLines(5);
++            add(list,note,376,WRAP_CONTENT);
++            gap(list,22);
++            if(canSearch) add(list,control(bb_search,"Find a thread",true,()->{
++                search.requestFocus();
++                search.performClick();
++            }),WRAP_CONTENT,58);
++            else if(conversation==null || (revision!=0 && waiting.isEmpty()))
++                add(list,control(bb_screen,"Check computers",true,()->select(Page.AGENTS,1)),WRAP_CONTENT,58);
+         }
+ 
+         com.igalia.wolvic.browser.api.WSession source() {
+@@ -577,6 +730,9 @@ final class BitMenuView extends LinearLayout {
+             removeCallbacks(check);
+             if(pipe!=null) pipe.close();
+             pipe=null;
++            search.clearFocus();
++            search.setText("");
++            rows.removeAllViews();
+             clearDraft();
+             list.removeAllViews();
+             column.removeView(compose);
+@@ -588,14 +744,11 @@ final class BitMenuView extends LinearLayout {
+             boolean unknown="send".equals(waiting);
+             stop();
+             conversation=null;
++            if(chat) ((LinearLayout)column.getParent()).addView(side,0);
+             chat=false;
+             header();
+-            status.setText(unknown?"Delivery uncertain. Check the thread before resending.":"");
+-            TextView note=label("Conversations couldn’t connect. Check your sign-in and paired computer, then refresh.",19,SOFT,false);
+-            note.setMaxLines(5);
+-            add(list,note,MATCH_PARENT,WRAP_CONTENT);
+-            gap(list,18);
+-            add(list,button(bb_screen,"Computers",false,()->select(Page.AGENTS,1)),WRAP_CONTENT,54);
++            welcome("Couldn’t connect",unknown?"Delivery uncertain. Check the thread before resending.":
++                    "Check your sign-in and paired computer, then refresh.",false);
+         }
+         void request(String verb,Object value) {
+             if(!connected()) { unavailable(); return; }
+@@ -608,6 +761,7 @@ final class BitMenuView extends LinearLayout {
+             send.setEnabled(false);
+             draft.setEnabled(false);
+             status.setText(verb.equals("send")?"Sending…":"Loading…");
++            if(verb.equals("open")) welcome("Opening thread…","Loading recent messages.",false);
+             if(!pipe.post(cmd.toString())) unavailable();
+         }
+         void back() {
+@@ -642,23 +796,43 @@ final class BitMenuView extends LinearLayout {
+                 } else unavailable();
+             } catch (org.json.JSONException malformed) { unavailable(); }
+         }
+-        void showThreads(org.json.JSONArray rows) throws org.json.JSONException {
+-            if(rows.length()>24) { unavailable(); return; }
++        final TextView noMatch=label("No matching threads",17,AgentsStyle.QUIET,false);
++
++        void applyFilter() {
++            int count=0;
++            for(int i=0;i<rows.getChildCount();i++) {
++                View v=rows.getChildAt(i);
++                if(!(v.getTag() instanceof ConversationPolicy.Entry)) continue;
++                ConversationPolicy.Entry entry=(ConversationPolicy.Entry)v.getTag();
++                boolean visible=entry.matches(filter,search.getText().toString());
++                v.setVisibility(visible?VISIBLE:GONE);
++                if(visible) count++;
++            }
++            noMatch.setVisibility(count==0?VISIBLE:GONE);
++        }
++
++        void showThreads(org.json.JSONArray data) throws org.json.JSONException {
++            if(data.length()>24) { unavailable(); return; }
++            boolean returning=chat;
+             chat=false; selected=-1; waiting=""; provider=null;
+             clearDraft();
+             column.removeView(compose);
+-            header();
+-            list.removeAllViews();
++            if(returning) {
++                ((LinearLayout)column.getParent()).addView(side,0);
++                header();
++            }
++            rows.removeAllViews();
+             status.setText("");
+-            if(rows.length()==0) {
+-                TextView empty=label("No recent threads yet. Check your sign-in and paired computers.",19,SOFT,false);
+-                empty.setMaxLines(4);
+-                add(list,empty,MATCH_PARENT,WRAP_CONTENT);
+-                gap(list,16);
+-                add(list,button(bb_screen,"Check computers",false,()->select(Page.AGENTS,1)),WRAP_CONTENT,54);
++            if(data.length()==0) {
++                welcome("No recent threads yet","Check your sign-in and paired computers.",false);
++                return;
+             }
+-            for(int i=0;i<rows.length();i++) {
+-                org.json.JSONArray row=rows.getJSONArray(i);
++            TextView heading=label("Recent",16,AgentsStyle.QUIET,true);
++            pad(heading,16,0,10,0);
++            add(rows,heading,MATCH_PARENT,36);
++            for(int i=0;i<data.length();i++) {
++                org.json.JSONArray row=data.getJSONArray(i);
++                if(row.length()!=2) { unavailable(); return; }
+                 String name=kind(row.getString(0));
+                 String detail;
+                 switch(row.getString(1)) {
+@@ -669,14 +843,30 @@ final class BitMenuView extends LinearLayout {
+                     case "unknown": detail="Unknown"; break;
+                     default: unavailable(); return;
+                 }
+-                int index=i, version=revision;
+-                addItem(list,bb_chat,name+" thread "+(index+1),detail,()->{
+-                    if(!waiting.isEmpty() || version!=revision) return;
+-                    selected=index;
+-                    provider=name;
+-                    request("open",index);
++                // Filtering only changes visibility. Never use a filtered position for a request.
++                ConversationPolicy.Entry entry=new ConversationPolicy.Entry(name,i,detail);
++                int version=revision;
++                LinearLayout item=group(true);
++                item.setTag(entry);
++                click(item,0,0,()->{
++                    if(!waiting.isEmpty() || version!=revision || !item.isShown()) return;
++                    search.clearFocus();
++                    selected=entry.index;
++                    provider=entry.provider;
++                    request("open",entry.index);
+                 });
++                item.setBackground(AgentsStyle.control(false,false,0));
++                item.setGravity(Gravity.CENTER_VERTICAL);
++                pad(item,16,0,12,0);
++                add(item,label(entry.title,18,AgentsStyle.INK,false),MATCH_PARENT,25);
++                boolean busy=detail.equals("Working") || detail.equals("Needs you");
++                add(item,label(name+" · "+detail,16,busy?AgentsStyle.LIT:AgentsStyle.QUIET,false),MATCH_PARENT,22);
++                add(rows,item,MATCH_PARENT,65);
+             }
++            pad(noMatch,16,0,8,0);
++            add(rows,noMatch,MATCH_PARENT,58);
++            applyFilter();
++            welcome("What are we working on?","Open a conversation on a connected computer.",true);
+         }
+         void showConversation(org.json.JSONArray packet) throws org.json.JSONException {
+             org.json.JSONArray lines=packet.getJSONArray(5);
+@@ -687,8 +877,16 @@ final class BitMenuView extends LinearLayout {
+             if(!chat) {
+                 waiting="";
+                 chat=true;
++                // Portal sends the directory only in list mode. Expand chat and discard stale targets.
++                rows.removeAllViews();
++                ((LinearLayout)side.getParent()).removeView(side);
+                 header();
+-                add(column,compose,MATCH_PARENT,70);
++                history.setBackgroundColor(AgentsStyle.SURFACE);
++                list.setGravity(Gravity.TOP);
++                pad(list,88,24,88,10);
++                LayoutParams params=new LayoutParams(MATCH_PARENT,WRAP_CONTENT);
++                params.setMargins(dp(70),dp(8),dp(70),dp(18));
++                column.addView(compose,params);
+             }
+             writable=packet.getBoolean(3) && !"pending".equals(result);
+             boolean missed=false;
+@@ -713,15 +911,19 @@ final class BitMenuView extends LinearLayout {
+                 if(!role.matches("agent|user|you") || text.length()>2048) { unavailable(); return; }
+                 LinearLayout bubble=group(true);
+                 boolean agent=role.equals("agent");
+-                bubble.setBackground(box(agent?CARD:ON,16,LINE));
++                if(!agent) bubble.setBackground(box(0xff132a35,8,0));
+                 pad(bubble,15,10,15,14);
+-                add(bubble,label(agent?provider:role.equals("you")?"You":"User",16,ICE,true),MATCH_PARENT,26);
+-                TextView message=label(text.replaceAll("[\\u202a-\\u202e\\u2066-\\u2069]",""),19,TEXT,false);
++                add(bubble,label(agent?provider:role.equals("you")?"You":"User",17,agent?AgentsStyle.LIT:AgentsStyle.QUIET,true),WRAP_CONTENT,26);
++                TextView message=label(text.replaceAll("[\\u202a-\\u202e\\u2066-\\u2069]",""),19,AgentsStyle.INK,false);
++                message.setLineSpacing(0,1.2f);
+                 message.setMaxLines(Integer.MAX_VALUE);
+                 message.setEllipsize(null);
+-                add(bubble,message,MATCH_PARENT,WRAP_CONTENT);
+-                add(list,bubble,MATCH_PARENT,WRAP_CONTENT);
+-                gap(list,10);
++                add(bubble,message,WRAP_CONTENT,WRAP_CONTENT);
++                LayoutParams position=new LayoutParams(WRAP_CONTENT,WRAP_CONTENT);
++                position.gravity=agent?Gravity.LEFT:Gravity.RIGHT;
++                if(!agent) position.leftMargin=dp(94);
++                list.addView(bubble,position);
++                gap(list,20);
+             }
+             if(follow) history.post(()->{ if(live() && chat) history.scrollTo(0,list.getHeight()); });
+         }
+@@ -754,9 +956,7 @@ final class BitMenuView extends LinearLayout {
+             title("Computers");
+             note("Sign in and pair a computer in BitPortal. Then return to Conversations. Approvals stay on the computer.");
+         } else {
+-            if(host.panelSource!=null) { pagePanel(); return; }
+-            conversation=new ConversationPane();
+-            conversation.mount();
++            pagePanel();
+             return;
+         }
+         if (host.panelSource!=null) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ConversationPolicy.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ConversationPolicy.java
+index dd1f881..f29287d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ConversationPolicy.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ConversationPolicy.java
+@@ -15,6 +15,22 @@ final class ConversationPolicy {
+         return !start.isEmpty() && !start.startsWith("/");
+     }
+ 
++    /** Only the generic label and state supplied for this menu are searchable. */
++    static final class Entry {
++        final String provider, title, searchable;
++        final int index;
++        Entry(String provider,int index,String detail) {
++            this.provider=provider;
++            this.index=index;
++            title=provider+" thread "+(index+1);
++            searchable=(title+" "+detail).toLowerCase(java.util.Locale.ROOT);
++        }
++        boolean matches(String filter,String query) {
++            return ("All".equals(filter) || provider.equals(filter)) &&
++                    searchable.contains(query.trim().toLowerCase(java.util.Locale.ROOT));
++        }
++    }
++
+     static boolean accepts(int revision, int next, boolean chat, String pending, String type) {
+         if (next<=revision) return false;
+         if ("list".equals(type)) return !chat || "back".equals(pending);
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/ConversationPolicyTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/ConversationPolicyTest.java
+index 21c436a..d357d85 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/ConversationPolicyTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/ConversationPolicyTest.java
+@@ -27,4 +27,14 @@ public class ConversationPolicyTest {
+         assertFalse(ConversationPolicy.clearAfterSend("",true,"accepted"));
+         assertTrue(ConversationPolicy.clearAfterSend("send",true,"accepted"));
+     }
++    @Test public void localFiltersPreserveOriginalTarget() {
++        ConversationPolicy.Entry entry=new ConversationPolicy.Entry("Claude",3,"Working");
++        assertEquals("Claude thread 4",entry.title);
++        assertTrue(entry.matches("All","  wORking "));
++        assertTrue(entry.matches("Claude","thread 4"));
++        assertFalse(entry.matches("Codex",""));
++        assertFalse(entry.matches("All","thread 1"));
++        assertFalse(entry.matches("All","[.*]"));
++        assertEquals(3,entry.index);
++    }
+ }
+-- 
+2.43.0
+

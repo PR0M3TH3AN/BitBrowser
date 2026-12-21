@@ -1,0 +1,2598 @@
+From b8a8336879fb7667b2aa6691eac9e9523239980d Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 15:09:10 -0500
+Subject: [PATCH] BitBrowser: put tabs, address controls and a native dock
+ around the focused window
+
+Keep the current site's content and the browser's existing permissions and session handlers. Use the shared menu sections, omit personal shortcuts in private browsing and retain the address menu and grip when the dock is hidden.
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  13 +-
+ .../igalia/wolvic/browser/SettingsStore.java  |   4 +-
+ .../wolvic/ui/adapters/TabsBarAdapter.java    |   6 +
+ .../wolvic/ui/viewmodel/TrayViewModel.java    |   2 +-
+ .../wolvic/ui/views/NavigationURLBar.java     |  36 --
+ .../igalia/wolvic/ui/views/TabsBarItem.java   |  11 +-
+ .../wolvic/ui/widgets/BitMenuState.java       |  16 +-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  47 +-
+ .../wolvic/ui/widgets/HorizontalTabsBar.java  |  49 ++-
+ .../ui/widgets/NavigationBarWidget.java       | 110 +++--
+ .../wolvic/ui/widgets/SuggestionsWidget.java  |  17 +-
+ .../igalia/wolvic/ui/widgets/TrayWidget.java  | 306 +++----------
+ .../wolvic/ui/widgets/VrMenuWidget.java       |   1 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java |   7 +-
+ app/src/main/res/color/bb_control.xml         |   6 +
+ app/src/main/res/drawable/bb_address.xml      |  30 ++
+ app/src/main/res/drawable/bb_control_bg.xml   |  37 ++
+ app/src/main/res/drawable/bb_expand.xml       |   7 +
+ app/src/main/res/drawable/bb_forward.xml      |   7 +
+ app/src/main/res/drawable/bb_grid.xml         |   7 +
+ app/src/main/res/drawable/bb_grip.xml         |   4 +
+ app/src/main/res/drawable/bb_home.xml         |   7 +
+ app/src/main/res/drawable/bb_menu.xml         |   7 +
+ .../main/res/drawable/bb_private_address.xml  |  30 ++
+ app/src/main/res/drawable/bb_reload.xml       |   7 +
+ app/src/main/res/drawable/bb_star.xml         |   7 +
+ app/src/main/res/drawable/bb_surface.xml      |   9 +
+ app/src/main/res/drawable/bb_tab.xml          |  37 ++
+ app/src/main/res/drawable/bb_tab_strip.xml    |   5 +
+ app/src/main/res/layout/list_popup_window.xml |   6 +-
+ .../res/layout/list_popup_window_item.xml     |  10 +-
+ .../res/layout/navigation_bar_navigation.xml  | 109 ++---
+ app/src/main/res/layout/navigation_url.xml    |  29 +-
+ .../main/res/layout/tabs_bar_horizontal.xml   |  72 ++-
+ .../res/layout/tabs_bar_item_horizontal.xml   |  26 +-
+ app/src/main/res/layout/tray.xml              | 416 ++++++++----------
+ app/src/main/res/values/bb_window.xml         |  33 ++
+ app/src/main/res/values/colors.xml            |   4 +-
+ app/src/main/res/values/dimen.xml             |   8 +-
+ .../wolvic/ui/widgets/BitMenuStateTest.java   |  24 +
+ 40 files changed, 865 insertions(+), 704 deletions(-)
+ create mode 100644 app/src/main/res/color/bb_control.xml
+ create mode 100644 app/src/main/res/drawable/bb_address.xml
+ create mode 100644 app/src/main/res/drawable/bb_control_bg.xml
+ create mode 100644 app/src/main/res/drawable/bb_expand.xml
+ create mode 100644 app/src/main/res/drawable/bb_forward.xml
+ create mode 100644 app/src/main/res/drawable/bb_grid.xml
+ create mode 100644 app/src/main/res/drawable/bb_grip.xml
+ create mode 100644 app/src/main/res/drawable/bb_home.xml
+ create mode 100644 app/src/main/res/drawable/bb_menu.xml
+ create mode 100644 app/src/main/res/drawable/bb_private_address.xml
+ create mode 100644 app/src/main/res/drawable/bb_reload.xml
+ create mode 100644 app/src/main/res/drawable/bb_star.xml
+ create mode 100644 app/src/main/res/drawable/bb_surface.xml
+ create mode 100644 app/src/main/res/drawable/bb_tab.xml
+ create mode 100644 app/src/main/res/drawable/bb_tab_strip.xml
+ create mode 100644 app/src/main/res/values/bb_window.xml
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index e2acc8c..c312fa7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -761,6 +761,16 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override public void openProfileMenu() { openBrowserMenu(Page.PROFILE); }
+ 
++    public void openDockPage(Page page) {
++        if (mActiveDialog != null && mActiveDialog != mFlatMenu) return;
++        if (mFlatMenu != null && mFlatMenu.isOpen()) {
++            if (page == Page.BROWSER) mFlatMenu.close();
++            else mFlatMenu.restore(page, 0);
++            return;
++        }
++        openBrowserMenu(page);
++    }
++
+     public void openBrowserMenu(Page page) {
+         if (isWebXRPresenting() || mWindows == null || mWindows.getFocusedWindow() == null) return;
+         if (mFlatMenu == null) mFlatMenu = new VrMenuWidget.Flat(this);
+@@ -1910,7 +1920,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
+     private boolean isWidgetInputEnabled(Widget aWidget) {
+-        return mActiveDialog == null || aWidget == null || mActiveDialog == aWidget || aWidget instanceof KeyboardWidget;
++        return mActiveDialog == null || aWidget == null || mActiveDialog == aWidget
++                || aWidget instanceof KeyboardWidget || (mActiveDialog == mFlatMenu && aWidget == mTray);
+     }
+ 
+     // WidgetManagerDelegate
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 31a793e..805daef 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -167,7 +167,7 @@ public class SettingsStore {
+     public final static boolean AUDIO_ENABLED = BuildConfig.FLAVOR_backend.equals("chromium");
+     public final static boolean LATIN_AUTO_COMPLETE_ENABLED = false;
+     public final static boolean WINDOW_MOVEMENT_DEFAULT = false;
+-    public final static @TabsLocation int TABS_LOCATION_DEFAULT = TABS_LOCATION_TRAY;
++    public final static @TabsLocation int TABS_LOCATION_DEFAULT = TABS_LOCATION_HORIZONTAL;
+     public final static float CYLINDER_DENSITY_ENABLED_DEFAULT = 4680.0f;
+     public final static float HAPTIC_PULSE_DURATION_DEFAULT = 10.0f;
+     public final static float HAPTIC_PULSE_INTENSITY_DEFAULT = 1.0f;
+@@ -971,7 +971,7 @@ public class SettingsStore {
+ 
+     // BitBrowser: the toolbar strip under the window, hidden unless the visitor shows it.
+     public boolean isBitBrowserToolbarShown() {
+-        return mPrefs.getBoolean("settings_bitbrowser_toolbar_shown", false);
++        return mPrefs.getBoolean("settings_bitbrowser_toolbar_shown", true);
+     }
+ 
+     public void setBitBrowserToolbarShown(boolean shown) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/TabsBarAdapter.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/TabsBarAdapter.java
+index 97dfa99..6d86987 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/TabsBarAdapter.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/TabsBarAdapter.java
+@@ -71,6 +71,12 @@ public class TabsBarAdapter extends RecyclerView.Adapter<TabsBarAdapter.ViewHold
+         holder.mTabBarItem.attachToSession(session);
+     }
+ 
++    @Override
++    public void onViewRecycled(@NonNull ViewHolder holder) {
++        holder.mTabBarItem.attachToSession(null);
++        super.onViewRecycled(holder);
++    }
++
+     @Override
+     public int getItemCount() {
+         return mTabs.size();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+index 32b7444..47410ec 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+@@ -31,7 +31,7 @@ public class TrayViewModel extends AndroidViewModel {
+     private MutableLiveData<ObservableInt> rightControllerIcon;
+     private MutableLiveData<ObservableInt> rightControllerBatteryLevel;
+     private MutableLiveData<ObservableBoolean> settingsWidgetVisible;
+-    // BitBrowser: the toolbar strip shows only when the visitor asks for it (the menu's "Show toolbar").
++    // BitBrowser: the dock follows the saved visibility preference.
+     private MutableLiveData<ObservableBoolean> toolbarWanted;
+ 
+     public TrayViewModel(@NonNull Application application) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+index 042ed7e..f4b2f35 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NavigationURLBar.java
+@@ -260,16 +260,6 @@ public class NavigationURLBar extends FrameLayout {
+         // Bookmarks
+         mBinding.bookmarkButton.setOnClickListener(v -> handleBookmarkClick());
+ 
+-        // BitBrowser (wolvic 0070): the profile button opens the profile menu.
+-        mBinding.profileButton.setOnClickListener(v -> {
+-            if (mWidgetManager != null) {
+-                mWidgetManager.openProfileMenu();
+-            }
+-        });
+-        android.preference.PreferenceManager.getDefaultSharedPreferences(getContext())
+-                .registerOnSharedPreferenceChangeListener(mProfileListener);
+-        showProfile();
+-
+         // Web app
+         mBinding.webAppButton.setOnClickListener(mWebAppButtonClick);
+ 
+@@ -294,32 +284,6 @@ public class NavigationURLBar extends FrameLayout {
+         });
+     }
+ 
+-    // BitBrowser (wolvic 0070): redrawn whenever who is signed in changes.
+-    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener mProfileListener =
+-            (prefs, key) -> {
+-                if (com.igalia.wolvic.utils.BitBrowserBitLogin.isSignedInKey(key)) {
+-                    post(this::showProfile);
+-                }
+-            };
+-
+-    private void showProfile() {
+-        final android.content.Context context = getContext();
+-        final String npub = com.igalia.wolvic.utils.BitBrowserBitLogin.npub(context);
+-        if (npub == null) {
+-            mBinding.profileButton.setImageResource(R.drawable.ic_icon_settings_account);
+-            mBinding.profileButton.setColorFilter(0xFFE2E6EB);
+-            return;
+-        }
+-        mBinding.profileButton.clearColorFilter();
+-        com.igalia.wolvic.utils.BitBrowserProfilePicture.get(context,
+-                com.igalia.wolvic.utils.BitBrowserBitLogin.picture(context),
+-                com.igalia.wolvic.utils.BitBrowserBitLogin.name(context), npub, picture -> {
+-                    if (npub.equals(com.igalia.wolvic.utils.BitBrowserBitLogin.npub(getContext()))) {
+-                        mBinding.profileButton.setImageBitmap(picture);
+-                    }
+-                });
+-    }
+-
+     public void detachFromWindow() {
+         if (mViewModel != null) {
+             mViewModel.setIsFocused(false);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
+index 8a7de98..1b0865e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
+@@ -119,6 +119,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+                 setActive(mSession.isActive());
+             }
+         } else {
++            setActive(false);
+             // Null session
+             mTitle.setText(null);
+             mSubtitle.setText(null);
+@@ -169,15 +170,19 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+ 
+     @Override
+     public void onSessionStateChanged(Session aSession, boolean aActive) {
+-        // TODO this should only apply to the session in the focused window
+         if (Objects.equals(mSession, aSession)) {
+-            setActive(aActive);
++            if (aActive && getContext() instanceof WidgetManagerDelegate) {
++                WindowWidget focused = ((WidgetManagerDelegate) getContext()).getFocusedWindow();
++                setActive(focused != null && mSession == focused.getSession());
++            } else {
++                setActive(aActive);
++            }
+         }
+     }
+ 
+     @Override
+     public void onCloseRequest(@NonNull WSession aSession) {
+-        if (mSession.getWSession() == aSession) {
++        if (mSession != null && mSession.getWSession() == aSession) {
+             mDelegate.onClose(this);
+         }
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+index 3b896ca..fb7d71a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+@@ -15,11 +15,25 @@ public final class BitMenuState {
+ 
+     boolean matches(boolean currentPrivateMode) { return privateMode == currentPrivateMode; }
+ 
+-    boolean allows(Page target) {
++    boolean allows(Page target) { return allowed(privateMode, target); }
++
++    static boolean allowed(boolean privateMode, Page target) {
+         return !privateMode || (target != Page.PROFILE && target != Page.AGENTS
+                 && target != Page.WALLET && target != Page.FILES);
+     }
+ 
++    /** Null means the unobscured browser. Profile and Updates live inside Menu. */
++    static Page dockSelection(Page visible) {
++        if (visible == null) return Page.BROWSER;
++        if (visible == Page.PROFILE || visible == Page.UPDATES) return Page.SETTINGS;
++        return visible;
++    }
++
++    static boolean dockOffers(Page target, boolean privateWindow, boolean agentsReady) {
++        return target != null && allowed(privateWindow, target)
++                && (target != Page.AGENTS || agentsReady) && dockSelection(target) == target;
++    }
++
+     void select(Page target, int sub) {
+         page = allows(target) ? target : Page.BROWSER;
+         section = page == target ? sub : 0;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 4ff09de..7b6942d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -252,22 +252,25 @@ final class BitMenuView extends LinearLayout {
+             case SETTINGS: heading="Settings"; break;
+             default: heading=vr?"World controls":"Browser";
+         }
++        if (!vr) activity.getTray().updateDock(state.page());
+         if(host.panelSource!=null) heading="Page actions";
+         fill(header,label(heading,31,TEXT,true));
+-        BatteryManager battery=(BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
+-        int level=battery==null?-1:battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+-        if(level>=0 && level<=100) {
+-            add(header,icon(bb_battery,SOFT),26,26);
+-            gap(header,8);
+-            add(header,label(level+"%",18,SOFT,false),WRAP_CONTENT,WRAP_CONTENT);
++        if (vr || !activity.getTray().isVisible()) {
++            BatteryManager battery=(BatteryManager) activity.getSystemService(Context.BATTERY_SERVICE);
++            int level=battery==null?-1:battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
++            if(level>=0 && level<=100) {
++                add(header,icon(bb_battery,SOFT),26,26);
++                gap(header,8);
++                add(header,label(level+"%",18,SOFT,false),WRAP_CONTENT,WRAP_CONTENT);
++                gap(header,20);
++            }
++            TextClock clock=new TextClock(activity);
++            clock.setTextSize(TypedValue.COMPLEX_UNIT_DIP,18);
++            clock.setTypeface(font);
++            clock.setTextColor(SOFT);
++            add(header,clock,WRAP_CONTENT,WRAP_CONTENT);
+             gap(header,20);
+         }
+-        TextClock clock=new TextClock(activity);
+-        clock.setTextSize(TypedValue.COMPLEX_UNIT_DIP,18);
+-        clock.setTypeface(font);
+-        clock.setTextColor(SOFT);
+-        add(header,clock,WRAP_CONTENT,WRAP_CONTENT);
+-        gap(header,20);
+         ImageView close=icon(bb_x,TEXT);
+         click(close,0xff22334b,0,host::close);
+         close.setContentDescription("Close BitBrowser menu");
+@@ -825,6 +828,9 @@ final class BitMenuView extends LinearLayout {
+         gap(body,16);
+         pageShortcut(null,"Page actions");
+         item(bb_sliders,"Page tools","Find on page, resize and more",()->host.runAction(activity.getNavigationBar()::showPageTools));
++        if (windows.canOpenNewWindow()) {
++            item(bb_screen,"New window","Open another browser window",()->host.runAction(windows::onAddWindowClicked));
++        }
+         item(bb_tabs,"Manage tabs","All open tabs",()->host.runAction(host.tabs));
+         if (!privateMode) {
+             item(bb_bookmark,"Bookmarks","Saved pages",()->host.runAction(windows::onBookmarksClicked));
+@@ -929,6 +935,23 @@ final class BitMenuView extends LinearLayout {
+                 break;
+             case 2:
+                 title("Display & comfort");
++                if (!vr) {
++                    boolean shown = prefs.isBitBrowserToolbarShown();
++                    item(bb_screen, "Bottom dock", shown ? "Shown" : "Hidden", () -> {
++                        activity.getTray().setDockVisible(!shown);
++                        select(Page.SETTINGS, 2);
++                    });
++                    int location = prefs.getTabsLocation();
++                    String position = location == SettingsStore.TABS_LOCATION_HORIZONTAL ? "Above the page"
++                            : location == SettingsStore.TABS_LOCATION_VERTICAL ? "Beside the page" : "Browser menu";
++                    item(bb_tabs, "Tab position", position, () -> {
++                        int next = location == SettingsStore.TABS_LOCATION_HORIZONTAL ? SettingsStore.TABS_LOCATION_VERTICAL
++                                : location == SettingsStore.TABS_LOCATION_VERTICAL ? SettingsStore.TABS_LOCATION_TRAY
++                                : SettingsStore.TABS_LOCATION_HORIZONTAL;
++                        prefs.setTabsLocation(next);
++                        select(Page.SETTINGS, 2);
++                    });
++                }
+                 setting(bb_screen,"Browser display","Window and text size",SettingViewType.DISPLAY);
+                 setting(bb_image,"Environment","Choose a background",SettingViewType.ENVIRONMENT);
+                 item(bb_phone,"View phone","Open a window into your room",()->select(Page.PHONE,0));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
+index ff6e5d4..6a97785 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
+@@ -11,10 +11,14 @@ import androidx.recyclerview.widget.RecyclerView;
+ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.browser.SettingsStore;
++import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
+ import com.igalia.wolvic.databinding.TabsBarHorizontalBinding;
+ import com.igalia.wolvic.ui.adapters.TabsBarAdapter;
+ 
++import java.util.Collections;
++import java.util.List;
++
+ public class HorizontalTabsBar extends AbstractTabsBar {
+ 
+     private TabsBarHorizontalBinding mBinding;
+@@ -37,14 +41,26 @@ public class HorizontalTabsBar extends AbstractTabsBar {
+         mBinding.setSyncAccountEnabled(mSyncAccountEnabled);
+         mBinding.setViewModel(mWindowViewModel);
+ 
++        mBinding.brand.setOnClickListener(v -> ((VRBrowserActivity) getContext())
++                .openBrowserMenu(BitMenuState.Page.BROWSER));
++        mBinding.overview.setOnClickListener(v -> mWidgetManager.getWindows().onTabsClicked());
++        mBinding.expand.setOnClickListener(v -> {
++            if (mAttachedWindow != null && mAttachedWindow == mWidgetManager.getFocusedWindow()
++                    && !mAttachedWindow.isResizing() && !mAttachedWindow.isKioskMode()) {
++                mAttachedWindow.setIsFullScreen(true);
++            }
++        });
+         mBinding.addTab.setOnClickListener(v -> mTabDelegate.onTabAdd());
+ 
+-        mBinding.syncTabs.setOnClickListener(v -> mTabDelegate.onTabSync());
++        mBinding.syncTabs.setOnClickListener(v -> {
++            if (!mWidgetManager.getWindows().isInPrivateMode()) mTabDelegate.onTabSync();
++        });
+ 
+         mLayoutManager = new LinearLayoutManager(getContext());
+         mLayoutManager.setOrientation(RecyclerView.HORIZONTAL);
+         mBinding.tabsRecyclerView.setLayoutManager(mLayoutManager);
+         mAdapter = new TabsBarAdapter(mTabDelegate, TabsBarAdapter.Orientation.HORIZONTAL);
++        mBinding.tabsRecyclerView.setItemAnimator(null);
+         mBinding.tabsRecyclerView.setAdapter(mAdapter);
+     }
+ 
+@@ -72,8 +88,37 @@ public class HorizontalTabsBar extends AbstractTabsBar {
+         }
+     }
+ 
++    @Override
++    public void onWidgetUpdate(Widget widget) {
++        int oldWidth = mWidgetPlacement.width;
++        float oldWorldWidth = mWidgetPlacement.worldWidth;
++        super.onWidgetUpdate(widget);
++        if (mWidgetPlacement.width != oldWidth || mWidgetPlacement.worldWidth != oldWorldWidth) {
++            mWidgetManager.updateWidget(this);
++        }
++    }
++
++    private Session lastSelected;
++
++    @Override
+     public void refreshTabs() {
+-        mAdapter.updateTabs(SessionStore.get().getSessions(mPrivateMode));
++        if (mAttachedWindow == null) return;
++        Session selected = mAttachedWindow.getSession();
++        boolean privateMode = mWidgetManager.getWindows().isInPrivateMode();
++        if (selected == null || selected.isPrivateMode() != privateMode) {
++            mAdapter.updateTabs(Collections.emptyList());
++            lastSelected = null;
++            return;
++        }
++        List<Session> tabs = SessionStore.get().getSessions(privateMode);
++        mAdapter.updateTabs(tabs);
++        if (selected != lastSelected) {
++            int index = tabs.indexOf(selected);
++            if (index >= 0) {
++                mLayoutManager.scrollToPosition(index);
++                lastSelected = selected;
++            }
++        }
+     }
+ 
+     @Override
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+index 4ec8b9a..b6a4ecb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+@@ -72,8 +72,8 @@ import com.igalia.wolvic.ui.widgets.menus.HamburgerMenuWidget;
+ import com.igalia.wolvic.ui.widgets.menus.VideoProjectionMenuWidget;
+ import com.igalia.wolvic.utils.AnimationHelper;
+ import com.igalia.wolvic.utils.ConnectivityReceiver;
+-import com.igalia.wolvic.utils.DeviceType;
+-import com.igalia.wolvic.utils.RemoteProperties;
++import com.igalia.wolvic.utils.BitBrowserBitLogin;
++import com.igalia.wolvic.utils.BitBrowserProfilePicture;
+ import com.igalia.wolvic.utils.SystemUtils;
+ import com.igalia.wolvic.utils.UrlUtils;
+ 
+@@ -118,6 +118,7 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+     private Context mAppContext;
+     private SharedPreferences mPrefs;
+     private SuggestionsWidget mAwesomeBar;
++    private int suggestionRequest;
+     private SuggestionsProvider mSuggestionsProvider;
+     private VideoProjectionMenuWidget mProjectionMenu;
+     private WidgetPlacement mProjectionMenuPlacement;
+@@ -137,7 +138,12 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+     private Animation mAnimation;
+     private ValueAnimator mMoveBarAnimator;
+ 
+-    private class MoveTouchListener implements OnTouchListener {
++    static final class MoveTouchListener implements OnTouchListener {
++        private final WidgetManagerDelegate mWidgetManager;
++
++        MoveTouchListener(WidgetManagerDelegate manager) { mWidgetManager = manager; }
++
++
+         @Override
+         public boolean onTouch(View v, MotionEvent event) {
+             switch (event.getAction()) {
+@@ -299,20 +305,17 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+             mNavigationListeners.forEach(NavigationListener::onHome);
+         });
+ 
+-        mBinding.navigationBarNavigation.whatsNew.setOnClickListener(v -> {
+-            v.requestFocusFromTouch();
+-            SettingsStore.getInstance(getContext()).setRemotePropsVersionName(BuildConfig.VERSION_NAME);
+-            RemoteProperties props = mSettingsViewModel.getProps().getValue().get(BuildConfig.VERSION_NAME);
+-            if (props != null) {
+-                mWidgetManager.openNewTabForeground(props.getWhatsNewUrl());
+-            }
++        mBinding.navigationBarNavigation.setTray(mTrayViewModel);
++        mBinding.navigationBarNavigation.urlBar.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> {
++            if (mAwesomeBar != null && mAwesomeBar.isVisible()) alignSuggestions();
+         });
+-
+-        mBinding.navigationBarNavigation.userFeedbackButton.setOnClickListener(v -> {
+-            v.requestFocusFromTouch();
+-            String uri = getResources().getString(R.string.feedback_link, BuildConfig.VERSION_NAME, DeviceType.getType());
+-            mWidgetManager.openNewPageNoInterrupt(uri);
++        mBinding.navigationBarNavigation.profileButton.setOnClickListener(v -> {
++            if (canShowAccount()) mWidgetManager.openProfileMenu();
+         });
++        mBinding.navigationBarNavigation.downloadsButton.setOnClickListener(v -> {
++            if (canShowAccount()) mWidgetManager.getWindows().onDownloadsClicked();
++        });
++        updateProfile();
+ 
+         mBinding.navigationBarNavigation.desktopModeButton.setOnClickListener(view -> {
+             final int defaultUaMode = SettingsStore.getInstance(mAppContext).getUaMode();
+@@ -328,8 +331,8 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+             }
+         });
+ 
+-        mBinding.navigationBarNavigation.moveBar.setOnTouchListener(new MoveTouchListener());
+-        mBinding.navigationBarFullscreen.fullScreenMoveButton.setOnTouchListener(new MoveTouchListener());
++        mBinding.navigationBarNavigation.moveBar.setOnTouchListener(new MoveTouchListener(mWidgetManager));
++        mBinding.navigationBarFullscreen.fullScreenMoveButton.setOnTouchListener(new MoveTouchListener(mWidgetManager));
+ 
+         mBinding.navigationBarNavigation.menuButton.setOnClickListener(view -> {
+             view.requestFocusFromTouch();
+@@ -567,6 +570,8 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+ 
+     @Override
+     public void detachFromWindow() {
++        profileRequest++;
++        suggestionRequest++;
+         hideMenu();
+         hideAllNotifications();
+ 
+@@ -648,6 +653,32 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         aSession.addNavigationListener(this);
+         aSession.addContentListener(this);
+         mBinding.navigationBarNavigation.urlBar.setSession(getSession());
++        updateProfile();
++    }
++
++    private int profileRequest;
++
++    private boolean canShowAccount() {
++        return mAttachedWindow != null && mAttachedWindow == mWidgetManager.getFocusedWindow()
++                && getSession() != null && !getSession().isPrivateMode()
++                && !mWidgetManager.getWindows().isInPrivateMode() && !mAttachedWindow.isKioskMode();
++    }
++
++    private void updateProfile() {
++        int request = ++profileRequest;
++        android.widget.ImageButton profile = mBinding.navigationBarNavigation.profileButton;
++        profile.setImageResource(R.drawable.bb_user);
++        if (!canShowAccount()) return;
++        Context context = getContext();
++        String npub = BitBrowserBitLogin.npub(context);
++        if (npub == null) return;
++        BitBrowserProfilePicture.get(context, BitBrowserBitLogin.picture(context),
++                BitBrowserBitLogin.name(context), npub, picture -> {
++                    if (request == profileRequest && canShowAccount()
++                            && npub.equals(BitBrowserBitLogin.npub(context))) {
++                        profile.setImageBitmap(picture);
++                    }
++                });
+     }
+ 
+     private void cleanSession(@NonNull Session aSession) {
+@@ -658,6 +689,7 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+ 
+     @Override
+     public void onSessionChanged(@NonNull Session aOldSession, @NonNull Session aSession) {
++        onHideAwesomeBar();
+         cleanSession(aOldSession);
+         setUpSession(aSession);
+         mAttachedWindow.setIsFullScreen(false);
+@@ -1085,12 +1117,12 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         float targetWidth = mAttachedWindow.getPlacement().worldWidth;
+         float defaultWidth = WidgetPlacement.floatDimension(getContext(), R.dimen.window_world_width);
+         float maxWidth = defaultWidth * 1.5f;
+-        float minWidth = defaultWidth * 0.5f;
++        float minWidth = defaultWidth * 0.8f;
+         targetWidth = Math.max(targetWidth, minWidth);
+         targetWidth = Math.min(targetWidth, maxWidth);
+ 
+         float ratio = targetWidth / defaultWidth;
+-        mWidgetPlacement.worldWidth = targetWidth;
++        mWidgetPlacement.worldWidth = targetWidth * 0.92f;
+         mWidgetPlacement.width = (int) (WidgetPlacement.dpDimension(getContext(), R.dimen.navigation_bar_width) * ratio);
+         mWidgetManager.updateWidget(this);
+         postInvalidate();
+@@ -1129,8 +1161,21 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+     }
+ 
+ 
++    private boolean alignSuggestions() {
++        View field = mBinding.navigationBarNavigation.urlBar;
++        if (field.getWidth() == 0 || getWidth() == 0) return false;
++        Rect bounds = new Rect();
++        field.getDrawingRect(bounds);
++        offsetDescendantRectToMyCoords(field, bounds);
++        mAwesomeBar.alignWithField(Math.round(WidgetPlacement.convertPixelsToDp(getContext(), bounds.width())),
++                mWidgetPlacement.worldWidth, bounds.left, bounds.width(), getWidth());
++        return true;
++    }
++
+     @Override
+     public void onShowAwesomeBar() {
++        final int request = ++suggestionRequest;
++        final Session source = getSession();
+         if (mAwesomeBar == null) {
+             mAwesomeBar = createChild(SuggestionsWidget.class);
+             mAwesomeBar.setURLBarPopupDelegate(this);
+@@ -1147,25 +1192,21 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         mSuggestionsProvider.setFilterText(originalText);
+         mSuggestionsProvider.getSuggestions()
+                 .whenCompleteAsync((items, ex) -> {
+-                    if (mBinding.navigationBarNavigation.urlBar.hasFocus()) {
+-                        mAwesomeBar.updateItems(items);
+-                        mAwesomeBar.setHighlightedText(mBinding.navigationBarNavigation.urlBar.getNonAutocompleteText().trim());
+-
+-                        if (!mAwesomeBar.isVisible()) {
+-                            mAwesomeBar.updatePlacement((int) WidgetPlacement.convertPixelsToDp(getContext(), mBinding.navigationBarNavigation.urlBar.getWidth()));
+-                            mAwesomeBar.show(CLEAR_FOCUS);
+-                        }
++                    if (request != suggestionRequest || source == null || source != getSession()
++                            || !mBinding.navigationBarNavigation.urlBar.hasFocus()) return;
++                    if (ex != null || items == null || items.isEmpty()) {
++                        onHideAwesomeBar();
++                        return;
+                     }
+-
+-                }, mUIThreadExecutor).exceptionally(throwable -> {
+-                    Log.d(LOGTAG, "Error getting suggestions: " + throwable.getLocalizedMessage());
+-                    throwable.printStackTrace();
+-                    return null;
+-        });
++                    mAwesomeBar.setHighlightedText(originalText);
++                    mAwesomeBar.updateItems(items);
++                    if (!mAwesomeBar.isVisible() && alignSuggestions()) mAwesomeBar.show(CLEAR_FOCUS);
++                }, mUIThreadExecutor);
+     }
+ 
+     @Override
+     public void onHideAwesomeBar() {
++        suggestionRequest++;
+         if (mAwesomeBar != null) {
+             mAwesomeBar.hide(UIWidget.KEEP_WIDGET);
+         }
+@@ -1230,7 +1271,8 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+ 
+     @Override
+     public void onSharedPreferenceChanged(@NonNull SharedPreferences sharedPreferences, String key) {
+-        if (key.equals(mAppContext.getString(R.string.settings_key_user_agent_version))) {
++        if (BitBrowserBitLogin.isSignedInKey(key)) post(this::updateProfile);
++        if (mAppContext.getString(R.string.settings_key_user_agent_version).equals(key)) {
+             if (mHamburgerMenu != null) {
+                 mHamburgerMenu.setUAMode(SettingsStore.getInstance(getContext()).getUaMode());
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/SuggestionsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/SuggestionsWidget.java
+index ef0536d..fbc2c61 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/SuggestionsWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/SuggestionsWidget.java
+@@ -181,16 +181,13 @@ public class SuggestionsWidget extends UIWidget implements WidgetManagerDelegate
+         mList.invalidateViews();
+     }
+ 
+-    public void updatePlacement(int aWidth) {
+-        mWidgetPlacement.width = aWidth;
+-        float worldWidth = WidgetPlacement.floatDimension(getContext(), R.dimen.window_world_width);
+-        float aspect = mWidgetPlacement.width / mWidgetPlacement.height;
+-        float worldHeight = worldWidth / aspect;
+-        float area = worldWidth * worldHeight;
+-
+-        float targetWidth = (float) Math.sqrt(area * aspect);
+-
+-        mWidgetPlacement.worldWidth = targetWidth * (mWidgetPlacement.width/getWorldWidth());
++    // Match the measured field even when the keyboard or private mode hides buttons.
++    void alignWithField(int widthDp, float parentWidth, int left, int width, int total) {
++        mWidgetPlacement.width = widthDp;
++        mWidgetPlacement.worldWidth = parentWidth * width / total;
++        mWidgetPlacement.parentAnchorX = (float) left / total;
++        mWidgetPlacement.translationX = 0;
++        if (isVisible()) mWidgetManager.updateWidget(this);
+     }
+ 
+     public static class SuggestionItem {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+index e883fa9..0bad248 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+@@ -42,20 +42,19 @@ import com.igalia.wolvic.VRBrowserApplication;
+ import com.igalia.wolvic.audio.AudioEngine;
+ import com.igalia.wolvic.browser.BookmarksStore;
+ import com.igalia.wolvic.browser.SettingsStore;
+-import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
+ import com.igalia.wolvic.databinding.TrayBinding;
+ import com.igalia.wolvic.downloads.Download;
+ import com.igalia.wolvic.downloads.DownloadsManager;
+ import com.igalia.wolvic.ui.viewmodel.TrayViewModel;
+ import com.igalia.wolvic.ui.viewmodel.WindowViewModel;
+-import com.igalia.wolvic.ui.views.UIButton;
++import com.igalia.wolvic.ui.widgets.BitMenuState.Page;
+ import com.igalia.wolvic.ui.widgets.settings.SettingsView;
+ import com.igalia.wolvic.ui.widgets.settings.SettingsWidget;
++import com.igalia.wolvic.utils.BitBrowserAgents;
+ import com.igalia.wolvic.utils.ConnectivityReceiver;
+ import com.igalia.wolvic.utils.DeviceType;
+ import com.igalia.wolvic.utils.LocaleUtils;
+-import com.igalia.wolvic.utils.ViewUtils;
+ 
+ import java.text.SimpleDateFormat;
+ import java.util.ArrayList;
+@@ -69,8 +68,6 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         DownloadsManager.DownloadsListener, ConnectivityReceiver.Delegate,
+         SharedPreferences.OnSharedPreferenceChangeListener {
+ 
+-    private static final int ICON_ANIMATION_DURATION = 200;
+-
+     private static final int TAB_ADDED_NOTIFICATION_ID = 0;
+     private static final int TAB_SENT_NOTIFICATION_ID = 1;
+     private static final int BOOKMARK_ADDED_NOTIFICATION_ID = 2;
+@@ -88,15 +85,11 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     private AudioEngine mAudio;
+     private SettingsWidget mSettingsWidget;
+     private List<TrayListener> mTrayListeners;
+-    private int mMinPadding;
+-    private int mMaxPadding;
+-    private Session mSession;
+     private WindowWidget mAttachedWindow;
+-    private boolean mIsWindowAttached;
+     private BroadcastReceiver mBroadcastReceiver;
+     private int mLastWifiLevel = -1;
+     private String mWifiSSID;
+-    private int mHeadsetBatteryLevel;
++    private int mHeadsetBatteryLevel = -1;
+     private int mLeftControllerBatteryLevel;
+     private int mRightControllerBatteryLevel;
+     private ConnectivityReceiver mConnectivityReceived;
+@@ -117,9 +110,6 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     }
+ 
+     private void initialize(Context aContext) {
+-        // Downloads icon progress clipping doesn't work if HW acceleration is enabled.
+-        setIsHardwareAccelerationEnabled(false);
+-
+         mTrayViewModel = new ViewModelProvider(
+                 (VRBrowserActivity)getContext(),
+                 ViewModelProvider.AndroidViewModelFactory.getInstance(((VRBrowserActivity) getContext()).getApplication()))
+@@ -131,13 +121,8 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+ 
+         updateUI();
+ 
+-        mIsWindowAttached = false;
+-
+         mTrayListeners = new ArrayList<>();
+ 
+-        mMinPadding = WidgetPlacement.pixelDimension(getContext(), R.dimen.tray_icon_padding_min);
+-        mMaxPadding = WidgetPlacement.pixelDimension(getContext(), R.dimen.tray_icon_padding_max);
+-
+         mAudio = AudioEngine.fromContext(aContext);
+ 
+         mWidgetManager.addUpdateListener(this);
+@@ -170,94 +155,15 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mBinding.setTraymodel(mTrayViewModel);
+         mBinding.setViewmodel(mViewModel);
+ 
+-        mBinding.privateButton.setOnHoverListener(mButtonScaleHoverListener);
+-        mBinding.privateButton.setOnClickListener(view -> {
+-            if (isImmersive()) {
+-                return;
+-            }
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-
+-            notifyPrivateBrowsingClicked();
+-            view.requestFocusFromTouch();
+-        });
+-
+-        mBinding.settingsButton.setOnHoverListener(mButtonScaleHoverListener);
+-        mBinding.settingsButton.setOnClickListener(view -> {
+-            if (isImmersive()) {
+-                return;
+-            }
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-
+-            toggleSettingsDialog();
+-        });
+-
+-        // BitBrowser (wolvic 0068): Agents, beside the page in front.
+-        mBinding.agentsButton.setVisibility(
+-                com.igalia.wolvic.utils.BitBrowserAgents.isReady() ? View.VISIBLE : View.GONE);
+-        mBinding.agentsButton.setOnHoverListener(mButtonScaleHoverListener);
+-        mBinding.agentsButton.setOnClickListener(view -> {
+-            if (isImmersive()) {
+-                return;
+-            }
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-            view.requestFocusFromTouch();
+-            if (mWidgetManager != null) {
+-                mWidgetManager.openAgents();
+-            }
+-        });
+-
+-        mBinding.tabsButton.setOnHoverListener(mButtonScaleHoverListener);
+-        mBinding.tabsButton.setOnClickListener(view -> {
+-            if (isImmersive()) {
+-                return;
+-            }
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-
+-            view.requestFocusFromTouch();
+-            notifyTabsClicked();
+-        });
+-
+-        mBinding.addwindowButton.setOnHoverListener(mButtonScaleHoverListener);
+-        mBinding.addwindowButton.setOnClickListener(view -> {
+-            if (isImmersive()) {
+-                return;
+-            }
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-
+-            view.requestFocusFromTouch();
+-
+-            notifyAddWindowClicked();
+-        });
+-
+-        mBinding.bookmarksButton.setOnHoverListener(mButtonScaleHoverListener);
+-        mBinding.bookmarksButton.setOnClickListener(view -> {
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-
+-            notifyBookmarksClicked();
+-            view.requestFocusFromTouch();
+-        });
+-
+-        mBinding.downloadsButton.setOnHoverListener(mButtonScaleHoverListener);
+-        mBinding.downloadsButton.setOnClickListener(view -> {
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-
+-            notifyDownloadsClicked();
+-            view.requestFocusFromTouch();
+-        });
++        mBinding.dockBrowser.setOnClickListener(v -> openDock(Page.BROWSER));
++        mBinding.dockAgents.setOnClickListener(v -> openDock(Page.AGENTS));
++        mBinding.dockFiles.setOnClickListener(v -> openDock(Page.FILES));
++        mBinding.dockWallet.setOnClickListener(v -> openDock(Page.WALLET));
++        mBinding.dockPhone.setOnClickListener(v -> openDock(Page.PHONE));
++        mBinding.dockMenu.setOnClickListener(v -> openDock(Page.SETTINGS));
++        mBinding.grip.setOnTouchListener(new NavigationBarWidget.MoveTouchListener(mWidgetManager));
++        updateDock(null);
++        updateBatteryText();
+ 
+         mBinding.wifi.setOnHoverListener((view, motionEvent) -> {
+             if (motionEvent.getAction() == MotionEvent.ACTION_HOVER_ENTER) {
+@@ -430,59 +336,39 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mTrayViewModel.refresh();
+     }
+ 
+-    private OnHoverListener mButtonScaleHoverListener = (view, motionEvent) -> {
+-        UIButton button = (UIButton) view;
+-        if (button.isActive() || button.isPrivate()) {
+-            return false;
+-        }
+-
+-        int ev = motionEvent.getActionMasked();
+-        switch (ev) {
+-            case MotionEvent.ACTION_HOVER_ENTER:
+-                if (!button.isPressed() && ViewUtils.isInsideView(button, (int) motionEvent.getRawX(), (int) motionEvent.getRawY())) {
+-                    animateButtonPadding(button, mMinPadding, ICON_ANIMATION_DURATION);
+-                }
+-                return false;
+-
+-            case MotionEvent.ACTION_HOVER_EXIT:
+-                if (!ViewUtils.isInsideView(button, (int) motionEvent.getRawX(), (int) motionEvent.getRawY())) {
+-                    animateButtonPadding(button, mMaxPadding, ICON_ANIMATION_DURATION);
+-                }
+-                return false;
+-        }
+-
+-        return false;
+-    };
+-
+-    // This animation assumes that the padding is always symmetrical.
+-    private void animateButtonPadding(UIButton button, int paddingEnd, int duration) {
+-        if (button.getPaddingLeft() == paddingEnd) {
+-            return;
+-        }
++    private boolean privateWindow() {
++        return mAttachedWindow == null || mAttachedWindow.getSession() == null
++                || mAttachedWindow.getSession().isPrivateMode()
++                || mWidgetManager.getWindows().isInPrivateMode();
++    }
+ 
+-        if (button.isPressed() || !mIsWindowAttached) {
+-            button.setPadding(paddingEnd, paddingEnd, paddingEnd, paddingEnd);
+-            return;
+-        }
++    private void openDock(Page page) {
++        if (isImmersive() || mAttachedWindow == null || mAttachedWindow != mWidgetManager.getFocusedWindow()
++                || mAttachedWindow.isKioskMode() || !BitMenuState.dockOffers(page, privateWindow(), BitBrowserAgents.isReady())) return;
++        hideNotifications();
++        if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
++        ((VRBrowserActivity) getContext()).openDockPage(page);
++    }
+ 
+-        if (button.getAnimation() != null) {
+-            button.getAnimation().cancel();
+-        }
++    void updateDock(@Nullable Page page) {
++        Page selected = BitMenuState.dockSelection(page);
++        boolean restricted = privateWindow();
++        mBinding.dockBrowser.setText(restricted ? R.string.bb_window_private : R.string.bb_window_browser);
++        mBinding.dockAgents.setVisibility(BitMenuState.dockOffers(Page.AGENTS, restricted, BitBrowserAgents.isReady()) ? VISIBLE : GONE);
++        mBinding.dockFiles.setVisibility(BitMenuState.dockOffers(Page.FILES, restricted, true) ? VISIBLE : GONE);
++        mBinding.dockWallet.setVisibility(BitMenuState.dockOffers(Page.WALLET, restricted, true) ? VISIBLE : GONE);
++        mBinding.dockBrowser.setSelected(selected == Page.BROWSER);
++        mBinding.dockAgents.setSelected(selected == Page.AGENTS);
++        mBinding.dockFiles.setSelected(selected == Page.FILES);
++        mBinding.dockWallet.setSelected(selected == Page.WALLET);
++        mBinding.dockPhone.setSelected(selected == Page.PHONE);
++        mBinding.dockMenu.setSelected(selected == Page.SETTINGS);
++        mBinding.grip.setEnabled(page == null);
++    }
+ 
+-        int paddingStart = button.getPaddingLeft();
+-        button.animate()
+-                .setDuration(duration)
+-                .setUpdateListener(animation -> {
+-                    float progress = animation.getAnimatedFraction();
+-                    int interpolatedPadding = (int) (paddingStart + progress * (paddingEnd - paddingStart));
+-                    button.setPadding(interpolatedPadding, interpolatedPadding, interpolatedPadding, interpolatedPadding);
+-                })
+-                .withEndAction(() -> {
+-                    if (button.isActive() || button.isPrivate()) {
+-                        button.setPadding(mMinPadding, mMinPadding, mMinPadding, mMinPadding);
+-                    }
+-                })
+-                .start();
++    private void updateBatteryText() {
++        mBinding.percent.setText(mHeadsetBatteryLevel >= 0 && mHeadsetBatteryLevel <= 100
++                ? mHeadsetBatteryLevel + "%" : "");
+     }
+ 
+     public void addListeners(TrayListener... listeners) {
+@@ -493,11 +379,6 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mTrayListeners.removeAll(Arrays.asList(listeners));
+     }
+ 
+-    private void notifyTabsClicked() {
+-        hideNotifications();
+-        mTrayListeners.forEach(TrayListener::onTabsClicked);
+-    }
+-
+     private void notifyPrivateBrowsingClicked() {
+         hideNotifications();
+         mTrayListeners.forEach(TrayListener::onPrivateBrowsingClicked);
+@@ -524,23 +405,20 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         aPlacement.width = WidgetPlacement.dpDimension(context, R.dimen.tray_width);
+         aPlacement.height = WidgetPlacement.dpDimension(context, R.dimen.tray_height);
+         aPlacement.worldWidth = WidgetPlacement.floatDimension(getContext(), R.dimen.tray_world_width);
+-        aPlacement.translationY = WidgetPlacement.unitFromMeters(context, R.dimen.tray_world_y) -
+-                WidgetPlacement.unitFromMeters(context, R.dimen.window_world_y);
++        // Below the navigation surface. Both follow the window as its distance changes.
++        aPlacement.translationY = -WidgetPlacement.unitFromMeters(0.72f);
+         aPlacement.anchorX = 0.5f;
+         aPlacement.anchorY = 0.5f;
+         aPlacement.parentAnchorX = 0.5f;
+         aPlacement.parentAnchorY = 0.0f;
+-        aPlacement.rotationAxisX = 1.0f;
+-        aPlacement.rotation = (float)Math.toRadians(-45);
+         aPlacement.cylinder = false;
+-        aPlacement.textureScale *= aPlacement.worldWidth;
++        aPlacement.textureScale *= 1.4f;
+         updatePlacementTranslationZ();
+     }
+ 
+     @Override
+     public void updatePlacementTranslationZ() {
+-        getPlacement().translationZ = WidgetPlacement.unitFromMeters(getContext(), R.dimen.tray_world_z) -
+-                WidgetPlacement.getWindowWorldZMeters(getContext());
++        getPlacement().translationZ = WidgetPlacement.unitFromMeters(0.12f);
+     }
+ 
+     @Override
+@@ -593,21 +471,17 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     public void detachFromWindow() {
+         hideNotifications();
+         
+-        if (mSession != null) {
+-            mSession = null;
+-        }
+         if (mAttachedWindow != null) {
+             SessionStore.get().getBookmarkStore().removeListener(mBookmarksListener);
+         }
++        mAttachedWindow = null;
+         mWidgetPlacement.parentHandle = -1;
++        updateDock(null);
+ 
+         if (mViewModel != null) {
+-            mViewModel.getCurrentContentType().removeObserver(mCurrentContentTypeObserver);
+             mViewModel.getIsPrivateSession().removeObserver(mIsPrivateSession);
+             mViewModel = null;
+         }
+-
+-        mIsWindowAttached = false;
+     }
+ 
+     @Override
+@@ -625,43 +499,20 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+                 (VRBrowserActivity)getContext(),
+                 ViewModelProvider.AndroidViewModelFactory.getInstance(((VRBrowserActivity) getContext()).getApplication()))
+                 .get(String.valueOf(mAttachedWindow.hashCode()), WindowViewModel.class);
+-        mViewModel.getCurrentContentType().observe((VRBrowserActivity) getContext(), mCurrentContentTypeObserver);
+         mViewModel.getIsPrivateSession().observe((VRBrowserActivity)getContext(), mIsPrivateSession);
+ 
+         mBinding.setViewmodel(mViewModel);
+ 
+         SessionStore.get().getBookmarkStore().addListener(mBookmarksListener);
+ 
+-        mIsWindowAttached = true;
++        updateDock(null);
+     }
+ 
+-    private Observer<Windows.ContentType> mCurrentContentTypeObserver = contentType -> {
+-        // Prevent a race condition in case the animation runs faster than the data binding.
+-        mBinding.bookmarksButton.setActiveMode(contentType != Windows.ContentType.WEB_CONTENT && contentType != Windows.ContentType.NEW_TAB && contentType != Windows.ContentType.DOWNLOADS);
+-        mBinding.downloadsButton.setActiveMode(contentType == Windows.ContentType.DOWNLOADS);
+-
+-        if (contentType == Windows.ContentType.WEB_CONTENT || contentType == Windows.ContentType.NEW_TAB) {
+-            animateButtonPadding(mBinding.bookmarksButton, mMaxPadding, ICON_ANIMATION_DURATION);
+-            animateButtonPadding(mBinding.downloadsButton, mMaxPadding, ICON_ANIMATION_DURATION);
+-        } else if (contentType == Windows.ContentType.DOWNLOADS) {
+-            animateButtonPadding(mBinding.bookmarksButton, mMaxPadding, ICON_ANIMATION_DURATION);
+-            animateButtonPadding(mBinding.downloadsButton, mMinPadding, ICON_ANIMATION_DURATION);
+-        } else {
+-            animateButtonPadding(mBinding.bookmarksButton, mMinPadding, ICON_ANIMATION_DURATION);
+-            animateButtonPadding(mBinding.downloadsButton, mMaxPadding, ICON_ANIMATION_DURATION);
+-        }
+-    };
++    private final Observer<ObservableBoolean> mIsPrivateSession = ignored -> updateDock(null);
+ 
+-    private Observer<ObservableBoolean> mIsPrivateSession = aBoolean -> {
+-        if (mBinding.privateButton.isHovered() || mViewModel.getIsPrivateSession().getValue().get() == aBoolean.get()) {
+-            return;
+-        }
+-        if (aBoolean.get()) {
+-            animateButtonPadding(mBinding.privateButton, mMinPadding, ICON_ANIMATION_DURATION);
+-        } else {
+-            animateButtonPadding(mBinding.privateButton, mMaxPadding, ICON_ANIMATION_DURATION);
+-        }
+-    };
++    void setDockVisible(boolean visible) {
++        mTrayViewModel.setToolbarWanted(visible);
++    }
+ 
+     public void toggleSettingsDialog() {
+         ((com.igalia.wolvic.VRBrowserActivity) getContext()).openBrowserMenu(BitMenuState.Page.SETTINGS);
+@@ -725,58 +576,56 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     // PlatformActivityPlugin.TrayDelegate
+     @Override
+     public void onAddWindowClicked() {
+-        mBinding.addwindowButton.performClick();
++        if (!isImmersive()) notifyAddWindowClicked();
+     }
+ 
+     @Override
+     public void onPrivateBrowsingClicked() {
+-        mBinding.privateButton.performClick();
++        if (!isImmersive()) notifyPrivateBrowsingClicked();
+     }
+ 
+     @Override
+     public void onBookmarksClicked() {
+-        mBinding.bookmarksButton.performClick();
++        if (!isImmersive()) notifyBookmarksClicked();
+     }
+ 
+     @Override
+     public void onDownloadsClicked() {
+-        mBinding.downloadsButton.performClick();
++        if (!isImmersive()) notifyDownloadsClicked();
+     }
+ 
+     @Override
+     public void onSettingsClicked() {
+-        mBinding.settingsButton.performClick();
++        if (!isImmersive()) toggleSettingsDialog();
+     }
+ 
+-
+-
+     public void showTabAddedNotification() {
+-        showNotification(TAB_ADDED_NOTIFICATION_ID, mBinding.tabsButton, R.string.tab_added_notification);
++        showNotification(TAB_ADDED_NOTIFICATION_ID, mBinding.dockBrowser, R.string.tab_added_notification);
+     }
+ 
+     public void showTabSentNotification() {
+-        showNotification(TAB_SENT_NOTIFICATION_ID, mBinding.tabsButton, R.string.tab_sent_notification);
++        showNotification(TAB_SENT_NOTIFICATION_ID, mBinding.dockBrowser, R.string.tab_sent_notification);
+     }
+ 
+     public void showBookmarkAddedNotification() {
+-        showNotification(BOOKMARK_ADDED_NOTIFICATION_ID, mBinding.bookmarksButton, R.string.bookmarks_saved_notification);
++        showNotification(BOOKMARK_ADDED_NOTIFICATION_ID, mBinding.dockBrowser, R.string.bookmarks_saved_notification);
+     }
+ 
+     public void showWebAppAddedNotification() {
+-        showNotification(WEB_APP_ADDED_NOTIFICATION_ID, mBinding.bookmarksButton, R.string.web_apps_saved_notification);
++        showNotification(WEB_APP_ADDED_NOTIFICATION_ID, mBinding.dockBrowser, R.string.web_apps_saved_notification);
+     }
+ 
+     public void showDownloadCompletedNotification(String filename) {
+         showNotification(DOWNLOAD_COMPLETED_NOTIFICATION_ID,
+-                mBinding.downloadsButton,
++                mBinding.dockFiles,
+                 getContext().getString(R.string.download_completed_notification, filename));
+     }
+ 
+-    private void showNotification(int notificationId, UIButton button, int stringRes) {
++    private void showNotification(int notificationId, View button, int stringRes) {
+         showNotification(notificationId, button, getContext().getString(stringRes));
+     }
+ 
+-    private void showNotification(int notificationId, UIButton button, String string) {
++    private void showNotification(int notificationId, View button, String string) {
+         if (isVisible()) {
+             NotificationManager.Notification notification = new NotificationManager.Builder(this)
+                     .withView(button)
+@@ -822,27 +671,13 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     public void onDownloadsUpdate(@NonNull List<Download> downloads) {
+         long inProgressNum = downloads.stream().filter(item -> item.inProgress()).count();
+         mTrayViewModel.setDownloadsNumber((int)inProgressNum);
+-        if (inProgressNum == 0) {
+-            mBinding.downloadsButton.setLevel(0);
+-
+-        } else {
+-            long size = downloads.stream()
+-                    .filter(item -> item.getStatus() == Download.RUNNING)
+-                    .mapToLong(Download::getSizeBytes)
+-                    .sum();
+-            long downloaded = downloads.stream().filter(item -> item.getStatus() == Download.RUNNING)
+-                    .mapToLong(Download::getDownloadedBytes)
+-                    .sum();
+-            if (size > 0) {
+-                long percent = downloaded*100/size;
+-                mBinding.downloadsButton.setLevel((int) percent * 100);
+-            }
+-        }
++        mBinding.dockFiles.setText(inProgressNum == 0 ? getContext().getString(R.string.bb_window_files)
++                : getContext().getString(R.string.bb_window_files) + " (" + inProgressNum + ")");
+     }
+ 
+     @Override
+     public void onDownloadCompleted(@NonNull Download download) {
+-        showDownloadCompletedNotification(download.getFilename());
++        if (!privateWindow()) showDownloadCompletedNotification(download.getFilename());
+     }
+ 
+     private void updateTime() {
+@@ -871,7 +706,6 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         }
+     }
+ 
+-
+     private boolean updateWifiIcon(final int level) {
+         try {
+             Drawable icon = mBinding.wifiIcon.getDrawable();
+@@ -976,6 +810,7 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mTrayViewModel.setHeadsetBatteryLevel(toBatteryLevel(headset));
+ 
+         mHeadsetBatteryLevel = headset;
++        updateBatteryText();
+         mLeftControllerBatteryLevel = leftController;
+         mRightControllerBatteryLevel = rightController;
+ 
+@@ -1003,9 +838,8 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     @Override
+     public void onSharedPreferenceChanged(SharedPreferences sharedPreferences, @Nullable String key) {
+         if (Objects.equals(key, getContext().getString(R.string.settings_key_tabs_location))) {
+-            int value = sharedPreferences.getInt(key, SettingsStore.TABS_LOCATION_TRAY);
++            int value = sharedPreferences.getInt(key, SettingsStore.TABS_LOCATION_DEFAULT);
+             mTrayViewModel.setTabsButtonInTray(value == SettingsStore.TABS_LOCATION_TRAY);
+-            updateUI();
+         }
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 9cfb387..972d38c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -59,6 +59,7 @@ public class VrMenuWidget extends UIWidget {
+         @Override public void close() {
+             if (isOpen()) mWidgetManager.removeWorldClickListener(this);
+             super.close();
++            activity().getTray().updateDock(null);
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 9dcfc76..8ae5773 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -1362,15 +1362,14 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             mTabsWidget.setTabDelegate(this);
+         }
+ 
+-        // BitBrowser: above the toolbar when it's shown; otherwise over the focused window
+-        // (the toolbar is hidden by default, and ☰ opens the tabs too).
++        // The dock and window share an orientation. Keep tab previews centered on the page.
+         WidgetPlacement tabsPlacement = mTabsWidget.getPlacement();
+-        if (mWidgetManager.getTray().isVisible() || getFocusedWindow() == null) {
++        if (getFocusedWindow() == null) {
+             tabsPlacement.parentHandle = mWidgetManager.getTray().getHandle();
+             tabsPlacement.parentAnchorY = 1.0f;
+             tabsPlacement.anchorY = 0.0f;
+             tabsPlacement.rotationAxisX = 1.0f;
+-            tabsPlacement.rotation = (float) Math.toRadians(45);
++            tabsPlacement.rotation = 0.0f;
+             tabsPlacement.translationZ = 0.0f;
+         } else {
+             tabsPlacement.parentHandle = getFocusedWindow().getHandle();
+diff --git a/app/src/main/res/color/bb_control.xml b/app/src/main/res/color/bb_control.xml
+new file mode 100644
+index 0000000..18203a9
+--- /dev/null
++++ b/app/src/main/res/color/bb_control.xml
+@@ -0,0 +1,6 @@
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_enabled="false" android:color="#66839BB6"/>
++    <item android:state_hovered="true" android:color="#FFFFFF"/>
++    <item android:state_selected="true" android:color="#65E5FF"/>
++    <item android:color="#DEECFF"/>
++</selector>
+diff --git a/app/src/main/res/drawable/bb_address.xml b/app/src/main/res/drawable/bb_address.xml
+new file mode 100644
+index 0000000..b002ec4
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_address.xml
+@@ -0,0 +1,30 @@
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_pressed="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#102F45" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="13dp" />
++        </shape>
++    </item>
++    <item android:state_hovered="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#102F45" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="13dp" />
++        </shape>
++    </item>
++    <item android:state_focused="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#102F45" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="13dp" />
++        </shape>
++    </item>
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#071225" />
++            <stroke android:width="1dp" android:color="#405878" />
++            <corners android:radius="13dp" />
++        </shape>
++    </item>
++</selector>
+diff --git a/app/src/main/res/drawable/bb_control_bg.xml b/app/src/main/res/drawable/bb_control_bg.xml
+new file mode 100644
+index 0000000..f325dc6
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_control_bg.xml
+@@ -0,0 +1,37 @@
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_pressed="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#295477" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="12dp" />
++        </shape>
++    </item>
++    <item android:state_hovered="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#295477" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="12dp" />
++        </shape>
++    </item>
++    <item android:state_focused="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#295477" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="12dp" />
++        </shape>
++    </item>
++    <item android:state_selected="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#163F58" />
++            <stroke android:width="1dp" android:color="#54CBE9" />
++            <corners android:radius="12dp" />
++        </shape>
++    </item>
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#00000000" />
++            <stroke android:width="1dp" android:color="#00000000" />
++            <corners android:radius="12dp" />
++        </shape>
++    </item>
++</selector>
+diff --git a/app/src/main/res/drawable/bb_expand.xml b/app/src/main/res/drawable/bb_expand.xml
+new file mode 100644
+index 0000000..1ccbf7e
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_expand.xml
+@@ -0,0 +1,7 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="26dp" android:height="26dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
++        android:strokeLineCap="round" android:strokeLineJoin="round"
++        android:pathData="M3 9V4h5m8 0h5v5m0 6v5h-5m-8 0H3v-5"/>
++</vector>
+diff --git a/app/src/main/res/drawable/bb_forward.xml b/app/src/main/res/drawable/bb_forward.xml
+new file mode 100644
+index 0000000..6874ffc
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_forward.xml
+@@ -0,0 +1,7 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="26dp" android:height="26dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
++        android:strokeLineCap="round" android:strokeLineJoin="round"
++        android:pathData="M4 12H20m-7-7 7 7-7 7"/>
++</vector>
+diff --git a/app/src/main/res/drawable/bb_grid.xml b/app/src/main/res/drawable/bb_grid.xml
+new file mode 100644
+index 0000000..0d1b1f5
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_grid.xml
+@@ -0,0 +1,7 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="26dp" android:height="26dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
++        android:strokeLineCap="round" android:strokeLineJoin="round"
++        android:pathData="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/>
++</vector>
+diff --git a/app/src/main/res/drawable/bb_grip.xml b/app/src/main/res/drawable/bb_grip.xml
+new file mode 100644
+index 0000000..2f59f2d
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_grip.xml
+@@ -0,0 +1,4 @@
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_hovered="true"><shape><solid android:color="#65E5FF"/><corners android:radius="4dp"/></shape></item>
++    <item><shape><solid android:color="#B9DCFF"/><corners android:radius="4dp"/></shape></item>
++</selector>
+diff --git a/app/src/main/res/drawable/bb_home.xml b/app/src/main/res/drawable/bb_home.xml
+new file mode 100644
+index 0000000..56feaba
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_home.xml
+@@ -0,0 +1,7 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="26dp" android:height="26dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
++        android:strokeLineCap="round" android:strokeLineJoin="round"
++        android:pathData="M2 11 12 2l10 9m-17-2v12h5v-7h4v7h5V9"/>
++</vector>
+diff --git a/app/src/main/res/drawable/bb_menu.xml b/app/src/main/res/drawable/bb_menu.xml
+new file mode 100644
+index 0000000..20a3e83
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_menu.xml
+@@ -0,0 +1,7 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="26dp" android:height="26dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
++        android:strokeLineCap="round" android:strokeLineJoin="round"
++        android:pathData="M3 5h18M3 12h18M3 19h18"/>
++</vector>
+diff --git a/app/src/main/res/drawable/bb_private_address.xml b/app/src/main/res/drawable/bb_private_address.xml
+new file mode 100644
+index 0000000..64311dd
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_private_address.xml
+@@ -0,0 +1,30 @@
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_pressed="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#102F45" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="13dp" />
++        </shape>
++    </item>
++    <item android:state_hovered="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#102F45" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="13dp" />
++        </shape>
++    </item>
++    <item android:state_focused="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#102F45" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="13dp" />
++        </shape>
++    </item>
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#231835" />
++            <stroke android:width="1dp" android:color="#BB9AFF" />
++            <corners android:radius="13dp" />
++        </shape>
++    </item>
++</selector>
+diff --git a/app/src/main/res/drawable/bb_reload.xml b/app/src/main/res/drawable/bb_reload.xml
+new file mode 100644
+index 0000000..96985d8
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_reload.xml
+@@ -0,0 +1,7 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="26dp" android:height="26dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
++        android:strokeLineCap="round" android:strokeLineJoin="round"
++        android:pathData="M20 10a8.5 8.5 0 1 0 0 5m0-12v7h-7"/>
++</vector>
+diff --git a/app/src/main/res/drawable/bb_star.xml b/app/src/main/res/drawable/bb_star.xml
+new file mode 100644
+index 0000000..6da9d01
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_star.xml
+@@ -0,0 +1,7 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="26dp" android:height="26dp"
++    android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8"
++        android:strokeLineCap="round" android:strokeLineJoin="round"
++        android:pathData="M12 2l3.1 6.6 7.1 1-5.2 5 .9 7-5.9-3.3-6 3.3 1-7-5.2-5 7.1-1Z"/>
++</vector>
+diff --git a/app/src/main/res/drawable/bb_surface.xml b/app/src/main/res/drawable/bb_surface.xml
+new file mode 100644
+index 0000000..33d1f80
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_surface.xml
+@@ -0,0 +1,9 @@
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#101E34" />
++            <stroke android:width="1dp" android:color="#607E9E" />
++            <corners android:radius="18dp" />
++        </shape>
++    </item>
++</selector>
+diff --git a/app/src/main/res/drawable/bb_tab.xml b/app/src/main/res/drawable/bb_tab.xml
+new file mode 100644
+index 0000000..19d2b43
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_tab.xml
+@@ -0,0 +1,37 @@
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_pressed="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#295477" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++    <item android:state_hovered="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#295477" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++    <item android:state_focused="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#295477" />
++            <stroke android:width="1dp" android:color="#83EBFF" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++    <item android:state_selected="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#163F58" />
++            <stroke android:width="1dp" android:color="#54CBE9" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="#1B2D46" />
++            <stroke android:width="1dp" android:color="#364963" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++</selector>
+diff --git a/app/src/main/res/drawable/bb_tab_strip.xml b/app/src/main/res/drawable/bb_tab_strip.xml
+new file mode 100644
+index 0000000..c767963
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_tab_strip.xml
+@@ -0,0 +1,5 @@
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <solid android:color="#101E34"/>
++    <stroke android:width="1dp" android:color="#607E9E"/>
++    <corners android:topLeftRadius="18dp" android:topRightRadius="18dp"/>
++</shape>
+diff --git a/app/src/main/res/layout/list_popup_window.xml b/app/src/main/res/layout/list_popup_window.xml
+index d4dec4e..483d38a 100644
+--- a/app/src/main/res/layout/list_popup_window.xml
++++ b/app/src/main/res/layout/list_popup_window.xml
+@@ -8,11 +8,11 @@
+         android:id="@+id/list"
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+-        android:background="@drawable/dialog_background"
++        android:background="@drawable/bb_surface"
+         android:divider="@android:color/transparent"
+         android:dividerHeight="0dp"
+-        android:paddingLeft="1dp"
+-        android:paddingRight="1dp"
++        android:paddingLeft="9dp"
++        android:paddingRight="9dp"
+         android:paddingTop="15dp"
+         android:paddingBottom="15dp"
+         app:layout_constraintBottom_toBottomOf="parent"
+diff --git a/app/src/main/res/layout/list_popup_window_item.xml b/app/src/main/res/layout/list_popup_window_item.xml
+index e33c7bf..b1c5075 100644
+--- a/app/src/main/res/layout/list_popup_window_item.xml
++++ b/app/src/main/res/layout/list_popup_window_item.xml
+@@ -5,7 +5,7 @@
+     android:id="@+id/layout"
+     android:layout_width="match_parent"
+     android:layout_height="wrap_content"
+-    android:background="@drawable/suggestion_background_color"
++    android:background="@drawable/bb_control_bg"
+     android:orientation="vertical">
+ 
+     <RelativeLayout
+@@ -26,7 +26,7 @@
+             android:layout_centerVertical="true"
+             android:layout_gravity="center_vertical"
+             android:layout_marginEnd="10dp"
+-            app:srcCompat="@drawable/ff_logo"
++            app:srcCompat="@drawable/bb_globe"
+             android:duplicateParentState="true"/>
+ 
+         <LinearLayout
+@@ -51,7 +51,8 @@
+                 android:maxLines="1"
+                 android:scrollHorizontally="true"
+                 android:singleLine="true"
+-                android:textColor="@drawable/suggestion_text_color"
++                android:textColor="@color/bb_control"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:textSize="@dimen/text_medium_size"
+                 tools:text="a history/favorites/suggestions item"
+                 android:duplicateParentState="true"/>
+@@ -64,7 +65,8 @@
+                 android:maxLines="1"
+                 android:scrollHorizontally="true"
+                 android:singleLine="true"
+-                android:textColor="@drawable/suggestion_description_color"
++                android:textColor="#AEBFD6"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:textSize="@dimen/text_smaller_size"
+                 android:visibility="visible"
+                 tools:text="item URL"
+diff --git a/app/src/main/res/layout/navigation_bar_navigation.xml b/app/src/main/res/layout/navigation_bar_navigation.xml
+index a7eeafb..f9f5069 100644
+--- a/app/src/main/res/layout/navigation_bar_navigation.xml
++++ b/app/src/main/res/layout/navigation_bar_navigation.xml
+@@ -12,6 +12,7 @@
+         <variable
+             name="settingsmodel"
+             type="com.igalia.wolvic.ui.viewmodel.SettingsViewModel" />
++        <variable name="tray" type="com.igalia.wolvic.ui.viewmodel.TrayViewModel" />
+     </data>
+ 
+     <LinearLayout
+@@ -24,43 +25,44 @@
+ 
+     <!-- Navigation bar -->
+     <LinearLayout
+-        style="?attr/navigationBarStyle"
+         android:layout_width="match_parent"
+-        android:layout_height="wrap_content"
++        android:layout_height="58dp"
++        android:layout_marginHorizontal="4dp"
++        android:gravity="center_vertical"
++        android:background="@drawable/bb_surface"
+         android:orientation="horizontal"
+-        android:padding="0dp">
++        android:paddingHorizontal="9dp">
+ 
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/backButton"
+-            style="?attr/navigationBarButtonStyle"
++            style="@style/BitWindowControl"
+             android:layout_weight="0"
+-            android:src="@drawable/ic_icon_back"
+-            android:tint="@color/midnight"
++            android:src="@drawable/bb_back"
+             android:tooltipText="@string/back_tooltip"
+             android:enabled="@{viewmodel.canGoBack}"
+             app:privateMode="@{viewmodel.isPrivateSession}" />
+ 
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/forwardButton"
+-            style="?attr/navigationBarButtonStyle"
+-            android:layout_marginStart="@dimen/nav_button_margin"
++            style="@style/BitWindowControl"
++            android:layout_marginStart="3dp"
+             android:layout_weight="0"
+-            android:src="@drawable/ic_icon_forward"
++            android:src="@drawable/bb_forward"
+             android:tooltipText="@string/forward_tooltip"
+             android:enabled="@{viewmodel.canGoForward}"
+             app:privateMode="@{viewmodel.isPrivateSession}"/>
+ 
+         <RelativeLayout
+-            style="?attr/navigationBarButtonStyle"
+-            android:layout_marginStart="@dimen/nav_button_margin"
++            style="@style/BitWindowControl"
++            android:layout_marginStart="3dp"
+             android:layout_weight="0"
+             android:padding="0dp" >
+ 
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/reloadButton"
+-                style="?attr/navigationBarButtonStyle"
++                style="@style/BitWindowControl"
+                 android:layout_centerInParent="true"
+-                android:src="@{viewmodel.isLoading ? @drawable/ic_icon_exit : @drawable/ic_icon_reload}"
++                android:src="@{viewmodel.isLoading ? @drawable/ic_icon_exit : @drawable/bb_reload}"
+                 android:padding="@{viewmodel.isLoading ? @dimen/nav_button_padding : @dimen/nav_button_progress_padding}"
+                 android:tooltipText="@{viewmodel.isLoading ? @string/stop_tooltip : @string/refresh_tooltip}"
+                 android:enabled="@{!viewmodel.isNativeContentVisible &amp;&amp; viewmodel.currentContentType != ContentType.NEW_TAB}"
+@@ -78,10 +80,10 @@
+ 
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/homeButton"
+-            style="?attr/navigationBarButtonStyle"
+-            android:layout_marginStart="@dimen/nav_button_margin"
++            style="@style/BitWindowControl"
++            android:layout_marginStart="3dp"
+             android:layout_weight="0"
+-            android:src="@drawable/ic_icon_home"
++            android:src="@drawable/bb_home"
+             android:tooltipText="@string/home_tooltip"
+             app:privateMode="@{viewmodel.isPrivateSession}"
+             app:visibleGone="@{!viewmodel.isKioskMode}" />
+@@ -91,7 +93,7 @@
+             android:layout_width="wrap_content"
+             android:layout_height="@dimen/nav_button_size"
+             android:layout_gravity="center_vertical"
+-            android:layout_marginStart="@dimen/nav_button_margin"
++            android:layout_marginStart="3dp"
+             android:layout_weight="100"
+             android:orientation="horizontal"
+             app:visibleGone="@{!viewmodel.isKioskMode || viewmodel.isFindInPage}" />
+@@ -100,25 +102,14 @@
+             android:id="@+id/urlBarPlaceholder"
+             android:layout_width="wrap_content"
+             android:layout_height="0dp"
+-            android:layout_marginStart="@dimen/nav_button_margin"
++            android:layout_marginStart="3dp"
+             android:layout_weight="100"
+             app:visibleGone="@{viewmodel.isKioskMode &amp;&amp; !viewmodel.isFindInPage}" />
+ 
+-        <com.igalia.wolvic.ui.views.UIButton
+-            android:id="@+id/userFeedbackButton"
+-            style="?attr/navigationBarButtonStyle"
+-            android:layout_marginStart="@dimen/nav_button_margin"
+-            android:layout_weight="0"
+-            android:checked="true"
+-            android:src="@drawable/baseline_contact_support_24"
+-            android:tooltipText="@string/user_feedback_tooltip"
+-            app:privateMode="@{viewmodel.isPrivateSession}"
+-            app:visibleGone="@{!viewmodel.isKioskMode}" />
+-
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/desktopModeButton"
+             style="?attr/accentedNavigationBarButtonStyle"
+-            android:layout_marginStart="@dimen/nav_button_margin"
++            android:layout_marginStart="3dp"
+             android:layout_weight="0"
+             android:checked="true"
+             android:src="@drawable/ic_icon_ua_desktop"
+@@ -126,39 +117,33 @@
+             app:privateMode="@{viewmodel.isPrivateSession}"
+             app:visibleGone="@{viewmodel.isDesktopMode &amp;&amp; !viewmodel.isKioskMode}" />
+ 
+-        <RelativeLayout
+-            android:layout_width="@dimen/nav_button_size"
+-            android:layout_height="@dimen/nav_button_size"
+-            android:layout_weight="0"
+-            android:layout_marginStart="@dimen/nav_button_margin"
++        <com.igalia.wolvic.ui.views.UIButton
++            android:id="@+id/downloadsButton"
++            style="@style/BitWindowControl"
++            android:src="@drawable/bb_download"
++            android:layout_marginStart="5dp"
++            android:contentDescription="@string/bb_window_downloads"
++            android:tooltipText="@string/bb_window_downloads"
++            app:visibleGone="@{!viewmodel.isPrivateSession &amp;&amp; !viewmodel.isKioskMode &amp;&amp; !viewmodel.isFocused}"/>
++        <ImageButton
++            android:id="@+id/profileButton"
++            android:layout_width="44dp"
++            android:layout_height="44dp"
++            android:layout_marginStart="3dp"
++            android:background="@drawable/bb_control_bg"
++            android:padding="5dp"
+             android:scaleType="fitCenter"
+-            android:layout_gravity="center_vertical"
+-            app:visibleGone="@{settingsmodel.isWhatsNewVisible &amp;&amp; viewmodel.width > 640 &amp;&amp; !viewmodel.isKioskMode}">
+-
+-            <com.igalia.wolvic.ui.views.UIButton
+-                android:id="@+id/whatsNew"
+-                style="?attr/navigationBarButtonStyle"
+-                android:src="@drawable/ic_whats_new"
+-                android:tooltipText="@string/whats_new_tooltip"
+-                app:privateMode="@{viewmodel.isPrivateSession}" />
+-
+-            <com.google.android.material.textview.MaterialTextView
+-                android:layout_width="8dp"
+-                android:layout_height="8dp"
+-                android:layout_marginTop="12dp"
+-                android:layout_marginRight="10dp"
+-                android:layout_alignParentTop="true"
+-                android:layout_alignParentEnd="true"
+-                android:background="@drawable/downloads_badge"/>
+-        </RelativeLayout>
+-
++            android:contentDescription="@string/bitbrowser_bitlogin_title"
++            android:tooltipText="@string/bitbrowser_bitlogin_title"
++            app:visibleGone="@{!viewmodel.isPrivateSession &amp;&amp; !viewmodel.isKioskMode &amp;&amp; !viewmodel.isFocused}"/>
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/menuButton"
+-            style="?attr/navigationBarButtonStyle"
+-            android:layout_marginStart="@dimen/nav_button_margin"
++            style="@style/BitWindowControl"
++            android:layout_marginStart="3dp"
+             android:layout_weight="0"
+-            android:src="@drawable/ic_icon_hamburger_menu"
+-            android:tooltipText="@string/hamburger_menu_tooltip"
++            android:src="@drawable/bb_menu"
++            android:tooltipText="@string/bb_window_menu"
++            app:visibleGone="@{!tray.isVisible}"
+             app:privateMode="@{viewmodel.isPrivateSession}"/>
+     </LinearLayout>
+ 
+@@ -167,18 +152,18 @@
+             android:clickable="true"
+             android:id="@+id/moveBar"
+             android:radius="4dp"
+-            android:layout_margin="10dp"
++            android:layout_marginTop="3dp"
+             android:layout_width="128dp"
+             android:layout_height="32dp"
+             android:tooltipText="@string/move_tooltip"
+             android:layout_gravity="center_horizontal"
+-            android:visibility="@{(viewmodel.placement == WindowPlacement.FRONT) ? View.VISIBLE : View.GONE}">
++            android:visibility="@{(!tray.isVisible &amp;&amp; viewmodel.placement == WindowPlacement.FRONT) ? View.VISIBLE : View.GONE}">
+ 
+             <View
+                 android:layout_width="@dimen/move_bar_width"
+                 android:layout_height="8dp"
+                 android:layout_gravity="center"
+-                android:background="@drawable/rounded_line"
++                android:background="@drawable/bb_grip"
+                 android:duplicateParentState="true"
+                 android:radius="4dp" />
+         </FrameLayout>
+diff --git a/app/src/main/res/layout/navigation_url.xml b/app/src/main/res/layout/navigation_url.xml
+index 09229ed..01ca32b 100644
+--- a/app/src/main/res/layout/navigation_url.xml
++++ b/app/src/main/res/layout/navigation_url.xml
+@@ -26,8 +26,7 @@
+             android:layout_width="match_parent"
+             android:layout_height="match_parent"
+             android:addStatesFromChildren="true"
+-            android:background="@{viewmodel.isPrivateSession ? @drawable/url_background_private : @drawable/url_background}"
+-            android:foreground="@{viewmodel.isPrivateSession ? @drawable/url_background_private_outline : @drawable/url_background_outline}">
++            android:background="@{viewmodel.isPrivateSession ? @drawable/bb_private_address : @drawable/bb_address}">
+ 
+             <LinearLayout
+                 android:id="@+id/startButtonsLayout"
+@@ -197,7 +196,8 @@
+                 android:textColor="@color/fog"
+                 android:textColorHighlight="@color/azure"
+                 android:textIsSelectable="true"
+-                android:textSize="16sp"
++                android:fontFamily="@font/bb_ubuntu"
++                android:textSize="15dp"
+                 android:text="@{viewmodel.navigationBarUrl}"
+                 app:visibleGone="@{!viewmodel.isFindInPage}"
+                 app:autocompleteBackgroundColor="@color/azure" />
+@@ -225,25 +225,12 @@
+                 app:visibleGone="@{!viewmodel.isFindInPage}"
+                 android:orientation="horizontal">
+ 
+-                <!-- BitBrowser (wolvic 0070): who is signed in with BitLogin: their round
+-                     picture, or a person icon; opens their BitLogin page. -->
+-                <ImageButton
+-                    android:id="@+id/profileButton"
+-                    android:layout_width="@dimen/url_bar_item_width"
+-                    android:layout_height="match_parent"
+-                    android:background="@drawable/url_button"
+-                    android:padding="5dp"
+-                    android:scaleType="fitCenter"
+-                    android:contentDescription="@string/bitbrowser_bitlogin_title"
+-                    android:tooltipText="@string/bitbrowser_bitlogin_title"
+-                    app:visibleGone="@{!viewmodel.isFocused}" />
+-
+                 <com.igalia.wolvic.ui.views.UIButton
+                     android:id="@+id/microphoneButton"
+                     style="@style/urlBarIconTheme"
+                     android:layout_width="@{(viewmodel.isNativeContentVisible || viewmodel.isUrlEmpty) ? @dimen/url_bar_last_item_width : @dimen/url_bar_item_width}"
+-                    android:background="@{(viewmodel.isNativeContentVisible || viewmodel.isUrlEmpty) ? (viewmodel.isPrivateSession ? @drawable/url_button_end_private : @drawable/url_button_end) : (viewmodel.isPrivateSession ? @drawable/url_button_private : @drawable/url_button)}"
+-                    android:src="@drawable/ic_icon_microphone"
++                    android:background="@drawable/bb_control_bg"
++                    android:src="@drawable/bb_mic"
+                     android:tint="@color/fog"
+                     android:tooltipText="@string/voice_search_tooltip"
+                     app:privateMode="@{viewmodel.isPrivateSession}"
+@@ -253,7 +240,7 @@
+                     android:id="@+id/webAppButton"
+                     style="@style/urlBarIconTheme"
+                     android:layout_width="@{(viewmodel.isNativeContentVisible || viewmodel.isUrlEmpty) ? @dimen/url_bar_last_item_width : @dimen/url_bar_item_width}"
+-                    android:background="@{(viewmodel.isNativeContentVisible || viewmodel.isUrlEmpty) ? (viewmodel.isPrivateSession ? @drawable/url_button_end_private : @drawable/url_button_end) : (viewmodel.isPrivateSession ? @drawable/url_button_private : @drawable/url_button)}"
++                    android:background="@drawable/bb_control_bg"
+                     android:src="@drawable/ic_web_app_registration"
+                     android:tint="@color/fog"
+                     android:tooltipText="@string/hamburger_menu_save_web_app"
+@@ -263,7 +250,8 @@
+                 <com.igalia.wolvic.ui.views.UIButton
+                     android:id="@+id/bookmarkButton"
+                     style="@style/urlBarIconThemeEnd"
+-                    android:src="@{viewmodel.isBookmarked ? @drawable/ic_icon_bookmarked_active : @drawable/ic_icon_bookmarked}"
++                    android:background="@drawable/bb_control_bg"
++                    android:src="@{viewmodel.isBookmarked ? @drawable/ic_icon_bookmarked_active : @drawable/bb_star}"
+                     android:tint="@color/fog"
+                     android:tooltipText="@{viewmodel.isBookmarked ? @string/remove_bookmark_tooltip : @string/bookmark_tooltip}"
+                     app:privateMode="@{viewmodel.isPrivateSession}"
+@@ -273,6 +261,7 @@
+                 <com.igalia.wolvic.ui.views.UIButton
+                     android:id="@+id/clearButton"
+                     style="@style/urlBarIconThemeEnd"
++                    android:background="@drawable/bb_control_bg"
+                     android:src="@drawable/ic_icon_clear"
+                     android:tint="@color/fog"
+                     android:tooltipText="@string/clear_tooltip"
+diff --git a/app/src/main/res/layout/tabs_bar_horizontal.xml b/app/src/main/res/layout/tabs_bar_horizontal.xml
+index 848ceda..f5794e3 100644
+--- a/app/src/main/res/layout/tabs_bar_horizontal.xml
++++ b/app/src/main/res/layout/tabs_bar_horizontal.xml
+@@ -17,13 +17,42 @@
+     <LinearLayout
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+-        android:background="@drawable/tabs_bar_bg"
++        android:background="@drawable/bb_tab_strip"
+         android:orientation="horizontal"
+         tools:layout_height="@dimen/horizontal_tabs_bar_height">
+ 
++        <TextView
++            android:id="@+id/brand"
++            android:layout_width="wrap_content"
++            android:layout_height="match_parent"
++            android:gravity="center"
++            android:paddingHorizontal="9dp"
++            android:drawableStart="@drawable/bb_door"
++            android:drawablePadding="2dp"
++            android:fontFamily="@font/bb_ubuntu"
++            android:background="@drawable/bb_control_bg"
++            android:textColor="#F7FAFF"
++            android:textSize="16dp"
++            android:textStyle="bold"
++            android:text="@{viewModel.isPrivateSession ? @string/bb_window_private : `BitBrowser`}"
++            android:focusable="true" />
++
++        <com.igalia.wolvic.ui.views.CustomRecyclerView
++            android:id="@+id/tabsRecyclerView"
++            style="@style/customRecyclerViewStyle"
++            android:layout_width="0dp"
++            android:layout_height="match_parent"
++            android:layout_marginVertical="5dp"
++            android:layout_weight="1"
++            android:orientation="horizontal"
++            android:overScrollMode="never"
++            android:scrollbars="none"
++            app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
++            tools:listitem="@layout/tabs_bar_item_horizontal" />
++
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/sync_tabs"
+-            android:layout_width="64dp"
++            android:layout_width="44dp"
+             android:layout_height="match_parent"
+             android:layout_marginStart="4dp"
+             android:layout_marginTop="4dp"
+@@ -31,39 +60,40 @@
+             android:layout_marginBottom="4dp"
+             app:tooltipPosition="bottom"
+             android:scaleType="centerInside"
+-            android:background="@drawable/tab_add_background"
++            android:background="@drawable/bb_control_bg"
+             android:src="@drawable/ic_icon_settings_sign_in"
+-            android:tint="@color/rhino"
++            android:tint="@color/bb_control"
+             android:tooltipText="@string/fxa_sync"
+-            app:visibleGone="@{syncAccountEnabled}" />
++            app:visibleGone="@{syncAccountEnabled &amp;&amp; !viewModel.isPrivateSession}" />
+ 
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/add_tab"
+-            android:layout_width="64dp"
++            android:layout_width="44dp"
+             android:layout_height="match_parent"
+             android:layout_marginStart="4dp"
+             android:layout_marginTop="4dp"
+             android:layout_marginEnd="2dp"
+             android:layout_marginBottom="4dp"
+-            android:background="@drawable/tab_add_background"
++            android:background="@drawable/bb_control_bg"
+             android:padding="8dp"
+             android:scaleType="centerInside"
+-            android:src="@drawable/ic_icon_newtab"
+-            android:tint="@color/rhino"
++            android:src="@drawable/bb_plus"
++            android:tint="@color/bb_control"
+             android:tooltipText="@{viewModel.isPrivateSession ? @string/new_private_tab : @string/new_tab}" />
+ 
+-        <com.igalia.wolvic.ui.views.CustomRecyclerView
+-            android:id="@+id/tabsRecyclerView"
+-            style="@style/customRecyclerViewStyle"
+-            android:layout_width="0dp"
+-            android:layout_height="match_parent"
+-            android:layout_margin="2dp"
+-            android:layout_weight="1"
+-            android:orientation="horizontal"
+-            android:overScrollMode="never"
+-            android:scrollbars="horizontal"
+-            app:layoutManager="androidx.recyclerview.widget.LinearLayoutManager"
+-            tools:listitem="@layout/tabs_bar_item_horizontal" />
+ 
++        <com.igalia.wolvic.ui.views.UIButton
++            android:id="@+id/overview"
++            style="@style/BitWindowControl"
++            android:src="@drawable/bb_grid"
++            android:contentDescription="@string/bb_window_all"
++            android:tooltipText="@string/bb_window_all" />
++
++        <com.igalia.wolvic.ui.views.UIButton
++            android:id="@+id/expand"
++            style="@style/BitWindowControl"
++            android:src="@drawable/bb_expand"
++            android:contentDescription="@string/bb_window_expand"
++            android:tooltipText="@string/bb_window_expand" />
+     </LinearLayout>
+ </layout>
+\ No newline at end of file
+diff --git a/app/src/main/res/layout/tabs_bar_item_horizontal.xml b/app/src/main/res/layout/tabs_bar_item_horizontal.xml
+index 53b5454..de1f6c7 100644
+--- a/app/src/main/res/layout/tabs_bar_item_horizontal.xml
++++ b/app/src/main/res/layout/tabs_bar_item_horizontal.xml
+@@ -5,21 +5,21 @@
+     android:layout_height="match_parent"
+     xmlns:app="http://schemas.android.com/apk/res-auto"
+     tools:layout_height="match_parent"
+-    android:padding="1dp">
++    android:padding="2dp">
+ 
+     <RelativeLayout
+         android:id="@+id/tab_details"
+         android:layout_width="wrap_content"
+         android:layout_height="match_parent"
+-        android:background="@drawable/tabs_bar_item_bg"
++        android:background="@drawable/bb_tab"
+         android:duplicateParentState="true">
+ 
+         <ImageView
+             android:id="@+id/tab_favicon"
+-            android:layout_width="24dp"
+-            android:layout_height="24dp"
+-            android:layout_marginStart="4dp"
+-            android:layout_marginEnd="4dp"
++            android:layout_width="18dp"
++            android:layout_height="18dp"
++            android:layout_marginStart="9dp"
++            android:layout_marginEnd="7dp"
+             android:layout_alignParentStart="true"
+             android:layout_centerInParent="true"
+             android:scaleType="fitCenter"
+@@ -31,7 +31,8 @@
+             android:layout_centerVertical="true"
+             android:layout_toStartOf="@id/tab_close_button"
+             android:layout_toEndOf="@id/tab_favicon"
+-            android:orientation="vertical">
++            android:orientation="vertical"
++            android:duplicateParentState="true">
+ 
+             <TextView
+                 android:id="@+id/tab_title"
+@@ -41,8 +42,10 @@
+                 android:gravity="start"
+                 android:lines="1"
+                 android:shadowColor="#00000000"
+-                android:textColor="#ffffff"
+-                android:textSize="12sp"
++                android:textColor="@color/bb_control"
++                android:fontFamily="@font/bb_ubuntu"
++                android:duplicateParentState="true"
++                android:textSize="13dp"
+                 android:textStyle="normal"
+                 tools:text="Title of the page" />
+ 
+@@ -62,11 +65,12 @@
+             android:layout_centerVertical="true"
+             android:minWidth="32dp"
+             android:padding="0dp"
+-            app:icon="@drawable/ic_icon_exit"
++            android:contentDescription="@string/bb_window_close"
++            app:icon="@drawable/bb_x"
+             app:iconGravity="textStart"
+             app:iconPadding="0dp"
+             app:iconSize="16dp"
+-            app:iconTint="@drawable/tab_close_icon_color" />
++            app:iconTint="@color/bb_control" />
+ 
+     </RelativeLayout>
+ 
+diff --git a/app/src/main/res/layout/tray.xml b/app/src/main/res/layout/tray.xml
+index e392f9b..884eb8a 100644
+--- a/app/src/main/res/layout/tray.xml
++++ b/app/src/main/res/layout/tray.xml
+@@ -3,7 +3,7 @@
+     xmlns:app="http://schemas.android.com/apk/res-auto"
+     xmlns:tool="http://schemas.android.com/tools">
+     <data>
+-        <import type="com.igalia.wolvic.ui.widgets.Windows.ContentType"/>
++        <import type="com.igalia.wolvic.ui.widgets.Windows.WindowPlacement"/>
+         <variable
+             name="viewmodel"
+             type="com.igalia.wolvic.ui.viewmodel.WindowViewModel" />
+@@ -12,247 +12,193 @@
+             type="com.igalia.wolvic.ui.viewmodel.TrayViewModel" />
+     </data>
+ 
+-    <RelativeLayout
++    <LinearLayout
+         android:layout_width="@dimen/tray_width"
+         android:layout_height="@dimen/tray_height"
+-        android:gravity="center">
+-
+-        <RelativeLayout
+-            android:id="@+id/status_bar"
++        android:orientation="vertical"
++        android:gravity="center_horizontal">
++        <LinearLayout
+             android:layout_width="wrap_content"
+-            android:layout_height="20dp"
+-            android:layout_alignStart="@+id/tray_buttons"
+-            android:layout_alignEnd="@+id/tray_buttons"
+-            android:background="@drawable/tray_background_top"
+-            android:paddingStart="10dp"
+-            android:paddingEnd="10dp">
++            android:layout_height="66dp"
++            android:gravity="center"
++            android:paddingHorizontal="6dp"
++            android:background="@drawable/bb_surface"
++            android:orientation="horizontal">
++            <TextView
++                android:id="@+id/dock_browser"
++                style="@style/BitDockButton"
++                android:drawableTop="@drawable/bb_globe"
++                android:text="@string/bb_window_browser" />
++            <TextView
++                android:id="@+id/dock_agents"
++                style="@style/BitDockButton"
++                android:drawableTop="@drawable/bb_bot"
++                android:text="@string/bb_window_agents" />
++            <TextView
++                android:id="@+id/dock_files"
++                style="@style/BitDockButton"
++                android:drawableTop="@drawable/bb_folder"
++                android:text="@string/bb_window_files" />
++            <TextView
++                android:id="@+id/dock_wallet"
++                style="@style/BitDockButton"
++                android:drawableTop="@drawable/bb_wallet"
++                android:text="@string/bb_window_wallet" />
++            <TextView
++                android:id="@+id/dock_phone"
++                style="@style/BitDockButton"
++                android:drawableTop="@drawable/bb_phone"
++                android:text="@string/bb_window_phone" />
++            <TextView
++                android:id="@+id/dock_menu"
++                style="@style/BitDockButton"
++                android:drawableTop="@drawable/bb_menu"
++                android:text="@string/bb_window_menu" />
++            <View
++                android:layout_width="1dp"
++                android:layout_height="38dp"
++                android:layout_marginHorizontal="5dp"
++                android:background="#415574"/>
+             <LinearLayout
+-                android:id="@+id/time"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:layout_alignParentStart="true"
+-                android:layout_centerVertical="true"
+-                android:layout_marginEnd="5dp"
+-                android:orientation="horizontal">
+-                <TextView
+-                    android:id="@+id/time_text"
++                android:layout_width="100dp"
++                android:layout_height="match_parent"
++                android:gravity="center"
++                android:orientation="vertical">
++                <LinearLayout
++                    android:id="@+id/time"
++                    android:gravity="center"
+                     android:layout_width="wrap_content"
+                     android:layout_height="wrap_content"
+-                    android:textSize="@dimen/text_smallest_size"
+-                    android:tint="@color/concrete"
+-                    android:text="@{traymodel.time}"
+-                    android:textColor="@color/concrete"
+-                    tool:text="18:30"/>
+-                <TextView
+-                    android:id="@+id/time_pm_text"
++                    android:orientation="horizontal">
++                    <TextView
++                        android:id="@+id/time_text"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:textSize="14dp"
++                        android:fontFamily="@font/bb_ubuntu"
++                        android:text="@{traymodel.time}"
++                        android:textColor="#D6E5F6"
++                        tool:text="18:30"/>
++                    <TextView
++                        android:id="@+id/time_pm_text"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:textSize="13dp"
++                        android:gravity="center"
++                        android:textColor="#D6E5F6"
++                        android:text="@{traymodel.pm}"
++                        app:visibleGone="@{!traymodel.pm.isEmpty}"
++                        tool:text="pm"/>
++                </LinearLayout>
++                <LinearLayout
+                     android:layout_width="wrap_content"
+-                    android:layout_height="wrap_content"
+-                    android:textSize="5sp"
+-                    android:gravity="bottom"
+-                    android:textColor="@color/concrete"
+-                    android:text="@{traymodel.pm}"
+-                    app:visibleGone="@{!traymodel.pm.isEmpty}"
+-                    tool:text="pm"/>
+-            </LinearLayout>
+-            <FrameLayout
+-                android:id="@+id/wifi"
+-                android:layout_width="12dp"
+-                android:layout_height="12dp"
+-                android:layout_toEndOf="@+id/time"
+-                android:layout_centerVertical="true">
+-                <ImageView
+-                    android:id="@+id/wifi_icon_background"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="match_parent"
+-                    android:src="@{traymodel.wifiConnected ? @drawable/ic_icon_statusbar_wifi_list : @drawable/ic_icon_statusbar_nowifi}"
+-                    android:tint="@color/iron"
+-                    android:scaleType="fitCenter"/>
+-                <ImageView
+-                    android:id="@+id/wifi_icon"
+-                    android:layout_width="match_parent"
+-                    android:layout_height="match_parent"
+-                    android:src="@drawable/ic_icon_statusbar_wifi_list"
+-                    android:tint="@color/concrete"
+-                    android:scaleType="fitCenter"
+-                    app:visibleGone="@{traymodel.wifiConnected}"/>
+-            </FrameLayout>
+-            <LinearLayout
+-                android:id="@+id/left_controller"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:orientation="horizontal"
+-                android:layout_centerVertical="true"
+-                android:layout_toStartOf="@+id/right_controller"
+-                android:layout_marginEnd="12dp">
+-                <ImageView
+-                    android:id="@+id/left_controller_icon"
+-                    android:layout_width="12dp"
+-                    android:layout_height="12dp"
+-                    android:src="@{traymodel.leftControllerIcon}"
+-                    android:tint="@color/concrete"
+-                    android:scaleType="fitCenter"/>
+-                <ImageView
+-                    android:id="@+id/left_controller_battery_indicator"
+-                    android:layout_width="5dp"
+-                    android:layout_height="12dp"
+-                    android:src="@{traymodel.leftControllerBatteryLevel}"
+-                    android:scaleType="fitCenter"/>
+-            </LinearLayout>
+-            <LinearLayout
+-                android:id="@+id/right_controller"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:orientation="horizontal"
+-                android:layout_centerVertical="true"
+-                android:layout_toStartOf="@+id/headset"
+-                android:layout_marginEnd="12dp">
+-                <ImageView
+-                    android:id="@+id/right_controller_icon"
+-                    android:layout_width="12dp"
+-                    android:layout_height="12dp"
+-                    android:src="@{traymodel.rightControllerIcon}"
+-                    android:tint="@color/concrete"
+-                    android:scaleType="fitCenter"/>
+-                <ImageView
+-                    android:id="@+id/right_controller_battery_indicator"
+-                    android:layout_width="5dp"
+-                    android:layout_height="12dp"
+-                    android:src="@{traymodel.rightControllerBatteryLevel}"
+-                    android:scaleType="fitCenter"/>
+-            </LinearLayout>
+-            <LinearLayout
+-                android:id="@+id/headset"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:orientation="horizontal"
+-                android:layout_centerVertical="true"
+-                android:layout_alignParentEnd="true">
+-                <ImageView
+-                    android:id="@+id/headset_icon"
+-                    android:layout_width="12dp"
+-                    android:layout_height="12dp"
+-                    android:src="@{traymodel.headsetIcon}"
+-                    android:tint="@color/concrete"
+-                    android:scaleType="fitCenter"/>
+-                <ImageView
+-                    android:id="@+id/headset_battery_indicator"
+-                    android:layout_width="5dp"
+-                    android:layout_height="12dp"
+-                    android:src="@{traymodel.headsetBatteryLevel}"
+-                    android:scaleType="fitCenter"/>
+-            </LinearLayout>
+-        </RelativeLayout>
+-
+-        <LinearLayout
+-            android:id="@+id/tray_buttons"
+-            android:layout_width="wrap_content"
+-            android:layout_height="wrap_content"
+-            android:layout_below="@id/status_bar"
+-            android:layout_marginTop="-2px"
+-            android:background="@drawable/tray_background_bottom"
+-            android:orientation="horizontal">
+-
+-            <com.igalia.wolvic.ui.views.UIButton
+-                android:id="@+id/addwindowButton"
+-                style="@style/trayButtonStartTheme"
+-                android:tooltipText="@string/new_window_tooltip"
+-                app:tooltipDensity="@dimen/tray_tooltip_density"
+-                app:tooltipPosition="bottom"
+-                app:tooltipLayout="@layout/tooltip_tray"
+-                android:src="@drawable/ic_icon_tray_newwindow"
+-                app:visibleGone="@{!traymodel.isMaxWindows}"/>
+-
+-            <com.igalia.wolvic.ui.views.UIButton
+-                android:id="@+id/tabsButton"
+-                style="@style/trayButtonMiddleTheme"
+-                android:tooltipText="@string/tabs_tray_tooltip"
+-                app:tooltipDensity="@dimen/tray_tooltip_density"
+-                app:tooltipPosition="bottom"
+-                app:tooltipLayout="@layout/tooltip_tray"
+-                visibleGone="@{traymodel.tabsButtonInTray}"
+-                android:src="@drawable/ic_icon_tray_tabs"
+-                app:activeMode="@{traymodel.isTabsWidgetVisible}"
+-                app:regularModeBackground="@{traymodel.isMaxWindows ? @drawable/tray_background_unchecked_start : @drawable/tray_background_unchecked_middle}"
+-                app:privateModeBackground="@{traymodel.isMaxWindows ? @drawable/tray_background_start_private : @drawable/tray_background_middle_private}"
+-                app:activeModeBackground="@{traymodel.isMaxWindows ? @drawable/tray_background_checked_start : @drawable/tray_background_checked_middle}"/>
+-
+-            <com.igalia.wolvic.ui.views.UIButton
+-                android:id="@+id/privateButton"
+-                style="@style/trayButtonMiddleTheme"
+-                android:tooltipText="@{viewmodel.isPrivateSession? @string/private_browsing_exit_tooltip : @string/private_browsing_enter_tooltip}"
+-                app:tooltipDensity="@dimen/tray_tooltip_density"
+-                app:tooltipPosition="bottom"
+-                app:tooltipLayout="@layout/tooltip_tray"
+-                android:src="@{viewmodel.isPrivateSession ? @drawable/ic_icon_tray_private_browsing_on_v2 : @drawable/ic_icon_tray_private_browsing_v2}"
+-                app:privateMode="@{viewmodel.isPrivateSession}"
+-                app:regularModeBackground="@{traymodel.isMaxWindows &amp;&amp; !traymodel.tabsButtonInTray ? @drawable/tray_background_unchecked_start : @drawable/tray_background_unchecked_middle}"
+-                app:privateModeBackground="@{traymodel.isMaxWindows &amp;&amp; !traymodel.tabsButtonInTray ? @drawable/tray_background_start_private : @drawable/tray_background_middle_private}"
+-                app:activeModeBackground="@{traymodel.isMaxWindows &amp;&amp; !traymodel.tabsButtonInTray ? @drawable/tray_background_checked_start : @drawable/tray_background_checked_middle}"/>
+-
+-            <com.igalia.wolvic.ui.views.UIButton
+-                android:id="@+id/bookmarksButton"
+-                style="@style/trayButtonMiddleTheme"
+-                android:src="@drawable/ic_icon_bookmark"
+-                android:tooltipText="@{viewmodel.currentContentType == ContentType.BOOKMARKS ? @string/close_bookmarks_tooltip : @string/open_bookmarks_tooltip}"
+-                app:activeMode="@{viewmodel.currentContentType != ContentType.WEB_CONTENT &amp;&amp; viewmodel.currentContentType != ContentType.NEW_TAB &amp;&amp; viewmodel.currentContentType != ContentType.DOWNLOADS}"
+-                app:clipDrawable="@drawable/ic_icon_library_clip"
+-                app:tooltipDensity="@dimen/tray_tooltip_density"
+-                app:tooltipLayout="@layout/tooltip_tray"
+-                app:tooltipPosition="bottom" />
+-
+-            <RelativeLayout
+-                android:layout_width="40dp"
+-                android:layout_height="40dp">
+-                <com.igalia.wolvic.ui.views.UIButton
+-                    android:id="@+id/downloadsButton"
+-                    style="@style/trayButtonMiddleTheme"
+-                    android:tooltipText="@{viewmodel.currentContentType == ContentType.DOWNLOADS ? @string/close_downloads_tooltip : @string/open_downloads_tooltip}"
+-                    app:tooltipDensity="@dimen/tray_tooltip_density"
+-                    app:tooltipPosition="bottom"
+-                    app:tooltipLayout="@layout/tooltip_tray"
+-                    android:src="@drawable/ic_icon_downloads"
+-                    app:clipDrawable="@drawable/ic_icon_library_clip"
+-                    app:activeMode="@{viewmodel.currentContentType == ContentType.DOWNLOADS}"/>
+-                <com.google.android.material.textview.MaterialTextView
+-                    android:layout_width="12dp"
+-                    android:layout_height="12dp"
+-                    android:layout_margin="2dp"
+-                    android:padding="1dp"
+-                    android:layout_alignParentTop="true"
+-                    android:layout_alignParentEnd="true"
++                    android:layout_height="20dp"
+                     android:gravity="center"
+-                    android:textAlignment="gravity"
+-                    android:textStyle="bold"
+-                    app:autoSizeTextType="uniform"
+-                    app:autoSizeMinTextSize="4sp"
+-                    app:autoSizeMaxTextSize="10sp"
+-                    app:autoSizeStepGranularity="2sp"
+-                    android:background="@drawable/downloads_badge"
+-                    android:text="@{(traymodel.downloadsNumber &lt; 100) ? String.valueOf(traymodel.downloadsNumber) : @string/ellipsis}"
+-                    visibleGone="@{traymodel.downloadsNumber > 0}"/>
+-            </RelativeLayout>
++                    android:orientation="horizontal">
++                    <FrameLayout
++                        android:id="@+id/wifi"
++                        android:layout_marginEnd="5dp"
++                        android:layout_width="12dp"
++                        android:layout_height="12dp">
++                        <ImageView
++                            android:id="@+id/wifi_icon_background"
++                            android:layout_width="match_parent"
++                            android:layout_height="match_parent"
++                            android:src="@{traymodel.wifiConnected ? @drawable/ic_icon_statusbar_wifi_list : @drawable/ic_icon_statusbar_nowifi}"
++                            android:tint="#516785"
++                            android:scaleType="fitCenter"/>
++                        <ImageView
++                            android:id="@+id/wifi_icon"
++                            android:layout_width="match_parent"
++                            android:layout_height="match_parent"
++                            android:src="@drawable/ic_icon_statusbar_wifi_list"
++                            android:tint="#D6E5F6"
++                            android:scaleType="fitCenter"
++                            app:visibleGone="@{traymodel.wifiConnected}"/>
++                    </FrameLayout>
++                    <LinearLayout
++                        android:id="@+id/left_controller"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:orientation="horizontal">
++                        <ImageView
++                            android:id="@+id/left_controller_icon"
++                            android:layout_width="12dp"
++                            android:layout_height="12dp"
++                            android:src="@{traymodel.leftControllerIcon}"
++                            android:tint="#D6E5F6"
++                            android:scaleType="fitCenter"/>
++                        <ImageView
++                            android:id="@+id/left_controller_battery_indicator"
++                            android:layout_width="5dp"
++                            android:layout_height="12dp"
++                            android:src="@{traymodel.leftControllerBatteryLevel}"
++                            android:scaleType="fitCenter"/>
++                    </LinearLayout>
++                    <LinearLayout
++                        android:id="@+id/right_controller"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:orientation="horizontal">
++                        <ImageView
++                            android:id="@+id/right_controller_icon"
++                            android:layout_width="12dp"
++                            android:layout_height="12dp"
++                            android:src="@{traymodel.rightControllerIcon}"
++                            android:tint="#D6E5F6"
++                            android:scaleType="fitCenter"/>
++                        <ImageView
++                            android:id="@+id/right_controller_battery_indicator"
++                            android:layout_width="5dp"
++                            android:layout_height="12dp"
++                            android:src="@{traymodel.rightControllerBatteryLevel}"
++                            android:scaleType="fitCenter"/>
++                    </LinearLayout>
++                    <LinearLayout
++                        android:id="@+id/headset"
++                        android:layout_marginStart="4dp"
++                        android:layout_width="wrap_content"
++                        android:layout_height="wrap_content"
++                        android:orientation="horizontal">
++                        <ImageView
++                            android:id="@+id/headset_icon"
++                            android:layout_width="12dp"
++                            android:layout_height="12dp"
++                            android:src="@{traymodel.headsetIcon}"
++                            android:tint="#D6E5F6"
++                            android:scaleType="fitCenter"/>
++                        <ImageView
++                            android:id="@+id/headset_battery_indicator"
++                            android:layout_width="5dp"
++                            android:layout_height="12dp"
++                            android:src="@{traymodel.headsetBatteryLevel}"
++                            android:scaleType="fitCenter"/>
+ 
+-            <!-- BitBrowser (wolvic 0068): Agents, shown once its address is set. -->
+-            <com.igalia.wolvic.ui.views.UIButton
+-                android:id="@+id/agentsButton"
+-                style="@style/trayButtonMiddleTheme"
+-                android:tooltipText="@string/bitbrowser_agents"
+-                app:tooltipDensity="@dimen/tray_tooltip_density"
+-                app:tooltipPosition="bottom"
+-                app:tooltipLayout="@layout/tooltip_tray"
+-                android:visibility="gone"
+-                android:src="@drawable/ic_icon_tray_agents"/>
+-
+-            <com.igalia.wolvic.ui.views.UIButton
+-                android:id="@+id/settingsButton"
+-                style="@style/trayButtonEndTheme"
+-                android:tooltipText="@string/settings_tooltip"
+-                app:tooltipDensity="@dimen/tray_tooltip_density"
+-                app:tooltipPosition="bottom"
+-                app:tooltipLayout="@layout/tooltip_tray"
+-                app:activeMode="@{traymodel.settingsWidgetVisible}"
+-                android:src="@drawable/ic_icon_tray_settings_v3"/>
++                        <TextView
++                            android:id="@+id/percent"
++                            android:layout_width="wrap_content"
++                            android:layout_height="wrap_content"
++                            android:layout_marginStart="3dp"
++                            android:fontFamily="@font/bb_ubuntu"
++                            android:textSize="11dp"
++                            android:textColor="#D6E5F6"/>
++                    </LinearLayout>
++                </LinearLayout>
++            </LinearLayout>
+         </LinearLayout>
+-
+-    </RelativeLayout>
+-</layout>
+\ No newline at end of file
++        <FrameLayout
++            android:id="@+id/grip"
++            android:layout_width="140dp"
++            android:layout_height="26dp"
++            android:contentDescription="@string/move_tooltip"
++            android:clickable="true"
++            app:visibleGone="@{viewmodel.placement == WindowPlacement.FRONT}">
++            <View
++                android:layout_width="85dp"
++                android:layout_height="5dp"
++                android:layout_gravity="center"
++                android:duplicateParentState="true"
++                android:background="@drawable/bb_grip"/>
++        </FrameLayout>
++    </LinearLayout>
++</layout>
+diff --git a/app/src/main/res/values/bb_window.xml b/app/src/main/res/values/bb_window.xml
+new file mode 100644
+index 0000000..13ff531
+--- /dev/null
++++ b/app/src/main/res/values/bb_window.xml
+@@ -0,0 +1,33 @@
++<resources>
++    <style name="BitWindowControl" parent="navigationBarButtonTheme">
++        <item name="android:background">@drawable/bb_control_bg</item>
++        <item name="privateModeBackground">@drawable/bb_control_bg</item>
++        <item name="tintColorList">@color/bb_control</item>
++        <item name="privateModeTintColorList">@color/bb_control</item>
++        <item name="android:padding">10dp</item>
++    </style>
++    <style name="BitDockButton">
++        <item name="android:layout_width">62dp</item>
++        <item name="android:layout_height">54dp</item>
++        <item name="android:layout_marginHorizontal">2dp</item>
++        <item name="android:gravity">center</item>
++        <item name="android:background">@drawable/bb_control_bg</item>
++        <item name="android:fontFamily">@font/bb_ubuntu</item>
++        <item name="android:drawablePadding">2dp</item>
++        <item name="android:drawableTint">@color/bb_control</item>
++        <item name="android:textColor">@color/bb_control</item>
++        <item name="android:textSize">12dp</item>
++        <item name="android:focusable">true</item>
++    </style>
++    <string name="bb_window_browser">Browser</string>
++    <string name="bb_window_files">Files</string>
++    <string name="bb_window_agents">Agents</string>
++    <string name="bb_window_wallet">Wallet</string>
++    <string name="bb_window_phone">Phone</string>
++    <string name="bb_window_menu">Menu</string>
++    <string name="bb_window_private">Private</string>
++    <string name="bb_window_all">All tabs</string>
++    <string name="bb_window_expand">Full screen</string>
++    <string name="bb_window_downloads">Downloads</string>
++    <string name="bb_window_close">Close tab</string>
++</resources>
+diff --git a/app/src/main/res/values/colors.xml b/app/src/main/res/values/colors.xml
+index 13a96ab..7ed1274 100644
+--- a/app/src/main/res/values/colors.xml
++++ b/app/src/main/res/values/colors.xml
+@@ -42,8 +42,8 @@
+     <color name="text_shadow">#8F000000</color>
+     <color name="text_shadow_light">#7FFFFFFF</color>
+     <color name="smoke">#f5f6fa</color>
+-    <color name="window_border_hover">@color/azure</color>
+-    <color name="window_border_click">#2bd2ee</color>
++    <color name="window_border_hover">#65e5ff</color>
++    <color name="window_border_click">#b9dcff</color>
+     <color name="window_blank_clear_color">#5d5d5d</color>
+     <color name="window_private_clear_color">#331a50</color>
+ </resources>
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index 845697a..03b059e 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -124,7 +124,7 @@
+     <dimen name="vertical_tabs_bar_width">200dp</dimen>
+     <dimen name="vertical_tabs_bar_item_height">48dp</dimen>
+     <dimen name="horizontal_tabs_bar_height">52dp</dimen>
+-    <dimen name="horizontal_tabs_bar_item_width">128dp</dimen>
++    <dimen name="horizontal_tabs_bar_item_width">158dp</dimen>
+ 
+     <!-- No Internet toast -->
+     <dimen name="no_internet_width">400dp</dimen>
+@@ -140,9 +140,9 @@
+     <!-- Tray -->
+     <item name="tray_world_y" format="float" type="dimen">0.25</item>
+     <item name="tray_world_z" format="float" type="dimen">-2.5</item>
+-    <item name="tray_world_width" format="float" type="dimen">1.4</item>
+-    <dimen name="tray_width">244dp</dimen>
+-    <dimen name="tray_height">66dp</dimen>
++    <item name="tray_world_width" format="float" type="dimen">2.63</item>
++    <dimen name="tray_width">526dp</dimen>
++    <dimen name="tray_height">92dp</dimen>
+     <!-- The density of the tray tooltips is the default one. -->
+     <item name="tray_tooltip_density" format="float" type="dimen">1.0</item>
+     <dimen name="tray_tooltip_padding_h">20dp</dimen>
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+index 59811de..bd6165f 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+@@ -54,6 +54,30 @@ public class BitMenuStateTest {
+         }
+     }
+ 
++    @Test public void dockHighlightsOneDestinationForEveryMenuPage() {
++        assertEquals(Page.BROWSER, BitMenuState.dockSelection(null));
++        for (Page page : Page.values()) {
++            Page expected = page == Page.PROFILE || page == Page.UPDATES ? Page.SETTINGS : page;
++            assertEquals(expected, BitMenuState.dockSelection(page));
++            assertTrue(BitMenuState.dockOffers(expected, false, true));
++        }
++    }
++
++    @Test public void privateDockKeepsBrowserPhoneAndMenuOnly() {
++        for (Page page : Page.values()) {
++            boolean allowed = page == Page.BROWSER || page == Page.PHONE || page == Page.SETTINGS;
++            assertEquals(allowed, BitMenuState.dockOffers(page, true, true));
++        }
++    }
++
++    @Test public void dockRejectsUnavailableAgentsAndNonShortcuts() {
++        assertFalse(BitMenuState.dockOffers(Page.AGENTS, false, false));
++        assertTrue(BitMenuState.dockOffers(Page.AGENTS, false, true));
++        assertFalse(BitMenuState.dockOffers(null, false, true));
++        assertFalse(BitMenuState.dockOffers(Page.PROFILE, false, true));
++        assertFalse(BitMenuState.dockOffers(Page.UPDATES, false, true));
++    }
++
+     @Test public void regularMenuHasAllDestinations() {
+         BitMenuState state = new BitMenuState(false, Page.PROFILE);
+         for (Page page : Page.values()) {

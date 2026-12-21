@@ -1,0 +1,1105 @@
+From 765215f15ee1c805ef667f66c86e714504ce40c7 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 16:46:18 -0500
+Subject: [PATCH] BitBrowser: widen new windows and refine the native browser
+ dock
+
+Default to 800 x 340 for new windows. Keep saved sizes and multi-window curvature. Use compact icons, static gradients, and one headset battery with controller readings on hover. Check the fill range and invalid values.
+---
+ .../igalia/wolvic/browser/SettingsStore.java  |  10 +-
+ .../wolvic/ui/viewmodel/TrayViewModel.java    |  79 ---------
+ .../igalia/wolvic/ui/widgets/DockPower.java   |  14 ++
+ .../igalia/wolvic/ui/widgets/TrayWidget.java  | 156 ++++--------------
+ .../com/igalia/wolvic/ui/widgets/Windows.java |   4 +-
+ .../widgets/settings/DisplayOptionsView.java  |   4 +-
+ app/src/main/res/color/bb_dock_icon.xml       |   7 +
+ app/src/main/res/drawable/bb_address.xml      |   8 +-
+ app/src/main/res/drawable/bb_control_bg.xml   |  14 +-
+ app/src/main/res/drawable/bb_grip.xml         |  18 +-
+ app/src/main/res/drawable/bb_power.xml        |  16 ++
+ .../main/res/drawable/bb_power_charging.xml   |   6 +
+ app/src/main/res/drawable/bb_surface.xml      |   4 +-
+ app/src/main/res/drawable/bb_tab.xml          |  16 +-
+ app/src/main/res/drawable/bb_tab_strip.xml    |   4 +-
+ app/src/main/res/drawable/bb_window_bot.xml   |   3 +
+ app/src/main/res/drawable/bb_window_door.xml  |   3 +
+ .../main/res/drawable/bb_window_folder.xml    |   3 +
+ app/src/main/res/drawable/bb_window_globe.xml |   3 +
+ app/src/main/res/drawable/bb_window_menu.xml  |   3 +
+ app/src/main/res/drawable/bb_window_phone.xml |   3 +
+ .../main/res/drawable/bb_window_selected.xml  |  15 ++
+ .../main/res/drawable/bb_window_wallet.xml    |   3 +
+ .../res/layout/navigation_bar_navigation.xml  |   4 +-
+ .../main/res/layout/tabs_bar_horizontal.xml   |  12 +-
+ app/src/main/res/layout/tray.xml              |  98 +++--------
+ app/src/main/res/values/bb_window.xml         |  10 +-
+ .../wolvic/ui/widgets/DockPowerTest.java      |  21 +++
+ 28 files changed, 211 insertions(+), 330 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/DockPower.java
+ create mode 100644 app/src/main/res/color/bb_dock_icon.xml
+ create mode 100644 app/src/main/res/drawable/bb_power.xml
+ create mode 100644 app/src/main/res/drawable/bb_power_charging.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_bot.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_door.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_folder.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_globe.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_menu.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_phone.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_selected.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_wallet.xml
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/DockPowerTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index 805daef..9b756dc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -124,7 +124,7 @@ public class SettingsStore {
+     public final static int DISPLAY_DPI_MAX = 300;
+     // World size: multiply by density to get the available resolution for the Web engine.
+     public final static int WINDOW_WIDTH_DEFAULT = 800;
+-    public final static int WINDOW_HEIGHT_DEFAULT = 450;
++    public final static int WINDOW_HEIGHT_DEFAULT = 340;
+     // The maximum size is computed so the resulting texture fits within 2560x2560.
+     public final static int MAX_WINDOW_WIDTH_DEFAULT = 1200;
+     public final static int MAX_WINDOW_HEIGHT_DEFAULT = 800;
+@@ -132,7 +132,9 @@ public class SettingsStore {
+         PRESET_0(WINDOW_WIDTH_DEFAULT, WINDOW_HEIGHT_DEFAULT),
+         PRESET_1(750, 500),
+         PRESET_2(825, 550),
+-        PRESET_3(900, 600);
++        PRESET_3(900, 600),
++        // Retain the former 16:9 size, including explicitly saved windows.
++        PRESET_4(800, 450);
+ 
+         public final int width;
+         public final int height;
+@@ -168,7 +170,9 @@ public class SettingsStore {
+     public final static boolean LATIN_AUTO_COMPLETE_ENABLED = false;
+     public final static boolean WINDOW_MOVEMENT_DEFAULT = false;
+     public final static @TabsLocation int TABS_LOCATION_DEFAULT = TABS_LOCATION_HORIZONTAL;
+-    public final static float CYLINDER_DENSITY_ENABLED_DEFAULT = 4680.0f;
++    // Pixels per revolution. The single front window subtends about 34 degrees.
++    public final static float CYLINDER_DENSITY_ENABLED_DEFAULT = 8400.0f;
++    public final static float CYLINDER_DENSITY_MULTIPLE = 4680.0f;
+     public final static float HAPTIC_PULSE_DURATION_DEFAULT = 10.0f;
+     public final static float HAPTIC_PULSE_INTENSITY_DEFAULT = 1.0f;
+     public final static boolean HAPTIC_FEEDBACK_ENABLED = false;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+index 47410ec..a26d599 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+@@ -10,8 +10,6 @@ import androidx.lifecycle.MediatorLiveData;
+ import androidx.lifecycle.MutableLiveData;
+ import androidx.lifecycle.Observer;
+ 
+-import com.igalia.wolvic.R;
+-
+ public class TrayViewModel extends AndroidViewModel {
+ 
+     private MutableLiveData<ObservableBoolean> isMaxWindows;
+@@ -21,15 +19,8 @@ public class TrayViewModel extends AndroidViewModel {
+     private MediatorLiveData<ObservableBoolean> isVisible;
+     private MutableLiveData<ObservableBoolean> isTabsWidgetVisible;
+     private MutableLiveData<String> time;
+-    private MutableLiveData<String> pm;
+     private MutableLiveData<ObservableBoolean> tabsButtonInTray;
+     private MutableLiveData<ObservableBoolean> wifiConnected;
+-    private MutableLiveData<ObservableInt> headsetIcon;
+-    private MutableLiveData<ObservableInt> headsetBatteryLevel;
+-    private MutableLiveData<ObservableInt> leftControllerIcon;
+-    private MutableLiveData<ObservableInt> leftControllerBatteryLevel;
+-    private MutableLiveData<ObservableInt> rightControllerIcon;
+-    private MutableLiveData<ObservableInt> rightControllerBatteryLevel;
+     private MutableLiveData<ObservableBoolean> settingsWidgetVisible;
+     // BitBrowser: the dock follows the saved visibility preference.
+     private MutableLiveData<ObservableBoolean> toolbarWanted;
+@@ -50,15 +41,8 @@ public class TrayViewModel extends AndroidViewModel {
+         isVisible.setValue(new ObservableBoolean(false));
+         isTabsWidgetVisible = new MutableLiveData<>(new ObservableBoolean(false));
+         time = new MutableLiveData<>();
+-        pm = new MutableLiveData<>();
+         tabsButtonInTray = new MutableLiveData<>(new ObservableBoolean(true));
+         wifiConnected = new MutableLiveData<>(new ObservableBoolean(true));
+-        headsetIcon = new MutableLiveData<>(new ObservableInt(R.drawable.ic_icon_statusbar_headset_normal));
+-        headsetBatteryLevel = new MutableLiveData<>(new ObservableInt(R.drawable.ic_icon_statusbar_indicator));
+-        leftControllerIcon = new MutableLiveData<>(new ObservableInt(R.drawable.ic_icon_statusbar_controller_generic));
+-        leftControllerBatteryLevel = new MutableLiveData<>(new ObservableInt(R.drawable.ic_icon_statusbar_indicator));
+-        rightControllerIcon = new MutableLiveData<>(new ObservableInt(R.drawable.ic_icon_statusbar_controller_generic));
+-        rightControllerBatteryLevel = new MutableLiveData<>(new ObservableInt(R.drawable.ic_icon_statusbar_indicator));
+         settingsWidgetVisible = new MutableLiveData<>(new ObservableBoolean(false));
+     }
+ 
+@@ -79,15 +63,8 @@ public class TrayViewModel extends AndroidViewModel {
+         isKeyboardVisible.setValue(isKeyboardVisible.getValue());
+         isTabsWidgetVisible.postValue(isTabsWidgetVisible.getValue());
+         time.postValue(time.getValue());
+-        pm.postValue(pm.getValue());
+         tabsButtonInTray.postValue(tabsButtonInTray.getValue());
+         wifiConnected.postValue(wifiConnected.getValue());
+-        headsetIcon.setValue(headsetIcon.getValue());
+-        headsetBatteryLevel.setValue(headsetBatteryLevel.getValue());
+-        leftControllerIcon.setValue(leftControllerIcon.getValue());
+-        leftControllerBatteryLevel.setValue(leftControllerBatteryLevel.getValue());
+-        rightControllerIcon.setValue(rightControllerIcon.getValue());
+-        rightControllerBatteryLevel.setValue(rightControllerBatteryLevel.getValue());
+         settingsWidgetVisible.postValue(settingsWidgetVisible.getValue());
+     }
+ 
+@@ -150,14 +127,6 @@ public class TrayViewModel extends AndroidViewModel {
+         return time;
+     }
+ 
+-    public void setPm(String pm) {
+-        this.pm.setValue(pm);
+-    }
+-
+-    public MutableLiveData<String> getPm() {
+-        return pm;
+-    }
+-
+     public void setTabsButtonInTray(boolean tabsButtonInTray) {
+         this.tabsButtonInTray.setValue(new ObservableBoolean(tabsButtonInTray));
+     }
+@@ -174,54 +143,6 @@ public class TrayViewModel extends AndroidViewModel {
+         return wifiConnected;
+     }
+ 
+-    public void setHeadsetIcon(int image) {
+-        this.headsetIcon.setValue(new ObservableInt(image));
+-    }
+-
+-    public MutableLiveData<ObservableInt> getHeadsetIcon() {
+-        return headsetIcon;
+-    }
+-
+-    public void setHeadsetBatteryLevel(int image) {
+-        this.headsetBatteryLevel.setValue(new ObservableInt(image));
+-    }
+-
+-    public MutableLiveData<ObservableInt> getHeadsetBatteryLevel() {
+-        return headsetBatteryLevel;
+-    }
+-
+-    public void setLeftControllerIcon(int image) {
+-        this.leftControllerIcon.setValue(new ObservableInt(image));
+-    }
+-
+-    public MutableLiveData<ObservableInt> getLeftControllerIcon() {
+-        return leftControllerIcon;
+-    }
+-
+-    public void setLeftControllerBatteryLevel(int image) {
+-        this.leftControllerBatteryLevel.setValue(new ObservableInt(image));
+-    }
+-
+-    public MutableLiveData<ObservableInt> getLeftControllerBatteryLevel() {
+-        return leftControllerBatteryLevel;
+-    }
+-
+-    public void setRightControllerIcon(int image) {
+-        this.rightControllerIcon.setValue(new ObservableInt(image));
+-    }
+-
+-    public MutableLiveData<ObservableInt> getRightControllerIcon() {
+-        return rightControllerIcon;
+-    }
+-
+-    public void setRightControllerBatteryLevel(int image) {
+-        this.rightControllerBatteryLevel.setValue(new ObservableInt(image));
+-    }
+-
+-    public MutableLiveData<ObservableInt> getRightControllerBatteryLevel() {
+-        return rightControllerBatteryLevel;
+-    }
+-
+     public MutableLiveData<ObservableBoolean> getSettingsWidgetVisible() { return settingsWidgetVisible; }
+ 
+     public void setSettingsWidgetVisible(boolean visible) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/DockPower.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/DockPower.java
+new file mode 100644
+index 0000000..5e75a7b
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/DockPower.java
+@@ -0,0 +1,14 @@
++package com.igalia.wolvic.ui.widgets;
++
++/** Android ClipDrawable levels are in hundredths of a percent. */
++final class DockPower {
++    private DockPower() {}
++
++    static boolean known(int percent) {
++        return percent >= 0 && percent <= 100;
++    }
++
++    static int fill(int percent) {
++        return known(percent) ? percent * 100 : 0;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+index 0bad248..c03c418 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+@@ -73,8 +73,6 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     private static final int BOOKMARK_ADDED_NOTIFICATION_ID = 2;
+     private static final int DOWNLOAD_COMPLETED_NOTIFICATION_ID = 3;
+     private static final int WIFI_NOTIFICATION_ID = 4;
+-    private static final int LEFT_CONTROLLER_NOTIFICATION_ID = 5;
+-    private static final int RIGHT_CONTROLLER_NOTIFICATION_ID = 6;
+     private static final int HEADSET_NOTIFICATION_ID = 7;
+     private static final int TIME_NOTIFICATION_ID = 8;
+     private static final int WEB_APP_ADDED_NOTIFICATION_ID = 9;
+@@ -90,8 +88,9 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     private int mLastWifiLevel = -1;
+     private String mWifiSSID;
+     private int mHeadsetBatteryLevel = -1;
+-    private int mLeftControllerBatteryLevel;
+-    private int mRightControllerBatteryLevel;
++    private int mLeftControllerBatteryLevel = -1;
++    private int mRightControllerBatteryLevel = -1;
++    private boolean mCharging;
+     private ConnectivityReceiver mConnectivityReceived;
+ 
+     public TrayWidget(Context aContext) {
+@@ -116,7 +115,6 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+                 .get(TrayViewModel.class);
+ 
+         mTrayViewModel.getIsVisible().observe((VRBrowserActivity) getContext(), mIsVisibleObserver);
+-        mTrayViewModel.setHeadsetBatteryLevel(R.drawable.ic_icon_statusbar_indicator_10);
+         mTrayViewModel.setTabsButtonInTray(SettingsStore.getInstance(getContext()).getTabsLocation() == SettingsStore.TABS_LOCATION_TRAY);
+ 
+         updateUI();
+@@ -137,11 +135,6 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+ 
+         updateTime();
+         OnConnectivityChanged(ConnectivityReceiver.isNetworkAvailable(getContext()));
+-
+-        if (DeviceType.getType() == DeviceType.OculusQuest) {
+-            mTrayViewModel.setLeftControllerIcon(R.drawable.ic_icon_statusbar_leftcontroller);
+-            mTrayViewModel.setRightControllerIcon(R.drawable.ic_icon_statusbar_rightcontroller);
+-        }
+     }
+ 
+     public void updateUI() {
+@@ -184,75 +177,15 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+             return false;
+         });
+ 
+-        mBinding.leftController.setOnHoverListener((view, motionEvent) -> {
+-            if (motionEvent.getAction() == MotionEvent.ACTION_HOVER_ENTER) {
+-                NotificationManager.Notification notification = new NotificationManager.Builder(TrayWidget.this)
+-                        .withView(mBinding.leftController)
+-                        .withDensity(R.dimen.tray_tooltip_density)
+-                        .withLayout(R.layout.tooltip)
+-                        .withString(getContext().getString(
+-                                R.string.tray_status_left_controller,
+-                                String.format(
+-                                        LocaleUtils.getDisplayLanguage(
+-                                                getContext()).getLocale(),
+-                                        "%d%%",
+-                                        mLeftControllerBatteryLevel
+-                                )
+-                        ))
+-                        .withAutoHide(false)
+-                        .withMargin(-15.0f)
+-                        .withPosition(NotificationManager.Notification.TOP).build();
+-                NotificationManager.show(LEFT_CONTROLLER_NOTIFICATION_ID, notification);
+-
+-            } else if (motionEvent.getAction() == MotionEvent.ACTION_HOVER_EXIT) {
+-                NotificationManager.hide(LEFT_CONTROLLER_NOTIFICATION_ID);
+-            }
+-
+-            return false;
+-        });
+-
+-        mBinding.rightController.setOnHoverListener((view, motionEvent) -> {
+-            if (motionEvent.getAction() == MotionEvent.ACTION_HOVER_ENTER) {
+-                NotificationManager.Notification notification = new NotificationManager.Builder(TrayWidget.this)
+-                        .withView(mBinding.rightController)
+-                        .withDensity(R.dimen.tray_tooltip_density)
+-                        .withLayout(R.layout.tooltip)
+-                        .withString(getContext().getString(
+-                                R.string.tray_status_right_controller,
+-                                String.format(
+-                                        LocaleUtils.getDisplayLanguage(
+-                                                getContext()).getLocale(),
+-                                        "%d%%",
+-                                        mRightControllerBatteryLevel
+-                                )
+-                        ))
+-                        .withAutoHide(false)
+-                        .withMargin(-15.0f)
+-                        .withPosition(NotificationManager.Notification.TOP).build();
+-                NotificationManager.show(RIGHT_CONTROLLER_NOTIFICATION_ID, notification);
+-
+-            } else if (motionEvent.getAction() == MotionEvent.ACTION_HOVER_EXIT) {
+-                NotificationManager.hide(RIGHT_CONTROLLER_NOTIFICATION_ID);
+-            }
+-
+-            return false;
+-        });
+-
+         mBinding.headset.setOnHoverListener((view, motionEvent) -> {
+             if (motionEvent.getAction() == MotionEvent.ACTION_HOVER_ENTER) {
++                String summary = batterySummary();
++                if (summary.isEmpty()) return false;
+                 NotificationManager.Notification notification = new NotificationManager.Builder(TrayWidget.this)
+                         .withView(mBinding.headset)
+                         .withDensity(R.dimen.tray_tooltip_density)
+                         .withLayout(R.layout.tooltip)
+-                        .withString(getContext().getString(
+-                                DeviceType.isTetheredDevice() ? R.string.tray_status_phone : R.string.tray_status_headset,
+-                                String.format(
+-                                        LocaleUtils.getDisplayLanguage(
+-                                                getContext()).getLocale(),
+-                                        "%d%%",
+-                                        mHeadsetBatteryLevel
+-                                )
+-                        ))
++                        .withString(summary)
+                         .withAutoHide(false)
+                         .withMargin(-15.0f)
+                         .withPosition(NotificationManager.Notification.TOP).build();
+@@ -284,9 +217,6 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+             return false;
+         });
+ 
+-        mBinding.leftController.setVisibility(mLeftControllerBatteryLevel < 0 ? View.GONE : View.VISIBLE);
+-        mBinding.rightController.setVisibility(mRightControllerBatteryLevel < 0 ? View.GONE : View.VISIBLE);
+-
+         updateTime();
+         updateWifi();
+     }
+@@ -366,9 +296,26 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mBinding.grip.setEnabled(page == null);
+     }
+ 
++    private String batterySummary() {
++        StringBuilder summary = new StringBuilder();
++        appendBattery(summary, DeviceType.isTetheredDevice() ? R.string.tray_status_phone
++                : R.string.tray_status_headset, mHeadsetBatteryLevel);
++        appendBattery(summary, R.string.tray_status_left_controller, mLeftControllerBatteryLevel);
++        appendBattery(summary, R.string.tray_status_right_controller, mRightControllerBatteryLevel);
++        return summary.toString();
++    }
++
++    private void appendBattery(StringBuilder summary, int label, int level) {
++        if (!DockPower.known(level)) return;
++        if (summary.length() > 0) summary.append("  ·  ");
++        summary.append(getContext().getString(label, level + "%"));
++    }
++
+     private void updateBatteryText() {
+-        mBinding.percent.setText(mHeadsetBatteryLevel >= 0 && mHeadsetBatteryLevel <= 100
+-                ? mHeadsetBatteryLevel + "%" : "");
++        mBinding.percent.setText(DockPower.known(mHeadsetBatteryLevel) ? mHeadsetBatteryLevel + "%" : "");
++        mBinding.headsetIcon.setImageResource(mCharging ? R.drawable.bb_power_charging : R.drawable.bb_power);
++        mBinding.headsetIcon.setImageLevel(DockPower.fill(mHeadsetBatteryLevel));
++        mBinding.headset.setContentDescription(batterySummary());
+     }
+ 
+     public void addListeners(TrayListener... listeners) {
+@@ -682,19 +629,8 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+ 
+     private void updateTime() {
+         Date currentTime = Calendar.getInstance().getTime();
+-        String androidDateTime = DateFormat.getTimeFormat(getContext()).format(currentTime);
+-        String AmPm = "";
+-        SimpleDateFormat format = new SimpleDateFormat("HH:mm", LocaleUtils.getDisplayLanguage(getContext()).getLocale());
+-        if (!Character.isDigit(androidDateTime.charAt(androidDateTime.length() - 1))) {
+-            if (androidDateTime.contains(format.getDateFormatSymbols().getAmPmStrings()[Calendar.AM])) {
+-                AmPm = " " + format.getDateFormatSymbols().getAmPmStrings()[Calendar.AM];
+-            } else {
+-                AmPm = " " + format.getDateFormatSymbols().getAmPmStrings()[Calendar.PM];
+-            }
+-            androidDateTime = androidDateTime.replace(AmPm, "");
+-        }
+-        mTrayViewModel.setTime(androidDateTime);
+-        mTrayViewModel.setPm(AmPm);
++        // Android supplies the localized 12/24-hour time, including the day period.
++        mTrayViewModel.setTime(DateFormat.getTimeFormat(getContext()).format(currentTime));
+     }
+ 
+     @Override
+@@ -787,45 +723,15 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         }
+     }
+ 
+-    private int toBatteryLevel(final int level) {
+-        if (level > 75) {
+-            return R.drawable.ic_icon_statusbar_indicator;
+-        } else if (level > 50) {
+-            return R.drawable.ic_icon_statusbar_indicator_75;
+-        } else if (level > 25) {
+-            return R.drawable.ic_icon_statusbar_indicator_50;
+-        } else if (level > 10) {
+-            return R.drawable.ic_icon_statusbar_indicator_25;
+-        }
+-        return R.drawable.ic_icon_statusbar_indicator_10;
+-    }
+-
+     public void setBatteryLevels(final int headset, final boolean isCharging, final int leftController, final int rightController) {
+         updateWifi();
+-        if (DeviceType.getType() == DeviceType.OculusQuest) {
+-            mTrayViewModel.setLeftControllerIcon(R.drawable.ic_icon_statusbar_leftcontroller);
+-            mTrayViewModel.setRightControllerIcon(R.drawable.ic_icon_statusbar_rightcontroller);
+-        }
+-        mTrayViewModel.setHeadsetIcon(isCharging ? R.drawable.ic_icon_statusbar_headset_charging : R.drawable.ic_icon_statusbar_headset_normal);
+-        mTrayViewModel.setHeadsetBatteryLevel(toBatteryLevel(headset));
+-
++        if (mHeadsetBatteryLevel == headset && mCharging == isCharging
++                && mLeftControllerBatteryLevel == leftController && mRightControllerBatteryLevel == rightController) return;
+         mHeadsetBatteryLevel = headset;
+-        updateBatteryText();
+         mLeftControllerBatteryLevel = leftController;
+         mRightControllerBatteryLevel = rightController;
+-
+-        if (leftController < 0) {
+-            mBinding.leftController.setVisibility(View.GONE);
+-        } else {
+-            mBinding.leftController.setVisibility(View.VISIBLE);
+-            mTrayViewModel.setLeftControllerBatteryLevel(toBatteryLevel(leftController));
+-        }
+-        if (rightController < 0) {
+-            mBinding.rightController.setVisibility(View.GONE);
+-        } else {
+-            mBinding.rightController.setVisibility(View.VISIBLE);
+-            mTrayViewModel.setRightControllerBatteryLevel(toBatteryLevel(rightController));
+-        }
++        mCharging = isCharging;
++        updateBatteryText();
+     }
+ 
+     @NonNull
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 8ae5773..371c888 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -1119,7 +1119,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 placeWindow(window, window.getWindowPlacement(), curved, mCenterWindows);
+             }
+             updateViews();
+-            mWidgetManager.setCylinderDensity(curved ? SettingsStore.CYLINDER_DENSITY_ENABLED_DEFAULT : density);
++            mWidgetManager.setCylinderDensity(forcedCurvedMode ? SettingsStore.CYLINDER_DENSITY_MULTIPLE : density);
+ 
+         } else if ((storedCurvedMode != mStoredCurvedMode) || (forcedCurvedMode != mForcedCurvedMode)) {
+             mStoredCurvedMode = storedCurvedMode;
+@@ -1130,7 +1130,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 placeWindow(window, window.getWindowPlacement(), curved, mCenterWindows);
+             }
+             updateViews();
+-            mWidgetManager.setCylinderDensity(curved ? SettingsStore.CYLINDER_DENSITY_ENABLED_DEFAULT : density);
++            mWidgetManager.setCylinderDensity(forcedCurvedMode ? SettingsStore.CYLINDER_DENSITY_MULTIPLE : density);
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DisplayOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DisplayOptionsView.java
+index 6994198..a618e87 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DisplayOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DisplayOptionsView.java
+@@ -474,7 +474,9 @@ class DisplayOptionsView extends SettingsView {
+         mBinding.windowsSize.setChecked(checkedId, doApply);
+         mBinding.windowsSize.setOnCheckedChangeListener(mWindowsSizeChangeListener);
+ 
+-        SettingsStore.getInstance(getContext()).setWindowSizePreset(checkedId);
++        if (doApply) {
++            SettingsStore.getInstance(getContext()).setWindowSizePreset(checkedId);
++        }
+     }
+ 
+     private boolean setDisplayDensity(float newDensity) {
+diff --git a/app/src/main/res/color/bb_dock_icon.xml b/app/src/main/res/color/bb_dock_icon.xml
+new file mode 100644
+index 0000000..ea8494d
+--- /dev/null
++++ b/app/src/main/res/color/bb_dock_icon.xml
+@@ -0,0 +1,7 @@
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <!-- Hidden actions are removed from the dock. A fresh layer drawable can
++         have an empty state until the first hover and should still be legible. -->
++    <item android:state_hovered="true" android:color="#FFFFFF"/>
++    <item android:state_selected="true" android:color="#65E5FF"/>
++    <item android:color="#DEECFF"/>
++</selector>
+diff --git a/app/src/main/res/drawable/bb_address.xml b/app/src/main/res/drawable/bb_address.xml
+index b002ec4..fb94990 100644
+--- a/app/src/main/res/drawable/bb_address.xml
++++ b/app/src/main/res/drawable/bb_address.xml
+@@ -1,28 +1,28 @@
+ <selector xmlns:android="http://schemas.android.com/apk/res/android">
+     <item android:state_pressed="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#102F45" />
++            <gradient android:angle="270" android:startColor="#14384F" android:endColor="#0C223A" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="13dp" />
+         </shape>
+     </item>
+     <item android:state_hovered="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#102F45" />
++            <gradient android:angle="270" android:startColor="#14384F" android:endColor="#0C223A" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="13dp" />
+         </shape>
+     </item>
+     <item android:state_focused="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#102F45" />
++            <gradient android:angle="270" android:startColor="#14384F" android:endColor="#0C223A" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="13dp" />
+         </shape>
+     </item>
+     <item>
+         <shape android:shape="rectangle">
+-            <solid android:color="#071225" />
++            <gradient android:angle="270" android:startColor="#050E1F" android:endColor="#0B182D" />
+             <stroke android:width="1dp" android:color="#405878" />
+             <corners android:radius="13dp" />
+         </shape>
+diff --git a/app/src/main/res/drawable/bb_control_bg.xml b/app/src/main/res/drawable/bb_control_bg.xml
+index f325dc6..6a0d126 100644
+--- a/app/src/main/res/drawable/bb_control_bg.xml
++++ b/app/src/main/res/drawable/bb_control_bg.xml
+@@ -1,32 +1,26 @@
+ <selector xmlns:android="http://schemas.android.com/apk/res/android">
+     <item android:state_pressed="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#295477" />
++            <gradient android:angle="270" android:startColor="#316186" android:endColor="#1D3856" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="12dp" />
+         </shape>
+     </item>
+     <item android:state_hovered="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#295477" />
++            <gradient android:angle="270" android:startColor="#316186" android:endColor="#1D3856" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="12dp" />
+         </shape>
+     </item>
+     <item android:state_focused="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#295477" />
++            <gradient android:angle="270" android:startColor="#316186" android:endColor="#1D3856" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="12dp" />
+         </shape>
+     </item>
+-    <item android:state_selected="true">
+-        <shape android:shape="rectangle">
+-            <solid android:color="#163F58" />
+-            <stroke android:width="1dp" android:color="#54CBE9" />
+-            <corners android:radius="12dp" />
+-        </shape>
+-    </item>
++    <item android:state_selected="true" android:drawable="@drawable/bb_window_selected" />
+     <item>
+         <shape android:shape="rectangle">
+             <solid android:color="#00000000" />
+diff --git a/app/src/main/res/drawable/bb_grip.xml b/app/src/main/res/drawable/bb_grip.xml
+index 2f59f2d..5c457c7 100644
+--- a/app/src/main/res/drawable/bb_grip.xml
++++ b/app/src/main/res/drawable/bb_grip.xml
+@@ -1,4 +1,14 @@
+-<selector xmlns:android="http://schemas.android.com/apk/res/android">
+-    <item android:state_hovered="true"><shape><solid android:color="#65E5FF"/><corners android:radius="4dp"/></shape></item>
+-    <item><shape><solid android:color="#B9DCFF"/><corners android:radius="4dp"/></shape></item>
+-</selector>
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item>
++        <shape>
++            <gradient android:angle="270" android:startColor="#0025BBFF" android:centerColor="#B029B6FF" android:endColor="#0025BBFF"/>
++            <corners android:radius="6dp"/>
++        </shape>
++    </item>
++    <item android:top="4dp" android:bottom="4dp" android:left="3dp" android:right="3dp">
++        <selector>
++            <item android:state_hovered="true"><shape><solid android:color="#65E5FF"/><corners android:radius="4dp"/></shape></item>
++            <item><shape><solid android:color="#B9E7FF"/><corners android:radius="4dp"/></shape></item>
++        </selector>
++    </item>
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_power.xml b/app/src/main/res/drawable/bb_power.xml
+new file mode 100644
+index 0000000..6393813
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_power.xml
+@@ -0,0 +1,16 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:top="4dp" android:bottom="4dp" android:right="3dp">
++        <shape>
++            <corners android:radius="2dp"/>
++            <stroke android:color="#D6E5F6" android:width="1dp"/>
++        </shape>
++    </item>
++    <item android:left="16dp" android:top="7dp" android:bottom="7dp">
++        <shape><solid android:color="#D6E5F6"/><corners android:radius="1dp"/></shape>
++    </item>
++    <item android:left="2dp" android:right="5dp" android:top="6dp" android:bottom="6dp">
++        <clip android:gravity="left" android:clipOrientation="horizontal">
++            <shape><solid android:color="#D6E5F6"/><corners android:radius="1dp"/></shape>
++        </clip>
++    </item>
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_power_charging.xml b/app/src/main/res/drawable/bb_power_charging.xml
+new file mode 100644
+index 0000000..d51a457
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_power_charging.xml
+@@ -0,0 +1,6 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="18dp" android:height="18dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#65E5FF" android:strokeWidth="1.8" android:strokeLineCap="round"
++        android:pathData="M3 5h15q2 0 2 2v10q0 2-2 2H3q-2 0-2-2V7q0-2 2-2ZM23 10v4"/>
++    <path android:fillColor="#65E5FF" android:pathData="M13 7L8 13H12L10 17L16 10H12Z"/>
++</vector>
+diff --git a/app/src/main/res/drawable/bb_surface.xml b/app/src/main/res/drawable/bb_surface.xml
+index 33d1f80..3bc1eb8 100644
+--- a/app/src/main/res/drawable/bb_surface.xml
++++ b/app/src/main/res/drawable/bb_surface.xml
+@@ -1,8 +1,8 @@
+ <selector xmlns:android="http://schemas.android.com/apk/res/android">
+     <item>
+         <shape android:shape="rectangle">
+-            <solid android:color="#101E34" />
+-            <stroke android:width="1dp" android:color="#607E9E" />
++            <gradient android:angle="270" android:startColor="#1B304C" android:centerColor="#102037" android:endColor="#0A1528" />
++            <stroke android:width="1dp" android:color="#557393" />
+             <corners android:radius="18dp" />
+         </shape>
+     </item>
+diff --git a/app/src/main/res/drawable/bb_tab.xml b/app/src/main/res/drawable/bb_tab.xml
+index 19d2b43..b4866da 100644
+--- a/app/src/main/res/drawable/bb_tab.xml
++++ b/app/src/main/res/drawable/bb_tab.xml
+@@ -1,35 +1,29 @@
+ <selector xmlns:android="http://schemas.android.com/apk/res/android">
+     <item android:state_pressed="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#295477" />
++            <gradient android:angle="270" android:startColor="#316186" android:endColor="#1D3856" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="10dp" />
+         </shape>
+     </item>
+     <item android:state_hovered="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#295477" />
++            <gradient android:angle="270" android:startColor="#316186" android:endColor="#1D3856" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="10dp" />
+         </shape>
+     </item>
+     <item android:state_focused="true">
+         <shape android:shape="rectangle">
+-            <solid android:color="#295477" />
++            <gradient android:angle="270" android:startColor="#316186" android:endColor="#1D3856" />
+             <stroke android:width="1dp" android:color="#83EBFF" />
+             <corners android:radius="10dp" />
+         </shape>
+     </item>
+-    <item android:state_selected="true">
+-        <shape android:shape="rectangle">
+-            <solid android:color="#163F58" />
+-            <stroke android:width="1dp" android:color="#54CBE9" />
+-            <corners android:radius="10dp" />
+-        </shape>
+-    </item>
++    <item android:state_selected="true" android:drawable="@drawable/bb_window_selected" />
+     <item>
+         <shape android:shape="rectangle">
+-            <solid android:color="#1B2D46" />
++            <gradient android:angle="270" android:startColor="#213650" android:endColor="#17283F" />
+             <stroke android:width="1dp" android:color="#364963" />
+             <corners android:radius="10dp" />
+         </shape>
+diff --git a/app/src/main/res/drawable/bb_tab_strip.xml b/app/src/main/res/drawable/bb_tab_strip.xml
+index c767963..6795520 100644
+--- a/app/src/main/res/drawable/bb_tab_strip.xml
++++ b/app/src/main/res/drawable/bb_tab_strip.xml
+@@ -1,5 +1,5 @@
+ <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+-    <solid android:color="#101E34"/>
+-    <stroke android:width="1dp" android:color="#607E9E"/>
++    <gradient android:angle="270" android:startColor="#1B304C" android:centerColor="#102037" android:endColor="#0A1528" />
++    <stroke android:width="1dp" android:color="#557393"/>
+     <corners android:topLeftRadius="18dp" android:topRightRadius="18dp"/>
+ </shape>
+diff --git a/app/src/main/res/drawable/bb_window_bot.xml b/app/src/main/res/drawable/bb_window_bot.xml
+new file mode 100644
+index 0000000..593a22c
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_bot.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="20dp" android:height="20dp" android:drawable="@drawable/bb_bot" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_window_door.xml b/app/src/main/res/drawable/bb_window_door.xml
+new file mode 100644
+index 0000000..79ab7cb
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_door.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="24dp" android:height="24dp" android:drawable="@drawable/bb_door" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_window_folder.xml b/app/src/main/res/drawable/bb_window_folder.xml
+new file mode 100644
+index 0000000..ded13df
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_folder.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="20dp" android:height="20dp" android:drawable="@drawable/bb_folder" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_window_globe.xml b/app/src/main/res/drawable/bb_window_globe.xml
+new file mode 100644
+index 0000000..3bc44c6
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_globe.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="20dp" android:height="20dp" android:drawable="@drawable/bb_globe" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_window_menu.xml b/app/src/main/res/drawable/bb_window_menu.xml
+new file mode 100644
+index 0000000..91509f8
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_menu.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="20dp" android:height="20dp" android:drawable="@drawable/bb_menu" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_window_phone.xml b/app/src/main/res/drawable/bb_window_phone.xml
+new file mode 100644
+index 0000000..81eb6f7
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_phone.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="20dp" android:height="20dp" android:drawable="@drawable/bb_phone" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_window_selected.xml b/app/src/main/res/drawable/bb_window_selected.xml
+new file mode 100644
+index 0000000..4719ab8
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_selected.xml
+@@ -0,0 +1,15 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item>
++        <shape>
++            <gradient android:angle="270" android:startColor="#18536E" android:endColor="#102E47"/>
++            <stroke android:width="1dp" android:color="#52C5E4"/>
++            <corners android:radius="11dp"/>
++        </shape>
++    </item>
++    <item android:top="1dp" android:bottom="1dp" android:left="1dp" android:right="1dp">
++        <shape>
++            <stroke android:width="2dp" android:color="#1650D9FF"/>
++            <corners android:radius="10dp"/>
++        </shape>
++    </item>
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_window_wallet.xml b/app/src/main/res/drawable/bb_window_wallet.xml
+new file mode 100644
+index 0000000..dde3c55
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_wallet.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="20dp" android:height="20dp" android:drawable="@drawable/bb_wallet" />
++</layer-list>
+diff --git a/app/src/main/res/layout/navigation_bar_navigation.xml b/app/src/main/res/layout/navigation_bar_navigation.xml
+index f9f5069..27deed7 100644
+--- a/app/src/main/res/layout/navigation_bar_navigation.xml
++++ b/app/src/main/res/layout/navigation_bar_navigation.xml
+@@ -131,7 +131,7 @@
+             android:layout_height="44dp"
+             android:layout_marginStart="3dp"
+             android:background="@drawable/bb_control_bg"
+-            android:padding="5dp"
++            android:padding="9dp"
+             android:scaleType="fitCenter"
+             android:contentDescription="@string/bitbrowser_bitlogin_title"
+             android:tooltipText="@string/bitbrowser_bitlogin_title"
+@@ -161,7 +161,7 @@
+ 
+             <View
+                 android:layout_width="@dimen/move_bar_width"
+-                android:layout_height="8dp"
++                android:layout_height="11dp"
+                 android:layout_gravity="center"
+                 android:background="@drawable/bb_grip"
+                 android:duplicateParentState="true"
+diff --git a/app/src/main/res/layout/tabs_bar_horizontal.xml b/app/src/main/res/layout/tabs_bar_horizontal.xml
+index f5794e3..b7c9b01 100644
+--- a/app/src/main/res/layout/tabs_bar_horizontal.xml
++++ b/app/src/main/res/layout/tabs_bar_horizontal.xml
+@@ -26,13 +26,13 @@
+             android:layout_width="wrap_content"
+             android:layout_height="match_parent"
+             android:gravity="center"
+-            android:paddingHorizontal="9dp"
+-            android:drawableStart="@drawable/bb_door"
+-            android:drawablePadding="2dp"
++            android:paddingHorizontal="14dp"
++            android:drawableStart="@drawable/bb_window_door"
++            android:drawablePadding="6dp"
+             android:fontFamily="@font/bb_ubuntu"
+             android:background="@drawable/bb_control_bg"
+             android:textColor="#F7FAFF"
+-            android:textSize="16dp"
++            android:textSize="15dp"
+             android:textStyle="bold"
+             android:text="@{viewModel.isPrivateSession ? @string/bb_window_private : `BitBrowser`}"
+             android:focusable="true" />
+@@ -72,10 +72,10 @@
+             android:layout_height="match_parent"
+             android:layout_marginStart="4dp"
+             android:layout_marginTop="4dp"
+-            android:layout_marginEnd="2dp"
++            android:layout_marginEnd="12dp"
+             android:layout_marginBottom="4dp"
+             android:background="@drawable/bb_control_bg"
+-            android:padding="8dp"
++            android:padding="11dp"
+             android:scaleType="centerInside"
+             android:src="@drawable/bb_plus"
+             android:tint="@color/bb_control"
+diff --git a/app/src/main/res/layout/tray.xml b/app/src/main/res/layout/tray.xml
+index 884eb8a..35433f0 100644
+--- a/app/src/main/res/layout/tray.xml
++++ b/app/src/main/res/layout/tray.xml
+@@ -27,32 +27,32 @@
+             <TextView
+                 android:id="@+id/dock_browser"
+                 style="@style/BitDockButton"
+-                android:drawableTop="@drawable/bb_globe"
++                android:drawableTop="@drawable/bb_window_globe"
+                 android:text="@string/bb_window_browser" />
+             <TextView
+                 android:id="@+id/dock_agents"
+                 style="@style/BitDockButton"
+-                android:drawableTop="@drawable/bb_bot"
++                android:drawableTop="@drawable/bb_window_bot"
+                 android:text="@string/bb_window_agents" />
+             <TextView
+                 android:id="@+id/dock_files"
+                 style="@style/BitDockButton"
+-                android:drawableTop="@drawable/bb_folder"
++                android:drawableTop="@drawable/bb_window_folder"
+                 android:text="@string/bb_window_files" />
+             <TextView
+                 android:id="@+id/dock_wallet"
+                 style="@style/BitDockButton"
+-                android:drawableTop="@drawable/bb_wallet"
++                android:drawableTop="@drawable/bb_window_wallet"
+                 android:text="@string/bb_window_wallet" />
+             <TextView
+                 android:id="@+id/dock_phone"
+                 style="@style/BitDockButton"
+-                android:drawableTop="@drawable/bb_phone"
++                android:drawableTop="@drawable/bb_window_phone"
+                 android:text="@string/bb_window_phone" />
+             <TextView
+                 android:id="@+id/dock_menu"
+                 style="@style/BitDockButton"
+-                android:drawableTop="@drawable/bb_menu"
++                android:drawableTop="@drawable/bb_window_menu"
+                 android:text="@string/bb_window_menu" />
+             <View
+                 android:layout_width="1dp"
+@@ -60,7 +60,7 @@
+                 android:layout_marginHorizontal="5dp"
+                 android:background="#415574"/>
+             <LinearLayout
+-                android:layout_width="100dp"
++                android:layout_width="82dp"
+                 android:layout_height="match_parent"
+                 android:gravity="center"
+                 android:orientation="vertical">
+@@ -75,31 +75,23 @@
+                         android:layout_width="wrap_content"
+                         android:layout_height="wrap_content"
+                         android:textSize="14dp"
++                        android:maxLines="1"
++                        android:ellipsize="end"
+                         android:fontFamily="@font/bb_ubuntu"
+                         android:text="@{traymodel.time}"
+                         android:textColor="#D6E5F6"
+                         tool:text="18:30"/>
+-                    <TextView
+-                        android:id="@+id/time_pm_text"
+-                        android:layout_width="wrap_content"
+-                        android:layout_height="wrap_content"
+-                        android:textSize="13dp"
+-                        android:gravity="center"
+-                        android:textColor="#D6E5F6"
+-                        android:text="@{traymodel.pm}"
+-                        app:visibleGone="@{!traymodel.pm.isEmpty}"
+-                        tool:text="pm"/>
+                 </LinearLayout>
+                 <LinearLayout
+                     android:layout_width="wrap_content"
+-                    android:layout_height="20dp"
++                    android:layout_height="23dp"
+                     android:gravity="center"
+                     android:orientation="horizontal">
+                     <FrameLayout
+                         android:id="@+id/wifi"
+-                        android:layout_marginEnd="5dp"
+-                        android:layout_width="12dp"
+-                        android:layout_height="12dp">
++                        android:layout_marginEnd="4dp"
++                        android:layout_width="16dp"
++                        android:layout_height="16dp">
+                         <ImageView
+                             android:id="@+id/wifi_icon_background"
+                             android:layout_width="match_parent"
+@@ -116,63 +108,19 @@
+                             android:scaleType="fitCenter"
+                             app:visibleGone="@{traymodel.wifiConnected}"/>
+                     </FrameLayout>
+-                    <LinearLayout
+-                        android:id="@+id/left_controller"
+-                        android:layout_width="wrap_content"
+-                        android:layout_height="wrap_content"
+-                        android:orientation="horizontal">
+-                        <ImageView
+-                            android:id="@+id/left_controller_icon"
+-                            android:layout_width="12dp"
+-                            android:layout_height="12dp"
+-                            android:src="@{traymodel.leftControllerIcon}"
+-                            android:tint="#D6E5F6"
+-                            android:scaleType="fitCenter"/>
+-                        <ImageView
+-                            android:id="@+id/left_controller_battery_indicator"
+-                            android:layout_width="5dp"
+-                            android:layout_height="12dp"
+-                            android:src="@{traymodel.leftControllerBatteryLevel}"
+-                            android:scaleType="fitCenter"/>
+-                    </LinearLayout>
+-                    <LinearLayout
+-                        android:id="@+id/right_controller"
+-                        android:layout_width="wrap_content"
+-                        android:layout_height="wrap_content"
+-                        android:orientation="horizontal">
+-                        <ImageView
+-                            android:id="@+id/right_controller_icon"
+-                            android:layout_width="12dp"
+-                            android:layout_height="12dp"
+-                            android:src="@{traymodel.rightControllerIcon}"
+-                            android:tint="#D6E5F6"
+-                            android:scaleType="fitCenter"/>
+-                        <ImageView
+-                            android:id="@+id/right_controller_battery_indicator"
+-                            android:layout_width="5dp"
+-                            android:layout_height="12dp"
+-                            android:src="@{traymodel.rightControllerBatteryLevel}"
+-                            android:scaleType="fitCenter"/>
+-                    </LinearLayout>
+                     <LinearLayout
+                         android:id="@+id/headset"
+-                        android:layout_marginStart="4dp"
+                         android:layout_width="wrap_content"
+-                        android:layout_height="wrap_content"
+-                        android:orientation="horizontal">
++                        android:layout_height="match_parent"
++                        android:orientation="horizontal"
++                        android:gravity="center_vertical"
++                        android:focusable="true">
+                         <ImageView
+                             android:id="@+id/headset_icon"
+-                            android:layout_width="12dp"
+-                            android:layout_height="12dp"
+-                            android:src="@{traymodel.headsetIcon}"
+-                            android:tint="#D6E5F6"
+-                            android:scaleType="fitCenter"/>
+-                        <ImageView
+-                            android:id="@+id/headset_battery_indicator"
+-                            android:layout_width="5dp"
+-                            android:layout_height="12dp"
+-                            android:src="@{traymodel.headsetBatteryLevel}"
+-                            android:scaleType="fitCenter"/>
++                            android:layout_width="18dp"
++                            android:layout_height="18dp"
++                            android:src="@drawable/bb_power"
++                            android:scaleType="fitCenter" />
+ 
+                         <TextView
+                             android:id="@+id/percent"
+@@ -180,7 +128,7 @@
+                             android:layout_height="wrap_content"
+                             android:layout_marginStart="3dp"
+                             android:fontFamily="@font/bb_ubuntu"
+-                            android:textSize="11dp"
++                            android:textSize="12dp"
+                             android:textColor="#D6E5F6"/>
+                     </LinearLayout>
+                 </LinearLayout>
+@@ -195,7 +143,7 @@
+             app:visibleGone="@{viewmodel.placement == WindowPlacement.FRONT}">
+             <View
+                 android:layout_width="85dp"
+-                android:layout_height="5dp"
++                android:layout_height="11dp"
+                 android:layout_gravity="center"
+                 android:duplicateParentState="true"
+                 android:background="@drawable/bb_grip"/>
+diff --git a/app/src/main/res/values/bb_window.xml b/app/src/main/res/values/bb_window.xml
+index 13ff531..db0ea14 100644
+--- a/app/src/main/res/values/bb_window.xml
++++ b/app/src/main/res/values/bb_window.xml
+@@ -4,17 +4,19 @@
+         <item name="privateModeBackground">@drawable/bb_control_bg</item>
+         <item name="tintColorList">@color/bb_control</item>
+         <item name="privateModeTintColorList">@color/bb_control</item>
+-        <item name="android:padding">10dp</item>
++        <item name="android:padding">11dp</item>
+     </style>
+     <style name="BitDockButton">
+-        <item name="android:layout_width">62dp</item>
++        <item name="android:layout_width">60dp</item>
+         <item name="android:layout_height">54dp</item>
+         <item name="android:layout_marginHorizontal">2dp</item>
+         <item name="android:gravity">center</item>
+         <item name="android:background">@drawable/bb_control_bg</item>
+         <item name="android:fontFamily">@font/bb_ubuntu</item>
+-        <item name="android:drawablePadding">2dp</item>
+-        <item name="android:drawableTint">@color/bb_control</item>
++        <item name="android:drawablePadding">3dp</item>
++        <item name="android:paddingTop">7dp</item>
++        <item name="android:paddingBottom">3dp</item>
++        <item name="android:drawableTint">@color/bb_dock_icon</item>
+         <item name="android:textColor">@color/bb_control</item>
+         <item name="android:textSize">12dp</item>
+         <item name="android:focusable">true</item>
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/DockPowerTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/DockPowerTest.java
+new file mode 100644
+index 0000000..a92d598
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/DockPowerTest.java
+@@ -0,0 +1,21 @@
++package com.igalia.wolvic.ui.widgets;
++
++import org.junit.Test;
++
++import static org.junit.Assert.*;
++
++public class DockPowerTest {
++    @Test public void unavailableControllersHaveNoPercentage() {
++        for (int value : new int[] { -1, 101, 255, Integer.MIN_VALUE }) {
++            assertFalse(DockPower.known(value));
++            assertEquals(0, DockPower.fill(value));
++        }
++    }
++
++    @Test public void emptyIsKnownAndTheFillTracksTheExactPercentage() {
++        for (int value = 0; value <= 100; value++) {
++            assertTrue(DockPower.known(value));
++            assertEquals(value * 100, DockPower.fill(value));
++        }
++    }
++}

@@ -1,0 +1,466 @@
+From 274333c2765c940e46ed17e042310d551574d312 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 18:32:17 -0500
+Subject: [PATCH] BitBrowser: present one native service menu at a time over
+ the current session
+
+---
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 144 +++++++++++++-----
+ .../ui/widgets/ImmersivePanelWidget.java      |  42 ++++-
+ .../wolvic/ui/widgets/KeyboardWidget.java     |  14 +-
+ .../wolvic/ui/widgets/PanelAddressWidget.java |   9 ++
+ .../wolvic/ui/widgets/ServicePanel.java       |  53 +++++++
+ .../wolvic/ui/widgets/VrMenuWidget.java       |   3 +-
+ .../wolvic/ui/widgets/ServicePanelTest.java   |  45 ++++++
+ 7 files changed, 266 insertions(+), 44 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/ServicePanel.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/ServicePanelTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 7b6942d..47c90ac 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -62,2 +62,6 @@ final class BitMenuView extends LinearLayout {
+         state = new BitMenuState(activity.getWindows().isInPrivateMode(), first);
++        ServicePanel service = currentService();
++        if (host.panelSource != null) first = service.page;
++        if (first == Page.FILES && service == ServicePanel.FILES) state.select(first, MenuLibrary.CLOUD);
++        else if (first != state.page()) state.select(first, 0);
+         prefs = SettingsStore.getInstance(activity);
+@@ -255,3 +259,3 @@ final class BitMenuView extends LinearLayout {
+         if (!vr) activity.getTray().updateDock(state.page());
+-        if(host.panelSource!=null) heading="Page actions";
++        if(host.panelSource!=null && state.page()!=Page.FILES) heading=currentService().heading;
+         fill(header,label(heading,31,TEXT,true));
+@@ -282,3 +286,4 @@ final class BitMenuView extends LinearLayout {
+         add(main,panes,MATCH_PARENT,MATCH_PARENT);
+-        boolean split = state.page()==Page.FILES || state.page()==Page.SETTINGS || state.page()==Page.AGENTS;
++        boolean split = state.page()==Page.FILES || state.page()==Page.SETTINGS
++                || state.page()==Page.AGENTS || state.page()==Page.WALLET;
+         pad(panes,split?16:36,0,split?24:36,26);
+@@ -316,3 +321,3 @@ final class BitMenuView extends LinearLayout {
+         if(!state.matches(activity.getWindows().isInPrivateMode())) { host.close(); return; }
+-        if(pageChannel!=null) { host.close(); return; }
++        if(pageChannel!=null || host.panelSource!=null) { host.close(); return; }
+         if(state.page()==Page.PROFILE) select(Page.PROFILE,0);
+@@ -415,2 +420,3 @@ final class BitMenuView extends LinearLayout {
+     private void profile() {
++        if (host.panelSource != null) { pagePanel(); return; }
+         String key=BitBrowserBitLogin.npub(activity);
+@@ -493,3 +499,3 @@ final class BitMenuView extends LinearLayout {
+                     :"Select the message field and tap the microphone on the keyboard. Review your words before sending.");
+-            item(bb_gear,"Voice settings","Choose the dictation language",()->host.settings(SettingViewType.LANGUAGE_VOICE));
++            if(host.panelSource==null) item(bb_gear,"Voice settings","Choose the dictation language",()->host.settings(SettingViewType.LANGUAGE_VOICE));
+         } else if (state.section()==1) {
+@@ -499,24 +505,35 @@ final class BitMenuView extends LinearLayout {
+             title("Conversations");
+-            if(pageShortcut(BitBrowserAgents.PANEL_URL,"Show threads")) return;
++            if (currentService()==ServicePanel.AGENTS) { pagePanel(); return; }
+             note(vr?"Open your conversations above this world.":"Choose a conversation in BitPortal Agents.");
+         }
+-        Session existing=vr?null:SessionStore.get().getSortedSessions(false).stream()
+-                .filter(tab->BitBrowserAgents.PANEL_URL.equals(tab.getCurrentUri()))
++        if (host.panelSource!=null) {
++            action(bb_back,"Return to BitPortal",host::close);
++            return;
++        }
++        Session existing=serviceTab(BitBrowserAgents.PANEL_URL);
++        action(bb_bot,existing!=null?"Resume Agents":"Open BitPortal Agents",
++                ()->resumeOrOpen(existing,BitBrowserAgents.PANEL_URL,activity::openAgents));
++    }
++
++    // Only switch focus after an explicit press. Never ask an inactive tab for choices.
++    private Session serviceTab(String url) {
++        if (vr || activity.getWindows().isInPrivateMode()) return null;
++        return SessionStore.get().getSortedSessions(false).stream()
++                .filter(tab->!tab.isPrivateMode() && tab.getParentId()==null && url.equals(tab.getCurrentUri()))
+                 .findFirst().orElse(null);
+-        action(bb_bot,existing!=null?"Resume Agents":"Open BitPortal Agents",()->{
+-            Windows windows=activity.getWindows();
+-            if (windows.isInPrivateMode()) { host.close(); return; }
+-            if (existing!=null && !activity.isWebXRPresenting()
+-                    && BitBrowserAgents.PANEL_URL.equals(existing.getCurrentUri())
+-                    && SessionStore.get().getSessions(false).contains(existing)) {
+-                host.runAction(()->{
+-                    for (WindowWidget window:windows.getCurrentWindows(false)) {
+-                        if (window.getSession()==existing) {
+-                            windows.focusWindow(window);
+-                            return;
+-                        }
+-                    }
+-                    windows.onTabSelect(existing);
+-                });
+-            } else host.runAction(activity::openAgents);
++    }
++
++    private void resumeOrOpen(Session existing,String url,Runnable open) {
++        Windows windows=activity.getWindows();
++        if (windows.isInPrivateMode() || vr!=activity.isWebXRPresenting()) { host.close(); return; }
++        if (existing==null) { host.runAction(open); return; }
++        if (existing!=serviceTab(url)) { host.close(); return; }
++        host.runAction(()->{
++            for (WindowWidget window:windows.getCurrentWindows(false)) {
++                if (window.getSession()==existing) {
++                    windows.focusWindow(window);
++                    return;
++                }
++            }
++            windows.onTabSelect(existing);
+         });
+@@ -524,2 +541,7 @@ final class BitMenuView extends LinearLayout {
+
++    private void openAccountSection(String section) {
++        String url=BitBrowserBitLogin.ACCOUNT_URL+"#"+section;
++        resumeOrOpen(serviceTab(url),url,()->activity.openMenuPage(url));
++    }
++
+     private Runnable backToList;
+@@ -550,3 +572,3 @@ final class BitMenuView extends LinearLayout {
+             title("BitLogin Files");
+-            if(pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#files","Browse this folder")) return;
++            if (currentService()==ServicePanel.FILES) { pagePanel(); return; }
+             note("Open your account to view encrypted files or manage public links. Headset downloads stay separate.");
+@@ -629,10 +651,25 @@ final class BitMenuView extends LinearLayout {
+
+-    private void openFiles() { host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#files"); }
++    private void openFiles() { openAccountSection("files"); }
+
+     private void wallet() {
+-        title("Your BitLogin wallet");
+-        note("BitLogin manages your wallet. Review your balance and confirm actions there.");
+-        if(!pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#wallet","Wallet actions"))
+-            item(bb_wallet,"Open wallet","bitlogin.network",() -> host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#wallet"));
+-        item(bb_history,"Purchases","View your library in BitLogin",() -> host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#purchases"));
++        section(bb_wallet,"Wallet",0);
++        if (host.panelSource==null) section(bb_history,"Purchases",1);
++        section(bb_shield,"Privacy",2);
++        if (state.section()==2) {
++            title("What stays in BitLogin");
++            note("BitBrowser shows navigation choices. Your balance, invoices and keys stay in BitLogin.");
++            note("Check the address and review each request in BitLogin before confirming.");
++            return;
++        }
++        if (state.section()==1) {
++            title("Purchases");
++            item(bb_history,"View in BitLogin","bitlogin.network",() -> openAccountSection("purchases"));
++            return;
++        }
++        if (currentService()==ServicePanel.WALLET) { pagePanel(); return; }
++        title("BitLogin wallet");
++        note("Open your wallet to view your balance. BitLogin asks you to confirm any payment.");
++        item(bb_wallet,"Continue in BitLogin","bitlogin.network",() -> openAccountSection("wallet"));
++        if (BitBrowserBitLogin.npub(activity)==null)
++            item(bb_user,"Sign in","Choose phone or headset",()->select(Page.PROFILE,0));
+     }
+@@ -651,3 +688,3 @@ final class BitMenuView extends LinearLayout {
+         if(activity.getWindows().isInPrivateMode() || vr!=activity.isWebXRPresenting()) return null;
+-        if(vr) return host.panelSource==null?null:host.panelSource.menuSession();
++        if(vr) return host.panelSource==null?null:host.panelSource.sourceFor(host);
+         WindowWidget w=activity.getWindows().getFocusedWindow();
+@@ -713,2 +750,21 @@ final class BitMenuView extends LinearLayout {
+
++    private ServicePanel currentService() {
++        Session tab=activePage();
++        return serviceAt(tab==null || tab.isPrivateMode() ? null : tab.getCurrentUri());
++    }
++
++    private ServicePanel serviceAt(String url) {
++        return ServicePanel.forAddress(url, BitBrowserBitLogin.ACCOUNT_URL, BitBrowserAgents.PANEL_URL);
++    }
++
++    private int serviceIcon(ServicePanel service) {
++        switch(service) {
++            case WALLET: return bb_wallet;
++            case AGENTS: return bb_chat;
++            case FILES: return bb_folder;
++            case ACCOUNT: case PROFILE: return bb_user;
++            default: return bb_next;
++        }
++    }
++
+     private void pagePanel() {
+@@ -730,4 +786,7 @@ final class BitMenuView extends LinearLayout {
+                 || tab.getWSession()==null) { host.close(); return; }
++        ServicePanel service=serviceAt(url);
++        boolean inline=host.panelSource!=null || (service!=ServicePanel.OTHER && service.page==state.page()
++                && service!=ServicePanel.PROFILE && service!=ServicePanel.ACCOUNT);
+         Runnable back=()->{
+-            if(host.panelSource!=null) host.close();
++            if(inline) host.close();
+             else select(state.page(),state.section());
+@@ -737,4 +796,7 @@ final class BitMenuView extends LinearLayout {
+         scroller.scrollTo(0,0);
+-        add(body,button(bb_back,host.panelSource==null?"Back":"Return to page",false,back),WRAP_CONTENT,52);
+-        gap(body,14);
++        LinearLayout tools=group(false);
++        add(body,tools,MATCH_PARENT,54);
++        fill(tools,label(service.title,23,TEXT,true));
++        add(tools,button(bb_back,inline ? "Return to "+service.provider : "Back",false,back),WRAP_CONTENT,52);
++        gap(body,10);
+         TextView source=label(origin,19,ICE,true);
+@@ -746,3 +808,3 @@ final class BitMenuView extends LinearLayout {
+         add(body,list,MATCH_PARENT,WRAP_CONTENT);
+-        add(list,label("Checking page actions…",19,SOFT,false),MATCH_PARENT,58);
++        add(list,label("Checking "+service.provider+"…",19,SOFT,false),MATCH_PARENT,58);
+         long start=android.os.SystemClock.elapsedRealtime();
+@@ -751,3 +813,3 @@ final class BitMenuView extends LinearLayout {
+             list.removeAllViews();
+-            TextView hint=label("No actions available. Return to the page or refresh this list.",19,SOFT,false);
++            TextView hint=label(service.unavailable(),19,SOFT,false);
+             hint.setMaxLines(4);
+@@ -766,3 +828,3 @@ final class BitMenuView extends LinearLayout {
+             answered[0]=true;
+-            if(rows.isEmpty()) { unavailable.run(); return; }
++            if(rows.isEmpty() || !service.accepts(rows.get(0).profile)) { unavailable.run(); return; }
+             list.removeAllViews();
+@@ -772,2 +834,6 @@ final class BitMenuView extends LinearLayout {
+             }
++            if(service!=ServicePanel.OTHER) {
++                add(list,label(service.hint,17,SOFT,false),MATCH_PARENT,WRAP_CONTENT);
++                gap(list,14);
++            }
+             for(int i=0;i<rows.size();i++) {
+@@ -775,3 +841,3 @@ final class BitMenuView extends LinearLayout {
+                 PageActions choice=rows.get(i);
+-                addItem(list,bb_next,choice.title,choice.detail,()->{
++                addItem(list,serviceIcon(service),choice.title,choice.detail,()->{
+                     if(!state.current(ticket) || tab!=activePage() || pageChannel==null ||
+@@ -812,3 +878,3 @@ final class BitMenuView extends LinearLayout {
+             if(state.allows(Page.AGENTS) && BitBrowserAgents.isReady())
+-                item(bb_bot,"Open Agents","Resume BitPortal above this world",()->host.runAction(activity::openAgents));
++                item(bb_bot,"Agents","Conversations, computers and voice",()->select(Page.AGENTS,0));
+             if(host.micOff!=null) item(bb_mic,"Turn off microphone","Microphone access is allowed for this world",()->host.runAction(host.micOff));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index ab6a76d..b275fea 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -77,3 +77,3 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     @Nullable PanelAddressWidget dictationBar() {
+-        return mSession != null && mAddress != null && mAddress.offersDictation() ? mAddress : null;
++        return menuOwner == null && mSession != null && mAddress != null && mAddress.offersDictation() ? mAddress : null;
+     }
+@@ -100,2 +100,33 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+
++    // Only the menu opened from this exact, foreground panel can borrow it.
++    // Keep the surface and session alive so dismissing the menu preserves drafts.
++    private VrMenuWidget menuOwner;
++
++    @Nullable Session sourceFor(VrMenuWidget owner) {
++        return owner != null && menuOwner == owner && !mArrival && mSession != null && !mSession.isPrivateMode()
++                ? mSession : null;
++    }
++
++    boolean coverFor(VrMenuWidget owner) {
++        if (owner == null || menuOwner != null || menuSession() == null || mAddress == null || !mAddress.isVisible()) return false;
++        menuOwner = owner;
++        cancelDictation();
++        if (mWidgetManager.getKeyboard() != null) mWidgetManager.getKeyboard().menuParent(this, owner);
++        mAddress.setVisible(false);
++        setVisible(false);
++        return true;
++    }
++
++    void uncoverFor(VrMenuWidget owner) {
++        if (owner == null || menuOwner != owner) return;
++        menuOwner = null;
++        if (mWidgetManager.getKeyboard() != null) mWidgetManager.getKeyboard().menuParent(this, null);
++        mAddress.setVisible(true);
++        setVisible(true);
++    }
++
++    private void closeMenu() {
++        if (menuOwner != null) menuOwner.close();
++    }
++
+     public boolean isOpen() {
+@@ -168,2 +199,3 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }
++        closeMenu();
+         if (mArrival) {
+@@ -212,2 +244,3 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }
++        closeMenu();
+         Session session = mSession;
+@@ -276,3 +309,3 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     public boolean onCheckIsTextEditor() {
+-        return mSession != null && mSession.isInputActive();
++        return menuOwner == null && mSession != null && mSession.isInputActive();
+     }
+@@ -340,2 +373,3 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+             mAddress.setAddress(aUrl);
++            closeMenu();
+         }
+@@ -347,3 +381,5 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         if (mSession != null && mSession.getWSession() == aSession) {
+-            post(this::close);
++            post(() -> {
++                if (mSession != null && mSession.getWSession() == aSession) close();
++            });
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 46c4837..36c8d02 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -549,2 +549,3 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         }
++        menuOwnsInput = false;
+         mPanelSession.removeTextInputListener(this);
+@@ -1566,3 +1567,14 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+
++    private boolean menuOwnsInput;
++
++    void menuParent(ImmersivePanelWidget panel, @Nullable VrMenuWidget menu) {
++        if (mPanel != panel) return;
++        menuOwnsInput = menu != null;
++        updateFocusedView(null);
++        mWidgetPlacement.parentHandle = menu == null ? panel.getHandle() : menu.getHandle();
++        mWidgetManager.updateWidget(this);
++    }
++
+     private boolean ownsInput(WSession session) {
++        if (menuOwnsInput) return false;
+         Session owner = mPanel != null ? mPanelSession : mSession;
+@@ -1599,3 +1611,3 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     public void updateSelection(@NonNull WSession session, final int selStart, final int selEnd, final int compositionStart, final int compositionEnd) {
+-        if (mFocusedView != pageView() || mInputConnection == null) {
++        if (!ownsInput(session) || mFocusedView != pageView() || mInputConnection == null) {
+             return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index 7ad7156..f8a561a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -161,2 +161,11 @@ public class PanelAddressWidget extends UIWidget {
+         mText.setText(b);
++        ServicePanel service = ServicePanel.forAddress(aUrl,
++                com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL, BitBrowserAgents.PANEL_URL);
++        switch (service) {
++            case FILES: mActions.setText("Files"); break;
++            case AGENTS: mActions.setText("Threads"); break;
++            case WALLET: mActions.setText("Wallet"); break;
++            case PROFILE: mActions.setText("Profile"); break;
++            default: mActions.setText("Menu");
++        }
+         mAgents = mWidgetPlacement.width == ImmersivePanelSize.AGENTS.width
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ServicePanel.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ServicePanel.java
+new file mode 100644
+index 0000000..91a3fc3
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ServicePanel.java
+@@ -0,0 +1,53 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import com.igalia.wolvic.ui.widgets.BitMenuState.Page;
++
++/** Local menu presentation only. Never grants page access or changes an origin. */
++enum ServicePanel {
++    WALLET(Page.WALLET, "Wallet", "BitLogin", "Wallet controls",
++            "Review your balance and confirm any payment in BitLogin."),
++    FILES(Page.FILES, "BitLogin Files", "BitLogin", "Current folder",
++            "Choose a file or folder. BitLogin handles previews and changes."),
++    AGENTS(Page.AGENTS, "BitPortal Agents", "BitPortal", "Conversations",
++            "Choose a thread. Your conversation and draft stay in BitPortal."),
++    PROFILE(Page.PROFILE, "Public profile", "BitLogin", "Profile",
++            "Review changes in BitLogin before publishing."),
++    ACCOUNT(Page.PROFILE, "BitLogin", "BitLogin", "Account",
++            "Choose a section of your account."),
++    OTHER(Page.BROWSER, "Page actions", "page", "Page actions",
++            "Choose an action from this site.");
++
++    final Page page;
++    final String heading, provider, title, hint;
++
++    ServicePanel(Page page, String heading, String provider, String title, String hint) {
++        this.page = page;
++        this.heading = heading;
++        this.provider = provider;
++        this.title = title;
++        this.hint = hint;
++    }
++
++    static ServicePanel forAddress(String url, String account, String agents) {
++        if (url == null || url.isEmpty()) return OTHER;
++        if (url.equals(agents)) return AGENTS;
++        if (url.equals(account)) return ACCOUNT;
++        if (url.equals(account+"#wallet")) return WALLET;
++        if (url.equals(account+"#files")) return FILES;
++        if (url.equals(account+"#profile")) return PROFILE;
++        return OTHER;
++    }
++
++    boolean accepts(boolean profile) {
++        return this == OTHER || profile == (this == PROFILE);
++    }
++
++    String unavailable() {
++        if (this == AGENTS) return "No threads to show. Return to BitPortal to connect a computer or open the thread list.";
++        if (this == FILES) return "No folder list is available. Return to BitLogin to unlock or browse your files.";
++        if (this == WALLET) return "BitLogin hasn’t shared any wallet controls. Return to BitLogin to use your wallet.";
++        if (this == OTHER) return "This page hasn’t shared any actions.";
++        return "Return to BitLogin to continue with your account.";
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 972d38c..8ff0f5c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -81,3 +81,3 @@ public class VrMenuWidget extends UIWidget {
+     public void pageMenu(ImmersivePanelWidget panel) {
+-        if(isOpen() || !immersive() || panel.menuSession()==null) return;
++        if(isOpen() || !immersive() || !panel.coverFor(this)) return;
+         panelSource=panel;
+@@ -123,2 +123,3 @@ public class VrMenuWidget extends UIWidget {
+         goBack = leave = tabs = micOff = save = report = null;
++        if (panelSource != null) panelSource.uncoverFor(this);
+         if (immersive()) mWidgetManager.setImmersivePanel(panelSource!=null && panelSource.menuSession()!=null
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/ServicePanelTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/ServicePanelTest.java
+new file mode 100644
+index 0000000..2f18284
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/ServicePanelTest.java
+@@ -0,0 +1,45 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++import static com.igalia.wolvic.ui.widgets.ServicePanel.*;
++
++public class ServicePanelTest {
++    private static final String ACCOUNT_URL = "https://bitlogin.network/connect/";
++    private static final String AGENTS_URL = "https://portal.bitblocks.network/agents/";
++    private ServicePanel at(String url) { return forAddress(url, ACCOUNT_URL, AGENTS_URL); }
++
++    @Test public void exactDestinationsOnly() {
++        assertEquals(ACCOUNT,at(ACCOUNT_URL));
++        assertEquals(PROFILE,at(ACCOUNT_URL+"#profile"));
++        assertEquals(WALLET,at(ACCOUNT_URL+"#wallet"));
++        assertEquals(FILES,at(ACCOUNT_URL+"#files"));
++        assertEquals(AGENTS,at(AGENTS_URL));
++        for(String url:new String[]{null,"",ACCOUNT_URL+"panel/#wallet",ACCOUNT_URL+"?next=#wallet",
++                ACCOUNT_URL+"#wallet/","https://bitlogin.network.evil.invalid/connect/#wallet",
++                "https://site@bitlogin.network/connect/#wallet","http://bitlogin.network/connect/#files",
++                AGENTS_URL+"add/#token",AGENTS_URL+"?pair=2","https://portal.bitblocks.network:444/agents/"})
++            assertEquals(OTHER,at(url));
++    }
++
++    @Test public void serviceChoicesCannotSubstituteAProfileForm() {
++        for(ServicePanel service:new ServicePanel[]{WALLET,FILES,AGENTS,ACCOUNT}) {
++            assertFalse(service.accepts(true));
++            assertTrue(service.accepts(false));
++        }
++        assertTrue(PROFILE.accepts(true));
++        assertFalse(PROFILE.accepts(false));
++        assertTrue(OTHER.accepts(false));
++        assertTrue(OTHER.accepts(true));
++    }
++
++    @Test public void privateMenuCannotEnterAService() {
++        for (ServicePanel service:values()) {
++            if (service==OTHER) continue;
++            BitMenuState state = new BitMenuState(true, service.page);
++            assertEquals(BitMenuState.Page.BROWSER, state.page());
++            assertFalse(state.allows(service.page));
++        }
++    }
++}

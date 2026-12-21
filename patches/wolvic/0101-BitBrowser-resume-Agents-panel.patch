@@ -1,0 +1,186 @@
+From 1503029ecc0d1579bd36b6bb3be941f1fc44aacf Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 14:13:26 -0500
+Subject: [PATCH] Resume the browser's own Agents panel on controller reopen in
+ VR
+
+---
+ .../com/igalia/wolvic/AgentsPanelSlot.java    | 44 ++++++++++++++++++
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 30 ++++++++++++-
+ .../igalia/wolvic/AgentsPanelSlotTest.java    | 45 +++++++++++++++++++
+ 3 files changed, 117 insertions(+), 2 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/AgentsPanelSlot.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/AgentsPanelSlotTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/AgentsPanelSlot.java b/app/src/common/shared/com/igalia/wolvic/AgentsPanelSlot.java
+new file mode 100644
+index 0000000..b827e37
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/AgentsPanelSlot.java
+@@ -0,0 +1,44 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic;
++
++import java.lang.ref.WeakReference;
++
++/** Only the browser's own Agents panel can be put away with Menu.
++ * The normal session store owns its lifetime, including tab close and memory pressure. */
++final class AgentsPanelSlot<T> {
++    private final String address;
++    private WeakReference<T> engine = new WeakReference<>(null);
++    private boolean parked;
++
++    AgentsPanelSlot(String address) { this.address = address; }
++
++    void opened(T session) {
++        engine = new WeakReference<>(session);
++        parked = false;
++    }
++
++    boolean park(T session, String url, boolean privateMode) {
++        if (session == null || engine.get() != session || parked || privateMode || !address.equals(url))
++            return false;
++        parked = true;
++        return true;
++    }
++
++    T parkedSession() { return parked ? engine.get() : null; }
++
++    boolean resume(T session, String url, boolean privateMode, boolean inUse) {
++        if (session == null || parkedSession() != session || privateMode || inUse || !address.equals(url)) {
++            clear();
++            return false;
++        }
++        parked = false;
++        return true;
++    }
++
++    void clear() {
++        engine.clear();
++        parked = false;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index d9894dc..e2acc8c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1554,6 +1554,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         runOnUiThread(() -> {
+             // BitBrowser: the Airlock belongs to the session that just ended. A
+             // window shown as the panel is kept: the flat browser shows it.
++            // After leaving VR, an inactive Agents tab belongs to the flat tab picker alone.
++            mAgentsPanel.clear();
+             Session handed = null;
+             if (mImmersivePanel != null) {
+                 // wolvic 0052: a borrowed page is already its window's; only a page-opened
+@@ -2137,6 +2139,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+
+     // BitBrowser: the panel over a running immersive session.
+     private ImmersivePanelWidget mImmersivePanel;
++    private final AgentsPanelSlot<WSession> mAgentsPanel =
++            new AgentsPanelSlot<>(com.igalia.wolvic.utils.BitBrowserAgents.PANEL_URL);
+
+     @Override
+     public boolean showImmersivePanel(@NonNull Session aSession) {
+@@ -2404,9 +2408,21 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+      */
+     @Override
+     public void openAgents() {
+-        if (!com.igalia.wolvic.utils.BitBrowserAgents.isReady()) {
++        if (mWindows == null || mWindows.isInPrivateMode() ||
++                !com.igalia.wolvic.utils.BitBrowserAgents.isReady()) {
++            mAgentsPanel.clear();
+             return;
+         }
++        if (isWebXRPresenting()) {
++            if (mImmersivePanel != null && mImmersivePanel.isOpen()) return;
++            WSession engine = mAgentsPanel.parkedSession();
++            Session tab = engine != null && engine.isOpen() ? SessionStore.get().getSession(engine) : null;
++            if (tab != null && mAgentsPanel.resume(tab.getWSession(), tab.getCurrentUri(),
++                    tab.isPrivateMode(), tab.isActive() || windowShowing(tab) != null)) {
++                showImmersivePanel(tab, ImmersivePanelSize.AGENTS);
++                return;
++            }
++        }
+         // wolvic 0090: one Agents client: over any world or beside you, it opens where the Agents
+         // tab or panel was left, and the headset log follows its title (signed in or not).
+         final String url = com.igalia.wolvic.utils.BitBrowserAgents.startAddress(this);
+@@ -2414,6 +2430,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 + (isWebXRPresenting() ? " over a world" : ""));
+         Session opened = openInVr(url, ImmersivePanelSize.AGENTS);
+         if (opened != null) {
++            if (isWebXRPresenting()) mAgentsPanel.opened(opened.getWSession());
+             watchAgentsTitle(opened);
+         }
+         com.igalia.wolvic.utils.BitBrowserAgents.logSpeechOnce(this);
+@@ -2644,7 +2661,16 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             } else if (mAirlock != null && mAirlock.isOpen()) {
+                 mAirlock.stay();
+             } else if (mImmersivePanel != null) {
+-                mImmersivePanel.close();
++                // A controller dismissal puts away only our own normal Agents panel.
++                // Popup close, arrival, sign-in and explicit window.close keep their normal paths.
++                Session tab = mImmersivePanel.menuSession();
++                if (tab != null && mWindows != null && mAgentsPanel.park(tab.getWSession(),
++                        tab.getCurrentUri(), mWindows.isInPrivateMode() || tab.isPrivateMode())) {
++                    mImmersivePanel.handOff();
++                    tab.setActive(false);
++                } else {
++                    mImmersivePanel.close();
++                }
+             }
+         });
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/AgentsPanelSlotTest.java b/app/src/test/java/com/igalia/wolvic/AgentsPanelSlotTest.java
+new file mode 100644
+index 0000000..05d6032
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/AgentsPanelSlotTest.java
+@@ -0,0 +1,45 @@
++package com.igalia.wolvic;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class AgentsPanelSlotTest {
++    private static final String URL = "https://portal.bitblocks.network/agents/";
++    private final AgentsPanelSlot<Object> slot = new AgentsPanelSlot<>(URL);
++    private final Object tab = new Object();
++
++    @Test public void onlyBrowserOpenedSessionCanBeParkedAndResumed() {
++        assertFalse(slot.park(tab, URL, false));
++        slot.opened(tab);
++        assertFalse(slot.park(new Object(), URL, false));
++        assertNull(slot.parkedSession());
++        assertTrue(slot.park(tab, URL, false));
++        assertSame(tab, slot.parkedSession());
++        assertTrue(slot.resume(tab, URL, false, false));
++        assertNull(slot.parkedSession());
++        assertTrue(slot.park(tab, URL, false));
++        assertTrue(slot.resume(tab, URL, false, false));
++    }
++
++    @Test public void rejectPrivatePairingAndChangedAddresses() {
++        slot.opened(tab);
++        assertFalse(slot.park(tab, URL, true));
++        for (String other : new String[]{null, URL + "add/", URL + "#other", "https://example.org/agents/"}) {
++            slot.opened(tab);
++            assertFalse(slot.park(tab, other, false));
++            assertTrue(slot.park(tab, URL, false));
++            assertFalse(slot.resume(tab, other, false, false));
++            assertNull(slot.parkedSession());
++        }
++    }
++
++    @Test public void cannotResumeIntoPrivateModeOrStealAnAttachedOrReplacedSession() {
++        for (int reason = 0; reason < 4; reason++) {
++            slot.opened(tab);
++            assertTrue(slot.park(tab, URL, false));
++            if (reason == 3) slot.clear();
++            assertFalse(slot.resume(reason == 2 ? new Object() : tab, URL, reason == 0, reason == 1));
++            assertNull(slot.parkedSession());
++        }
++    }
++}

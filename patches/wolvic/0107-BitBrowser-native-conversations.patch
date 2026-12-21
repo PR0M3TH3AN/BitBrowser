@@ -1,0 +1,536 @@
+From 1d87fe91d5b38ba45e278fbea77352d79ad1380f Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 18:54:36 -0500
+Subject: [PATCH] BitBrowser: keep the agent list, chat and composer in the
+ right menu column
+
+---
+ .../api/impl/ConversationConnection.java      | 101 +++++++
+ .../wolvic/browser/api/impl/SessionImpl.java  |  15 +-
+ .../igalia/wolvic/browser/api/WSession.java   |   7 +
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 268 +++++++++++++++++-
+ .../wolvic/ui/widgets/ConversationPolicy.java |  28 ++
+ .../ui/widgets/ConversationPolicyTest.java    |  30 ++
+ 6 files changed, 438 insertions(+), 11 deletions(-)
+ create mode 100644 app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ConversationConnection.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/ConversationPolicy.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/ConversationPolicyTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ConversationConnection.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ConversationConnection.java
+new file mode 100644
+index 0000000..203efd5
+--- /dev/null
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ConversationConnection.java
+@@ -0,0 +1,101 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.browser.api.impl;
++
++import android.os.Handler;
++import android.os.Looper;
++import com.igalia.wolvic.browser.api.PageActions;
++import com.igalia.wolvic.browser.api.WSession;
++import org.chromium.content_public.browser.MessagePayload;
++import org.chromium.content_public.browser.MessagePayloadType;
++import org.chromium.content_public.browser.MessagePort;
++import org.chromium.content_public.browser.RenderFrameHost;
++import org.chromium.content_public.browser.WebContents;
++import java.util.function.Consumer;
++
++/** The foreground menu's provider. Never register a tab, take over downloads or present page pixels. */
++final class ConversationConnection implements WSession.Conversation, WSession.ProgressDelegate, WSession.NavigationDelegate {
++    private final SessionImpl client = new SessionImpl(null, true);
++    private final Handler ui = new Handler(Looper.getMainLooper());
++    private final String url;
++    private final Consumer<String> receive;
++    private WebContents document;
++    private RenderFrameHost frame;
++    private MessagePort port;
++    private boolean closed, committed;
++
++    ConversationConnection(RuntimeImpl runtime, String address, Consumer<String> sink) {
++        url=address;
++        receive=sink;
++        client.setNavigationDelegate(this);
++        client.setProgressDelegate(this);
++        client.open(runtime);
++        // Opening the menu requires a running, normal browser session.
++        if (!client.isOpen()) { close(); return; }
++        client.setActive(true);
++        client.loadUri(url);
++    }
++
++    @Override public void onLocationChange(WSession session, String address) {
++        if (!committed && "about:blank".equals(address)) return;
++        if (committed || !url.equals(address)) { end(); return; }
++        committed=true;
++    }
++    private boolean sameDocument() {
++        return client.isOpen() && document!=null && document==client.getTab().getActiveWebContents()
++                && !document.isDestroyed() && !document.isIncognito()
++                && !document.hasUncommittedNavigationInPrimaryMainFrame() && frame!=null
++                && frame==document.getMainFrame() && url.equals(document.getLastCommittedUrl().getSpec())
++                && url.equals(document.getVisibleUrl().getSpec());
++    }
++
++    @Override public void onPageStop(WSession session, boolean success) {
++        if (closed || !committed || port!=null) return;
++        if (!success || !client.isOpen()) { end(); return; }
++        document=client.getTab().getActiveWebContents();
++        if (document==null || document.isDestroyed()) { end(); return; }
++        frame=document.getMainFrame();
++        if (!sameDocument()) { end(); return; }
++        MessagePort[] pair=document.createMessageChannel();
++        port=pair[0];
++        try {
++            port.setMessageCallback((payload,extra)->{
++                if (extra!=null) for (MessagePort p:extra) if (!p.isClosed()) p.close();
++                if (!current() || (extra!=null && extra.length!=0) || payload==null ||
++                        payload.getType()!=MessagePayloadType.STRING) { end(); return; }
++                String data=payload.getAsString();
++                if (data==null || data.isEmpty() || data.length()>65536) { end(); return; }
++                receive.accept(data);
++            },ui);
++            document.postMessageToMainFrame(new MessagePayload("conversation/1"),PageActions.SOURCE,
++                    PageActions.origin(url),new MessagePort[]{pair[1]});
++        } catch (IllegalStateException e) {
++            if (!pair[1].isTransferred() && !pair[1].isClosed()) pair[1].close();
++            end();
++        }
++    }
++
++    @Override public boolean current() {
++        return !closed && client.isOpen() && (port==null || (!port.isClosed() && sameDocument()));
++    }
++    @Override public boolean post(String message) {
++        if (port==null || !current() || message.length()>12500) return false;
++        try { port.postMessage(new MessagePayload(message),null); return true; }
++        catch (IllegalStateException expired) { return false; }
++    }
++    private void end() {
++        if (closed) return;
++        close();
++        ui.post(()->receive.accept(""));
++    }
++    @Override public void close() {
++        if (closed) return;
++        closed=true;
++        if (port!=null && !port.isClosed()) port.close();
++        // Leave the Chromium callback before releasing its document.
++        ui.post(()->{
++            client.setProgressDelegate(null);
++            client.setNavigationDelegate(null);
++            client.close();
++        });
++    }
++}
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 90f46e0..42d27e3 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -159,10 +159,10 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+     public SessionImpl(@Nullable WSessionSettings settings) {
+-        mSettings = settings != null ? (SettingsImpl) settings : new SettingsImpl(false);
+-        init();
++        this(settings, false);
+     }
+
+-    private void init() {
++    SessionImpl(@Nullable WSessionSettings settings, boolean menu) {
++        mSettings = settings != null ? (SettingsImpl) settings : new SettingsImpl(false);
+         mTextInput = new TextInputImpl(this);
+         mPanZoomController = new PanZoomControllerImpl(this);
+-        DownloadManagerBridge.get().setDelegate(this);
++        if (!menu) DownloadManagerBridge.get().setDelegate(this);
+     }
+@@ -185,2 +185,8 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+
++    @Override public Conversation conversation(String url, java.util.function.Consumer<String> receive) {
++        if (!isOpen() || mRuntime == null || mSettings.getUsePrivateMode() || PageActions.origin(url)==null)
++            return null;
++        return new ConversationConnection(mRuntime, url, receive);
++    }
++
+     @Override public PageActions.Channel pageActions(String address,
+@@ -313,2 +319,3 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         mRuntime.unregisterCallback(mReadyCallback);
++        if (mTab == null) return;
+         mSettings.setWebContents(null);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 2ab5d81..fb17e9b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -31,2 +31,9 @@ import java.util.List;
+ public interface WSession {
++    interface Conversation {
++        boolean current();
++        boolean post(String message);
++        void close();
++    }
++    default @Nullable Conversation conversation(String url, java.util.function.Consumer<String> receive) { return null; }
++
+     default @Nullable PageActions.Channel pageActions(String address,
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 47c90ac..f0f19b6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -77,2 +77,3 @@ final class BitMenuView extends LinearLayout {
+     void dispose() {
++        if(conversation!=null) { conversation.stop(); conversation=null; }
+         stopPage();
+@@ -321,3 +322,3 @@ final class BitMenuView extends LinearLayout {
+         if(!state.matches(activity.getWindows().isInPrivateMode())) { host.close(); return; }
+-        if(pageChannel!=null || host.panelSource!=null) { host.close(); return; }
++        if(conversation!=null || pageChannel!=null || host.panelSource!=null) { host.close(); return; }
+         if(state.page()==Page.PROFILE) select(Page.PROFILE,0);
+@@ -344,2 +345,3 @@ final class BitMenuView extends LinearLayout {
+         removeCallbacks(refreshAccount);
++        if(conversation!=null) { conversation.stop(); conversation=null; }
+         super.onDetachedFromWindow();
+@@ -477,2 +479,252 @@ final class BitMenuView extends LinearLayout {
+
++    private ConversationPane conversation;
++
++    // This is the pane beside the two permanent menu columns, including the fixed composer.
++    private final class ConversationPane {
++        final int ticket=state.revision();
++        final LinearLayout column=group(true), top=group(false), list=group(true), compose=group(false);
++        final TextView status=label("",16,SOFT,false);
++        final android.widget.EditText draft=new android.widget.EditText(activity);
++        final View send=button(bb_next,"Send",true,this::submit);
++        final ScrollView history=new ScrollView(activity);
++        final long started=android.os.SystemClock.elapsedRealtime();
++        com.igalia.wolvic.browser.api.WSession engine;
++        com.igalia.wolvic.browser.api.WSession.Conversation pipe;
++        int revision, selected=-1;
++        String provider, waiting="";
++        long lastPress;
++        boolean writable, chat, pendingSeen;
++
++        void mount() {
++            LinearLayout parent=(LinearLayout)scroller.getParent();
++            parent.removeView(scroller);
++            add(parent,column,MATCH_PARENT,MATCH_PARENT);
++            pad(column,0,10,0,0);
++            add(column,top,MATCH_PARENT,54);
++            add(column,label(PageActions.origin(BitBrowserAgents.PANEL_URL),16,ICE,true),MATCH_PARENT,32);
++            gap(column,8);
++            history.addView(list,new ScrollView.LayoutParams(MATCH_PARENT,WRAP_CONTENT));
++            fill(column,history);
++            add(column,status,MATCH_PARENT,46);
++            draft.setSaveEnabled(false);
++            draft.setImportantForAutofill(IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
++            draft.setPrivateImeOptions("nm");
++            draft.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING |
++                    android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
++            draft.setTextColor(TEXT);
++            draft.setHintTextColor(SOFT);
++            draft.setTextSize(TypedValue.COMPLEX_UNIT_DIP,19);
++            draft.setTypeface(font);
++            draft.setHint("Message");
++            draft.setContentDescription("Message to selected agent");
++            draft.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(ConversationPolicy.LIMIT)});
++            draft.setMaxLines(2);
++            draft.setBackground(box(CARD,14,LINE));
++            pad(draft,14,9,12,9);
++            compose.addView(draft,new LinearLayout.LayoutParams(0,MATCH_PARENT,1));
++            gap(compose,10);
++            add(compose,send,128,62);
++            header();
++            status.setText("Connecting to your computers…");
++            post(()->{
++                if(!live()) return;
++                engine=source();
++                if(engine!=null) pipe=engine.conversation(BitBrowserAgents.PANEL_URL,this::receive);
++                check.run();
++            });
++        }
++
++        void header() {
++            top.removeAllViews();
++            if(chat) {
++                add(top,button(bb_back,"Threads",false,this::back),WRAP_CONTENT,50);
++                gap(top,12);
++                fill(top,label(provider+" thread "+(selected+1),21,TEXT,true));
++                backToList=this::back;
++            } else {
++                backToList=null;
++                fill(top,label("Conversations",23,TEXT,true));
++                add(top,button(bb_reload,"Refresh",false,()->select(Page.AGENTS,0)),WRAP_CONTENT,50);
++            }
++        }
++
++        com.igalia.wolvic.browser.api.WSession source() {
++            if(activity.getWindows().isInPrivateMode() || vr!=activity.isWebXRPresenting()) return null;
++            WindowWidget window=activity.getWindows().getFocusedWindow();
++            Session tab=window==null?null:window.getSession();
++            return tab==null || tab.isPrivateMode()?null:tab.getWSession();
++        }
++        boolean live() {
++            return conversation==this && state.current(ticket) && isAttachedToWindow() && host.isOpen();
++        }
++        boolean connected() {
++            return live() && pipe!=null && engine!=null && engine==source() && pipe.current();
++        }
++        final Runnable check=new Runnable() {
++            @Override public void run() {
++                if(!live()) return;
++                long now=android.os.SystemClock.elapsedRealtime();
++                if(!connected() || (revision==0 && now-started>15000) ||
++                        (!waiting.isEmpty() && now-lastPress>30000)) { unavailable(); return; }
++                postDelayed(this,400);
++            }
++        };
++        void clearDraft() {
++            draft.clearFocus();
++            draft.setText("");
++        }
++        void stop() {
++            removeCallbacks(check);
++            if(pipe!=null) pipe.close();
++            pipe=null;
++            clearDraft();
++            list.removeAllViews();
++            column.removeView(compose);
++            backToList=null;
++        }
++        void unavailable() {
++            if(!live()) return;
++            if(source()!=engine || activity.getWindows().isInPrivateMode()) { host.close(); return; }
++            boolean unknown="send".equals(waiting);
++            stop();
++            conversation=null;
++            chat=false;
++            header();
++            status.setText(unknown?"Delivery uncertain. Check the thread before resending.":"");
++            TextView note=label("Conversations couldn’t connect. Check your sign-in and paired computer, then refresh.",19,SOFT,false);
++            note.setMaxLines(5);
++            add(list,note,MATCH_PARENT,WRAP_CONTENT);
++            gap(list,18);
++            add(list,button(bb_screen,"Computers",false,()->select(Page.AGENTS,1)),WRAP_CONTENT,54);
++        }
++        void request(String verb,Object value) {
++            if(!connected()) { unavailable(); return; }
++            if(!waiting.isEmpty()) return;
++            org.json.JSONArray cmd=new org.json.JSONArray().put(verb).put(revision);
++            if(value!=null) cmd.put(value);
++            pendingSeen=false;
++            waiting=verb;
++            lastPress=android.os.SystemClock.elapsedRealtime();
++            send.setEnabled(false);
++            draft.setEnabled(false);
++            status.setText(verb.equals("send")?"Sending…":"Loading…");
++            if(!pipe.post(cmd.toString())) unavailable();
++        }
++        void back() {
++            if(chat && waiting.isEmpty()) request("back",null);
++        }
++        void submit() {
++            if(!chat || !writable || !waiting.isEmpty()) return;
++            String text=draft.getText().toString();
++            if(text.trim().isEmpty()) { status.setText("Type a message first."); return; }
++            if(!ConversationPolicy.plain(text)) {
++                status.setText("Use plain text without commands."); return;
++            }
++            request("send",text);
++        }
++        String kind(String token) throws org.json.JSONException {
++            if("codex".equals(token)) return "Codex";
++            if("claude".equals(token)) return "Claude";
++            throw new org.json.JSONException("provider");
++        }
++        void receive(String data) {
++            if(!connected() || data==null || data.isEmpty() || data.length()>65536) { unavailable(); return; }
++            try {
++                org.json.JSONArray packet=new org.json.JSONArray(data);
++                int next=packet.getInt(1);
++                if(!ConversationPolicy.accepts(revision,next,chat,waiting,packet.getString(0))) { unavailable(); return; }
++                revision=next;
++                if("list".equals(packet.getString(0)) && packet.length()==3) {
++                    showThreads(packet.getJSONArray(2));
++                } else if("chat".equals(packet.getString(0)) && packet.length()==6 &&
++                        kind(packet.getString(2)).equals(provider)) {
++                    showConversation(packet);
++                } else unavailable();
++            } catch (org.json.JSONException malformed) { unavailable(); }
++        }
++        void showThreads(org.json.JSONArray rows) throws org.json.JSONException {
++            if(rows.length()>24) { unavailable(); return; }
++            chat=false; selected=-1; waiting=""; provider=null;
++            clearDraft();
++            column.removeView(compose);
++            header();
++            list.removeAllViews();
++            status.setText("");
++            if(rows.length()==0) {
++                TextView empty=label("No recent threads yet. Check your sign-in and paired computers.",19,SOFT,false);
++                empty.setMaxLines(4);
++                add(list,empty,MATCH_PARENT,WRAP_CONTENT);
++                gap(list,16);
++                add(list,button(bb_screen,"Check computers",false,()->select(Page.AGENTS,1)),WRAP_CONTENT,54);
++            }
++            for(int i=0;i<rows.length();i++) {
++                org.json.JSONArray row=rows.getJSONArray(i);
++                String name=kind(row.getString(0));
++                String detail;
++                switch(row.getString(1)) {
++                    case "working": detail="Working"; break;
++                    case "asks": detail="Needs you"; break;
++                    case "idle": detail="Idle"; break;
++                    case "stopped": detail="Stopped"; break;
++                    case "unknown": detail="Unknown"; break;
++                    default: unavailable(); return;
++                }
++                int index=i, version=revision;
++                addItem(list,bb_chat,name+" thread "+(index+1),detail,()->{
++                    if(!waiting.isEmpty() || version!=revision) return;
++                    selected=index;
++                    provider=name;
++                    request("open",index);
++                });
++            }
++        }
++        void showConversation(org.json.JSONArray packet) throws org.json.JSONException {
++            org.json.JSONArray lines=packet.getJSONArray(5);
++            String result=packet.getString(4);
++            if(lines.length()>16 || !(packet.get(3) instanceof Boolean) ||
++                    !result.matches("ready|accepted|pending|uncertain")) { unavailable(); return; }
++            boolean follow=!chat || !history.canScrollVertically(1);
++            if(!chat) {
++                waiting="";
++                chat=true;
++                header();
++                add(column,compose,MATCH_PARENT,70);
++            }
++            writable=packet.getBoolean(3) && !"pending".equals(result);
++            boolean missed=false;
++            if("send".equals(waiting) && "pending".equals(result)) pendingSeen=true;
++            if("send".equals(waiting) && !"pending".equals(result)) {
++                missed=!pendingSeen;
++                if(ConversationPolicy.clearAfterSend(waiting,pendingSeen,result)) clearDraft();
++                waiting="";
++            }
++            boolean enabled=writable && waiting.isEmpty();
++            send.setEnabled(enabled);
++            send.setAlpha(enabled?1f:0.45f);
++            draft.setEnabled(waiting.isEmpty());
++            status.setText(missed?"Thread changed. Check your draft.":"pending".equals(result)?"Sending…":"uncertain".equals(result)?
++                    "Check the thread before resending.":!writable?"Read only · Check your computer.":
++                    "accepted".equals(result)?"Accepted by your computer":"");
++            list.removeAllViews();
++            if(lines.length()==0) add(list,label("Waiting for messages…",18,SOFT,false),MATCH_PARENT,56);
++            for(int i=0;i<lines.length();i++) {
++                org.json.JSONArray line=lines.getJSONArray(i);
++                String role=line.getString(0), text=line.getString(1);
++                if(!role.matches("agent|user|you") || text.length()>2048) { unavailable(); return; }
++                LinearLayout bubble=group(true);
++                boolean agent=role.equals("agent");
++                bubble.setBackground(box(agent?CARD:ON,16,LINE));
++                pad(bubble,15,10,15,14);
++                add(bubble,label(agent?provider:role.equals("you")?"You":"User",16,ICE,true),MATCH_PARENT,26);
++                TextView message=label(text.replaceAll("[\\u202a-\\u202e\\u2066-\\u2069]",""),19,TEXT,false);
++                message.setMaxLines(Integer.MAX_VALUE);
++                message.setEllipsize(null);
++                add(bubble,message,MATCH_PARENT,WRAP_CONTENT);
++                add(list,bubble,MATCH_PARENT,WRAP_CONTENT);
++                gap(list,10);
++            }
++            if(follow) history.post(()->{ if(live() && chat) history.scrollTo(0,list.getHeight()); });
++        }
++    }
++
+     private void agents() {
+@@ -497,3 +749,3 @@ final class BitMenuView extends LinearLayout {
+                     :"BitBrowser needs microphone access. Allow it in the headset’s app permissions to use dictation.");
+-            note(vr?"Select the message field and press Dictate above the panel. Review your words before sending."
++            note(vr && host.panelSource!=null?"Select the message field and press Dictate above the panel. Review your words before sending."
+                     :"Select the message field and tap the microphone on the keyboard. Review your words before sending.");
+@@ -502,7 +754,8 @@ final class BitMenuView extends LinearLayout {
+             title("Computers");
+-            note("Connect a computer in BitPortal Agents to see its Claude and Codex conversations. Approvals stay on the computer.");
++            note("Sign in and pair a computer in BitPortal. Then return to Conversations. Approvals stay on the computer.");
+         } else {
+-            title("Conversations");
+-            if (currentService()==ServicePanel.AGENTS) { pagePanel(); return; }
+-            note(vr?"Open your conversations above this world.":"Choose a conversation in BitPortal Agents.");
++            if(host.panelSource!=null) { pagePanel(); return; }
++            conversation=new ConversationPane();
++            conversation.mount();
++            return;
+         }
+@@ -512,4 +765,5 @@ final class BitMenuView extends LinearLayout {
+         }
++        if(state.section()!=1) return;
+         Session existing=serviceTab(BitBrowserAgents.PANEL_URL);
+-        action(bb_bot,existing!=null?"Resume Agents":"Open BitPortal Agents",
++        action(bb_bot,existing!=null?"Resume BitPortal setup":"Set up in BitPortal",
+                 ()->resumeOrOpen(existing,BitBrowserAgents.PANEL_URL,activity::openAgents));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ConversationPolicy.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ConversationPolicy.java
+new file mode 100644
+index 0000000..dd1f881
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ConversationPolicy.java
+@@ -0,0 +1,28 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import java.util.regex.Pattern;
++
++/** A conversation has no command, attachment or approval interface. */
++final class ConversationPolicy {
++    private ConversationPolicy() {}
++    static final int LIMIT = 2000;
++    private static final Pattern UNSAFE = Pattern.compile("[\\x00-\\x09\\x0b-\\x1f\\x7f-\\x9f\\u202a-\\u202e\\u2066-\\u2069\\p{Cs}]");
++    private static final Pattern LEADING = Pattern.compile("^[\\p{Z}\\s\\ufeff]*");
++    static boolean plain(String text) {
++        if (text==null || text.length()>LIMIT || UNSAFE.matcher(text).find()) return false;
++        String start=LEADING.matcher(text).replaceFirst("");
++        return !start.isEmpty() && !start.startsWith("/");
++    }
++
++    static boolean accepts(int revision, int next, boolean chat, String pending, String type) {
++        if (next<=revision) return false;
++        if ("list".equals(type)) return !chat || "back".equals(pending);
++        return "chat".equals(type) && (chat || "open".equals(pending));
++    }
++
++    // A reply from the previous submission can remain visible during a refresh.
++    static boolean clearAfterSend(String pending, boolean sawPending, String result) {
++        return "send".equals(pending) && sawPending && "accepted".equals(result);
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/ConversationPolicyTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/ConversationPolicyTest.java
+new file mode 100644
+index 0000000..21c436a
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/ConversationPolicyTest.java
+@@ -0,0 +1,30 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class ConversationPolicyTest {
++    @Test public void plainMessagesOnly() {
++        for (String text:new String[]{null,"","  ","\u00a0/wake","\ufeff/run","\n /command","x\u202e","x\u0000","\ud800","x".repeat(2001)})
++            assertFalse(ConversationPolicy.plain(text));
++        assertTrue(ConversationPolicy.plain("Line one\nline two 🪐"));
++        assertTrue(ConversationPolicy.plain("x".repeat(2000)));
++    }
++    @Test public void transcriptRequiresAnExplicitPick() {
++        assertTrue(ConversationPolicy.accepts(0,1,false,"","list"));
++        assertFalse(ConversationPolicy.accepts(0,1,false,"","chat"));
++        assertTrue(ConversationPolicy.accepts(1,2,false,"open","chat"));
++        assertFalse(ConversationPolicy.accepts(2,2,true,"","chat"));
++        assertFalse(ConversationPolicy.accepts(2,1,true,"send","chat"));
++        assertFalse(ConversationPolicy.accepts(2,3,true,"send","list"));
++        assertTrue(ConversationPolicy.accepts(2,3,true,"back","list"));
++        assertFalse(ConversationPolicy.accepts(2,3,true,"","approve"));
++    }
++    @Test public void acknowledgementMustFollowTheCurrentSend() {
++        assertFalse(ConversationPolicy.clearAfterSend("send",false,"accepted"));
++        assertFalse(ConversationPolicy.clearAfterSend("send",true,"uncertain"));
++        assertFalse(ConversationPolicy.clearAfterSend("",true,"accepted"));
++        assertTrue(ConversationPolicy.clearAfterSend("send",true,"accepted"));
++    }
++}

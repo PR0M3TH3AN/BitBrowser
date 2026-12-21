@@ -53,7 +53,15 @@ It needs no network and loads no fonts or scripts from anywhere.
   it so: the visitor can change it, Cyberspace lists other makers' worlds, and
   anything bought is bought on the site itself, under its own address
   ([meta-terms-checklist.md](meta-terms-checklist.md)).
-- The page scales the 1440×900 design to fit whatever size the window is.
+- Search and saved or recent worlds use the visible window size. A second row
+  of shortcuts takes its space from the door illustration. The lower margin
+  keeps the buttons clear of the address bar. The tab strip supplies the name.
+  Only the artwork retains the 1440×900 coordinate system (Wolvic 0108).
+  The packaged page and `brand/home/index.html` must match.
+- To test locally, set `NSWP` to a checkout with Playwright and optionally
+  `CHROME` to a local Chrome executable. Run `node tests/window/home.mjs`
+  from this repository, optionally passing the HTML extracted from the APK.
+  The trial uses sample shortcuts and intercepts all web destinations.
 
 ## A clean launch (2026-12-08)
 

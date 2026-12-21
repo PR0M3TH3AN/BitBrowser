@@ -1,0 +1,881 @@
+From 7c24f780a1f97d7db576aff86e55b027e8040542 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 23:32:51 -0500
+Subject: [PATCH] BitBrowser: host the shared Agents workspace in a dedicated
+ menu surface
+
+---
+ .../browser/api/impl/PromptDelegateImpl.java  |   7 +-
+ .../wolvic/browser/api/impl/SessionImpl.java  |  25 +-
+ .../api/impl/TabWebContentsDelegate.java      |  11 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  33 +-
+ .../igalia/wolvic/browser/PromptDelegate.java |   9 +-
+ .../igalia/wolvic/browser/api/WSession.java   |   4 +
+ .../wolvic/ui/widgets/AgentsSurface.java      | 292 ++++++++++++++++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  70 ++++-
+ .../wolvic/ui/widgets/KeyboardWidget.java     |  38 ++-
+ .../wolvic/ui/widgets/VrMenuWidget.java       |   9 +
+ .../wolvic/ui/widgets/WorkspacePolicy.java    |  14 +
+ .../ui/widgets/prompts/PromptWidget.java      |   2 +
+ .../ui/widgets/WorkspacePolicyTest.java       |  26 ++
+ 13 files changed, 517 insertions(+), 23 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/WorkspacePolicyTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
+index 3db54d0..4f35ece 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
+@@ -284,7 +284,12 @@ class PromptDelegateImpl implements UserDialogManagerBridge.Delegate {
+     public class SelectPopupFactory implements SelectPopup.Factory {
+         public SelectPopup.Ui create(Context windowContext, Callback<int[]> selectionChangedCallback,
+                                      List<SelectPopupItem> items, boolean multiple, int[] selected) {
+-            return new ChoicePromptBridge(windowContext, selectionChangedCallback, items, multiple, selected);
++            PromptDelegateImpl target=null;
++            if (windowContext instanceof com.igalia.wolvic.VRBrowserActivity &&
++                    ((com.igalia.wolvic.VRBrowserActivity)windowContext).workspaceActive())
++                target=activePromptDelegate();
++            if (target==null) target=PromptDelegateImpl.this;
++            return target.new ChoicePromptBridge(windowContext, selectionChangedCallback, items, multiple, selected);
+         }
+     }
+ 
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 42d27e3..105b630 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -160,7 +160,30 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         this(settings, false);
+     }
+ 
++    private final boolean mMenuClient;
++
++    @Override public WSession newMenuClient(boolean popup) {
++        if (!isOpen() || mSettings.getUsePrivateMode() || mRuntime==null || popup!=mMenuClient) return null;
++        SessionImpl child=new SessionImpl(null,true);
++        if (!popup) {
++            child.open(mRuntime);
++            if (!child.isOpen()) { child.close(); return null; }
++        }
++        return child;
++    }
++
++    boolean menuClient() { return mMenuClient; }
++
++    @Override public boolean isMenuDocument(String address) {
++        if (!mMenuClient || !isOpen() || address==null) return false;
++        WebContents page=mTab.getActiveWebContents();
++        return page!=null && !page.isDestroyed() && !page.isIncognito() &&
++                !page.hasUncommittedNavigationInPrimaryMainFrame() &&
++                address.equals(page.getLastCommittedUrl().getSpec()) && address.equals(page.getVisibleUrl().getSpec());
++    }
++
+     SessionImpl(@Nullable WSessionSettings settings, boolean menu) {
++        mMenuClient=menu;
+         mSettings = settings != null ? (SettingsImpl) settings : new SettingsImpl(false);
+         mTextInput = new TextInputImpl(this);
+         mPanZoomController = new PanZoomControllerImpl(this);
+@@ -614,7 +637,7 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+             return;
+         }
+         mPromptDelegate = new PromptDelegateImpl(delegate, this);
+-        UserDialogManagerBridge.get().setDelegate(mPromptDelegate);
++        if (!mMenuClient) UserDialogManagerBridge.get().setDelegate(mPromptDelegate);
+     }
+ 
+     @Nullable
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 8b71372..f7260e5 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -155,8 +155,15 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         // WebContentsDelegate created by Chromium might be freed by the onNewSession() call when it
+         // sets the new WebContentsDelegate object created by Wolvic.
+         PostTask.postDelayedTask(TaskTraits.UI_DEFAULT, () -> {
+-            delegate.onNewSession(mSession, webContents.getVisibleUrl().getSpec(),
+-                                  new OnNewSessionCallback(mSession.mRuntime, webContents));
++            if (webContents.isDestroyed()) return;
++            if (mSession.menuClient() && (delegate==null || delegate!=mSession.getNavigationDelegate() ||
++                    !mSession.isOpen())) {
++                webContents.destroy();
++                return;
++            }
++            boolean taken=delegate.onNewSession(mSession, webContents.getVisibleUrl().getSpec(),
++                    new OnNewSessionCallback(mSession.mRuntime, webContents))!=null;
++            if (!taken && mSession.menuClient() && !webContents.isDestroyed()) webContents.destroy();
+         }, 0);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index dbf0186..2437a61 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1387,7 +1387,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 }
+             } else if (widget instanceof OverlayContentWidget) {
+                 scale = 1.0f;
+-            } else if (widget instanceof ImmersivePanelWidget) {
++            } else if (widget instanceof ImmersivePanelWidget || widget instanceof com.igalia.wolvic.ui.widgets.AgentsSurface) {
+                 // BitBrowser: the panel shows a web page, like a window.
+                 scale = 1.0f;
+             }
+@@ -1921,7 +1921,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @SuppressWarnings("BooleanMethodIsAlwaysInverted")
+     private boolean isWidgetInputEnabled(Widget aWidget) {
+         return mActiveDialog == null || aWidget == null || mActiveDialog == aWidget
+-                || aWidget instanceof KeyboardWidget || (mActiveDialog == mFlatMenu && aWidget == mTray);
++                || aWidget instanceof KeyboardWidget || (mActiveDialog == mFlatMenu && (aWidget == mTray || mFlatMenu.ownsSurface(aWidget)));
+     }
+ 
+     // WidgetManagerDelegate
+@@ -2008,6 +2008,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         queueRunnable(() -> removeWidgetNative(aWidget.getHandle()));
+         if (aWidget == mActiveDialog) {
+             mActiveDialog = null;
++            if (mFlatMenu!=null && mFlatMenu!=aWidget && mFlatMenu.hasWorkspace()) updateActiveDialog(mFlatMenu);
+         }
+     }
+ 
+@@ -2249,11 +2250,29 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         cancelBlob(save);
+     }
+ 
++    // Chromium owns the picker callback. Only position the existing chooser and restore input.
++    public boolean workspaceActive() {
++        VrMenuWidget menu=isWebXRPresenting()?mVrMenu:mFlatMenu;
++        return menu!=null && menu.hasWorkspace();
++    }
++
++    public boolean showWorkspaceChooser(com.igalia.wolvic.ui.widgets.prompts.PromptWidget chooser) {
++        VrMenuWidget menu=isWebXRPresenting()?mVrMenu:mFlatMenu;
++        return menu!=null && menu.hasWorkspace() && menu.showChooser(chooser);
++    }
++
++    private boolean workspaceDownload(WSession source, boolean immersive) {
++        VrMenuWidget menu=immersive?mVrMenu:mFlatMenu;
++        return menu!=null && menu.ownsWorkspace(source);
++    }
++
+     private boolean ownsBlob(WSession source, boolean immersive) {
+         if (!mCanOfferBlob || isFinishing() || isDestroyed() || mWindows == null || isWebXRPresenting() != immersive
+                 || !getLifecycle().getCurrentState().isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+             return false;
+         }
++        VrMenuWidget menu=immersive?mVrMenu:mFlatMenu;
++        if (menu!=null && menu.hasWorkspace()) return menu.ownsWorkspace(source);
+         if (immersive && mImmersivePanel != null && mImmersivePanel.isOpen()) {
+             return mImmersivePanel.ownsDownload(source);
+         }
+@@ -2270,10 +2289,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void offerBlobDownload(WSession source, String suggested,
+                                   java.util.function.Consumer<String> reply) {
+         boolean vr = isWebXRPresenting();
+-        if (mBlobSave != null || !ownsBlob(source, vr) || mActiveDialog != null
++        boolean workspace=workspaceDownload(source,vr);
++        if (mBlobSave != null || !ownsBlob(source, vr) ||
++                (mActiveDialog != null && !(workspace && !vr && mActiveDialog==mFlatMenu))
+                 || (vr && ((mVrQuestion != null && mVrQuestion.isOpen())
+                 || (mAirlock != null && mAirlock.isOpen()) || (mDoorFailed != null && mDoorFailed.isOpen())
+-                || mImmersivePanelDismiss != null || (mVrMenu != null && mVrMenu.isOpen())))) {
++                || mImmersivePanelDismiss != null || (mVrMenu != null && mVrMenu.isOpen() && !workspace)))) {
+             reply.accept("");
+             return;
+         }
+@@ -2287,6 +2308,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             mDismissBlob = null;
+             mHandler.removeCallbacks(expire);
+             boolean owner = ownsBlob(source, vr);
++            if (vr && owner && workspace) setImmersivePanel(mVrMenu.getHandle());
+             if (vr && owner && mImmersivePanel != null && mImmersivePanel.ownsDownload(source)) {
+                 setImmersivePanel(mImmersivePanel.getHandle());
+             }
+@@ -2307,7 +2329,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                             String message = getString(R.string.download_error_output);
+                             if (vr) askInVr(getString(R.string.download_confirm_title), message, 0,
+                                     getString(R.string.ok_button), null, () -> {
+-                                        if (mImmersivePanel != null && mImmersivePanel.ownsDownload(source))
++                                        if (workspaceDownload(source,true)) setImmersivePanel(mVrMenu.getHandle());
++                                        else if (mImmersivePanel != null && mImmersivePanel.ownsDownload(source))
+                                             setImmersivePanel(mImmersivePanel.getHandle());
+                                     }, null);
+                             else mWindows.getFocusedWindow().showAlert(getString(R.string.download_confirm_title), message, null);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 6005866..841fa3f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -138,6 +138,8 @@ public class PromptDelegate implements
+         // is, and takes the controllers; Menu cancels it.
+         final boolean inVr = mWidgetManager.isWebXRPresenting();
+         final UIWidget picker = filePromptWidget;
++        final boolean menuPicker=mContext instanceof com.igalia.wolvic.VRBrowserActivity &&
++                ((com.igalia.wolvic.VRBrowserActivity)mContext).workspaceActive();
+         mPrompt.setPromptDelegate(new FilePromptWidget.FilePromptDelegate() {
+             @Override
+             public void confirm(@NonNull Uri[] uris) {
+@@ -152,13 +154,15 @@ public class PromptDelegate implements
+             }
+ 
+             private void leaveVrPanel() {
+-                if (inVr) {
++                if (inVr && !menuPicker) {
+                     mWidgetManager.setImmersivePanelDismiss(null);
+                     mWidgetManager.setImmersivePanel(0);
+                 }
+             }
+         });
+ 
++        if (mContext instanceof com.igalia.wolvic.VRBrowserActivity &&
++                ((com.igalia.wolvic.VRBrowserActivity)mContext).showWorkspaceChooser(mPrompt)) return result;
+         if (inVr) {
+             WidgetPlacement placement = mPrompt.getPlacement();
+             placement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
+@@ -341,6 +345,7 @@ public class PromptDelegate implements
+     public WResult<PromptResponse> onChoicePrompt(@NonNull WSession session, @NonNull ChoicePrompt choicePrompt) {
+         final WResult<PromptResponse> result = WResult.create();
+ 
++        if (mAttachedWindow==null) return WResult.fromValue(choicePrompt.dismiss());
+         mPrompt = new ChoicePromptWidget(mContext);
+         mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+@@ -360,6 +365,8 @@ public class PromptDelegate implements
+                 result.complete(choicePrompt.dismiss());
+             }
+         });
++        if (mContext instanceof com.igalia.wolvic.VRBrowserActivity &&
++                ((com.igalia.wolvic.VRBrowserActivity)mContext).showWorkspaceChooser(mPrompt)) return result;
+         mPrompt.show(UIWidget.REQUEST_FOCUS, true);
+ 
+         return result;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index fb17e9b..6df4a8d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -29,6 +29,10 @@ import java.util.Collection;
+ import java.util.List;
+ 
+ public interface WSession {
++    /** Unlisted foreground child. Implementations without this facility use native conversations. */
++    default @Nullable WSession newMenuClient(boolean popup) { return null; }
++    default boolean isMenuDocument(String address) { return false; }
++
+     interface Conversation {
+         boolean current();
+         boolean post(String message);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+new file mode 100644
+index 0000000..e47fd06
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -0,0 +1,292 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import android.graphics.SurfaceTexture;
++import android.os.SystemClock;
++import android.view.KeyEvent;
++import android.view.MotionEvent;
++import android.view.Surface;
++import android.view.inputmethod.EditorInfo;
++import android.view.inputmethod.InputConnection;
++
++import com.igalia.wolvic.browser.api.WDisplay;
++import com.igalia.wolvic.browser.api.WResult;
++import com.igalia.wolvic.browser.api.WSession;
++import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.utils.BitBrowserAgents;
++import com.igalia.wolvic.utils.BitBrowserBitLogin;
++
++/**
++ * A top-level compositor belonging to the foreground menu. Never joins SessionStore.
++ * The menu owns the origin strip, close and fallback. No page actions port is opened.
++ */
++public final class AgentsSurface extends UIWidget implements WSession.NavigationDelegate,
++        WSession.ContentDelegate, WSession.ProgressDelegate, WSession.TextInputDelegate {
++    private final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
++    private final VrMenuWidget owner;
++    private final WSession source, portal;
++    private final KeyboardWidget keyboard;
++    private final java.util.function.Consumer<Boolean> address;
++    private final Runnable fallback;
++    private WSession popup, showing;
++    private WDisplay display;
++    private Surface surface;
++    private boolean allocated, closed, typing;
++    private int width, height;
++    private long pressed;
++    private String committed;
++    private final Runnable timer=this::check;
++
++    AgentsSurface(VrMenuWidget host,WSession parent,WSession page,
++                  java.util.function.Consumer<Boolean> origin,Runnable failed) {
++        super(host.getContext());
++        owner=host;
++        source=parent;
++        portal=page;
++        address=origin;
++        fallback=failed;
++        keyboard=mWidgetManager.getKeyboard();
++        mWidgetPlacement.parentHandle=owner.getHandle();
++        mWidgetPlacement.scene=owner.getPlacement().scene;
++    }
++
++    @Override protected void initializeWidgetPlacement(WidgetPlacement p) {
++        mBorderWidth=0;
++        p.visible=p.layer=p.cylinder=false;
++        p.width=1104;
++        p.height=608;
++        p.worldWidth=1.38f;
++        p.parentAnchorY=p.anchorY=0;
++        p.translationZ=WidgetPlacement.unitFromMeters(0.003f);
++    }
++
++    void start() {
++        prepare(portal);
++        portal.setActive(true);
++        portal.loadUri(BitBrowserAgents.PANEL_URL);
++        check();
++    }
++    private void prepare(WSession page) {
++        page.setNavigationDelegate(this);
++        page.setProgressDelegate(this);
++        page.setContentDelegate(this);
++        page.getTextInput().setDelegate(this);
++    }
++    private boolean current() {
++        if(closed || owner.workspace!=this || !owner.isOpen() || !source.isOpen() ||
++                owner.immersive()!=mWidgetManager.isWebXRPresenting() ||
++                mWidgetManager.getWindows().isInPrivateMode()) return false;
++        WindowWidget window=mWidgetManager.getWindows().getFocusedWindow();
++        Session tab=window==null?null:window.getSession();
++        return tab!=null && !tab.isPrivateMode() && tab.getWSession()==source;
++    }
++    boolean owns(WSession client) {
++        return client!=null && client==showing && current() && client.isMenuDocument(committed);
++    }
++    boolean ownsPortal(WSession client) {
++        return client==portal && popup==null && owns(client);
++    }
++    private long deadline=SystemClock.elapsedRealtime()+20000;
++    private void check() {
++        if(closed) return;
++        if(!current()) { owner.close(); return; }
++        if(showing==null && SystemClock.elapsedRealtime()>deadline) { fail(); return; }
++        if(showing!=null && !owns(showing)) { fail(); return; }
++        ui.postDelayed(timer,350);
++    }
++
++    @Override public void onLocationChange(WSession page,String url) {
++        if(closed || (page!=portal && page!=popup)) return;
++        if((url==null || url.isEmpty() || "about:blank".equals(url)) && showing!=page) return;
++        boolean accepted=page==portal ? BitBrowserAgents.PANEL_URL.equals(url)
++                : WorkspacePolicy.approval(url,BitBrowserBitLogin.ACCOUNT_URL);
++        if(!accepted) { fail(); return; }
++        if(page==(popup!=null?popup:portal)) committed=url;
++    }
++    @Override public void onPageStop(WSession page,boolean success) {
++        if(closed || page!=(popup!=null?popup:portal)) return;
++        if(!success) { fail(); return; }
++        if(committed!=null && showing==null) reveal(page);
++    }
++    private void reveal(WSession page) {
++        if(closed || showing!=null || !current() || !page.isMenuDocument(committed)) { fail(); return; }
++        address.accept(page==popup);
++        showing=page;
++        display=page.acquireDisplay();
++        page.setActive(true);
++        page.setFocused(true);
++        if(keyboard!=null) keyboard.attachWorkspace(this,owner);
++        show(REQUEST_FOCUS);
++        connectDisplay();
++    }
++
++    @Override public WResult<WSession> onNewSession(WSession page,String url,OnNewSessionCallback callback) {
++        if(callback==null || chooser!=null || !WorkspacePolicy.canOpen(ownsPortal(page),popup!=null,pressed,SystemClock.elapsedRealtime()))
++            return null;
++        pressed=0;
++        WSession next=portal.newMenuClient(true);
++        if(next==null) return null;
++        conceal();
++        popup=next;
++        prepare(next);
++        callback.onNewSession(next);
++        next.setActive(true);
++        if(WorkspacePolicy.approval(url,BitBrowserBitLogin.ACCOUNT_URL) && next.isMenuDocument(url)) {
++            committed=url;
++            reveal(next);
++        }
++        return WResult.fromValue(next);
++    }
++    boolean dismissApproval() {
++        if(popup==null || closed) return false;
++        conceal();
++        WSession old=popup;
++        popup=null;
++        release(old);
++        committed=BitBrowserAgents.PANEL_URL;
++        reveal(portal);
++        return true;
++    }
++    @Override public void onCloseRequest(WSession page) {
++        ui.post(()->{
++            if(!closed && page==popup) dismissApproval();
++            else if(!closed && page==portal) owner.close();
++        });
++    }
++    @Override public void onCrash(WSession page) { fail(); }
++    @Override public void onKill(WSession page) { fail(); }
++    @Override protected void onDismiss() {
++        if(!dismissApproval()) owner.close();
++    }
++
++    private void fail() {
++        if(closed) return;
++        // Invalidate input and hide pixels now. Tear down WebContents outside its callback.
++        closed=true;
++        if(isVisible()) hide(REMOVE_WIDGET);
++        ui.post(()->{ if(owner.workspace==this) fallback.run(); });
++    }
++    private com.igalia.wolvic.ui.widgets.prompts.PromptWidget chooser;
++    boolean showChooser(com.igalia.wolvic.ui.widgets.prompts.PromptWidget dialog) {
++        if (!owns(showing) || chooser!=null) return false;
++        chooser=dialog;
++        WidgetPlacement p=dialog.getPlacement();
++        p.scene=owner.getPlacement().scene;
++        p.parentHandle=owner.getHandle();
++        p.parentAnchorY=p.anchorY=0.5f;
++        p.translationX=p.translationY=0;
++        p.translationZ=WidgetPlacement.unitFromMeters(0.14f);
++        p.worldWidth=0.74f;
++        p.cylinder=p.layer=false;
++        dialog.setVisibilityListener(visible->{
++            if(visible || chooser!=dialog) return;
++            chooser=null;
++            dialog.setVisibilityListener(null);
++            if(owner.immersive()) {
++                mWidgetManager.setImmersivePanelDismiss(null);
++                if(current()) mWidgetManager.setImmersivePanel(owner.getHandle());
++            }
++        });
++        dialog.show(REQUEST_FOCUS,true);
++        if(owner.immersive()) {
++            mWidgetManager.setImmersivePanel(dialog.getHandle());
++            mWidgetManager.setImmersivePanelDismiss(dialog::cancelMenuChoice);
++        }
++        return true;
++    }
++    private void conceal() {
++        if(chooser!=null) chooser.cancelMenuChoice();
++        deadline=SystemClock.elapsedRealtime()+20000;
++        pressed=0;
++        typing=false;
++        if(keyboard!=null) keyboard.detachWorkspace(this);
++        if(showing!=null) {
++            showing.setFocused(false);
++            showing.setActive(false);
++            if(display!=null) {
++                display.surfaceDestroyed();
++                showing.releaseDisplay(display);
++                display=null;
++            }
++        }
++        showing=null;
++        committed=null;
++        if(isVisible()) hide(REMOVE_WIDGET);
++        clearSurface();
++    }
++    void dispose() {
++        closed=true;
++        ui.removeCallbacks(timer);
++        conceal();
++        WSession child=popup;
++        popup=null;
++        ui.post(()->{ if(child!=null) release(child); release(portal); });
++    }
++    private void release(WSession page) {
++        page.getTextInput().setDelegate(null);
++        page.setNavigationDelegate(null);
++        page.setProgressDelegate(null);
++        page.setContentDelegate(null);
++        page.close();
++    }
++
++    private void clearSurface() {
++        if(surface!=null && allocated) surface.release();
++        allocated=false;
++        surface=null;
++    }
++    private void connectDisplay() {
++        if(surface!=null && display!=null && owns(showing)) display.surfaceChanged(surface,width,height);
++    }
++    @Override public void setSurfaceTexture(SurfaceTexture texture,int w,int h,Runnable done) {
++        if(texture!=null) texture.setDefaultBufferSize(w,h);
++        setSurface(texture==null?null:new Surface(texture),w,h,done);
++        allocated=texture!=null;
++    }
++    @Override public void setSurface(Surface value,int w,int h,Runnable done) {
++        if(surface!=null && display!=null) display.surfaceDestroyed();
++        clearSurface();
++        width=w; height=h;
++        surface=value;
++        connectDisplay();
++        if(done!=null) done.run();
++    }
++
++    @Override public void handleTouchEvent(MotionEvent event) {
++        if(chooser!=null || !owns(showing)) return;
++        if(event.getActionMasked()==MotionEvent.ACTION_DOWN) {
++            pressed=SystemClock.elapsedRealtime();
++            requestFocusFromTouch();
++        }
++        showing.getPanZoomController().onTouchEvent(event);
++    }
++    @Override public void handleHoverEvent(MotionEvent event) {
++        if(chooser==null && owns(showing)) showing.getPanZoomController().onMotionEvent(event);
++    }
++    @Override public boolean onCheckIsTextEditor() { return typing && owns(showing); }
++    @Override public InputConnection onCreateInputConnection(EditorInfo out) {
++        return onCheckIsTextEditor()?showing.getTextInput().onCreateInputConnection(out):null;
++    }
++    @Override public boolean onKeyDown(int code,KeyEvent event) {
++        return super.onKeyDown(code,event) || (owns(showing) && showing.getTextInput().onKeyDown(code,event));
++    }
++    @Override public boolean onKeyUp(int code,KeyEvent event) {
++        return super.onKeyUp(code,event) || (owns(showing) && showing.getTextInput().onKeyUp(code,event));
++    }
++    @Override public void showSoftInput(WSession page) {
++        if(keyboard==null || !owns(page)) return;
++        typing=true;
++        keyboard.showSoftInput(page);
++    }
++    @Override public void hideSoftInput(WSession page) {
++        if(keyboard==null || !owns(page)) return;
++        typing=false;
++        keyboard.hideSoftInput(page);
++    }
++    @Override public void restartInput(WSession page,int reason) {
++        if(keyboard!=null && owns(page)) keyboard.restartInput(page,reason);
++    }
++    @Override public void updateSelection(WSession page,int a,int b,int c,int d) {
++        if(keyboard!=null && owns(page)) keyboard.updateSelection(page,a,b,c,d);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 4af309e..190a5ab 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -3,6 +3,7 @@ package com.igalia.wolvic.ui.widgets;
+ 
+ import android.content.Context;
+ import com.igalia.wolvic.browser.api.PageActions;
++import com.igalia.wolvic.browser.api.WSession;
+ import android.graphics.Typeface;
+ import android.graphics.drawable.GradientDrawable;
+ import android.graphics.drawable.StateListDrawable;
+@@ -37,7 +38,7 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
+ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
+ import static com.igalia.wolvic.R.drawable.*;
+ 
+-/** The menu is a native Android view on a browser-owned surface. No web renderer or JS bridge. */
++/** The menu is a native Android view on a browser-owned surface. The full Agents surface is an independent top-level document. */
+ final class BitMenuView extends LinearLayout {
+     private static final int INK=0xff101e34, RAIL=0xff091425, LINE=0xff2d405a, CARD=0xff172842;
+     private static final int TEXT=0xfff7faff, SOFT=0xffb2c7df, ICE=0xff65e5ff, ON=0xff143c56;
+@@ -75,6 +76,11 @@ final class BitMenuView extends LinearLayout {
+     private void endPreview() { host.close(); }
+ 
+     void dispose() {
++        if(host.workspace!=null) {
++            AgentsSurface old=host.workspace;
++            host.workspace=null;
++            old.dispose();
++        }
+         if(conversation!=null) { conversation.stop(); conversation=null; }
+         stopPage();
+         state.invalidate();
+@@ -238,6 +244,10 @@ final class BitMenuView extends LinearLayout {
+         removeAllViews();
+         if (!vr) activity.getTray().updateDock(state.page());
+         if(state.page()==Page.AGENTS && state.section()==0 && host.panelSource==null) {
++            agentsWorkspace();
++            return;
++        }
++        if(state.page()==Page.AGENTS && state.section()==4 && host.panelSource==null) {
+             conversation=new ConversationPane();
+             conversation.mount();
+             return;
+@@ -329,7 +339,7 @@ final class BitMenuView extends LinearLayout {
+     private void refreshIdentity() {
+         if(!host.isOpen() || !isAttachedToWindow()) return;
+         if(!state.matches(activity.getWindows().isInPrivateMode())) { host.close(); return; }
+-        if(conversation!=null || pageChannel!=null || host.panelSource!=null) { host.close(); return; }
++        if(host.workspace!=null || conversation!=null || pageChannel!=null || host.panelSource!=null) { host.close(); return; }
+         if(state.page()==Page.PROFILE) select(Page.PROFILE,0);
+         else if(state.allows(Page.PROFILE)) profileNav.setText(BitBrowserBitLogin.npub(activity)==null?"Sign in":"Profile");
+     }
+@@ -486,6 +496,59 @@ final class BitMenuView extends LinearLayout {
+                 ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#profile"));
+     }
+ 
++    // Enter the shared workspace directly. Engines without a dedicated surface keep native chat.
++    private void agentsWorkspace() {
++        int revision=state.revision();
++        LinearLayout stage=group(true);
++        stage.setBackgroundColor(AgentsStyle.PAPER);
++        add(this,stage,MATCH_PARENT,MATCH_PARENT);
++        LinearLayout bar=group(false);
++        bar.setBackgroundColor(AgentsStyle.RAISED);
++        pad(bar,18,0,10,0);
++        add(stage,bar,MATCH_PARENT,68);
++        TextView origin=label("BitPortal Agents",18,AgentsStyle.INK,true);
++        fill(bar,origin);
++        View quick=button(bb_chat,"Quick chat",false,()->select(Page.AGENTS,4));
++        add(bar,quick,WRAP_CONTENT,54);
++        gap(bar,10);
++        View settings=icon(bb_gear,AgentsStyle.INK);
++        settings.setContentDescription("Agent settings");
++        click(settings,AgentsStyle.RAISED,0,()->select(Page.AGENTS,2));
++        pad(settings,13,13,13,13);
++        add(bar,settings,54,54);
++        gap(bar,8);
++        add(bar,button(bb_menu,"BitBrowser",false,()->select(Page.BROWSER,0)),WRAP_CONTENT,54);
++        gap(bar,10);
++        systemStatus(bar);
++        ImageView close=icon(bb_x,TEXT);
++        click(close,AgentsStyle.RAISED,0,host::close);
++        close.setContentDescription("Close BitBrowser menu");
++        pad(close,14,14,14,14);
++        add(bar,close,56,56);
++        TextView message=label("Opening Agents…",21,AgentsStyle.QUIET,false);
++        message.setGravity(Gravity.CENTER);
++        fill(stage,message);
++        Runnable fallback=()->{
++            if(!state.current(revision) || !host.isOpen()) return;
++            select(Page.AGENTS,4);
++        };
++        post(()->{
++            if(!state.current(revision) || !host.isOpen() || !isAttachedToWindow()) return;
++            if(activity.getWindows().isInPrivateMode() || vr!=activity.isWebXRPresenting()) { host.close(); return; }
++            WindowWidget window=activity.getWindows().getFocusedWindow();
++            Session tab=window==null?null:window.getSession();
++            WSession source=tab==null || tab.isPrivateMode()?null:tab.getWSession();
++            WSession page=source==null?null:source.newMenuClient(false);
++            if(page==null) { fallback.run(); return; }
++            host.workspace=new AgentsSurface(host,source,page,login->{
++                origin.setText(login?"BitLogin  ·  https://bitlogin.network":"Agents  ·  "+PageActions.origin(BitBrowserAgents.PANEL_URL));
++                message.setText("");
++                quick.setVisibility(login?GONE:VISIBLE);
++            },fallback);
++            host.workspace.start();
++        });
++    }
++
+     private ConversationPane conversation;
+ 
+     // The dock opens the native workspace. An existing VR page keeps its navigation-only chooser.
+@@ -577,7 +640,7 @@ final class BitMenuView extends LinearLayout {
+             divider(side);
+             LinearLayout tools=group(true);
+             pad(tools,12,12,12,4);
+-            add(tools,control(bb_reload,"Refresh threads",true,()->select(Page.AGENTS,0)),MATCH_PARENT,58);
++            add(tools,control(bb_reload,"Refresh threads",true,()->select(Page.AGENTS,4)),MATCH_PARENT,58);
+             gap(tools,8);
+             add(tools,tabs,MATCH_PARENT,56);
+             filters();
+@@ -1003,6 +1066,7 @@ final class BitMenuView extends LinearLayout {
+ 
+     boolean back() {
+         if (!state.matches(activity.getWindows().isInPrivateMode())) return false;
++        if(host.workspace!=null && host.workspace.dismissApproval()) return true;
+         if (backToList != null) {
+             backToList.run();
+             return true;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index 36c8d02..eb2a4e6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -100,6 +100,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     // before, given back when the panel goes.
+     private ImmersivePanelWidget mPanel;
+     private Session mPanelSession;
++    private AgentsSurface mWorkspace;
+     private WidgetPlacement mPlacementBeforePanel;
+     private InputConnection mInputConnection;
+     private CompletableFuture<Void> mPostInputCmd;
+@@ -485,11 +486,12 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     }
+ 
+     private boolean isAttachToWindowWidget() {
+-        return mFocusedView instanceof WindowWidget || (mPanel != null && mFocusedView == mPanel);
++        return mFocusedView instanceof WindowWidget || (mPanel != null && mFocusedView == mPanel) || (mWorkspace!=null && mFocusedView==mWorkspace);
+     }
+ 
+     // BitBrowser: the page the keyboard types into: the panel's while it is up.
+     private View pageView() {
++        if (mWorkspace!=null) return mWorkspace;
+         return mPanel != null ? mPanel : mAttachedWindow;
+     }
+ 
+@@ -501,7 +503,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         if (mPanel == aPanel && mPanelSession == aSession) {
+             return;
+         }
+-        if (mPanel != null) {
++        if (mPanel != null || mWorkspace!=null) {
+             detachFromPanel();
+         }
+         if (mFocusedView != null) {
+@@ -513,11 +515,27 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         mPanel = aPanel;
+         mPanelSession = aSession;
+         mPanelSession.addTextInputListener(this);
++        placePanelKeyboard(aPanel.getHandle(), WidgetPlacement.SCENE_WEBXR_INTERSTITIAL);
++    }
++
++    void attachWorkspace(AgentsSurface surface, VrMenuWidget owner) {
++        if (mPanel!=null || mWorkspace!=null) detachFromPanel();
++        updateFocusedView(null);
++        if (mSession!=null) mSession.removeTextInputListener(this);
++        mWorkspace=surface;
++        placePanelKeyboard(owner.getHandle(),owner.getPlacement().scene);
++    }
++
++    void detachWorkspace(AgentsSurface surface) {
++        if (mWorkspace==surface) detachFromPanel();
++    }
++
++    private void placePanelKeyboard(int handle, int scene) {
+         mPlacementBeforePanel = mWidgetPlacement.clone();
+         mWidgetManager.removeWidget(this);
+         WidgetPlacement p = mWidgetPlacement;
+-        p.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
+-        p.parentHandle = aPanel.getHandle();
++        p.scene = scene;
++        p.parentHandle = handle;
+         p.layer = false;
+         p.cylinder = false;
+         p.anchorX = 0.5f;
+@@ -541,14 +559,13 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     /** BitBrowser: the panel went: the keyboard is the window's again. */
+     public void detachFromPanel() {
+         cancelPanelDictation();
+-        if (mPanel == null) {
+-            return;
+-        }
+-        if (mFocusedView == mPanel) {
++        if (mPanel == null && mWorkspace==null) return;
++        if (mFocusedView == mPanel || mFocusedView==mWorkspace) {
+             updateFocusedView(null);
+         }
+         menuOwnsInput = false;
+-        mPanelSession.removeTextInputListener(this);
++        mWorkspace=null;
++        if (mPanelSession!=null) mPanelSession.removeTextInputListener(this);
+         mPanelSession = null;
+         mPanel = null;
+         mWidgetManager.removeWidget(this);
+@@ -1577,6 +1594,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     private boolean ownsInput(WSession session) {
+         if (menuOwnsInput) return false;
++        if (mWorkspace!=null) return mWorkspace.owns(session);
+         Session owner = mPanel != null ? mPanelSession : mSession;
+         return owner != null && owner.getWSession() == session;
+     }
+@@ -1715,7 +1733,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     public void onSessionChanged(@NonNull Session aOldSession, @NonNull Session aSession) {
+         aOldSession.removeTextInputListener(this);
+         mSession = aSession;
+-        if (mPanel == null) {
++        if (mPanel == null && mWorkspace==null) {
+             aSession.addTextInputListener(this);
+         }
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 8ff0f5c..c84bea7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -11,6 +11,15 @@ import com.igalia.wolvic.ui.widgets.settings.SettingsView.SettingViewType;
+ /** The left Menu button and flat browser use separate surfaces with one native view. */
+ public class VrMenuWidget extends UIWidget {
+     private BitMenuView content;
++    AgentsSurface workspace;
++    public boolean hasWorkspace() { return workspace!=null && isOpen(); }
++    public boolean showChooser(com.igalia.wolvic.ui.widgets.prompts.PromptWidget chooser) {
++        return workspace!=null && workspace.showChooser(chooser);
++    }
++    public boolean ownsSurface(Widget widget) { return workspace!=null && workspace==widget; }
++    public boolean ownsWorkspace(com.igalia.wolvic.browser.api.WSession source) {
++        return workspace!=null && workspace.ownsPortal(source);
++    }
+     Runnable goBack, leave, tabs, micOff, save, report;
+     boolean saved;
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+new file mode 100644
+index 0000000..435069a
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+@@ -0,0 +1,14 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++/** Only the canonical workspace and its separate login approval can be presented. */
++final class WorkspacePolicy {
++    private WorkspacePolicy() {}
++    static boolean approval(String address,String connect) {
++        if(address==null || connect==null || connect.isEmpty()) return false;
++        return address.equals(connect) || address.startsWith(connect+"?") || address.startsWith(connect+"#");
++    }
++    static boolean canOpen(boolean foreground, boolean popup, long press, long now) {
++        return foreground && !popup && press>0 && now>=press && now-press<=2500;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
+index 72f042d..3d514c0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
+@@ -97,6 +97,8 @@ public class PromptWidget extends UIDialog {
+         }
+     }
+ 
++    public void cancelMenuChoice() { if (isVisible()) onDismiss(); }
++
+     @Override
+     protected void onDismiss() {
+         hide(REMOVE_WIDGET);
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/WorkspacePolicyTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/WorkspacePolicyTest.java
+new file mode 100644
+index 0000000..9c600f7
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/WorkspacePolicyTest.java
+@@ -0,0 +1,26 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class WorkspacePolicyTest {
++    @Test public void exactApprovalRoute() {
++        String url="https://bitlogin.network/connect/";
++        for(String suffix:new String[]{"","?x=1","#approval"})
++            assertTrue(WorkspacePolicy.approval(url+suffix,url));
++        for(String other:new String[]{null,"about:blank",url+"panel/",url+"../",url+"%23",
++                "http://bitlogin.network/connect/","https://bitlogin.network:8443/connect/",
++                "https://bitlogin.network@other.invalid/connect/","https://bitlogin.network.other.invalid/connect/"})
++            assertFalse(WorkspacePolicy.approval(other,url));
++    }
++
++    @Test public void foregroundSinglePopupAfterPress() {
++        assertTrue(WorkspacePolicy.canOpen(true,false,10,20));
++        assertFalse(WorkspacePolicy.canOpen(true,false,0,30));
++        assertFalse(WorkspacePolicy.canOpen(true,false,10,2511));
++        assertFalse(WorkspacePolicy.canOpen(true,false,10,9));
++        assertFalse(WorkspacePolicy.canOpen(true,true,10,20));
++        assertFalse(WorkspacePolicy.canOpen(false,false,10,20));
++    }
++}
+-- 
+2.43.0
+
