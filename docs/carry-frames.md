@@ -1,6 +1,6 @@
 # The background between two immersive pages
 
-**In the Dev builds since `2026-12-21-picker`; not yet checked on a headset.** The pair is Chromium 0038 after `240b4e93b7`
+**In the `2026-12-21-picker` Dev build; not yet checked on a headset.** The pair is Chromium 0038 after `240b4e93b7`
 and Wolvic 0092 after `9e5bbdf`. The original patch series still starts at
 `2b07fb4280` and `5e1069d`. No new browser API, permission, grant or
 cross-origin data. Same-document doors remain the page's responsibility.
