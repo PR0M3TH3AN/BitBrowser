@@ -112,6 +112,10 @@ if (window.nswp?.can?.("showArrival")) {
 - **The camera** is asked about the first time a scan is asked for. A no is kept, and later scans answer `null` at once, until Settings, Privacy, Forget answers.
 - **The decoder** is ZXing's Java core, on the headset (wolvic 0061, [docs/qr-scan.md](qr-scan.md)). BitLogin's page should offer its typed code whenever the scan answers `null`.
 
+### `nswp.gpuTime(seconds)`: how hard the headset works, for our own speed tests (chromium 0044, wolvic 0122, 2026-12-21)
+
+Only on the addresses listed in the engine, in VR. It resolves with a few seconds' figures, or `null`. See [docs/gpu-time.md](gpu-time.md).
+
 ## Not in milestone 1
 
 - **No arrival context.** The next page gets a plain visit: nothing the

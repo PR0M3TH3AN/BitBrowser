@@ -282,6 +282,9 @@ before them):
 - "Cookies & Site Data", which did nothing, works after a warning; Menu › Browser clears the open site alone
   (chromium 0043, wolvic 0120).
 
+**Graphics time for our own speed tests** (chromium 0044, wolvic 0122): `nswp.gpuTime(seconds)`, only on the
+addresses listed in the engine. See [docs/gpu-time.md](../docs/gpu-time.md).
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
