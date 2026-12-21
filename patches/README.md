@@ -290,6 +290,8 @@ before them):
   only where the GPU resolves them in its tile memory (chromium 0042, wolvic 0121).
 - "Cookies & Site Data", which did nothing, works after a warning; Menu › Browser clears the open site alone
   (chromium 0043, wolvic 0120).
+and the engine's own multisampling. Developer options, 'Faster drawing in VR
+worlds', turns this off after a restart, to compare the two. 0115 is a separate change (the prompts).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

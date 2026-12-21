@@ -1,4 +1,4 @@
-From c8afed73346f799fdf14d658058fab2a6297975e Mon Sep 17 00:00:00 2001
+From 4d874ca8efc3a8b593e05f1d959ad42a69945ff7 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 16:45:28 -0500
 Subject: [PATCH] BitBrowser: keep WebXR Layers hidden while the headset device
@@ -11,16 +11,23 @@ multisampled colour and depth buffers at full size and resolved them with
 a copy every frame. Hidden, three.js uses XRWebGLLayer and the engine's
 own 2x multisampling.
 
+Developer options gains 'Faster drawing in VR worlds', on by default: off,
+after a restart, gives the old route back, to compare.
+
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../com/igalia/wolvic/browser/api/impl/RuntimeImpl.java  | 9 +++++++++
- 1 file changed, 9 insertions(+)
+ .../wolvic/browser/api/impl/RuntimeImpl.java       | 11 +++++++++++
+ .../ui/widgets/settings/DeveloperOptionsView.java  | 14 ++++++++++++++
+ .../com/igalia/wolvic/utils/BitBrowserPerf.java    | 14 ++++++++++++++
+ app/src/main/res/layout/options_developer.xml      |  6 ++++++
+ app/src/main/res/values/strings.xml                |  1 +
+ 5 files changed, 46 insertions(+)
 
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
-index 32e27b1..1a459b0 100644
+index 32e27b1..71ca763 100644
 --- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
 +++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
-@@ -217,6 +217,15 @@ public class RuntimeImpl implements WRuntime {
+@@ -217,6 +217,17 @@ public class RuntimeImpl implements WRuntime {
          // detection (no mesh source on this device). Layers and plane detection are on upstream.
          CommandLine.getInstance().appendSwitchWithValue("enable-features", "WebXRIncubations");
  
@@ -30,12 +37,97 @@ index 32e27b1..1a459b0 100644
 +        // multisampled colour and depth buffers at full size, resolved by a copy every frame, with
 +        // foveation doing nothing. Without the method it uses XRWebGLLayer, where the engine
 +        // multisamples (2x on Android) and can resolve inside the GPU's tile memory. The rest of
-+        // XRWebGLBinding stays. Remove this when the device offers layers.
-+        CommandLine.getInstance().appendSwitchWithValue("disable-blink-features", "WebXRLayers");
++        // XRWebGLBinding stays. Remove this when the device offers layers. Developer options can
++        // turn it off, to compare.
++        if (com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(context))
++            CommandLine.getInstance().appendSwitchWithValue("disable-blink-features", "WebXRLayers");
 +
          // Every user agent Wolvic builds carries this token, including the ones
          // built natively for requests that do not belong to a session.
          // BitBrowser: says its own name first; Wolvic's token stays for the sites
--- 
-2.43.0
-
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+index 29710b6..162f677 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+@@ -82,6 +82,8 @@ class DeveloperOptionsView extends SettingsView {
+         mBinding.fpsBadgeSwitch.setOnCheckedChangeListener((button, value, doApply) ->
+                 com.igalia.wolvic.utils.BitBrowserPerf.setBadge(getContext(), value));
+ 
++        setBaseLayer(com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(getContext()), false);
++
+         mBinding.performanceMonitorSwitch.setOnCheckedChangeListener(mPerformanceListener);
+         setPerformance(SettingsStore.getInstance(getContext()).isPerformanceMonitorEnabled(), false);
+         // Hide Performance Monitor switch until it can handle multiple windows.
+@@ -237,6 +239,18 @@ class DeveloperOptionsView extends SettingsView {
+         }
+     }
+ 
++    // BitBrowser (wolvic 0116): off gives worlds WebXR Layers back, to compare the two.
++    private void setBaseLayer(boolean value, boolean doApply) {
++        mBinding.baseLayerSwitch.setOnCheckedChangeListener(null);
++        mBinding.baseLayerSwitch.setValue(value, false);
++        mBinding.baseLayerSwitch.setOnCheckedChangeListener((button, on, apply) -> setBaseLayer(on, apply));
++
++        if (doApply) {
++            com.igalia.wolvic.utils.BitBrowserPerf.setDrawsOnBaseLayer(getContext(), value);
++            showRestartDialog(() -> setBaseLayer(!value, true));
++        }
++    }
++
+     private void setBypassCacheOnReload(boolean value, boolean doApply) {
+         mBinding.bypassCacheOnReloadSwitch.setOnCheckedChangeListener(null);
+         mBinding.bypassCacheOnReloadSwitch.setValue(value, false);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+index f129a1a..0720e21 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -76,6 +76,20 @@ public final class BitBrowserPerf {
+         return sLastFps;
+     }
+ 
++    // wolvic 0116: whether worlds draw on XRWebGLLayer alone, with WebXR Layers hidden. Read at launch.
++    private static final String PREF_BASE_LAYER = "bitbrowser_base_layer_only";
++
++    public static boolean drawsOnBaseLayer(@NonNull Context context) {
++        return android.preference.PreferenceManager.getDefaultSharedPreferences(context)
++                .getBoolean(PREF_BASE_LAYER, true);
++    }
++
++    public static void setDrawsOnBaseLayer(@NonNull Context context, boolean on) {
++        // commit: the restart that follows ends the process.
++        android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
++                .putBoolean(PREF_BASE_LAYER, on).commit();
++    }
++
+     private static boolean wanted() {
+         return BitBrowserDebugLog.enabled() || (sContext != null && badgeOn(sContext));
+     }
+diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
+index f2ffb4b..ee2c8f3 100644
+--- a/app/src/main/res/layout/options_developer.xml
++++ b/app/src/main/res/layout/options_developer.xml
+@@ -79,6 +79,12 @@
+                     android:layout_height="wrap_content"
+                     app:description="@string/bitbrowser_fps_badge" />
+ 
++                <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                    android:id="@+id/base_layer_switch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:description="@string/bitbrowser_base_layer" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/performance_monitor_switch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 773cd6a..f002b54 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2820,6 +2820,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_agents" translatable="false">Agents</string>
+     <string name="bitbrowser_world_loading" translatable="false">Loading %1$d%%</string>
+     <string name="bitbrowser_world_starting" translatable="false">Starting VR…</string>
++    <string name="bitbrowser_base_layer" translatable="false">Faster drawing in VR worlds</string>
+     <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
+     <string name="bitbrowser_world_mic_on" translatable="false">This world can use your microphone.</string>
+     <string name="bitbrowser_world_report" translatable="false">Report this world</string>
