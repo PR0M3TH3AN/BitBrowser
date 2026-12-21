@@ -1,5 +1,9 @@
 # The test build's log, over Wi-Fi
 
+**On its way out (2026-12-21).** Measurements, feedback and logs from headsets go through BitPulse from now on, so
+don't set a laptop's address in the row below. The row and its sender are taken out in the next build. The rest of
+this page says how the log works in builds that still have it.
+
 Added 2026-12-07 at the owner's word ("ok go ahead and add the wifi log
 feature. As much data as you need to figure out whats going on"), to find why
 `portal.bitblocks.network/shell/` reloads without end on the headset.
