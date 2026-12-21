@@ -265,6 +265,10 @@ chromium 0021 and 0023 (by chromium 0024 and 0025), wolvic 0036 (by 0043)
 and 0035's -O2 (by 0044). Wolvic 0045 turns off Android's backup and gives a
 fresh install Wolvic's developer defaults once.
 
+Chromium 0038 and Wolvic 0092 pair the native interstitial with fresh
+stereo texture acquisition during carried navigation. See
+[the handoff and host checks](../docs/carry-frames.md).
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
