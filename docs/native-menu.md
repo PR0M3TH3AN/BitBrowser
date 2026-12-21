@@ -60,6 +60,16 @@ In VR the menu takes the place of the active panel and address bar until it clos
 
 The 0106 choices need a participating foreground client. Sign-in, payments, file contents and pairing still use the original website. An older client may offer no choices. The menu then explains how to return to the site or retry.
 
+## File picker
+
+Wolvic patch 0114 replaces the upload list with a 1040 × 680 native gallery in tabs, worlds and the Agents menu. **Grid** shows three columns with 175 dp tall previews. **Large** shows two with 268 dp tall previews. Images fit inside their tiles without a square crop. The name, modification time when available, clip duration and file size distinguish similar items.
+
+Press a tile to select it, then **Choose** to return the selection to the requesting page. With single selection, another tile replaces the first. With multiple selection, files are returned in selection order. Pressing a selected tile clears it. **Headset files** opens the system picker as a separate way to choose. **Cancel** dismisses the request.
+
+The gallery retains the existing media permission and site file filters. It lists readable captures and downloads newest first. The browser loads previews on two workers and drops obsolete requests as views are recycled. It adds no persistent thumbnail cache.
+
+On a headset, test single and multiple selection, long filenames, portrait photos, screenshots and recordings. Switch sizes after scrolling, then cancel and reopen. Check a denied media permission, system picker return, controller hover and scroll, and returning focus to the Agents composer. Use a test page and disposable files for confirmation checks.
+
 ## Device acceptance checks
 
 Use a separate test build and test identity. This patch has no physical headset qualification yet.
