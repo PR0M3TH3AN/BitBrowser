@@ -1,0 +1,1625 @@
+From a48935629826d886d8a5727a66e2ca7700d6619a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 16:40:23 -0500
+Subject: [PATCH] BitBrowser: prompts and the trusted panel's address bar
+ follow the design guide
+
+Alerts, confirms, text, sign-in, choice, date, colour and saved-login
+prompts, the shared dialog (the Airlock, questions in VR, permissions)
+and the quick permission popup take the navy panel, Ubuntu type and ice
+primary button of docs/design.md. The address bar over a trusted panel
+takes the window's surface; Dictate is its primary action and shows as
+selected while listening.
+
+The panels asked in VR are as tall as what they say. The Airlock's line
+about what goes with you follows its tick box and it gives the world's
+picture room. Buttons sit centred everywhere. The Agents bar says what
+Dictate will do, and the padlock is a line icon.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/widgets/AirlockWidget.java      | 35 +++++++++--
+ .../wolvic/ui/widgets/DoorFailedWidget.java   |  1 +
+ .../wolvic/ui/widgets/PanelAddressWidget.java | 63 ++++++++++++-------
+ .../igalia/wolvic/ui/widgets/PromptFit.java   | 42 +++++++++++++
+ .../wolvic/ui/widgets/VrQuestionWidget.java   |  1 +
+ .../widgets/prompts/ChoicePromptWidget.java   |  2 +-
+ .../main/res/color/bb_prompt_primary_text.xml |  6 ++
+ .../main/res/drawable/bb_prompt_primary.xml   | 36 +++++++++++
+ .../res/drawable/prompt_item_check_color.xml  | 12 ++--
+ .../res/drawable/prompt_item_selected.xml     | 10 +--
+ .../res/drawable/prompt_item_text_color.xml   |  6 +-
+ app/src/main/res/layout/prompt_alert.xml      | 19 +++---
+ app/src/main/res/layout/prompt_auth.xml       | 43 ++++++++-----
+ app/src/main/res/layout/prompt_choice.xml     | 28 ++++++---
+ .../main/res/layout/prompt_choice_item.xml    |  4 +-
+ app/src/main/res/layout/prompt_color.xml      | 23 ++++---
+ app/src/main/res/layout/prompt_confirm.xml    | 29 ++++++---
+ app/src/main/res/layout/prompt_datetime.xml   | 29 +++++----
+ app/src/main/res/layout/prompt_dialog.xml     | 37 ++++++-----
+ app/src/main/res/layout/prompt_save_login.xml | 38 ++++++-----
+ .../main/res/layout/prompt_select_login.xml   | 16 ++---
+ .../res/layout/prompt_select_login_item.xml   |  7 ++-
+ app/src/main/res/layout/prompt_text.xml       | 32 ++++++----
+ .../res/layout/quick_permission_dialog.xml    |  7 ++-
+ app/src/main/res/values/dimen.xml             |  2 +-
+ app/src/main/res/values/strings.xml           |  7 ++-
+ 26 files changed, 373 insertions(+), 162 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/PromptFit.java
+ create mode 100644 app/src/main/res/color/bb_prompt_primary_text.xml
+ create mode 100644 app/src/main/res/drawable/bb_prompt_primary.xml
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+index 01ad0eb..0001359 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AirlockWidget.java
+@@ -55,6 +55,8 @@ public class AirlockWidget extends UIWidget {
+ 
+     private static final float WIDTH_METERS = 0.7f;
+     private static final float DISTANCE_METERS = 1.2f;
++    /** The world's own picture, large enough to help someone decide. */
++    private static final int PICTURE_DP = 120;
+ 
+     private PromptDialogBinding mBinding;
+     private @Nullable NswpDoor mDoor;
+@@ -161,6 +163,7 @@ public class AirlockWidget extends UIWidget {
+         mBlock = com.igalia.wolvic.utils.BitBrowserBlockLists.Block.NONE;
+         mBlockHtml = "";
+         startCountdownIfApproved(aDoor);
++        fit();
+         watchBlockLists(aDoor);
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+@@ -169,6 +172,11 @@ public class AirlockWidget extends UIWidget {
+         Log.i(LOGTAG, "airlock open: " + (aDoor.isOpenable() ? aDoor.url : aDoor.error));
+     }
+ 
++    /** As tall as what it says, with room for a line about the block lists. */
++    private void fit() {
++        mWidgetPlacement.height = PromptFit.fit(mBinding.getRoot(), 240, 520, 24);
++    }
++
+     /**
+      * BitBrowser's default: one place, not many sites. A door that checks out opens with no
+      * panel, carrying what the visitor's sharing setting allows (a spatial web site's, by
+@@ -279,6 +287,10 @@ public class AirlockWidget extends UIWidget {
+                 stopCountdown();
+                 mBinding.leftButton.setText(R.string.bitbrowser_airlock_go_back);
+                 mBinding.rightButton.setText(R.string.bitbrowser_airlock_go_anyway);
++                // A warning is seen without scrolling; the buttons have changed their words anyway.
++                renderBody();
++                fit();
++                mWidgetManager.updateWidget(this);
+                 Log.i(LOGTAG, "airlock: the operators' lists name this " + block.name().toLowerCase(java.util.Locale.ROOT));
+             }
+         }
+@@ -326,9 +338,17 @@ public class AirlockWidget extends UIWidget {
+         }
+         com.igalia.wolvic.utils.BitBrowserDoorCard.Picture picture = card.shownPicture();
+         if (picture != null) {
++            // The picture's room is kept from the start, so nothing moves when it comes.
++            mBinding.icon.setImageDrawable(null);
++            mBinding.imageContainer.getLayoutParams().height = WidgetPlacement.convertDpToPixel(getContext(), PICTURE_DP);
++            mBinding.imageContainer.setVisibility(VISIBLE);
+             com.igalia.wolvic.utils.BitBrowserDoorCard.load(picture, bitmap -> {
+                 // Only for the door still shown.
+-                if (bitmap == null || opening != mCardOpening || mDoor != aDoor) {
++                if (opening != mCardOpening || mDoor != aDoor) {
++                    return;
++                }
++                if (bitmap == null) {
++                    mBinding.imageContainer.setVisibility(GONE);
+                     return;
+                 }
+                 mBinding.icon.setImageBitmap(bitmap);
+@@ -474,8 +494,7 @@ public class AirlockWidget extends UIWidget {
+         }
+         mBinding.checkboxContainer.setVisibility(VISIBLE);
+         mBinding.descriptionContainer.setVisibility(VISIBLE);
+-        String what = getContext().getString(R.string.bitbrowser_airlock_share_what,
+-                TextUtils.join(", ", carriedWords(aDoor.carried)));
++        String what = TextUtils.join(", ", carriedWords(aDoor.carried));
+         int choice = SettingsStore.getInstance(getContext()).getBitBrowserShare();
+         if (choice == NswpArrival.SHARE_EVERY_SITE) {
+             setShareBox(true, what, R.string.bitbrowser_airlock_share_everywhere);
+@@ -500,14 +519,22 @@ public class AirlockWidget extends UIWidget {
+         }
+     }
+ 
++    /** What is true for the box as it stands. */
++    private String shareLine(boolean checked, @NonNull String what) {
++        return checked ? getContext().getString(R.string.bitbrowser_airlock_share_what, what)
++                : getContext().getString(R.string.bitbrowser_airlock_share_nothing);
++    }
++
+     private void setShareBox(boolean checked, @NonNull String what, int note) {
+         mBinding.checkbox.setOnCheckedChangeListener(null);
+         mBinding.checkbox.setChecked(checked);
+         mBinding.checkbox.setOnCheckedChangeListener((button, isChecked) -> {
+             mShareTouched = true;
+             stopCountdown();
++            // Their own choice now: the reason for the first one no longer applies.
++            mBinding.description.setText(shareLine(isChecked, what));
+         });
+-        mBinding.description.setText(what + " " + getContext().getString(note));
++        mBinding.description.setText(shareLine(checked, what) + " " + getContext().getString(note));
+     }
+ 
+     /** Plain words for what the visitor would bring, from the engine's cleaned JSON. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/DoorFailedWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/DoorFailedWidget.java
+index 084ab7a..8e1cda7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/DoorFailedWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/DoorFailedWidget.java
+@@ -85,6 +85,7 @@ public class DoorFailedWidget extends UIWidget {
+                 ? R.string.bitbrowser_door_failed_back
+                 : R.string.bitbrowser_door_failed_leave);
+         mBinding.rightButton.setText(R.string.bitbrowser_door_failed_retry);
++        mWidgetPlacement.height = PromptFit.fit(mBinding.getRoot(), 180, 375, 0);
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(getHandle());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index f8a561a..5de1b9a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -1,7 +1,6 @@
+ package com.igalia.wolvic.ui.widgets;
+ 
+ import android.content.Context;
+-import android.graphics.Color;
+ import android.graphics.Typeface;
+ import android.net.Uri;
+ import android.text.SpannableStringBuilder;
+@@ -14,10 +13,11 @@ import android.view.Gravity;
+ import android.widget.TextView;
+ import android.widget.Button;
+ 
+-import com.igalia.wolvic.browser.BitBrowserPlace;
++import com.igalia.wolvic.R;
+ import com.igalia.wolvic.utils.BitBrowserAgents;
+ 
+ import androidx.annotation.Nullable;
++import androidx.core.content.res.ResourcesCompat;
+ 
+ /**
+  * BitBrowser: the address of the window shown as a panel over a VR session,
+@@ -34,18 +34,22 @@ public class PanelAddressWidget extends UIWidget {
+ 
+     public PanelAddressWidget(Context aContext) {
+         super(aContext);
++        // The look is docs/design.md's: the window's own surface, with its controls on it.
++        Typeface font = ResourcesCompat.getFont(aContext, R.font.bb_ubuntu);
+         mText = new TextView(aContext);
++        mText.setTypeface(font);
++        mText.setBackgroundResource(R.drawable.bb_surface);
+         mText.setSingleLine(true);
+         mText.setEllipsize(TextUtils.TruncateAt.END);
+         mText.setGravity(Gravity.CENTER_VERTICAL);
+         mText.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 18);
+-        mText.setTextColor(Color.rgb(232, 236, 242));
++        mText.setTextColor(getContext().getColor(R.color.bb_settings_text));
+         mText.setPadding(dp(14), 0, dp(14), 0);
+-        mText.setBackgroundColor(Color.rgb(16, 20, 28));
+         addView(mText, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+         mStatus = new TextView(aContext);
++        mStatus.setTypeface(font);
+         mStatus.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+-        mStatus.setTextColor(Color.rgb(203, 224, 247));
++        mStatus.setTextColor(getContext().getColor(R.color.bb_settings_soft));
+         mStatus.setGravity(Gravity.CENTER);
+         mStatus.setSingleLine(true);
+         mStatus.setEllipsize(TextUtils.TruncateAt.END);
+@@ -55,6 +59,7 @@ public class PanelAddressWidget extends UIWidget {
+         addView(mStatus, status);
+ 
+         mDictate = new Button(aContext);
++        mDictate.setTypeface(font, Typeface.BOLD);
+         mDictate.setFocusable(false); // The panel editor must retain its input connection.
+         mDictate.setAllCaps(false);
+         mDictate.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 17);
+@@ -64,22 +69,27 @@ public class PanelAddressWidget extends UIWidget {
+             KeyboardWidget keyboard = mWidgetManager.getKeyboard();
+             if (keyboard != null) keyboard.togglePanelDictation(this);
+         });
+-        LayoutParams dictate = new LayoutParams(dp(134), LayoutParams.MATCH_PARENT, Gravity.END);
+-        dictate.setMarginEnd(dp(104));
++        LayoutParams dictate = new LayoutParams(dp(128), LayoutParams.MATCH_PARENT, Gravity.END);
++        dictate.setMargins(0, dp(3), 0, dp(3));
++        dictate.setMarginEnd(dp(108));
+         addView(mDictate, dictate);
+         mActions=new Button(aContext);
++        mActions.setTypeface(font, Typeface.BOLD);
+         mActions.setFocusable(false);
+         mActions.setText("Menu");
+         mActions.setTextSize(TypedValue.COMPLEX_UNIT_DIP,17);
+         mActions.setAllCaps(false);
+         mActions.setPadding(0,0,0,0);
+-        mActions.setBackgroundColor(Color.rgb(23,40,66));
+-        mActions.setTextColor(Color.rgb(101,229,255));
++        mActions.setBackgroundResource(R.drawable.bb_control_bg);
++        mActions.setTextColor(getContext().getColorStateList(R.color.bb_control));
+         mActions.setOnClickListener(v -> {
+             if(mWidgetManager.getKeyboard()!=null) mWidgetManager.getKeyboard().cancelPanelDictation();
+             ((com.igalia.wolvic.VRBrowserActivity)getContext()).openPanelActions();
+         });
+-        addView(mActions,new LayoutParams(dp(104),LayoutParams.MATCH_PARENT,Gravity.END));
++        LayoutParams actions = new LayoutParams(dp(100), LayoutParams.MATCH_PARENT, Gravity.END);
++        actions.setMargins(0, dp(3), 0, dp(3));
++        actions.setMarginEnd(dp(4));
++        addView(mActions, actions);
+     }
+ 
+     boolean offersDictation() {
+@@ -89,20 +99,18 @@ public class PanelAddressWidget extends UIWidget {
+     void voiceStatus(String text, boolean listening) {
+         mStatus.setText(text);
+         mDictate.setText(listening ? "Cancel" : "Dictate");
+-        mDictate.setTextColor(Color.rgb(12, 29, 50));
+-        mDictate.setBackgroundColor(listening ? Color.rgb(255, 197, 124) : Color.rgb(114, 226, 255));
++        // Listening shows as the selected state; the status text beside it says so in words.
++        mDictate.setBackgroundResource(listening ? R.drawable.bb_window_selected : R.drawable.bb_prompt_primary);
++        mDictate.setTextColor(getContext().getColorStateList(
++                listening ? R.color.bb_control : R.color.bb_prompt_primary_text));
+     }
+ 
+     void reportMic() {
+         if (!mAgents) return;
+-        String url = BitBrowserAgents.panelUrl();
+-        BitBrowserPlace.Decision web = BitBrowserPlace.decide(BitBrowserPlace.contains(url),
+-                BitBrowserPlace.placeMicAnswer(getContext()),
+-                BitBrowserPlace.siteAnswer(getContext(), "mic", url));
+-        String saved = web == BitBrowserPlace.Decision.GRANT ? "allowed"
+-                : web == BitBrowserPlace.Decision.REJECT ? "blocked" : "ask";
+-        boolean app = mWidgetManager.isPermissionGranted(android.Manifest.permission.RECORD_AUDIO);
+-        voiceStatus("App mic: " + (app ? "allowed" : "not granted") + "   ·   Site mic setting: " + saved, false);
++        // What pressing Dictate will do. The page's own microphone answer has no part in it.
++        voiceStatus(mWidgetManager.isPermissionGranted(android.Manifest.permission.RECORD_AUDIO)
++                ? "Select a text field, then press Dictate"
++                : "Dictate needs microphone access in Quest settings", false);
+     }
+ 
+     private int dp(int aDp) {
+@@ -134,6 +142,7 @@ public class PanelAddressWidget extends UIWidget {
+     }
+ 
+     public void setAddress(@Nullable String aUrl) {
++        boolean lock = false;
+         SpannableStringBuilder b = new SpannableStringBuilder();
+         Uri uri = aUrl != null ? Uri.parse(aUrl) : null;
+         String scheme = uri != null ? uri.getScheme() : null;
+@@ -142,7 +151,8 @@ public class PanelAddressWidget extends UIWidget {
+             b.append(aUrl != null ? aUrl : "");
+         } else {
+             boolean secure = "https".equals(scheme);
+-            b.append(secure ? "🔒 " : "Not secure  ");
++            b.append(secure ? "" : "Not secure  ");
++            lock = secure;
+             int start = b.length();
+             b.append(host);
+             // wolvic 0076: the whole origin, so a page on another port can't pass for the site.
+@@ -154,11 +164,20 @@ public class PanelAddressWidget extends UIWidget {
+             if (rest != null && !rest.isEmpty() && !rest.equals("/")) {
+                 int s = b.length();
+                 b.append(rest);
+-                b.setSpan(new ForegroundColorSpan(Color.rgb(154, 164, 178)), s, b.length(),
++                b.setSpan(new ForegroundColorSpan(getContext().getColor(R.color.bb_settings_soft)), s, b.length(),
+                         Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+             }
+         }
+         mText.setText(b);
++        android.graphics.drawable.Drawable icon = lock ? getContext().getDrawable(R.drawable.bb_lock) : null;
++        if (icon != null) {
++            icon = icon.mutate();
++            icon.setTint(getContext().getColor(R.color.bb_settings_soft));
++            icon.setBounds(0, 0, dp(20), dp(20));
++        }
++        mText.setCompoundDrawablePadding(dp(8));
++        mText.setCompoundDrawablesRelative(icon, null, null, null);
++        mText.setContentDescription(lock ? "Secure, " + b : null);
+         ServicePanel service = ServicePanel.forAddress(aUrl,
+                 com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL, BitBrowserAgents.PANEL_URL);
+         switch (service) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PromptFit.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PromptFit.java
+new file mode 100644
+index 0000000..fa252eb
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PromptFit.java
+@@ -0,0 +1,42 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.ui.widgets;
++
++import android.view.View;
++import android.view.ViewGroup;
++
++import androidx.annotation.NonNull;
++
++/**
++ * BitBrowser (wolvic 0115): the height a question's panel ({@code prompt_dialog}) needs for what it
++ * says, so that it has no empty middle. Asked once as it opens: a panel that changes size while a
++ * controller points at it moves its buttons. What comes later scrolls in the body.
++ */
++final class PromptFit {
++    private PromptFit() {}
++
++    /** Sizes the panel to its content, between the two heights, and returns its height in dp. */
++    static int fit(@NonNull View panel, int leastDp, int mostDp, int spareDp) {
++        ViewGroup root = (ViewGroup) panel;
++        float density = root.getResources().getDisplayMetrics().density;
++        int needed = root.getPaddingTop() + root.getPaddingBottom() + Math.round(spareDp * density);
++        for (int i = 0; i < root.getChildCount(); i++) {
++            View child = root.getChildAt(i);
++            ViewGroup.MarginLayoutParams lp = (ViewGroup.MarginLayoutParams) child.getLayoutParams();
++            // The back button sits beside the title, not above it.
++            if (child.getVisibility() == View.GONE || child.getId() == com.igalia.wolvic.R.id.backButton) {
++                continue;
++            }
++            child.measure(View.MeasureSpec.makeMeasureSpec(lp.width, View.MeasureSpec.EXACTLY),
++                    lp.height > 0 ? View.MeasureSpec.makeMeasureSpec(lp.height, View.MeasureSpec.EXACTLY)
++                            : View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
++            needed += child.getMeasuredHeight() + lp.topMargin + lp.bottomMargin;
++        }
++        int dp = Math.max(leastDp, Math.min(mostDp, (int) Math.ceil(needed / density)));
++        root.getLayoutParams().height = Math.round(dp * density);
++        root.requestLayout();
++        return dp;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrQuestionWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrQuestionWidget.java
+index a3399b7..e88fbd3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrQuestionWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrQuestionWidget.java
+@@ -90,6 +90,7 @@ public class VrQuestionWidget extends UIWidget {
+         } else {
+             mBinding.rightButton.setVisibility(GONE);
+         }
++        mWidgetPlacement.height = PromptFit.fit(mBinding.getRoot(), 180, 375, 0);
+         show(REQUEST_FOCUS);
+         if (mWidgetManager != null) {
+             mWidgetManager.setImmersivePanel(getHandle());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/ChoicePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/ChoicePromptWidget.java
+index a9b34c3..d92ca95 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/ChoicePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/ChoicePromptWidget.java
+@@ -315,7 +315,7 @@ public class ChoicePromptWidget extends PromptWidget {
+                     view.setHovered(false);
+                     label.setHovered(false);
+                     check.setHovered(false);
+-                    view.setBackgroundColor(getContext().getColor(R.color.void_color));
++                    view.setBackgroundResource(0);
+                     return true;
+             }
+ 
+diff --git a/app/src/main/res/color/bb_prompt_primary_text.xml b/app/src/main/res/color/bb_prompt_primary_text.xml
+new file mode 100644
+index 0000000..1240882
+--- /dev/null
++++ b/app/src/main/res/color/bb_prompt_primary_text.xml
+@@ -0,0 +1,6 @@
++<?xml version="1.0" encoding="utf-8"?>
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_enabled="false" android:color="#8296B0" />
++    <item android:state_pressed="true" android:color="@color/bb_settings_text" />
++    <item android:color="#052038" />
++</selector>
+diff --git a/app/src/main/res/drawable/bb_prompt_primary.xml b/app/src/main/res/drawable/bb_prompt_primary.xml
+new file mode 100644
+index 0000000..fcf499f
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_prompt_primary.xml
+@@ -0,0 +1,36 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- BitBrowser: a prompt's one main action, as docs/design.md draws a primary button. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_enabled="false">
++        <shape android:shape="rectangle">
++            <solid android:color="@color/bb_settings_ink" />
++            <stroke android:width="1dp" android:color="@color/bb_settings_line" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++    <item android:state_pressed="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#4481A1" />
++            <stroke android:width="1dp" android:color="@color/bb_settings_ice" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++    <item android:state_hovered="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#A3F4FF" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++    <item android:state_focused="true">
++        <shape android:shape="rectangle">
++            <solid android:color="#A3F4FF" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++    <item>
++        <shape android:shape="rectangle">
++            <solid android:color="@color/bb_settings_ice" />
++            <corners android:radius="10dp" />
++        </shape>
++    </item>
++</selector>
+diff --git a/app/src/main/res/drawable/prompt_item_check_color.xml b/app/src/main/res/drawable/prompt_item_check_color.xml
+index b207801..a53ad05 100644
+--- a/app/src/main/res/drawable/prompt_item_check_color.xml
++++ b/app/src/main/res/drawable/prompt_item_check_color.xml
+@@ -3,37 +3,37 @@
+     <item android:state_pressed="true" android:state_hovered="false">
+         <vector android:height="24dp" android:viewportHeight="200"
+                 android:viewportWidth="200" android:width="24dp">
+-            <path android:fillColor="@color/fog" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
++            <path android:fillColor="@color/bb_settings_ice" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
+         </vector>
+     </item>
+     <item android:state_checked="false" android:state_hovered="true" android:state_pressed="false">
+         <vector android:height="24dp" android:viewportHeight="200"
+                 android:viewportWidth="200" android:width="24dp">
+-            <path android:fillColor="@color/fog" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
++            <path android:fillColor="@color/bb_settings_soft" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
+         </vector>
+     </item>
+     <item android:state_checked="true" android:state_hovered="true" android:state_pressed="false">
+         <vector android:height="24dp" android:viewportHeight="200"
+                 android:viewportWidth="200" android:width="24dp">
+-            <path android:fillColor="@color/void_color" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
++            <path android:fillColor="@color/bb_settings_ice" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
+         </vector>
+     </item>
+     <item android:state_enabled="false">
+         <vector android:height="24dp" android:viewportHeight="200"
+                 android:viewportWidth="200" android:width="24dp">
+-            <path android:fillColor="@color/iron" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
++            <path android:fillColor="@color/bb_settings_soft" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
+         </vector>
+     </item>
+     <item android:state_checked="false">
+         <vector android:height="24dp" android:viewportHeight="200"
+                 android:viewportWidth="200" android:width="24dp">
+-            <path android:fillColor="@color/void_color" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
++            <path android:fillColor="@android:color/transparent" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
+         </vector>
+     </item>
+     <item android:state_checked="true">
+         <vector android:height="24dp" android:viewportHeight="200"
+                 android:viewportWidth="200" android:width="24dp">
+-            <path android:fillColor="@color/fog" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
++            <path android:fillColor="@color/bb_settings_ice" android:fillType="evenOdd" android:pathData="M41.57,110.36c-5.36,-8.11 19.78,-23 25,-12.92 5.7,11.09 13,21.31 18.93,27.33 17.22,-28.24 37.69,-65.12 58.25,-81.64 10,-8 19.55,7 13.6,12.89 -26.21,26.12 -50,68.16 -60.76,97.57 -2.54,6.94 -15,8 -21.88,0 -9.44,-11 -23.43,-28.56 -33.13,-43.23Z"/>
+         </vector>
+     </item>
+ </selector>
+\ No newline at end of file
+diff --git a/app/src/main/res/drawable/prompt_item_selected.xml b/app/src/main/res/drawable/prompt_item_selected.xml
+index 1ba5225..abbdd62 100644
+--- a/app/src/main/res/drawable/prompt_item_selected.xml
++++ b/app/src/main/res/drawable/prompt_item_selected.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<shape xmlns:android="http://schemas.android.com/apk/res/android"
+-       android:shape="rectangle">
+-    <corners android:radius="32dp" />
+-    <solid android:color="@color/fog"/>
+- </shape>
+\ No newline at end of file
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <solid android:color="@color/bb_settings_on" />
++    <stroke android:width="1dp" android:color="@color/bb_settings_ice" />
++    <corners android:radius="10dp" />
++</shape>
+diff --git a/app/src/main/res/drawable/prompt_item_text_color.xml b/app/src/main/res/drawable/prompt_item_text_color.xml
+index 20c3b80..a768bbf 100644
+--- a/app/src/main/res/drawable/prompt_item_text_color.xml
++++ b/app/src/main/res/drawable/prompt_item_text_color.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <selector xmlns:android="http://schemas.android.com/apk/res/android">
+-    <item android:state_hovered="true" android:color="@color/void_color"/>
+-    <item android:state_enabled="false" android:color="@color/iron"/>
+-    <item android:color="@color/white"/>
++    <item android:state_hovered="true" android:color="@color/bb_settings_text"/>
++    <item android:state_enabled="false" android:color="@color/bb_settings_soft"/>
++    <item android:color="@color/bb_settings_text"/>
+ </selector>
+\ No newline at end of file
+diff --git a/app/src/main/res/layout/prompt_alert.xml b/app/src/main/res/layout/prompt_alert.xml
+index e3361f6..eefdaef 100644
+--- a/app/src/main/res/layout/prompt_alert.xml
++++ b/app/src/main/res/layout/prompt_alert.xml
+@@ -4,7 +4,7 @@
+     xmlns:tools="http://schemas.android.com/tools"
+     android:layout_width="match_parent"
+     android:layout_height="wrap_content"
+-    android:background="@drawable/prompt_background">
++    android:background="@drawable/bb_settings_panel">
+ 
+     <LinearLayout
+         android:id="@+id/layoutAlertMessages"
+@@ -16,12 +16,13 @@
+         app:layout_constraintStart_toStartOf="parent"
+         app:layout_constraintTop_toTopOf="parent">
+         <TextView
++            android:fontFamily="@font/bb_ubuntu"
+             android:id="@+id/alertTitle"
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+             android:layout_gravity="center_horizontal"
+             android:layout_marginStart="20dp"
+-            android:layout_marginTop="10dp"
++            android:layout_marginTop="18dp"
+             android:layout_marginEnd="20dp"
+             android:layout_marginBottom="10dp"
+             android:layout_weight="7"
+@@ -29,7 +30,7 @@
+             android:gravity="center_horizontal"
+             android:maxLines="2"
+             android:minLines="1"
+-            android:textColor="@color/fog"
++            android:textColor="@color/bb_settings_text"
+             android:textSize="@dimen/text_bigger_size"
+             android:textStyle="bold"
+             app:layout_constraintBottom_toTopOf="@id/bodyContainer"
+@@ -52,6 +53,8 @@
+             app:layout_constraintTop_toBottomOf="@+id/alertTitle">
+ 
+             <TextView
++                android:textColor="@color/bb_settings_text"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/alertMessage"
+                 android:layout_width="match_parent"
+                 android:layout_height="wrap_content"
+@@ -69,18 +72,20 @@
+         android:id="@+id/positiveButton"
+         android:layout_width="wrap_content"
+         android:layout_height="wrap_content"
+-        android:layout_marginEnd="16dp"
+         android:layout_marginBottom="20dp"
+-        android:background="@drawable/dialog_highlighted_button_background"
+-        android:fontFamily="sans-serif"
++        android:background="@drawable/bb_prompt_primary"
++        android:textAllCaps="false"
++        android:fontFamily="@font/bb_ubuntu"
++        android:minHeight="44dp"
+         android:minWidth="120dp"
+         android:padding="10dp"
+         android:scaleType="fitCenter"
+         android:text="@string/ok_button"
+-        android:textColor="@drawable/prompt_button_text_color"
++        android:textColor="@color/bb_prompt_primary_text"
+         android:textStyle="bold"
+         app:layout_constraintBottom_toBottomOf="parent"
+         app:layout_constraintEnd_toEndOf="parent"
++        app:layout_constraintStart_toStartOf="parent"
+         app:layout_constraintTop_toBottomOf="@id/layoutAlertMessages"
+         app:layout_constraintTop_toTopOf="parent"
+         app:layout_constraintVertical_bias="1.0" />
+diff --git a/app/src/main/res/layout/prompt_auth.xml b/app/src/main/res/layout/prompt_auth.xml
+index 491f7a5..85ee500 100644
+--- a/app/src/main/res/layout/prompt_auth.xml
++++ b/app/src/main/res/layout/prompt_auth.xml
+@@ -9,9 +9,10 @@
+         android:id="@+id/layout"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+-        android:background="@drawable/prompt_background">
++        android:background="@drawable/bb_settings_panel">
+ 
+         <TextView
++            android:fontFamily="@font/bb_ubuntu"
+             android:id="@+id/textTitle"
+             android:layout_width="0dp"
+             android:layout_height="wrap_content"
+@@ -22,7 +23,7 @@
+             android:gravity="center_horizontal"
+             android:maxLines="2"
+             android:minLines="1"
+-            android:textColor="@color/fog"
++            android:textColor="@color/bb_settings_text"
+             android:textSize="@dimen/text_bigger_size"
+             android:textStyle="bold"
+             app:layout_constraintEnd_toEndOf="parent"
+@@ -31,6 +32,8 @@
+             tools:text="Title" />
+ 
+         <TextView
++            android:textColor="@color/bb_settings_text"
++            android:fontFamily="@font/bb_ubuntu"
+             android:id="@+id/textMessage"
+             android:layout_width="0dp"
+             android:layout_height="wrap_content"
+@@ -68,6 +71,8 @@
+                     android:orientation="horizontal">
+ 
+                     <TextView
++                        android:fontFamily="@font/bb_ubuntu"
++                        android:textColor="@color/bb_settings_text"
+                         android:id="@+id/authUsernameLabel"
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+@@ -81,12 +86,12 @@
+ 
+                     <com.igalia.wolvic.ui.views.settings.SettingsEditText
+                         android:id="@+id/authUsername"
+-                        style="@style/settingsEdit"
++                        style="@style/BitSettingsEdit"
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+                         android:layout_marginStart="5dp"
+                         android:layout_weight="1"
+-                        app:highlightedTextColor="@color/fog" />
++                        app:highlightedTextColor="@color/bb_settings_text" />
+                 </LinearLayout>
+ 
+ 
+@@ -96,6 +101,8 @@
+                     android:orientation="horizontal">
+ 
+                     <TextView
++                        android:fontFamily="@font/bb_ubuntu"
++                        android:textColor="@color/bb_settings_text"
+                         android:id="@+id/authPasswordLabel"
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+@@ -109,13 +116,13 @@
+ 
+                     <com.igalia.wolvic.ui.views.settings.SettingsEditText
+                         android:id="@+id/authPassword"
+-                        style="@style/settingsEdit"
++                        style="@style/BitSettingsEdit"
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+                         android:layout_marginStart="5dp"
+                         android:layout_weight="1"
+                         android:inputType="textPassword"
+-                        app:highlightedTextColor="@color/fog" />
++                        app:highlightedTextColor="@color/bb_settings_text" />
+ 
+                 </LinearLayout>
+ 
+@@ -128,6 +135,8 @@
+                 android:orientation="horizontal">
+ 
+                 <TextView
++                    android:fontFamily="@font/bb_ubuntu"
++                        android:textColor="@color/bb_settings_text"
+                     android:layout_width="110dp"
+                     android:layout_height="wrap_content"
+                     android:gravity="top|end"
+@@ -137,6 +146,7 @@
+                 <CheckBox
+                     android:id="@+id/showPasswordCheckbox"
+                     style="@style/checkbox"
++                    android:fontFamily="@font/bb_ubuntu"
+                     android:layout_marginStart="5dp" />
+ 
+             </LinearLayout>
+@@ -149,8 +159,6 @@
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+             android:layout_marginBottom="20dp"
+-            android:layout_marginEnd="20dp"
+-            android:layout_marginStart="20dp"
+             android:orientation="horizontal"
+             app:layout_constraintBottom_toBottomOf="parent"
+             app:layout_constraintEnd_toEndOf="parent"
+@@ -161,30 +169,37 @@
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+                 android:layout_marginEnd="10dp"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_settings_button"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
++                android:minHeight="44dp"
+                 android:minWidth="120dp"
+                 android:padding="10dp"
+                 android:scaleType="fitCenter"
+                 android:text="@string/cancel_button"
+-                android:textColor="@drawable/prompt_button_text_color"
++                android:textColor="@color/bb_settings_action"
+                 android:textStyle="bold"
+                 app:layout_constraintEnd_toStartOf="@+id/positiveButton"
++                app:layout_constraintHorizontal_chainStyle="packed"
++                app:layout_constraintStart_toStartOf="parent"
+                 app:layout_constraintTop_toTopOf="parent" />
+ 
+             <Button
+                 android:id="@+id/positiveButton"
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+-                android:background="@drawable/dialog_highlighted_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_prompt_primary"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
++                android:minHeight="44dp"
+                 android:minWidth="120dp"
+                 android:padding="10dp"
+                 android:scaleType="fitCenter"
+                 android:text="@string/ok_button"
+-                android:textColor="@drawable/prompt_button_text_color"
++                android:textColor="@color/bb_prompt_primary_text"
+                 android:textStyle="bold"
+                 app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toEndOf="@+id/negativeButton"
+                 app:layout_constraintTop_toTopOf="parent" />
+         </androidx.constraintlayout.widget.ConstraintLayout>
+     </androidx.constraintlayout.widget.ConstraintLayout>
+diff --git a/app/src/main/res/layout/prompt_choice.xml b/app/src/main/res/layout/prompt_choice.xml
+index 57621aa..ce3771b 100644
+--- a/app/src/main/res/layout/prompt_choice.xml
++++ b/app/src/main/res/layout/prompt_choice.xml
+@@ -5,10 +5,11 @@
+     android:id="@+id/layout"
+     android:layout_width="match_parent"
+     android:layout_height="wrap_content"
+-    android:background="@drawable/prompt_background"
++    android:background="@drawable/bb_settings_panel"
+     android:orientation="vertical">
+ 
+     <TextView
++        android:fontFamily="@font/bb_ubuntu"
+         android:id="@+id/promptTitle"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+@@ -20,7 +21,7 @@
+         android:gravity="center_horizontal"
+         android:maxLines="2"
+         android:minLines="1"
+-        android:textColor="@color/fog"
++        android:textColor="@color/bb_settings_text"
+         android:textSize="@dimen/text_bigger_size"
+         android:textStyle="bold"
+         app:layout_constraintEnd_toEndOf="parent"
+@@ -29,6 +30,8 @@
+         tools:text="Title" />
+ 
+     <TextView
++        android:textColor="@color/bb_settings_text"
++        android:fontFamily="@font/bb_ubuntu"
+         android:id="@+id/promptMessage"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+@@ -63,8 +66,6 @@
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+         android:layout_marginTop="10dp"
+-        android:layout_marginEnd="20dp"
+-        android:layout_marginStart="20dp"
+         android:layout_marginBottom="20dp"
+         android:orientation="horizontal"
+         app:layout_constraintBottom_toBottomOf="parent"
+@@ -77,30 +78,37 @@
+             android:layout_width="wrap_content"
+             android:layout_height="wrap_content"
+             android:layout_marginEnd="10dp"
+-            android:background="@drawable/dialog_regular_button_background"
+-            android:fontFamily="sans-serif"
++            android:background="@drawable/bb_settings_button"
++            android:textAllCaps="false"
++            android:fontFamily="@font/bb_ubuntu"
++            android:minHeight="44dp"
+             android:minWidth="120dp"
+             android:padding="10dp"
+             android:scaleType="fitCenter"
+             android:text="@string/cancel_button"
+-            android:textColor="@drawable/prompt_button_text_color"
++            android:textColor="@color/bb_settings_action"
+             android:textStyle="bold"
+             app:layout_constraintEnd_toStartOf="@+id/positiveButton"
++                app:layout_constraintHorizontal_chainStyle="packed"
++                app:layout_constraintStart_toStartOf="parent"
+             app:layout_constraintTop_toTopOf="parent" />
+ 
+         <Button
+             android:id="@+id/positiveButton"
+             android:layout_width="wrap_content"
+             android:layout_height="wrap_content"
+-            android:background="@drawable/dialog_highlighted_button_background"
+-            android:fontFamily="sans-serif"
++            android:background="@drawable/bb_prompt_primary"
++            android:textAllCaps="false"
++            android:fontFamily="@font/bb_ubuntu"
++            android:minHeight="44dp"
+             android:minWidth="120dp"
+             android:padding="10dp"
+             android:scaleType="fitCenter"
+             android:text="@string/ok_button"
+-            android:textColor="@drawable/prompt_button_text_color"
++            android:textColor="@color/bb_prompt_primary_text"
+             android:textStyle="bold"
+             app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toEndOf="@+id/negativeButton"
+             app:layout_constraintTop_toTopOf="parent" />
+     </androidx.constraintlayout.widget.ConstraintLayout>
+ </LinearLayout>
+\ No newline at end of file
+diff --git a/app/src/main/res/layout/prompt_choice_item.xml b/app/src/main/res/layout/prompt_choice_item.xml
+index 25ccce5..07640a0 100644
+--- a/app/src/main/res/layout/prompt_choice_item.xml
++++ b/app/src/main/res/layout/prompt_choice_item.xml
+@@ -3,7 +3,7 @@
+     android:id="@+id/choiceItemLayoutId"
+     android:layout_width="match_parent"
+     android:layout_height="wrap_content"
+-    android:background="@color/void_color"
++    android:background="@android:color/transparent"
+     android:gravity="center_vertical"
+     android:orientation="horizontal">
+ 
+@@ -27,7 +27,7 @@
+         android:button="@drawable/radio"
+         android:clickable="false"
+         android:focusable="false"
+-        android:fontFamily="sans-serif"
++        android:fontFamily="@font/bb_ubuntu"
+         android:text=""
+         android:textColor="@drawable/prompt_item_text_color"
+         android:textSize="24sp" />
+diff --git a/app/src/main/res/layout/prompt_color.xml b/app/src/main/res/layout/prompt_color.xml
+index d14772d..ff5cd13 100644
+--- a/app/src/main/res/layout/prompt_color.xml
++++ b/app/src/main/res/layout/prompt_color.xml
+@@ -10,9 +10,10 @@
+         android:id="@+id/layout"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+-        android:background="@drawable/prompt_background">
++        android:background="@drawable/bb_settings_panel">
+ 
+         <TextView
++            android:fontFamily="@font/bb_ubuntu"
+             android:id="@+id/title"
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+@@ -41,7 +42,6 @@
+             android:id="@+id/buttonsLayout"
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+-            android:layout_marginEnd="20dp"
+             android:layout_marginBottom="20dp"
+             android:orientation="horizontal"
+             app:layout_constraintBottom_toBottomOf="parent"
+@@ -54,30 +54,37 @@
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+                 android:layout_marginEnd="10dp"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_settings_button"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
++                android:minHeight="44dp"
+                 android:minWidth="120dp"
+                 android:padding="10dp"
+                 android:scaleType="fitCenter"
+                 android:text="@string/cancel_button"
+-                android:textColor="@drawable/prompt_button_text_color"
++                android:textColor="@color/bb_settings_action"
+                 android:textStyle="bold"
+                 app:layout_constraintEnd_toStartOf="@+id/positiveButton"
++                app:layout_constraintHorizontal_chainStyle="packed"
++                app:layout_constraintStart_toStartOf="parent"
+                 app:layout_constraintTop_toTopOf="parent" />
+ 
+             <Button
+                 android:id="@+id/positiveButton"
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+-                android:background="@drawable/dialog_highlighted_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_prompt_primary"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
++                android:minHeight="44dp"
+                 android:minWidth="120dp"
+                 android:padding="10dp"
+                 android:scaleType="fitCenter"
+                 android:text="@string/ok_button"
+-                android:textColor="@drawable/prompt_button_text_color"
++                android:textColor="@color/bb_prompt_primary_text"
+                 android:textStyle="bold"
+                 app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toEndOf="@+id/negativeButton"
+                 app:layout_constraintTop_toTopOf="parent" />
+         </androidx.constraintlayout.widget.ConstraintLayout>
+     </androidx.constraintlayout.widget.ConstraintLayout>
+diff --git a/app/src/main/res/layout/prompt_confirm.xml b/app/src/main/res/layout/prompt_confirm.xml
+index cf68a0b..e11a85a 100644
+--- a/app/src/main/res/layout/prompt_confirm.xml
++++ b/app/src/main/res/layout/prompt_confirm.xml
+@@ -9,20 +9,21 @@
+         android:id="@+id/layout"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+-        android:background="@drawable/prompt_background">
++        android:background="@drawable/bb_settings_panel">
+ 
+         <TextView
++            android:fontFamily="@font/bb_ubuntu"
+             android:id="@+id/confirmTitle"
+             android:layout_width="0dp"
+             android:layout_height="wrap_content"
+             android:layout_marginStart="20dp"
+-            android:layout_marginTop="10dp"
++            android:layout_marginTop="18dp"
+             android:layout_marginEnd="20dp"
+             android:ellipsize="end"
+             android:gravity="center_horizontal"
+             android:maxLines="2"
+             android:minLines="1"
+-            android:textColor="@color/fog"
++            android:textColor="@color/bb_settings_text"
+             android:textSize="@dimen/text_bigger_size"
+             android:textStyle="bold"
+             app:layout_constraintEnd_toEndOf="parent"
+@@ -45,6 +46,8 @@
+             app:layout_constraintTop_toBottomOf="@+id/confirmTitle">
+ 
+             <TextView
++                android:textColor="@color/bb_settings_text"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/confirmMessage"
+                 android:layout_width="match_parent"
+                 android:layout_height="wrap_content"
+@@ -62,7 +65,6 @@
+             android:id="@+id/buttonsLayout"
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+-            android:layout_marginEnd="20dp"
+             android:layout_marginBottom="20dp"
+             android:orientation="horizontal"
+             app:layout_constraintBottom_toBottomOf="parent"
+@@ -75,30 +77,37 @@
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+                 android:layout_marginEnd="10dp"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_settings_button"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
++                android:minHeight="44dp"
+                 android:minWidth="120dp"
+                 android:padding="10dp"
+                 android:scaleType="fitCenter"
+                 android:text="@string/cancel_button"
+-                android:textColor="@drawable/prompt_button_text_color"
++                android:textColor="@color/bb_settings_action"
+                 android:textStyle="bold"
+                 app:layout_constraintEnd_toStartOf="@+id/positiveButton"
++                app:layout_constraintHorizontal_chainStyle="packed"
++                app:layout_constraintStart_toStartOf="parent"
+                 app:layout_constraintTop_toTopOf="parent" />
+ 
+             <Button
+                 android:id="@+id/positiveButton"
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+-                android:background="@drawable/dialog_highlighted_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_prompt_primary"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
++                android:minHeight="44dp"
+                 android:minWidth="120dp"
+                 android:padding="10dp"
+                 android:scaleType="fitCenter"
+                 android:text="@string/ok_button"
+-                android:textColor="@drawable/prompt_button_text_color"
++                android:textColor="@color/bb_prompt_primary_text"
+                 android:textStyle="bold"
+                 app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toEndOf="@+id/negativeButton"
+                 app:layout_constraintTop_toTopOf="parent" />
+         </androidx.constraintlayout.widget.ConstraintLayout>
+     </androidx.constraintlayout.widget.ConstraintLayout>
+diff --git a/app/src/main/res/layout/prompt_datetime.xml b/app/src/main/res/layout/prompt_datetime.xml
+index 639589e..1c056d6 100644
+--- a/app/src/main/res/layout/prompt_datetime.xml
++++ b/app/src/main/res/layout/prompt_datetime.xml
+@@ -25,10 +25,11 @@
+                     android:id="@+id/layout"
+                     android:layout_width="match_parent"
+                     android:layout_height="wrap_content"
+-                    android:background="@drawable/prompt_background"
++                    android:background="@drawable/bb_settings_panel"
+                     android:orientation="vertical">
+ 
+                     <TextView
++                        android:fontFamily="@font/bb_ubuntu"
+                         android:id="@+id/title"
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+@@ -43,7 +44,7 @@
+                         android:id="@+id/layout_picker"
+                         android:layout_width="match_parent"
+                         android:layout_height="wrap_content"
+-                        android:background="@drawable/prompt_background"
++                        android:background="@drawable/bb_settings_panel"
+                         android:layout_margin="20dp"
+                         android:orientation="vertical">
+ 
+@@ -88,13 +89,15 @@
+                             android:layout_width="wrap_content"
+                             android:layout_height="wrap_content"
+                             android:layout_marginStart="20dp"
+-                            android:background="@drawable/dialog_regular_button_background"
+-                            android:fontFamily="sans-serif"
++                            android:background="@drawable/bb_settings_button"
++                            android:textAllCaps="false"
++                            android:fontFamily="@font/bb_ubuntu"
++                            android:minHeight="44dp"
+                             android:minWidth="120dp"
+                             android:padding="10dp"
+                             android:scaleType="fitCenter"
+                             android:text="@string/private_clear_button"
+-                            android:textColor="@drawable/prompt_button_text_color"
++                            android:textColor="@color/bb_settings_action"
+                             android:textStyle="bold"
+                             app:layout_constraintStart_toStartOf="parent"
+                             app:layout_constraintTop_toTopOf="parent" />
+@@ -104,13 +107,15 @@
+                             android:layout_width="wrap_content"
+                             android:layout_height="wrap_content"
+                             android:layout_marginEnd="10dp"
+-                            android:background="@drawable/dialog_regular_button_background"
+-                            android:fontFamily="sans-serif"
++                            android:background="@drawable/bb_settings_button"
++                            android:textAllCaps="false"
++                            android:fontFamily="@font/bb_ubuntu"
++                            android:minHeight="44dp"
+                             android:minWidth="120dp"
+                             android:padding="10dp"
+                             android:scaleType="fitCenter"
+                             android:text="@string/cancel_button"
+-                            android:textColor="@drawable/prompt_button_text_color"
++                            android:textColor="@color/bb_settings_action"
+                             android:textStyle="bold"
+                             app:layout_constraintEnd_toStartOf="@+id/positiveButton"
+                             app:layout_constraintTop_toTopOf="parent" />
+@@ -119,13 +124,15 @@
+                             android:id="@+id/positiveButton"
+                             android:layout_width="wrap_content"
+                             android:layout_height="wrap_content"
+-                            android:background="@drawable/dialog_highlighted_button_background"
+-                            android:fontFamily="sans-serif"
++                            android:background="@drawable/bb_prompt_primary"
++                            android:textAllCaps="false"
++                            android:fontFamily="@font/bb_ubuntu"
++                            android:minHeight="44dp"
+                             android:minWidth="120dp"
+                             android:padding="10dp"
+                             android:scaleType="fitCenter"
+                             android:text="@string/ok_button"
+-                            android:textColor="@drawable/prompt_button_text_color"
++                            android:textColor="@color/bb_prompt_primary_text"
+                             android:textStyle="bold"
+                             app:layout_constraintEnd_toEndOf="parent"
+                             app:layout_constraintTop_toTopOf="parent" />
+diff --git a/app/src/main/res/layout/prompt_dialog.xml b/app/src/main/res/layout/prompt_dialog.xml
+index a1bbc0f..9d7d51b 100644
+--- a/app/src/main/res/layout/prompt_dialog.xml
++++ b/app/src/main/res/layout/prompt_dialog.xml
+@@ -5,7 +5,7 @@
+     <RelativeLayout
+         android:layout_width="@dimen/prompt_dialog_width"
+         android:layout_height="@dimen/prompt_dialog_height"
+-        android:background="@drawable/dialog_background"
++        android:background="@drawable/bb_settings_panel"
+         android:paddingStart="@dimen/prompt_dialog_padding_sides"
+         android:paddingTop="@dimen/prompt_dialog_padding_top"
+         android:paddingEnd="@dimen/prompt_dialog_padding_sides"
+@@ -18,7 +18,7 @@
+             android:layout_marginStart="-34dp"
+             android:layout_alignParentStart="true"
+             android:src="@drawable/ic_icon_back"
+-            android:tint="@color/midnight"
++            android:tint="@color/bb_settings_ice"
+             android:visibility="gone" />
+ 
+         <FrameLayout
+@@ -45,6 +45,7 @@
+             android:layout_centerHorizontal="true"
+             android:layout_marginBottom="10dp">
+             <TextView
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/title"
+                 android:layout_width="match_parent"
+                 android:layout_height="match_parent"
+@@ -53,7 +54,7 @@
+                 android:gravity="center_horizontal"
+                 android:maxLines="2"
+                 android:minLines="1"
+-                android:textColor="@color/fog"
++                android:textColor="@color/bb_settings_text"
+                 android:textSize="@dimen/text_bigger_size"
+                 android:textStyle="bold"
+                 tools:text="Title" />
+@@ -71,13 +72,14 @@
+             android:fastScrollAlwaysVisible="false">
+ 
+             <TextView
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/body"
+                 android:layout_width="match_parent"
+                 android:layout_height="match_parent"
+                 android:layout_gravity="center_horizontal"
+                 android:gravity="center_horizontal"
+-                android:textColor="@color/fog"
+-                android:textSize="@dimen/text_medium_size"
++                android:textColor="@color/bb_settings_text"
++                android:textSize="15sp"
+                 tools:text="Body" />
+         </com.igalia.wolvic.ui.views.CustomScrollView>
+ 
+@@ -90,13 +92,14 @@
+             android:layout_marginBottom="10dp">
+ 
+             <TextView
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/description"
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+                 android:layout_gravity="center_horizontal"
+                 android:gravity="center_horizontal"
+-                android:textColor="@color/rhino"
+-                android:textSize="@dimen/text_smaller_size"
++                android:textColor="@color/bb_settings_soft"
++                android:textSize="13sp"
+                 tools:text="Description" />
+         </FrameLayout>
+ 
+@@ -111,6 +114,8 @@
+             <CheckBox
+                 android:id="@+id/checkbox"
+                 style="@style/checkbox"
++                android:fontFamily="@font/bb_ubuntu"
++                android:textColor="@color/bb_settings_text"
+                 tools:text="Checkbox" />
+         </FrameLayout>
+ 
+@@ -125,24 +130,26 @@
+             <Button
+                 android:id="@+id/leftButton"
+                 android:layout_width="156dp"
+-                android:layout_height="36dp"
++                android:layout_height="44dp"
+                 android:layout_alignParentStart="true"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_settings_button"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:scaleType="fitCenter"
+-                android:textColor="@drawable/dialog_button_text_color"
++                android:textColor="@color/bb_settings_action"
+                 android:textStyle="bold"
+                 tools:text="Cancel" />
+ 
+             <Button
+                 android:id="@+id/rightButton"
+                 android:layout_width="156dp"
+-                android:layout_height="36dp"
++                android:layout_height="44dp"
+                 android:layout_alignParentEnd="true"
+-                android:background="@drawable/dialog_highlighted_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_prompt_primary"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:scaleType="fitCenter"
+-                android:textColor="@drawable/dialog_button_text_color"
++                android:textColor="@color/bb_prompt_primary_text"
+                 android:textStyle="bold"
+                 tools:text="Accept" />
+         </RelativeLayout>
+diff --git a/app/src/main/res/layout/prompt_save_login.xml b/app/src/main/res/layout/prompt_save_login.xml
+index 62710e3..3e91eec 100644
+--- a/app/src/main/res/layout/prompt_save_login.xml
++++ b/app/src/main/res/layout/prompt_save_login.xml
+@@ -12,7 +12,7 @@
+         android:id="@+id/layout"
+         android:layout_width="@dimen/autofill_dialog_width"
+         android:layout_height="@dimen/autofill_dialog_height"
+-        android:background="@drawable/dialog_background"
++        android:background="@drawable/bb_settings_panel"
+         android:paddingStart="@dimen/autofill_dialog_padding_sides"
+         android:paddingTop="@dimen/autofill_dialog_padding_top"
+         android:paddingEnd="@dimen/autofill_dialog_padding_sides"
+@@ -25,13 +25,14 @@
+             android:layout_alignParentTop="true"
+             android:layout_centerHorizontal="true">
+             <TextView
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/titleText"
+                 android:layout_width="match_parent"
+                 android:layout_height="match_parent"
+                 android:layout_gravity="center_horizontal"
+                 android:gravity="center_horizontal"
+                 android:text="@{login.origin}"
+-                android:textColor="@color/fog"
++                android:textColor="@color/bb_settings_text"
+                 android:textSize="@dimen/text_bigger_size"
+                 android:textStyle="bold"
+                 tools:text="http://mozilla.org" />
+@@ -58,13 +59,14 @@
+                     android:src="@drawable/ic_login"
+                     android:tint="@color/concrete" />
+                 <TextView
++                    android:fontFamily="@font/bb_ubuntu"
+                     android:id="@+id/subtitleText"
+                     android:layout_width="match_parent"
+                     android:layout_height="wrap_content"
+                     android:lineSpacingMultiplier="1.25"
+                     android:text="@string/autofill_dialog_save_title"
+                     android:textAlignment="textStart"
+-                    android:textColor="@color/fog"
++                    android:textColor="@color/bb_settings_text"
+                     android:textSize="@dimen/text_medium_size" />
+             </LinearLayout>
+ 
+@@ -76,15 +78,17 @@
+                 android:gravity="center_vertical"
+                 android:orientation="horizontal">
+                 <TextView
++                    android:fontFamily="@font/bb_ubuntu"
+                     android:id="@+id/usernameTitle"
+                     android:layout_width="0dp"
+                     android:layout_height="wrap_content"
+                     android:layout_weight="1"
+                     android:text="@string/autofill_dialog_save_username_text"
+                     android:textAlignment="textStart"
+-                    android:textColor="@color/fog"
++                    android:textColor="@color/bb_settings_text"
+                     android:textSize="@dimen/text_medium_size" />
+                 <TextView
++                    android:fontFamily="@font/bb_ubuntu"
+                     android:id="@+id/usernameText"
+                     android:layout_width="0dp"
+                     android:layout_height="wrap_content"
+@@ -94,7 +98,7 @@
+                     android:maxLines="1"
+                     android:text="@{login.username}"
+                     android:textAlignment="textStart"
+-                    android:textColor="@color/rhino"
++                    android:textColor="@color/bb_settings_soft"
+                     android:textSize="@dimen/text_medium_size"
+                     android:textStyle="bold"
+                     tools:text="user@mozilla.org" />
+@@ -111,15 +115,17 @@
+                 android:gravity="center_vertical"
+                 android:orientation="horizontal">
+                 <TextView
++                    android:fontFamily="@font/bb_ubuntu"
+                     android:id="@+id/passwordTitle"
+                     android:layout_width="0dp"
+                     android:layout_height="wrap_content"
+                     android:layout_weight="1"
+                     android:text="@string/autofill_dialog_save_password_text"
+                     android:textAlignment="textStart"
+-                    android:textColor="@color/fog"
++                    android:textColor="@color/bb_settings_text"
+                     android:textSize="@dimen/text_medium_size" />
+                 <TextView
++                    android:fontFamily="@font/bb_ubuntu"
+                     android:id="@+id/passwordText"
+                     android:layout_width="0dp"
+                     android:layout_height="wrap_content"
+@@ -130,7 +136,7 @@
+                     android:maxLines="1"
+                     android:text="@{login.password}"
+                     android:textAlignment="textStart"
+-                    android:textColor="@color/rhino"
++                    android:textColor="@color/bb_settings_soft"
+                     android:textSize="@dimen/text_medium_size"
+                     android:textStyle="bold" />
+ 
+@@ -159,25 +165,27 @@
+             <Button
+                 android:id="@+id/neverButton"
+                 android:layout_width="156dp"
+-                android:layout_height="36dp"
++                android:layout_height="44dp"
+                 android:layout_alignParentStart="true"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_settings_button"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:scaleType="fitCenter"
+                 android:text="@string/autofill_dialog_never_save_button_text"
+-                android:textColor="@drawable/dialog_button_text_color"
++                android:textColor="@color/bb_settings_action"
+                 android:textStyle="bold" />
+ 
+             <Button
+                 android:id="@+id/saveButton"
+                 android:layout_width="156dp"
+-                android:layout_height="36dp"
++                android:layout_height="44dp"
+                 android:layout_alignParentEnd="true"
+-                android:background="@drawable/dialog_highlighted_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_prompt_primary"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:scaleType="fitCenter"
+                 android:text="@string/autofill_dialog_save_button_text"
+-                android:textColor="@drawable/dialog_button_text_color"
++                android:textColor="@color/bb_prompt_primary_text"
+                 android:textStyle="bold" />
+         </RelativeLayout>
+     </RelativeLayout>
+diff --git a/app/src/main/res/layout/prompt_select_login.xml b/app/src/main/res/layout/prompt_select_login.xml
+index b12a77c..a1f976c 100644
+--- a/app/src/main/res/layout/prompt_select_login.xml
++++ b/app/src/main/res/layout/prompt_select_login.xml
+@@ -5,7 +5,7 @@
+         android:id="@+id/layout"
+         android:layout_width="@dimen/autofill_dialog_width"
+         android:layout_height="@dimen/autofill_dialog_height"
+-        android:background="@drawable/dialog_background"
++        android:background="@drawable/bb_settings_panel"
+         android:paddingStart="@dimen/autofill_dialog_padding_sides"
+         android:paddingTop="@dimen/autofill_dialog_padding_top"
+         android:paddingEnd="44dp"
+@@ -18,13 +18,14 @@
+             android:layout_alignParentTop="true"
+             android:layout_centerHorizontal="true">
+             <TextView
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/titleText"
+                 android:layout_width="match_parent"
+                 android:layout_height="match_parent"
+                 android:layout_gravity="center_horizontal"
+                 android:gravity="center_horizontal"
+                 android:text="@string/autofill_dialog_use_login_title_text"
+-                android:textColor="@color/fog"
++                android:textColor="@color/bb_settings_text"
+                 android:textSize="@dimen/text_bigger_size"
+                 android:textStyle="bold" />
+         </FrameLayout>
+@@ -38,7 +39,7 @@
+             android:layout_below="@id/titleContainer"
+             android:layout_marginTop="10dp"
+             android:layout_marginBottom="10dp"
+-            android:background="@color/asphalt"
++            android:background="@android:color/transparent"
+             android:contentDescription="@string/autofill_dialog_use_login_list_content_description"
+             android:fadingEdgeLength="60dp"
+             android:requiresFadingEdge="vertical"
+@@ -53,13 +54,14 @@
+             <Button
+                 android:id="@+id/settings"
+                 android:layout_width="156dp"
+-                android:layout_height="36dp"
++                android:layout_height="44dp"
+                 android:layout_alignParentEnd="true"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_settings_button"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:scaleType="fitCenter"
+                 android:text="@string/autofill_dialog_use_login_settings_button"
+-                android:textColor="@drawable/dialog_button_text_color"
++                android:textColor="@color/bb_settings_action"
+                 android:textStyle="bold" />
+         </RelativeLayout>
+     </RelativeLayout>
+diff --git a/app/src/main/res/layout/prompt_select_login_item.xml b/app/src/main/res/layout/prompt_select_login_item.xml
+index 8ad01db..cb6afcf 100644
+--- a/app/src/main/res/layout/prompt_select_login_item.xml
++++ b/app/src/main/res/layout/prompt_select_login_item.xml
+@@ -15,13 +15,13 @@
+         android:layout_width="match_parent"
+         android:layout_height="@dimen/library_item_row_height"
+         android:layout_marginEnd="20dp"
+-        android:background="@color/asphalt">
++        android:background="@android:color/transparent">
+ 
+         <RelativeLayout
+             android:id="@+id/layout"
+             android:layout_width="match_parent"
+             android:layout_height="match_parent"
+-            android:background="@drawable/autofill_item_background"
++            android:background="@drawable/bb_control_bg"
+             android:clickable="true"
+             android:focusable="true"
+             android:gravity="center_vertical"
+@@ -37,10 +37,11 @@
+                 android:layout_height="24dp"
+                 android:layout_alignParentStart="true"
+                 android:layout_centerVertical="true"
+-                android:tint="@color/concrete"
++                android:tint="@color/bb_settings_soft"
+                 android:src="@drawable/ic_login"/>
+ 
+             <TextView
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/username"
+                 style="@style/settingsText"
+                 android:layout_width="match_parent"
+diff --git a/app/src/main/res/layout/prompt_text.xml b/app/src/main/res/layout/prompt_text.xml
+index 7ce12c4..b7249ab 100644
+--- a/app/src/main/res/layout/prompt_text.xml
++++ b/app/src/main/res/layout/prompt_text.xml
+@@ -9,11 +9,12 @@
+         android:id="@+id/layout"
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+-        android:background="@drawable/prompt_background"
++        android:background="@drawable/bb_settings_panel"
+         app:layout_constraintBottom_toTopOf="@+id/promptText"
+         app:layout_constraintTop_toTopOf="@+id/promptText">
+ 
+         <TextView
++            android:fontFamily="@font/bb_ubuntu"
+             android:id="@+id/textTitle"
+             android:layout_width="0dp"
+             android:layout_height="wrap_content"
+@@ -24,7 +25,7 @@
+             android:gravity="center_horizontal"
+             android:maxLines="2"
+             android:minLines="1"
+-            android:textColor="@color/fog"
++            android:textColor="@color/bb_settings_text"
+             android:textSize="@dimen/text_bigger_size"
+             android:textStyle="bold"
+             app:layout_constraintEnd_toEndOf="parent"
+@@ -47,6 +48,8 @@
+             app:layout_constraintTop_toBottomOf="@+id/textTitle">
+ 
+             <TextView
++                android:textColor="@color/bb_settings_text"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:id="@+id/textMessage"
+                 android:layout_width="match_parent"
+                 android:layout_height="wrap_content"
+@@ -63,13 +66,13 @@
+ 
+         <com.igalia.wolvic.ui.views.settings.SettingsEditText
+             android:id="@+id/promptText"
+-            style="@style/settingsEdit"
++            style="@style/BitSettingsEdit"
+             android:layout_width="0dp"
+             android:layout_height="wrap_content"
+             android:layout_marginStart="20dp"
+             android:layout_marginTop="8dp"
+             android:layout_marginEnd="20dp"
+-            app:highlightedTextColor="@color/fog"
++            app:highlightedTextColor="@color/bb_settings_text"
+             app:layout_constraintBottom_toTopOf="@+id/buttonsLayout"
+             app:layout_constraintEnd_toEndOf="parent"
+             app:layout_constraintStart_toStartOf="parent"
+@@ -79,8 +82,6 @@
+             android:id="@+id/buttonsLayout"
+             android:layout_width="match_parent"
+             android:layout_height="wrap_content"
+-            android:layout_marginStart="20dp"
+-            android:layout_marginEnd="20dp"
+             android:layout_marginBottom="20dp"
+             android:layout_marginTop="20dp"
+             android:orientation="horizontal"
+@@ -93,30 +94,37 @@
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+                 android:layout_marginEnd="10dp"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_settings_button"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
++                android:minHeight="44dp"
+                 android:minWidth="120dp"
+                 android:padding="10dp"
+                 android:scaleType="fitCenter"
+                 android:text="@string/cancel_button"
+-                android:textColor="@drawable/prompt_button_text_color"
++                android:textColor="@color/bb_settings_action"
+                 android:textStyle="bold"
+                 app:layout_constraintEnd_toStartOf="@+id/positiveButton"
++                app:layout_constraintHorizontal_chainStyle="packed"
++                app:layout_constraintStart_toStartOf="parent"
+                 app:layout_constraintTop_toTopOf="parent" />
+ 
+             <Button
+                 android:id="@+id/positiveButton"
+                 android:layout_width="wrap_content"
+                 android:layout_height="wrap_content"
+-                android:background="@drawable/dialog_highlighted_button_background"
+-                android:fontFamily="sans-serif"
++                android:background="@drawable/bb_prompt_primary"
++                android:textAllCaps="false"
++                android:fontFamily="@font/bb_ubuntu"
++                android:minHeight="44dp"
+                 android:minWidth="120dp"
+                 android:padding="10dp"
+                 android:scaleType="fitCenter"
+                 android:text="@string/ok_button"
+-                android:textColor="@drawable/prompt_button_text_color"
++                android:textColor="@color/bb_prompt_primary_text"
+                 android:textStyle="bold"
+                 app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toEndOf="@+id/negativeButton"
+                 app:layout_constraintTop_toTopOf="parent" />
+         </androidx.constraintlayout.widget.ConstraintLayout>
+     </androidx.constraintlayout.widget.ConstraintLayout>
+diff --git a/app/src/main/res/layout/quick_permission_dialog.xml b/app/src/main/res/layout/quick_permission_dialog.xml
+index fd59c4d..c943032 100644
+--- a/app/src/main/res/layout/quick_permission_dialog.xml
++++ b/app/src/main/res/layout/quick_permission_dialog.xml
+@@ -20,7 +20,7 @@
+             android:layout_width="match_parent"
+             android:layout_height="match_parent"
+             android:layout_marginBottom="15dp"
+-            android:background="@drawable/context_menu_background">
++            android:background="@drawable/bb_settings_panel">
+             <com.igalia.wolvic.ui.views.LinkTextView
+                 android:id="@+id/message"
+                 android:layout_width="wrap_content"
+@@ -33,8 +33,9 @@
+                 android:paddingStart="20dp"
+                 android:paddingEnd="20dp"
+                 android:text="@string/webxr_permission_dialog_message"
++                android:fontFamily="@font/bb_ubuntu"
+                 android:textStyle="bold"
+-                android:textColor="@color/fog"
++                android:textColor="@color/bb_settings_text"
+                 android:textSize="@dimen/text_bigger_size" />
+             <Switch
+                 android:id="@+id/enableSwitch"
+@@ -59,7 +60,7 @@
+             <androidx.appcompat.widget.AppCompatImageView
+                 android:layout_width="30dp"
+                 android:layout_height="15dp"
+-                android:backgroundTint="@color/asphalt"
++                android:backgroundTint="@color/bb_settings_ink"
+                 android:background="@drawable/triangle"/>
+         </FrameLayout>
+     </LinearLayout>
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index 511ad5f..04d257c 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -309,7 +309,7 @@
+     <dimen name="prompt_dialog_width">450dp</dimen>
+     <dimen name="prompt_dialog_height">375dp</dimen>
+     <dimen name="prompt_dialog_padding_top">20dp</dimen>
+-    <dimen name="prompt_dialog_padding_bottom">42dp</dimen>
++    <dimen name="prompt_dialog_padding_bottom">26dp</dimen>
+     <dimen name="prompt_dialog_padding_sides">64dp</dimen>
+ 
+     <!-- Navigation Bar icons -->
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 773cd6a..5ead1bb 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2853,13 +2853,14 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_airlock_err_credentials" translatable="false">The address has a name and password in it, which a door never needs.</string>
+     <string name="bitbrowser_airlock_err_invalid" translatable="false">The address isn\'t valid.</string>
+     <string name="bitbrowser_airlock_share" translatable="false">Bring my settings to this place</string>
+-    <string name="bitbrowser_airlock_share_what" translatable="false">Brings: %1$s.</string>
++    <string name="bitbrowser_airlock_share_what" translatable="false">Goes with you: %1$s.</string>
++    <string name="bitbrowser_airlock_share_nothing" translatable="false">Nothing goes with you.</string>
+     <string name="bitbrowser_airlock_share_checking" translatable="false">Checking whether this site is part of the spatial web…</string>
+     <string name="bitbrowser_airlock_share_network" translatable="false">This site is part of the spatial web.</string>
+-    <string name="bitbrowser_airlock_share_not_network" translatable="false">This site isn\'t part of the spatial web, so nothing is shared unless you tick the box.</string>
++    <string name="bitbrowser_airlock_share_not_network" translatable="false">This site isn\'t part of the spatial web.</string>
+     <string name="bitbrowser_airlock_share_everywhere" translatable="false">You share with every site (Settings, Privacy).</string>
+     <string name="bitbrowser_airlock_share_kept" translatable="false">Your choice for this site, kept (Forget answers clears it).</string>
+-    <string name="bitbrowser_airlock_share_never" translatable="false">You chose to share nothing (Settings, Privacy). Tick the box to share this once.</string>
++    <string name="bitbrowser_airlock_share_never" translatable="false">That is your choice in Settings, Privacy. Tick the box to share this once.</string>
+     <string name="bitbrowser_ask_at_doors" translatable="false">Ask at each door between worlds (otherwise BitBrowser takes you straight through, carrying your settings and microphone)</string>
+     <string name="bitbrowser_ask_media" translatable="false">Ask about the microphone and saved sign-ins for each site on its own, even in your door\'s worlds (otherwise one answer counts for all the worlds your door\'s site lists; the camera always asks)</string>
+     <string name="bitbrowser_door_note" translatable="false">From now on BitBrowser takes you straight through doors between worlds, with your settings and your microphone as they are. To be asked at each door instead: Settings, Privacy, \"Ask at each door\".</string>
+-- 
+2.43.0
+

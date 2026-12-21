@@ -25,11 +25,13 @@ try {
   page.on("pageerror", e => errors.push(e.message));
   await page.route(/^https?:/, route => route.fulfill({ contentType: "text/html", body: "Offline destination" }));
   await page.addInitScript(() => {
-    const names = ["Cyberspace", "The Forge", "BitPortal", "Architecture", "Night Garden", "City Lights"];
+    const names = ["BitPortal", "The Forge", "Plaza", "Architecture", "Night Garden", "City Lights"];
     const sites = ["portal.bitblocks.network", "forge.bitblocks.network", "portal.example", "architecture.example", "garden.example", "city.example"];
     const recent = names.map((title, i) => ({ title, url: "https://" + sites[i] + "/" }));
     const count = Number(location.search.slice(1));
-    window.BITBROWSER_PLACES = { recent: recent.slice(0, count) };
+    // The door goes to Cyberspace, so a recent visit there gets no button of its own.
+    recent.unshift({ title: "Cyberspace", url: "https://portal.bitblocks.network/walk/cyberspace/#q=x" });
+    window.BITBROWSER_PLACES = { recent: recent.slice(0, count + 1) };
     if (count === 7) {
       window.BITBROWSER_DOOR = { url: "https://room.example/" };
       window.BITBROWSER_SEARCH = { name: "Other", url: "https://search.example/?q=BITBROWSERQUERY" };
@@ -48,6 +50,9 @@ try {
             r.width < 44 || r.height < 44 || !el.contains(document.elementFromPoint(r.x + r.width/2, r.y + r.height/2));
         });
         return {
+          cut: [...document.querySelectorAll(".place .host")]
+            .filter(el => el.scrollHeight > el.clientHeight + 1 || el.scrollWidth > el.clientWidth + 1).map(el => el.textContent),
+          spill: [...document.querySelectorAll(".place")].filter(el => el.querySelector(".words").getBoundingClientRect().height > el.clientHeight).length,
           bad: bad.map(el => el.id || el.className),
           controls: boxes.length,
           overflow: document.body.scrollHeight > innerHeight + 1 || document.body.scrollWidth > innerWidth + 1,
@@ -57,6 +62,7 @@ try {
       });
       const label = width + "x" + height + ", places " + count;
       assert.deepEqual(result.bad, [], label);
+      assert.deepEqual([result.cut, result.spill], [[], 0], label);
       assert.equal(result.controls, 3 + count, label);
       assert.equal(result.overflow, false, label);
       assert.ok(result.margin >= height * .09 && result.font >= 16, label + " " + JSON.stringify(result));

@@ -282,6 +282,18 @@ before them):
 - "Cookies & Site Data", which did nothing, works after a warning; Menu › Browser clears the open site alone
   (chromium 0043, wolvic 0120).
 
+WebXR Layers stay hidden from pages while the headset device doesn't offer
+them (wolvic 0116). three.js picks its frame path by whether
+`XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
+and the engine's own multisampling. Developer options, 'Faster drawing in VR
+worlds', turns this off after a restart, to compare the two. 0115 is a separate change (the prompts).
+
+Prompts (alerts, confirms, text, sign-in, choice, saved logins), the shared
+dialog that the Airlock and questions in VR use, and the address bar over a
+trusted panel follow [docs/design.md](../docs/design.md) (wolvic 0115). The
+Airlock says what goes with you as its box is ticked, panels in VR fit what they
+say, and the Agents bar says what Dictate will do.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
