@@ -6,6 +6,11 @@ Why each one matters, and what the code says, is in [seamless.md](seamless.md)
 BitPortal Orchestrator's request, so the owner's backlog page can show each
 item. Nothing below has been confirmed on a headset unless it says so.
 
+Update the relevant Agents task in the PR that completes it. Add the Dev
+version when it ships and keep headset checks open until someone records
+the device, version and result. Track website work in
+[BitPortal’s Agents in VR checklist](https://github.com/PR0M3TH3AN/bitportal/blob/main/docs/TODO.md#agents-in-vr).
+
 The line still holds ([meta-terms-checklist.md](meta-terms-checklist.md)):
 every item is generic browser work. The browser never holds a key, never draws
 a payment, never learns what BitLogin is.
@@ -21,16 +26,19 @@ a payment, never learns what BitLogin is.
 - [ ] **Your own pages in VR.** Settings done 2026-12-09 (wolvic 0020, from Where to?); history and downloads still open flat. Settings, history, downloads and the prompts open as panels during a session, never by dropping to flat; the owner's rule, stay in the 3D world (BitPortal Orchestrator, 2026-12-09).
 - [x] **The same hands.** 2026-12-09, wolvic 0020: the kit's hand at rest, baked by `tools/bake-hands.py` (solid: Wolvic's model reader has no transparency; fingers don't move). Over the panel, prompts and the Airlock, draw the kit's hand models and the owner's pose (NSWP packages/sdk/assets/hands, MIT) (BitPortal Orchestrator, 2026-12-09).
 - [x] **An Agents tab.** 2026-12-16, wolvic 0089: Settings › BitLogin › Agents tab, off by default. On, BitPortal's Agents page is a tab of its own beside the window in front, and opens again at each start where it was left (the owner's ask, NSWP backlog agents-panel-in-bitbrowser).
-- [x] **Agents from every world.** 2026-12-17, wolvic 0090: left Menu › Agents over any world opens the same Agents page as the tab, where it was left; the owner's decision that BitBrowser is the Agents client.
-- [ ] **Agents, on the headset:** does it open signed in (the headset log logs the page's title), and does the headset have speech recognition and text-to-speech (logged once). Hold to speak and read-aloud are said nowhere until that's known.
+- [x] **Agents from every world.** Left Menu › Agents opens over a world (Wolvic 0090). The separate startup tab is optional.
+- [x] **Share the full Agents workspace with BitPortal.** Dev [2026-12-21-agents](https://github.com/PR0M3TH3AN/BitBrowser/releases/tag/dev-2026-12-21-agents) shipped the dedicated menu surface (Wolvic 0112–0113, source `d33ae13`). The dock opens the workspace without creating a browser tab. Quick chat remains available. [BitPortal #610](https://github.com/PR0M3TH3AN/bitportal/pull/610) aligned the website and panel styles.
+- [ ] **Agents, on the headset.** Check controller focus, project selection, keyboard, dictation, read-aloud support, downloads and reopening in a world on Quest 3S.
+- [ ] **Check sign-in after closing BitBrowser.** Verify BitLogin approval returns to the original Agents session. With Stay signed in selected, quit the whole app, reopen it and try another message. Record whether approval repeats.
 - [ ] **Sharper panel text, if needed.** A separate OpenXR layer is sharper but would sit over the hands; only if the headset shows the text is too soft.
 
 ## 1b. Picking a file inside VR
 
-- [x] **Wolvic's file picker as the panel during VR.** 2026-12-09, wolvic 0014 (next build): drawn over the world where the Airlock is, controllers to it, Menu cancels. Scrolling a long list may not work yet.
+- [x] **Wolvic's file picker as the panel during VR.** The original controller picker opened over a world and Menu cancelled it (Wolvic 0014). Photo and video listing followed in 0021.
+- [x] **Larger file previews in BitBrowser and Agents.** Dev [2026-12-21-picker](https://github.com/PR0M3TH3AN/BitBrowser/releases/tag/dev-2026-12-21-picker) shipped the themed Grid and Large views (Wolvic 0114, source `bcf261c`, [installer #161](https://github.com/PR0M3TH3AN/BitBrowser/pull/161)). Nine simulated checks passed.
 - [x] **Wolvic's other prompts in VR too.** 2026-12-09, wolvic 0014 (next build): permission questions (microphone, camera, a frame's own storage), `alert` and `confirm` are asked on the browser's panel in VR, titled with the page's address; Menu is no. `prompt()` is answered as cancelled in VR (no typing there yet).
 - [ ] **A site's sign-in box (HTTP auth) in VR.** Needs typing; after "Typing into the trusted panel".
-- [ ] **Check the picker on the headset.** 2026-12-09: it now lists the headset's photos and videos (wolvic 0021); the owner's screenshots weren't there before. Readable at that distance, and does it see the files the visitor expects.
+- [ ] **Check the picker on the headset.** On Quest 3S, open Agents › + and check thumbnail size, scrolling and selection in Grid and Large. Check that Choose returns the right attachment to the draft, Cancel leaves it unchanged and declining media access is handled clearly. Repeat from a regular site.
 
 ## 2. Trusted pairing
 
