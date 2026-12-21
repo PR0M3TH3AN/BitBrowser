@@ -1,0 +1,755 @@
+From 1c87f7fc52154b805052db56fea8efd41241c7c3 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 07:21:34 -0500
+Subject: [PATCH] BitBrowser: browse headset downloads, share the public
+ profile and resume Agents
+
+Read published, app-owned files alongside Android download history. Keep sharing local to the public key and make startup changes independent of active conversations.
+---
+ .../wolvic/ui/widgets/BitMenuState.java       |   2 +
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 297 +++++++++++++++---
+ .../wolvic/ui/widgets/HeadsetDownloads.java   |  86 +++++
+ .../igalia/wolvic/ui/widgets/MenuLibrary.java |  72 +++++
+ .../wolvic/ui/widgets/PublicProfileCode.java  |  18 ++
+ .../wolvic/ui/widgets/VrMenuWidget.java       |   4 +-
+ .../wolvic/ui/widgets/MenuLibraryTest.java    |  71 +++++
+ .../ui/widgets/PublicProfileCodeTest.java     |  33 ++
+ 8 files changed, 533 insertions(+), 50 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/HeadsetDownloads.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/PublicProfileCode.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/PublicProfileCodeTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+index 32ec679..3b896ca 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+@@ -23,6 +23,8 @@ public final class BitMenuState {
+     void select(Page target, int sub) {
+         page = allows(target) ? target : Page.BROWSER;
+         section = page == target ? sub : 0;
++        if (page == Page.FILES && (section < MenuLibrary.ALL || section > MenuLibrary.CLOUD))
++            section = MenuLibrary.ALL;
+         revision++;
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index e9a4cb5..bf235bd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -22,7 +22,6 @@ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.browser.SettingsStore;
+ import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
+-import com.igalia.wolvic.downloads.Download;
+ import com.igalia.wolvic.ui.widgets.BitMenuState.Page;
+ import com.igalia.wolvic.ui.widgets.settings.SettingsView.SettingViewType;
+ import com.igalia.wolvic.utils.BitBrowserAgents;
+@@ -48,6 +47,7 @@ final class BitMenuView extends LinearLayout {
+     private final Typeface font;
+     private final boolean vr;
+     private LinearLayout rail, main, body, sections;
++    private TextView profileNav;
+     private Runnable cancelDownload;
+     private final Runnable stopPreview = () -> {
+         if (isAttachedToWindow()) endPreview();
+@@ -71,6 +71,7 @@ final class BitMenuView extends LinearLayout {
+ 
+     void dispose() {
+         state.invalidate();
++        backToList=null;
+         if (cancelDownload != null) {
+             cancelDownload.run();
+             cancelDownload = null;
+@@ -196,7 +197,9 @@ final class BitMenuView extends LinearLayout {
+         pad(r,16,0,10,0);
+         add(r,icon(ic,color),27,27);
+         gap(r,parent==rail?18:12);
+-        fill(r,label(name,parent==rail?22:19,color,selected));
++        TextView caption=label(name,parent==rail?22:19,color,selected);
++        if (page==Page.PROFILE && parent==rail) profileNav=caption;
++        fill(r,caption);
+         add(parent,r,MATCH_PARENT,60);
+         gap(parent,6);
+     }
+@@ -220,7 +223,7 @@ final class BitMenuView extends LinearLayout {
+         boolean known=state.allows(Page.PROFILE) && BitBrowserBitLogin.npub(activity)!=null;
+         nav(rail,bb_user,known?"Profile":"Sign in",Page.PROFILE,0);
+         if (BitBrowserAgents.isReady()) nav(rail,bb_bot,"Agents",Page.AGENTS,0);
+-        nav(rail,bb_folder,"Files",Page.FILES,0);
++        nav(rail,bb_folder,"Files",Page.FILES,MenuLibrary.ALL);
+         nav(rail,bb_wallet,"Wallet",Page.WALLET,0);
+         nav(rail,bb_globe,"Browser",Page.BROWSER,0);
+         nav(rail,bb_phone,"Phone",Page.PHONE,0);
+@@ -276,7 +279,7 @@ final class BitMenuView extends LinearLayout {
+             add(panes,sections,274,MATCH_PARENT);
+             gap(panes,22);
+         }
+-        ScrollView scroller = new ScrollView(activity);
++        scroller = new ScrollView(activity);
+         scroller.setVerticalScrollBarEnabled(true);
+         scroller.setFillViewport(true);
+         body=group(true);
+@@ -296,8 +299,109 @@ final class BitMenuView extends LinearLayout {
+     }
+ 
+ 
++    private final Runnable refreshAccount=this::refreshIdentity;
++
++    private void refreshIdentity() {
++        if(!host.isOpen() || !isAttachedToWindow()) return;
++        if(!state.matches(activity.getWindows().isInPrivateMode())) { host.close(); return; }
++        if(state.page()==Page.PROFILE) select(Page.PROFILE,0);
++        else if(state.allows(Page.PROFILE)) profileNav.setText(BitBrowserBitLogin.npub(activity)==null?"Sign in":"Profile");
++    }
++
++    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener accountChanged =
++            (prefs,key) -> {
++                if (key==null || BitBrowserBitLogin.isSignedInKey(key)) {
++                    removeCallbacks(refreshAccount);
++                    post(refreshAccount);
++                }
++            };
++
++    @Override protected void onAttachedToWindow() {
++        super.onAttachedToWindow();
++        android.preference.PreferenceManager.getDefaultSharedPreferences(activity)
++                .registerOnSharedPreferenceChangeListener(accountChanged);
++    }
++
++    @Override protected void onDetachedFromWindow() {
++        android.preference.PreferenceManager.getDefaultSharedPreferences(activity)
++                .unregisterOnSharedPreferenceChangeListener(accountChanged);
++        removeCallbacks(refreshAccount);
++        super.onDetachedFromWindow();
++    }
++
++    private void shareProfile(String key) {
++        add(body,button(bb_back,"My profile",false,()->select(Page.PROFILE,0)),WRAP_CONTENT,54);
++        gap(body,22);
++        title("Share your public profile");
++        LinearLayout card=group(false);
++        card.setBackground(box(CARD,22,LINE));
++        pad(card,20,20,20,20);
++        add(body,card,MATCH_PARENT,WRAP_CONTENT);
++        ImageView qr=new ImageView(activity);
++        qr.setContentDescription("Public Nostr profile QR code");
++        add(card,qr,252,252);
++        gap(card,24);
++        LinearLayout who=group(true);
++        fill(card,who);
++        // BitLogin may use a private login as the display name. Keep it off the share card.
++        add(who,label("Public key",24,TEXT,true),MATCH_PARENT,WRAP_CONTENT);
++        gap(who,10);
++        TextView address=label(key,18,ICE,false);
++        address.setTypeface(Typeface.MONOSPACE);
++        address.setMaxLines(5);
++        add(who,address,MATCH_PARENT,WRAP_CONTENT);
++        gap(who,16);
++        TextView feedback=label("Scan with a Nostr app",17,SOFT,false);
++        add(who,button(bb_copy,"Copy public key",true,()->copyKey(key,feedback)),WRAP_CONTENT,54);
++        gap(who,10);
++        add(who,feedback,MATCH_PARENT,WRAP_CONTENT);
++        gap(body,16);
++        note("This code shares your public key. It cannot sign anyone in.");
++        int ticket=state.revision();
++        int pixels=dp(252);
++        CompletableFuture.supplyAsync(()->{
++            try {
++                com.google.zxing.common.BitMatrix bits=PublicProfileCode.encode(key,pixels);
++                int[] colors=new int[pixels*pixels];
++                for(int y=0;y<pixels;y++) for(int x=0;x<pixels;x++)
++                    colors[y*pixels+x]=bits.get(x,y)?0xff061324:0xffffffff;
++                return android.graphics.Bitmap.createBitmap(colors,pixels,pixels,android.graphics.Bitmap.Config.ARGB_8888);
++            } catch (com.google.zxing.WriterException e) {
++                return (android.graphics.Bitmap)null;
++            }
++        }).whenComplete((image,error)->activity.runOnUiThread(()->{
++            if (!state.current(ticket) || !host.isOpen() || !isAttachedToWindow()
++                    || activity.getWindows().isInPrivateMode() || !key.equals(BitBrowserBitLogin.npub(activity))) return;
++            if(image!=null) qr.setImageBitmap(image);
++            else { qr.setVisibility(GONE); feedback.setText("QR unavailable. Copy your public key instead."); }
++        }));
++    }
++
++    private void copyKey(String key, TextView feedback) {
++        if (!key.equals(BitBrowserBitLogin.npub(activity)) || activity.getWindows().isInPrivateMode()) return;
++        android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
++        if(clipboard==null) { feedback.setText("Clipboard unavailable"); return; }
++        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Public key",key));
++        feedback.setText("Public key copied");
++    }
++
++    private void account() {
++        add(body,button(bb_back,"My profile",false,()->select(Page.PROFILE,0)),WRAP_CONTENT,54);
++        gap(body,20);
++        title("Account on this headset");
++        note(BitBrowserBitLogin.status(activity));
++        item(bb_key,"Manage account","Account settings in BitLogin",
++                ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL));
++        item(bb_users,"Switch account","Choose another identity in BitLogin",
++                ()->host.openPage(BitBrowserBitLogin.SWITCH_URL));
++        item(bb_exit,"Sign out","Review and confirm in BitLogin",
++                ()->host.openPage(BitBrowserBitLogin.SIGN_OUT_URL));
++    }
++
+     private void profile() {
+         String key=BitBrowserBitLogin.npub(activity);
++        if(key!=null && state.section()==1) { shareProfile(key); return; }
++        if(key!=null && state.section()==2) { account(); return; }
+         ImageView cover=new ImageView(activity);
+         cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+         cover.setImageResource(bb_mountains);
+@@ -325,7 +429,8 @@ final class BitMenuView extends LinearLayout {
+         add(identity,head,122,122);
+         int ticket=state.revision();
+         BitBrowserProfilePicture.get(activity,BitBrowserBitLogin.picture(activity),name,key,photo -> {
+-            if (state.current(ticket) && key.equals(BitBrowserBitLogin.npub(activity)) && photo!=null) {
++            if (state.current(ticket) && !activity.getWindows().isInPrivateMode()
++                    && key.equals(BitBrowserBitLogin.npub(activity)) && photo!=null) {
+                 head.clearColorFilter();
+                 head.setImageBitmap(photo);
+             }
+@@ -338,78 +443,172 @@ final class BitMenuView extends LinearLayout {
+         add(who,display,MATCH_PARENT,WRAP_CONTENT);
+         add(who,label(BitBrowserBitLogin.shortNpub(key),20,ICE,false),MATCH_PARENT,WRAP_CONTENT);
+         fill(identity,who);
+-        add(identity,button(bb_key,"Account",true,() -> host.openPage(BitBrowserBitLogin.ACCOUNT_URL)),WRAP_CONTENT,56);
++        add(identity,button(bb_key,"Account",false,()->select(Page.PROFILE,2)),WRAP_CONTENT,56);
++        action(bb_scan,"Share public profile",()->select(Page.PROFILE,1));
++        gap(body,12);
+         item(bb_copy,"Copy public key","Share your public identity",() -> {
+-            android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
+-            if(clipboard!=null && key.equals(BitBrowserBitLogin.npub(activity))) {
+-                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Public key",key));
+-                display.setText("Public key copied");
+-                display.postDelayed(() -> display.setText(name.isEmpty()?"BitLogin account":name),1500);
+-            }
++            copyKey(key,display);
++            display.postDelayed(()->display.setText(name.isEmpty()?"BitLogin account":name),1500);
+         });
+-        item(bb_users,"Switch account","Choose another identity in BitLogin",
+-                () -> host.openPage(BitBrowserBitLogin.SWITCH_URL));
+-        item(bb_exit,"Sign out","Confirm in BitLogin",() -> host.openPage(BitBrowserBitLogin.SIGN_OUT_URL));
++        item(bb_users,"Account options","Manage your account, switch or sign out",()->select(Page.PROFILE,2));
+     }
+ 
+     private void agents() {
+         section(bb_chat,"Conversations",0);
+         section(bb_screen,"Computers",1);
+         section(bb_gear,"Agent settings",2);
+-        if(state.section()==2) {
++        section(bb_mic,"Voice input",3);
++        if (state.section()==2) {
+             title("Agent settings");
+             boolean pinned=BitBrowserAgents.isTabOn(activity);
+             item(bb_pin,"Open Agents at startup",pinned?"On":"Off",() -> {
+-                activity.setAgentsTab(!pinned);
++                // A startup preference should never close a live conversation or unsent draft.
++                BitBrowserAgents.setTabOn(activity,!pinned);
+                 select(Page.AGENTS,2);
+             });
+-            note("Choose a computer and filter threads in BitPortal. Approvals stay on the computer.");
+-        } else if(state.section()==1) {
++            note("Applies next time BitBrowser starts. Your open tabs stay as they are.");
++            item(bb_mic,"Voice input","Microphone access and dictation",()->select(Page.AGENTS,3));
++        } else if (state.section()==3) {
++            title("Voice input");
++            boolean allowed=activity.isPermissionGranted(android.Manifest.permission.RECORD_AUDIO);
++            note(allowed?"BitBrowser has microphone permission on this headset. Websites ask separately."
++                    :"BitBrowser needs microphone access. Allow it in the headset’s app permissions to use dictation.");
++            note(vr?"Select the message field and press Dictate above the panel. Review your words before sending."
++                    :"Select the message field and tap the microphone on the keyboard. Review your words before sending.");
++            item(bb_gear,"Voice settings","Choose the dictation language",()->host.settings(SettingViewType.LANGUAGE_VOICE));
++        } else if (state.section()==1) {
+             title("Computers");
+-            note("Connect a computer in BitPortal Agents. Its Claude and Codex conversations will appear there.");
++            note("Connect a computer in BitPortal Agents to see its Claude and Codex conversations. Approvals stay on the computer.");
+         } else {
+-            title("Resume a conversation");
+-            note(vr?"Open your last BitPortal session above this world.":"Open your last BitPortal session beside this page.");
+-            item(bb_mic,"Keyboard dictation",vr?"Select a message field and press Dictate above the panel."
+-                    :"Select a message field and use the keyboard microphone.",() -> host.settings(SettingViewType.LANGUAGE_VOICE));
++            title("Conversations");
++            note(vr?"Open your conversations above this world.":"Choose a conversation in BitPortal Agents.");
++        }
++        Session existing=vr?null:SessionStore.get().getSortedSessions(false).stream()
++                .filter(tab->BitBrowserAgents.PANEL_URL.equals(tab.getCurrentUri()))
++                .findFirst().orElse(null);
++        action(bb_bot,existing!=null?"Resume Agents":"Open BitPortal Agents",()->{
++            Windows windows=activity.getWindows();
++            if (windows.isInPrivateMode()) { host.close(); return; }
++            if (existing!=null && !activity.isWebXRPresenting()
++                    && BitBrowserAgents.PANEL_URL.equals(existing.getCurrentUri())
++                    && SessionStore.get().getSessions(false).contains(existing)) {
++                host.runAction(()->{
++                    for (WindowWidget window:windows.getCurrentWindows(false)) {
++                        if (window.getSession()==existing) {
++                            windows.focusWindow(window);
++                            return;
++                        }
++                    }
++                    windows.onTabSelect(existing);
++                });
++            } else host.runAction(activity::openAgents);
++        });
++    }
++
++    private Runnable backToList;
++    private ScrollView scroller;
++
++    boolean back() {
++        if (!state.matches(activity.getWindows().isInPrivateMode())) return false;
++        if (backToList != null) {
++            backToList.run();
++            return true;
+         }
+-        action(bb_bot,"Open BitPortal Agents",()->host.runAction(activity::openAgents));
++        if (state.page()==Page.PROFILE && state.section()!=0) {
++            select(Page.PROFILE,0);
++            return true;
++        }
++        return false;
+     }
+ 
+     private void files() {
+-        section(bb_lock,"Private files",0);
+-        section(bb_globe,"Public files",2);
+-        section(bb_download,"Downloads",1);
+-        if (state.section()!=1) {
+-            boolean hidden = state.section()==0;
+-            title(hidden?"Private files":"Public files");
+-            note(hidden?"Choose Private in BitLogin Files to open encrypted files."
+-                    :"Choose Public in BitLogin Files to manage shared links.");
++        section(bb_download,"All downloads",MenuLibrary.ALL);
++        section(bb_file,"Documents",MenuLibrary.DOCUMENTS);
++        section(bb_image,"Images",MenuLibrary.IMAGES);
++        section(bb_folder,"Archives",MenuLibrary.ARCHIVES);
++        gap(sections,12);
++        section(bb_lock,"BitLogin Files",MenuLibrary.CLOUD);
++        int section=state.section();
++        if (section==MenuLibrary.CLOUD) {
++            title("BitLogin Files");
++            note("Open your account to view encrypted files or manage public links. Headset downloads stay separate.");
+             action(bb_folder,"Open BitLogin Files",this::openFiles);
+             return;
+         }
+-        title("Headset downloads");
+-        if(!vr) item(bb_folder,"Manage downloads","Open the download library",
+-                () -> host.runAction(activity.getWindows()::onDownloadsClicked));
+         int ticket=state.revision();
+-        TextView status=label("Loading downloads…",18,SOFT,false);
+-        add(body,status,MATCH_PARENT,WRAP_CONTENT);
+-        com.igalia.wolvic.downloads.DownloadsManager manager=activity.getServicesProvider().getDownloadsManager();
+-        CompletableFuture.supplyAsync(manager::getDownloads).whenComplete((items,error) ->
++        title("Reading downloads…");
++        Context app=activity.getApplicationContext();
++        CompletableFuture.supplyAsync(()->HeadsetDownloads.read(app)).whenComplete((library,error) ->
+                 activity.runOnUiThread(() -> {
+-                    if (!state.current(ticket) || activity.getWindows().isInPrivateMode()) return;
+-                    if (error!=null || items==null) { status.setText("Couldn’t read downloads."); return; }
+-                    status.setText(items.isEmpty()?"No downloads on this headset.":"Most recent downloads");
+-                    gap(body,10);
+-                    items.sort((a,b) -> Long.compare(b.getLastModified(),a.getLastModified()));
+-                    for(Download file:items.subList(0,Math.min(items.size(),12))) {
+-                        String name = TextUtils.isEmpty(file.getFilename())?"Download":file.getFilename();
+-                        if(vr) note(name+"  ·  "+file.getStatusString());
+-                        else item(bb_file,name,file.getStatusString(),()->host.runAction(activity.getWindows()::onDownloadsClicked));
++                    if (!state.current(ticket) || !host.isOpen() || !isAttachedToWindow()) return;
++                    if (activity.getWindows().isInPrivateMode()) { host.close(); return; }
++                    if (error!=null || library==null) {
++                        body.removeAllViews();
++                        note("Couldn’t read headset downloads.");
++                        action(bb_update,"Try again",()->select(Page.FILES,section));
++                        return;
+                     }
++                    showFiles(library,library.matching(section),0);
+                 }));
+     }
+ 
++    private String fileSize(MenuLibrary.Entry file) {
++        return file.size<0 ? "Size unknown" : android.text.format.Formatter.formatFileSize(activity,file.size);
++    }
++
++    private String fileDate(MenuLibrary.Entry file) {
++        if(file.changed<=0) return "Date unknown";
++        return android.text.format.DateUtils.formatDateTime(activity,file.changed,
++                android.text.format.DateUtils.FORMAT_SHOW_DATE | android.text.format.DateUtils.FORMAT_SHOW_YEAR
++                | android.text.format.DateUtils.FORMAT_SHOW_TIME);
++    }
++
++    private void showFiles(MenuLibrary library, List<MenuLibrary.Entry> files, int start) {
++        backToList=null;
++        body.removeAllViews();
++        scroller.scrollTo(0,0);
++        int section=state.section();
++        int end=Math.min(files.size(),start+MenuLibrary.PAGE_SIZE);
++        LinearLayout toolbar=group(false);
++        add(body,toolbar,MATCH_PARENT,54);
++        fill(toolbar,label(files.isEmpty()?"On this headset":(start+1)+"–"+end+" of "+files.size(),21,TEXT,true));
++        add(toolbar,button(bb_update,"Refresh",false,()->select(Page.FILES,section)),WRAP_CONTENT,52);
++        gap(body,12);
++        if (library.historyUnavailable) note("Download history is unavailable.");
++        if (library.storageUnavailable) note("Some files saved to Android Downloads may be missing.");
++        if (files.isEmpty() && !library.historyUnavailable && !library.storageUnavailable)
++            note(section==MenuLibrary.ALL?"Files you download with BitBrowser will appear here."
++                    :"No matching downloads. Choose All downloads to see other files.");
++        for (MenuLibrary.Entry file : files.subList(start,end)) {
++            int symbol=file.category==MenuLibrary.IMAGES?bb_image:file.category==MenuLibrary.ARCHIVES?bb_folder:bb_file;
++            item(symbol,file.name,file.status+"  ·  "+fileSize(file),()->{
++                backToList=()->showFiles(library,files,start);
++                body.removeAllViews();
++                scroller.scrollTo(0,0);
++                add(body,button(bb_back,"Back to files",false,backToList),WRAP_CONTENT,52);
++                gap(body,20);
++                TextView name=label(file.name,24,TEXT,true);
++                name.setMaxLines(12);
++                add(body,name,MATCH_PARENT,WRAP_CONTENT);
++                gap(body,16);
++                note(file.status+"  ·  "+fileSize(file)+"\n"+fileDate(file));
++                note(file.fromHistory?"BitBrowser download history":"Headset storage  /  Download");
++                if(!vr && file.fromHistory)
++                    action(bb_folder,"Manage downloads",()->host.runAction(activity.getWindows()::onDownloadsClicked));
++            });
++        }
++        if (start>0 || end<files.size()) {
++            LinearLayout paging=group(false);
++            add(body,paging,MATCH_PARENT,52);
++            if(start>0) add(paging,button(bb_back,"Previous",false,
++                    ()->showFiles(library,files,start-MenuLibrary.PAGE_SIZE)),WRAP_CONTENT,52);
++            fill(paging,new View(activity));
++            if(end<files.size()) add(paging,button(bb_next,"Next",false,
++                    ()->showFiles(library,files,end)),WRAP_CONTENT,52);
++        }
++        if(!vr) action(bb_folder,"Manage downloads",()->host.runAction(activity.getWindows()::onDownloadsClicked));
++    }
++
+     private void openFiles() { host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#files"); }
+ 
+     private void wallet() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HeadsetDownloads.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HeadsetDownloads.java
+new file mode 100644
+index 0000000..10fc4ab
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HeadsetDownloads.java
+@@ -0,0 +1,86 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import android.app.DownloadManager;
++import android.content.Context;
++import android.database.Cursor;
++import android.net.Uri;
++import android.os.Build;
++import android.provider.MediaStore;
++import android.provider.MediaStore.MediaColumns;
++
++/** Reads metadata only, on a worker thread, without requesting shared storage access. */
++final class HeadsetDownloads {
++    private HeadsetDownloads() {}
++
++    static MenuLibrary read(Context app) {
++        MenuLibrary result = new MenuLibrary();
++        try {
++            history(app, result);
++        } catch (RuntimeException unavailable) {
++            result.historyUnavailable = true;
++        }
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++            try {
++                published(app, result);
++            } catch (RuntimeException unavailable) {
++                result.storageUnavailable = true;
++            }
++        }
++        return result;
++    }
++
++    private static void history(Context app, MenuLibrary result) {
++        DownloadManager manager = app.getSystemService(DownloadManager.class);
++        if (manager == null) { result.historyUnavailable = true; return; }
++        try (Cursor c = manager.query(new DownloadManager.Query())) {
++            if (c == null) { result.historyUnavailable = true; return; }
++            int title = c.getColumnIndexOrThrow(DownloadManager.COLUMN_TITLE);
++            int size = c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES);
++            int date = c.getColumnIndexOrThrow(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP);
++            int status = c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS);
++            int media = c.getColumnIndex(DownloadManager.COLUMN_MEDIAPROVIDER_URI);
++            while (c.moveToNext()) {
++                long id = -1;
++                if (media >= 0 && !c.isNull(media)) {
++                    Uri uri = Uri.parse(c.getString(media));
++                    String volume = uri.getPathSegments().isEmpty() ? "" : uri.getPathSegments().get(0);
++                    if ("media".equals(uri.getAuthority()) &&
++                            ("external".equals(volume) || "external_primary".equals(volume))) {
++                        try { id = android.content.ContentUris.parseId(uri); }
++                        catch (NumberFormatException ignored) { /* unmatched history entry */ }
++                    }
++                }
++                String state;
++                switch (c.getInt(status)) {
++                    case DownloadManager.STATUS_SUCCESSFUL: state = "Saved"; break;
++                    case DownloadManager.STATUS_RUNNING: state = "Downloading"; break;
++                    case DownloadManager.STATUS_PAUSED: state = "Paused"; break;
++                    case DownloadManager.STATUS_PENDING: state = "Waiting"; break;
++                    case DownloadManager.STATUS_FAILED: state = "Failed"; break;
++                    default: state = "Unavailable";
++                }
++                result.addHistory(new MenuLibrary.Entry(c.getString(title), c.getLong(size),
++                        c.getLong(date), state, true), id);
++            }
++        }
++    }
++
++    @androidx.annotation.RequiresApi(29)
++    private static void published(Context app, MenuLibrary result) {
++        String[] fields = {MediaColumns._ID, MediaColumns.DISPLAY_NAME, MediaColumns.SIZE,
++                MediaColumns.DATE_MODIFIED, MediaColumns.OWNER_PACKAGE_NAME, MediaColumns.IS_PENDING};
++        String filter = MediaColumns.OWNER_PACKAGE_NAME + " = ? AND " + MediaColumns.IS_PENDING + " = 0";
++        String owner = app.getPackageName();
++        try (Cursor c = app.getContentResolver().query(
++                MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
++                fields, filter, new String[]{owner}, null)) {
++            if (c == null) { result.storageUnavailable = true; return; }
++            while (c.moveToNext()) {
++                result.addPublished(owner, c.getString(4), c.isNull(5) || c.getInt(5) != 0,
++                        c.getLong(0), new MenuLibrary.Entry(c.getString(1), c.isNull(2) ? -1 : c.getLong(2),
++                                c.getLong(3) * 1000L, "Saved", false));
++            }
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+new file mode 100644
+index 0000000..303ad45
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+@@ -0,0 +1,72 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Locale;
++import java.util.Set;
++
++/** A menu snapshot. No source URLs, paths, file handles or persistent index. */
++final class MenuLibrary {
++    static final int ALL = 1, DOCUMENTS = 2, IMAGES = 3, ARCHIVES = 4, CLOUD = 5;
++    static final int PAGE_SIZE = 4;
++    final List<Entry> entries = new ArrayList<>();
++    private final Set<Long> mediaIds = new HashSet<>();
++    boolean historyUnavailable, storageUnavailable;
++
++    static final class Entry {
++        final String name, status;
++        final long size, changed;
++        final int category;
++        final boolean fromHistory;
++
++        Entry(String title, long size, long changed, String status, boolean fromHistory) {
++            this.name = displayName(title);
++            this.size = size;
++            this.changed = changed;
++            this.status = status;
++            this.fromHistory = fromHistory;
++            int dot = name.lastIndexOf('.');
++            String ext = dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
++            switch (ext) {
++                case "jpg": case "jpeg": case "png": case "webp": case "gif":
++                case "heic": case "avif": case "svg": category = IMAGES; break;
++                case "zip": case "tar": case "gz": case "7z": case "rar":
++                    category = ARCHIVES; break;
++                case "pdf": case "html": case "htm": case "txt": case "md":
++                case "csv": case "json": case "doc": case "docx": case "xlsx":
++                case "pptx": case "odt": case "rtf": category = DOCUMENTS; break;
++                default: category = ALL;
++            }
++        }
++    }
++
++    static String displayName(String raw) {
++        if (raw == null || raw.contains("://")) return "Download";
++        String name = raw.substring(Math.max(raw.lastIndexOf('/'),raw.lastIndexOf('\\')) + 1)
++                .replaceAll("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]", "").trim();
++        return name.isEmpty() ? "Download" : name;
++    }
++
++    void addHistory(Entry entry, long mediaId) {
++        entries.add(entry);
++        if (mediaId > 0) mediaIds.add(mediaId);
++    }
++
++    void addPublished(String app, String owner, boolean pending, long id, Entry file) {
++        if (app == null || app.isEmpty() || !app.equals(owner) || pending || id <= 0) return;
++        if (mediaIds.add(id)) entries.add(file);
++    }
++
++    List<Entry> matching(int section) {
++        List<Entry> result = new ArrayList<>();
++        for (Entry item : entries) {
++            if (section == ALL || (section >= DOCUMENTS && section <= ARCHIVES
++                    && item.category == section)) result.add(item);
++        }
++        result.sort(Comparator.comparingLong((Entry item) -> item.changed).reversed());
++        return result;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PublicProfileCode.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PublicProfileCode.java
+new file mode 100644
+index 0000000..35f38bf
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PublicProfileCode.java
+@@ -0,0 +1,18 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import com.google.zxing.BarcodeFormat;
++import com.google.zxing.WriterException;
++import com.google.zxing.common.BitMatrix;
++import com.google.zxing.qrcode.QRCodeWriter;
++
++/** The input comes from the same display-only npub as the address bar. */
++final class PublicProfileCode {
++    private PublicProfileCode() {}
++
++    static BitMatrix encode(String npub, int pixels) throws WriterException {
++        if (npub == null || !npub.matches("npub1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}"))
++            throw new IllegalArgumentException("Expected a public profile key");
++        return new QRCodeWriter().encode("nostr:" + npub, BarcodeFormat.QR_CODE, pixels, pixels);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 2c21f6e..817a168 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -103,7 +103,9 @@ public class VrMenuWidget extends UIWidget {
+         runAction(() -> activity().openMenuPage(url));
+     }
+ 
+-    @Override protected void onDismiss() { close(); }
++    @Override protected void onDismiss() {
++        if (content == null || !content.back()) close();
++    }
+ 
+     public void close() {
+         if (!isOpen()) return;
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+new file mode 100644
+index 0000000..d68f4fe
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+@@ -0,0 +1,71 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import org.junit.Test;
++import static org.junit.Assert.*;
++import static com.igalia.wolvic.ui.widgets.MenuLibrary.*;
++
++public class MenuLibraryTest {
++    private static final String APP = "network.bitblocks.bitbrowser";
++    private final MenuLibrary library = new MenuLibrary();
++
++    private static Entry file(String name, long time) {
++        return new Entry(name, 73, time, "Saved", false);
++    }
++
++    @Test public void incompleteOrUnownedFilesAreHidden() {
++        Entry item = file("unfinished.html",1);
++        library.addPublished(APP,APP,true,1,item);
++        library.addPublished(APP,"other",false,2,item);
++        library.addPublished(APP,null,false,3,item);
++        library.addPublished(APP,APP,false,-1,item);
++        library.addPublished(APP,APP+".dev",false,4,item);
++        assertTrue(library.matching(ALL).isEmpty());
++        library.addPublished(APP,APP,false,1,item);
++        assertSame(item,library.matching(ALL).get(0));
++    }
++
++    @Test public void sameIdIsOneFileButSameFilenameCanBeTwo() {
++        Entry first = new Entry("Report.pdf",10,1,"Saved",true);
++        Entry next = file("Report.pdf",2);
++        library.addHistory(first,10);
++        library.addPublished(APP,APP,false,10,file("Report.pdf",1));
++        library.addPublished(APP,APP,false,11,next);
++        library.addPublished(APP,APP,false,11,next);
++        assertEquals(2,library.matching(ALL).size());
++        assertSame(next,library.matching(ALL).get(0));
++        assertSame(first,library.matching(ALL).get(1));
++    }
++
++    @Test public void filtersIncludeAgentExportsAndKeepUnknownTypesInAll() {
++        String[] names = {"report.HTML","Résumé.PdF","résumé.zip","pic.png","photo.jpg.tmp","file"};
++        for (int i=0;i<names.length;i++) library.addHistory(file(names[i],i),-1);
++        assertEquals(6,library.matching(ALL).size());
++        assertEquals(2,library.matching(DOCUMENTS).size());
++        assertEquals("Résumé.PdF",library.matching(DOCUMENTS).get(0).name);
++        assertEquals("pic.png",library.matching(IMAGES).get(0).name);
++        assertEquals("résumé.zip",library.matching(ARCHIVES).get(0).name);
++        assertTrue(library.matching(CLOUD).isEmpty());
++    }
++
++    @Test public void namesOmitPathsUrlsAndDirectionOverrides() {
++        assertEquals("Download",displayName("https://example.test/download?token=sample"));
++        assertEquals("file.pdf",displayName("/sdcard/Download/file.pdf"));
++        assertEquals("file.pdf",displayName("directory\\file.pdf"));
++        assertEquals("abc.txt",displayName("a\u202eb\nc.txt"));
++        assertEquals("Download",displayName(null));
++        assertEquals("Download",displayName("     "));
++    }
++
++    @Test public void filesDefaultToDownloadsAndPrivateBrowsingCannotRestoreThem() {
++        BitMenuState s = new BitMenuState(false,BitMenuState.Page.FILES);
++        assertEquals(ALL,s.section());
++        s.select(BitMenuState.Page.FILES,99);
++        assertEquals(ALL,s.section());
++        for(int section=ALL;section<=CLOUD;section++) {
++            BitMenuState privateState = new BitMenuState(true,BitMenuState.Page.BROWSER);
++            privateState.select(BitMenuState.Page.FILES,section);
++            assertEquals(BitMenuState.Page.BROWSER,privateState.page());
++        }
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PublicProfileCodeTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PublicProfileCodeTest.java
+new file mode 100644
+index 0000000..df3ccbc
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/PublicProfileCodeTest.java
+@@ -0,0 +1,33 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import com.google.zxing.common.BitMatrix;
++import com.google.zxing.qrcode.decoder.Decoder;
++import org.junit.Test;
++import static org.junit.Assert.*;
++
++public class PublicProfileCodeTest {
++    private static final String KEY = "npub1" + "q".repeat(58);
++
++    @Test public void generatedImageContainsOnlyPublicProfileUri() throws Exception {
++        for (int size : new int[]{252,504}) {
++            BitMatrix code = PublicProfileCode.encode(KEY,size);
++            int[] bounds=code.getEnclosingRectangle();
++            int module=0;
++            while(code.get(bounds[0]+module,bounds[1])) module++;
++            module/=7;
++            assertTrue(bounds[0]>=4*module);
++            int cells=bounds[2]/module;
++            BitMatrix raw=new BitMatrix(cells);
++            for(int y=0;y<cells;y++) for(int x=0;x<cells;x++)
++                if(code.get(bounds[0]+module*x,bounds[1]+module*y)) raw.set(x,y);
++            assertEquals("nostr:"+KEY,new Decoder().decode(raw).getText());
++        }
++    }
++
++    @Test public void unrelatedInputCannotBecomeAShareCode() {
++        for(String value : new String[]{null,"","bitlogin:pair","https://example.test",
++                KEY.substring(1), KEY+"#other", KEY.replace("npub","nsec")})
++            assertThrows(IllegalArgumentException.class,()->PublicProfileCode.encode(value,252));
++    }
++}

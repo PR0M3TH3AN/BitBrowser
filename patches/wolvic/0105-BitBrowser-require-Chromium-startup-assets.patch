@@ -1,0 +1,49 @@
+From 29e52deb3c92ad88964477090b0697e891eb581e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 17:36:53 -0500
+Subject: [PATCH] BitBrowser: fail ARM64 Chromium builds missing startup assets
+
+---
+ .gitignore       |  5 +++++
+ app/build.gradle | 22 ++++++++++++++++++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/.gitignore b/.gitignore
+index aca2dd7..b0c6de4 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -83 +83,6 @@ app/agconnect-services.json
+ .mls_token
++
++# Local Chromium build outputs, staged separately from its AARs
++/app/src/chromium/assets/icudtl.dat
++/app/src/chromium/assets/snapshot_blob_64.bin
++/app/src/chromium/assets/wolvic.pak
+diff --git a/app/build.gradle b/app/build.gradle
+index 3ff2567..c8fb2da 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -912 +912,23 @@ android.applicationVariants.configureEach { variant ->
+ android.sourceSets.main.assets.srcDirs += bitbrowserBuildInfo
++
++// BitBrowser: local Chromium AARs omit these files. Android loads them from
++// the APK before the first window, so a missing file must fail the build.
++def verifyChromiumStartupAssets = tasks.register("verifyChromiumStartupAssets") {
++    def required = ['icudtl.dat', 'snapshot_blob_64.bin', 'wolvic.pak'].collect {
++        file("src/chromium/assets/$it")
++    }
++    inputs.files(required)
++    doLast {
++        def missing = required.findAll { !it.isFile() || it.length() == 0 }
++        if (missing) {
++            throw new GradleException("Missing or empty Chromium startup assets: " +
++                    missing*.name.join(', ') + ". Stage the matching Chromium output " +
++                    "in app/src/chromium/assets as described in BitBrowser build/RECIPE.md.")
++        }
++    }
++}
++tasks.configureEach {
++    if (name ==~ /pre.*Arm64Chromium.*Build/) {
++        dependsOn(verifyChromiumStartupAssets)
++    }
++}

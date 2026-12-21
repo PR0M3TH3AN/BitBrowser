@@ -1,0 +1,1464 @@
+From 42728f08fab2b43c50340e63fa834aecdd446b20 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 00:34:08 -0500
+Subject: [PATCH] BitBrowser: show larger uncropped previews in the native file
+ picker
+
+---
+ .../igalia/wolvic/browser/PromptDelegate.java |   2 +-
+ .../wolvic/ui/adapters/FileGallery.java       | 300 ++++++++++++++++++
+ .../wolvic/ui/adapters/FileUploadAdapter.java | 194 ++++-------
+ .../wolvic/ui/adapters/GalleryPreviews.java   | 113 +++++++
+ .../ui/callbacks/FileUploadItemCallback.java  |  11 -
+ .../FileUploadSelectionCallback.java          |   9 -
+ .../wolvic/ui/widgets/AgentsSurface.java      |   2 +-
+ .../ui/widgets/prompts/FilePromptWidget.java  | 230 +++++---------
+ app/src/main/res/layout/file_upload_item.xml  |  83 -----
+ app/src/main/res/layout/prompt_file.xml       | 144 ---------
+ app/src/main/res/values/dimen.xml             |   4 +-
+ .../wolvic/ui/adapters/FileGalleryTest.java   | 123 +++++++
+ 12 files changed, 673 insertions(+), 542 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/adapters/GalleryPreviews.java
+ delete mode 100644 app/src/common/shared/com/igalia/wolvic/ui/callbacks/FileUploadItemCallback.java
+ delete mode 100644 app/src/common/shared/com/igalia/wolvic/ui/callbacks/FileUploadSelectionCallback.java
+ delete mode 100644 app/src/main/res/layout/file_upload_item.xml
+ delete mode 100644 app/src/main/res/layout/prompt_file.xml
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 841fa3f..174f6d5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -167,7 +167,7 @@ public class PromptDelegate implements
+             WidgetPlacement placement = mPrompt.getPlacement();
+             placement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
+             placement.parentHandle = -1;
+-            placement.worldWidth = 0.7f; // world units are metres
++            placement.worldWidth = 1.12f; // keep thumbnails readable over the world
+             placement.translationX = 0.0f;
+             placement.translationY = 0.0f;
+             placement.translationZ = -WidgetPlacement.unitFromMeters(1.2f);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+new file mode 100644
+index 0000000..af2fe25
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+@@ -0,0 +1,300 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.adapters;
++
++import android.content.Context;
++import android.graphics.Color;
++import android.graphics.Typeface;
++import android.graphics.drawable.ColorDrawable;
++import android.graphics.drawable.Drawable;
++import android.graphics.drawable.GradientDrawable;
++import android.graphics.drawable.StateListDrawable;
++import android.net.Uri;
++import android.text.TextUtils;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.view.View;
++import android.widget.FrameLayout;
++import android.widget.GridView;
++import android.widget.ImageView;
++import android.widget.LinearLayout;
++import android.widget.TextView;
++
++import com.igalia.wolvic.R;
++
++import java.text.SimpleDateFormat;
++import java.util.Date;
++import java.util.List;
++import java.util.Locale;
++import java.util.function.Consumer;
++
++import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
++import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
++
++/** Browser-owned file selection. A tile never hands a file to the site by itself. */
++public final class FileGallery extends LinearLayout {
++    private static final int INK = 0xff101e34, RAIL=0xff091425, LINE=0xff2d405a, CARD=0xff172842;
++    private static final int TEXT = 0xfff7faff, SOFT=0xffb2c7df, ICE=0xff65e5ff, ON=0xff143c56;
++    private final FileUploadAdapter files = new FileUploadAdapter();
++    final GridView grid;
++    final TextView title, confirm, large, regular, status, empty, browseButton, cancelButton;
++    private boolean multiple;
++
++    public FileGallery(Context context, Runnable browse, Runnable cancel, Consumer<Uri[]> choose) {
++        super(context);
++        setOrientation(VERTICAL);
++        setBackground(box(this, INK, 0xff6784a5, 22, 1));
++        setClipToOutline(true);
++        LinearLayout bar = bar();
++        title = text(context, 25, TEXT, true);
++        icon(title, R.drawable.bb_folder, ICE);
++        bar.addView(title, new LayoutParams(0, MATCH_PARENT, 1));
++        regular = button(bar, "Grid", R.drawable.bb_grid, () -> resize(false));
++        large = button(bar, "Large", R.drawable.bb_expand, () -> resize(true));
++        divider();
++        FrameLayout body = new FrameLayout(context);
++        addView(body, new LayoutParams(MATCH_PARENT, 0, 1));
++        grid = new GridView(context);
++        grid.setPadding(dp(this, 22), dp(this, 10), dp(this, 22), dp(this, 10));
++        grid.setHorizontalSpacing(dp(this, 14));
++        grid.setVerticalSpacing(dp(this, 12));
++        grid.setSelector(new ColorDrawable(Color.TRANSPARENT));
++        grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
++        grid.setVerticalScrollBarEnabled(true);
++        grid.setScrollbarFadingEnabled(false);
++        grid.setScrollBarStyle(SCROLLBARS_OUTSIDE_OVERLAY);
++        if (android.os.Build.VERSION.SDK_INT >= 29)
++            grid.setVerticalScrollbarThumbDrawable(box(this, ICE, 0, 4, 0));
++        grid.setOnHoverListener((view, event) -> {
++            int pos = event.getActionMasked() == MotionEvent.ACTION_HOVER_EXIT
++                    ? -1 : grid.pointToPosition((int) event.getX(), (int) event.getY());
++            for (int i = 0; i < grid.getChildCount(); i++)
++                grid.getChildAt(i).setHovered(grid.getFirstVisiblePosition() + i == pos);
++            return false;
++        });
++        grid.setAdapter(files);
++        grid.setRecyclerListener(view -> ((Tile) view).unbind());
++        grid.setOnItemClickListener((parent, tile, position, id) -> {
++            if (position >= 0 && position < files.getCount() && ((Tile) tile).item == files.getItem(position)) {
++                files.toggle(files.getItem(position), multiple);
++                // Redraw only the selection treatment. Rebinding the grid would discard
++                // decoded images and restart every outstanding request on each press.
++                for (int i = 0; i < grid.getChildCount(); i++) {
++                    Tile visible = (Tile) grid.getChildAt(i);
++                    visible.mark(files.selected(visible.item));
++                }
++                update();
++            }
++        });
++        body.addView(grid, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
++        empty = text(context, 21, SOFT, false);
++        empty.setGravity(Gravity.CENTER);
++        empty.setText("Looking for files…");
++        body.addView(empty, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
++        grid.setEmptyView(empty);
++        divider();
++        LinearLayout footer = bar();
++        browseButton = button(footer, "Headset files", R.drawable.bb_headset, browse);
++        status = text(context, 17, SOFT, false);
++        status.setPadding(dp(this, 22), 0, 0, 0);
++        footer.addView(status, new LayoutParams(0, MATCH_PARENT, 1));
++        cancelButton = button(footer, "Cancel", 0, cancel);
++        confirm = button(footer, "Choose", R.drawable.bb_check, () -> {
++            Uri[] uris = files.selection();
++            if (uris.length > 0 && (multiple || uris.length == 1)) choose.accept(uris);
++        });
++        resize(false);
++        update();
++    }
++
++    private LinearLayout bar() {
++        LinearLayout row = new LinearLayout(getContext());
++        row.setGravity(Gravity.CENTER_VERTICAL);
++        row.setPadding(dp(this, 22), 0, dp(this, 22), 0);
++        addView(row, new LayoutParams(MATCH_PARENT, dp(this, 82)));
++        return row;
++    }
++
++    private void divider() {
++        View rule = new View(getContext());
++        rule.setBackgroundColor(LINE);
++        addView(rule, new LayoutParams(MATCH_PARENT, dp(this, 1)));
++    }
++
++    private TextView button(LinearLayout bar, String label, int glyph, Runnable action) {
++        TextView button = text(getContext(), 18, TEXT, true);
++        button.setGravity(Gravity.CENTER);
++        button.setHorizontallyScrolling(false);
++        button.setEllipsize(null);
++        button.setText(label);
++        button.setPadding(dp(this, 20), 0, dp(this, 20), 0);
++        button.setBackground(states(this, CARD, LINE));
++        button.setFocusable(true);
++        button.setOnClickListener(v -> action.run());
++        if (glyph != 0) icon(button, glyph, TEXT);
++        LayoutParams params = new LayoutParams(WRAP_CONTENT, dp(this, 54));
++        if (bar.getChildCount() != 0) params.setMarginStart(dp(this, 10));
++        bar.addView(button, params);
++        return button;
++    }
++
++    private void resize(boolean big) {
++        int first = grid.getFirstVisiblePosition();
++        files.large = big;
++        grid.setNumColumns(big ? 2 : 3);
++        regular.setSelected(!big);
++        large.setSelected(big);
++        for (TextView control : new TextView[]{regular, large}) {
++            int tint = control.isSelected() ? ICE : SOFT;
++            control.setTextColor(tint);
++            control.setBackground(states(control, control.isSelected() ? ON : CARD, control.isSelected() ? ICE : LINE));
++            icon(control, control == regular ? R.drawable.bb_grid : R.drawable.bb_expand, tint);
++        }
++        files.notifyDataSetChanged();
++        if (first >= 0 && first < files.getCount()) grid.setSelection(first);
++    }
++
++    public void setFiles(List<FileUploadItem> items, String[] types, boolean allowMultiple) {
++        multiple = allowMultiple;
++        files.replace(items, types);
++        empty.setText("No matching files here. Try Headset files.");
++        update();
++    }
++
++    private void update() {
++        int count = files.selectedCount();
++        title.setText(multiple ? "Choose files" : "Choose a file");
++        status.setText(count > 0 ? count + " selected" :
++                files.getCount() == 0 ? "" : files.getCount() == 1 ? "1 file" : files.getCount() + " files");
++        int tint = count > 0 ? RAIL : SOFT;
++        confirm.setEnabled(count > 0);
++        confirm.setAlpha(count > 0 ? 1f : 0.55f);
++        confirm.setTextColor(tint);
++        icon(confirm, R.drawable.bb_check, tint);
++        StateListDrawable primary = new StateListDrawable();
++        primary.addState(new int[]{-android.R.attr.state_enabled}, box(this, CARD, LINE, 13, 1));
++        for (int state : new int[]{android.R.attr.state_pressed, android.R.attr.state_hovered, android.R.attr.state_focused})
++            primary.addState(new int[]{state}, box(this, TEXT, ICE, 13, 2));
++        primary.addState(new int[]{}, box(this, ICE, TEXT, 13, 1));
++        confirm.setBackground(primary);
++    }
++
++    public void close() {
++        for (int i = 0; i < grid.getChildCount(); i++) ((Tile) grid.getChildAt(i)).unbind();
++        files.close();
++        grid.setAdapter(null);
++    }
++
++    static final class Tile extends LinearLayout {
++        private final FrameLayout frame;
++        final ImageView image;
++        private final ImageView check;
++        private final TextView name, detail;
++        private GalleryPreviews loader;
++        FileUploadItem item;
++        private boolean big;
++
++        Tile(Context context) {
++            super(context);
++            setOrientation(VERTICAL);
++            setPadding(dp(this, 5), dp(this, 5), dp(this, 5), dp(this, 5));
++            frame = new FrameLayout(context);
++            frame.setBackground(box(this, RAIL, 0, 10, 0));
++            frame.setClipToOutline(true);
++            addView(frame, new LayoutParams(MATCH_PARENT, dp(this, 175)));
++            image = new ImageView(context);
++            image.setScaleType(ImageView.ScaleType.CENTER);
++            frame.addView(image, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
++            check = new ImageView(context);
++            check.setImageResource(R.drawable.bb_check);
++            check.setColorFilter(RAIL);
++            check.setBackground(box(this, ICE, RAIL, 18, 1));
++            check.setPadding(dp(this, 5), dp(this, 5), dp(this, 5), dp(this, 5));
++            FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(dp(this, 36), dp(this, 36),
++                    Gravity.TOP | Gravity.END);
++            badge.setMarginEnd(dp(this, 9));
++            badge.topMargin = dp(this, 9);
++            frame.addView(check, badge);
++            name = text(context, 17, TEXT, true);
++            detail = text(context, 15, SOFT, false);
++            name.setPadding(dp(this, 9), dp(this, 4), dp(this, 9), 0);
++            detail.setPadding(dp(this, 9), 0, dp(this, 9), 0);
++            addView(name, new LayoutParams(MATCH_PARENT, dp(this, 30)));
++            addView(detail, new LayoutParams(MATCH_PARENT, dp(this, 24)));
++        }
++
++        void bind(FileUploadItem entry, boolean chosen, boolean large, GalleryPreviews previews) {
++            if (loader != previews) unbind();
++            if (item != entry || large != big) {
++                item = entry;
++                loader = previews;
++                big = large;
++                frame.getLayoutParams().height = dp(this, big ? 268 : 175);
++                name.setText(item.getFilename());
++                String date = item.getDateMs() <= 0 ? "" :
++                        new SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(new Date(item.getDateMs())) + "   ·   ";
++                detail.setText(date + item.getSizeString(getContext()));
++                image.setScaleType(ImageView.ScaleType.CENTER);
++                previews.load(image, item, big);
++                image.setImageDrawable(glyph(this, R.drawable.bb_file, SOFT));
++            }
++            mark(chosen);
++        }
++
++        void mark(boolean chosen) {
++            check.setVisibility(chosen ? VISIBLE : GONE);
++            name.setTextColor(chosen ? ICE : TEXT);
++            setActivated(chosen);
++            setBackground(states(this, chosen ? ON : CARD, chosen ? ICE : LINE));
++            setContentDescription((chosen ? "Selected, " : "") + name.getText() + ", " + detail.getText());
++        }
++
++        void unbind() {
++            if (loader != null) loader.clear(image);
++            setHovered(false);
++            item = null;
++        }
++    }
++
++    private static int dp(View v, int n) {
++        return Math.round(n * v.getResources().getDisplayMetrics().density);
++    }
++
++    private static TextView text(Context context, int size, int color, boolean bold) {
++        TextView t = new TextView(context);
++        t.setTypeface(context.getResources().getFont(R.font.bb_ubuntu), bold ? Typeface.BOLD : Typeface.NORMAL);
++        t.setTextColor(color);
++        t.setTextSize(TypedValue.COMPLEX_UNIT_DIP, size);
++        t.setGravity(Gravity.CENTER_VERTICAL);
++        t.setSingleLine();
++        t.setEllipsize(TextUtils.TruncateAt.MIDDLE);
++        return t;
++    }
++
++    private static Drawable glyph(View v, int id, int color) {
++        Drawable icon = v.getContext().getDrawable(id).mutate();
++        icon.setTint(color);
++        return icon;
++    }
++
++    private static void icon(TextView t, int id, int color) {
++        t.setCompoundDrawablesRelativeWithIntrinsicBounds(glyph(t, id, color), null, null, null);
++        t.setCompoundDrawablePadding(dp(t, 10));
++    }
++
++    private static GradientDrawable box(View v, int fill, int border, int radius, int width) {
++        GradientDrawable d = new GradientDrawable();
++        d.setColor(fill);
++        d.setCornerRadius(dp(v, radius));
++        if (width > 0) d.setStroke(dp(v, width), border);
++        return d;
++    }
++
++    private static StateListDrawable states(View v, int fill, int border) {
++        StateListDrawable s = new StateListDrawable();
++        for (int state : new int[]{android.R.attr.state_pressed, android.R.attr.state_hovered, android.R.attr.state_focused})
++            s.addState(new int[]{state}, box(v, ON, ICE, 14, 2));
++        s.addState(new int[]{}, box(v, fill, border, 14, border == ICE ? 2 : 1));
++        return s;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+index 790b85e..603dad9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+@@ -1,166 +1,82 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
+ package com.igalia.wolvic.ui.adapters;
+ 
+-import android.annotation.SuppressLint;
+ import android.net.Uri;
+-import android.view.LayoutInflater;
++import android.view.View;
+ import android.view.ViewGroup;
+-import android.webkit.MimeTypeMap;
++import android.widget.BaseAdapter;
+ 
+-import androidx.annotation.NonNull;
+-import androidx.annotation.Nullable;
+-import androidx.databinding.DataBindingUtil;
+-import androidx.recyclerview.widget.RecyclerView;
+-
+-import com.igalia.wolvic.R;
+-import com.igalia.wolvic.databinding.FileUploadItemBinding;
+-import com.igalia.wolvic.ui.callbacks.FileUploadItemCallback;
+-import com.igalia.wolvic.ui.callbacks.FileUploadSelectionCallback;
+-import com.igalia.wolvic.utils.SystemUtils;
+-
+-import java.util.Collection;
++import java.util.ArrayList;
+ import java.util.LinkedHashSet;
+ import java.util.List;
+-import java.util.Objects;
++import java.util.Locale;
+ import java.util.Set;
+-import java.util.stream.Collectors;
+-
+-public class FileUploadAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+-
+-    static final String LOGTAG = SystemUtils.createLogtag(FileUploadAdapter.class);
+ 
+-    private List<FileUploadItem> mFilesList;
+-    private Set<FileUploadItem> mSelectedItems = new LinkedHashSet<>();
+-    private boolean mIsMultipleSelection = false;
+-    private String[] mMimeTypes = null;
+-
+-    @Nullable
+-    private FileUploadSelectionCallback mSelectionCallback = null;
+-
+-    public FileUploadAdapter(@Nullable FileUploadSelectionCallback selectionCallback) {
+-        mSelectionCallback = selectionCallback;
+-
+-        setHasStableIds(true);
+-    }
+-
+-    // For the time being, we only allow the user to upload downloaded files.
+-    // TODO access and upload other files in the system via the MediaStore
+-    public void setFilesList(@NonNull final List<FileUploadItem> filesList) {
+-        mFilesList = filesList.stream().filter(this::isAcceptedItem).collect(Collectors.toList());
+-        notifyDataSetChanged();
+-    }
+-
+-    private boolean isAcceptedItem(FileUploadItem item) {
+-        if (mMimeTypes == null || mMimeTypes.length == 0)
+-            return true;
+-
+-        // The "accept" attribute may be a file extension, a specific MIME type, or a generic media MIME type.
+-        // https://developer.mozilla.org/en-US/docs/Web/HTML/Element/input/file#unique_file_type_specifiers
+-        String itemMime = item.getMimeType();
+-        String itemExtension = MimeTypeMap.getFileExtensionFromUrl(item.getFilename());
+-        for (String mime : mMimeTypes) {
+-            if (mime.startsWith(".") && itemExtension.equals(mime.substring(1))
+-                    || (itemMime.equalsIgnoreCase(mime))
+-                    || (mime.equals("audio/*") && itemMime.startsWith("audio"))
+-                    || (mime.equals("video/*") && itemMime.startsWith("video"))
+-                    || (mime.equals("image/*") && itemMime.startsWith("image")))
+-                return true;
++/** Selection is independent of column count, scroll position and recycled views. */
++final class FileUploadAdapter extends BaseAdapter {
++    private final List<FileUploadItem> files = new ArrayList<>();
++    private final Set<FileUploadItem> selected = new LinkedHashSet<>();
++    private final GalleryPreviews previews = new GalleryPreviews();
++    boolean large;
++
++    static boolean accepts(String name, String mime, String[] filters) {
++        if (filters == null || filters.length == 0) return true;
++        String type = mime.toLowerCase(Locale.ROOT);
++        for (String filter : filters) {
++            if (filter == null) continue;
++            String token = filter.trim().toLowerCase(Locale.ROOT);
++            if (token.isEmpty()) continue;
++            if (token.equals("*/*") || token.equals(type)) return true;
++            if (token.startsWith(".") && name.toLowerCase(Locale.ROOT).endsWith(token)) return true;
++            if ((token.equals("image/*") || token.equals("audio/*") || token.equals("video/*"))
++                    && type.startsWith(token.substring(0, token.length() - 1))) return true;
+         }
+         return false;
+     }
+ 
+-    public void setIsMultipleSelection(boolean isMultipleSelection) {
+-        mIsMultipleSelection = isMultipleSelection;
+-    }
+-
+-    public void toggleSelected(@NonNull FileUploadItem item, int position) {
+-        if (mSelectedItems.contains(item)) {
+-            mSelectedItems.remove(item);
+-        } else {
+-            mSelectedItems.add(item);
++    void replace(List<FileUploadItem> entries, String[] filters) {
++        files.clear();
++        Set<Uri> seen = new LinkedHashSet<>();
++        for (FileUploadItem item : entries) {
++            if (item.getUri() != null && accepts(item.getFilename(), item.getMimeType(), filters)
++                    && seen.add(item.getUri())) files.add(item);
+         }
+-        notifyItemChanged(position);
+-    }
+-
+-    public void setMimeTypes(String[] mimeTypes) {
+-        // TODO this requires a new call to setFilesList() to take effect
+-        mMimeTypes = mimeTypes;
+-    }
+-
+-    public int getItemPosition(long id) {
+-        for (int position = 0; position < mFilesList.size(); position++)
+-            if (mFilesList.get(position).getId() == id)
+-                return position;
+-        return 0;
++        selected.removeIf(old -> files.stream().noneMatch(f ->
++                old.equals(f) && old.getDateMs() == f.getDateMs()));
++        notifyDataSetChanged();
+     }
+ 
+-    private FileUploadItemCallback mItemCallback = (view, item) -> {
+-        view.requestFocusFromTouch();
+-
+-        if (mIsMultipleSelection) {
+-            toggleSelected(item, getItemPosition(item.getId()));
+-        } else if (mSelectionCallback != null) {
+-            mSelectionCallback.onSelection(new Uri[]{item.getUri()});
++    void toggle(FileUploadItem item, boolean multiple) {
++        if (!files.contains(item)) return;
++        if (!selected.remove(item)) {
++            if (!multiple) selected.clear();
++            selected.add(item);
+         }
+-    };
+-
+-    @NonNull
+-    @Override
+-    public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+-        FileUploadItemBinding binding = DataBindingUtil
+-                .inflate(LayoutInflater.from(parent.getContext()), R.layout.file_upload_item,
+-                        parent, false);
+-        binding.setCallback(mItemCallback);
+-
+-        return new FileUploadViewHolder(binding);
+     }
+ 
+-    @SuppressLint("ClickableViewAccessibility")
+-    @Override
+-    public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+-        FileUploadItem item = mFilesList.get(position);
+-        FileUploadViewHolder itemHolder = (FileUploadViewHolder) holder;
+-        FileUploadItemBinding binding = itemHolder.binding;
+-
+-        binding.setItem(item);
+-        final Uri itemUri = item.getUri();
+-        TaskRunner taskRunner = new TaskRunner();
+-        ThumbnailTask thumbnailTask = new ThumbnailTask(binding.layout.getContext(), item.getUri(),
+-                bitmap -> {
+-                    if (bitmap == null || binding.getItem() == null || !Objects.equals(itemUri, binding.getItem().getUri()))
+-                        binding.thumbnail.setImageResource(R.drawable.ic_generic_file);
+-                    else
+-                        binding.thumbnail.setImageBitmap(bitmap);
+-                }
+-        );
+-        taskRunner.executeAsync(thumbnailTask, (data) -> {
+-            thumbnailTask.onPostExecute(data);
+-        });
++    boolean selected(FileUploadItem item) { return selected.contains(item); }
++    int selectedCount() { return selected.size(); }
+ 
+-        boolean isSelected = mSelectedItems.contains(item);
+-        binding.layout.setSelected(isSelected);
++    Uri[] selection() {
++        return selected.stream().map(FileUploadItem::getUri).toArray(Uri[]::new);
+     }
+ 
+-    @Override
+-    public int getItemCount() {
+-        return mFilesList == null ? 0 : mFilesList.size();
+-    }
++    @Override public int getCount() { return files.size(); }
++    @Override public FileUploadItem getItem(int position) { return files.get(position); }
++    @Override public long getItemId(int position) { return position; }
+ 
+-    @Override
+-    public long getItemId(int position) {
+-        FileUploadItem fileItem = mFilesList.get(position);
+-        return fileItem.getId();
++    @Override public View getView(int position, View recycled, ViewGroup parent) {
++        FileGallery.Tile tile = recycled instanceof FileGallery.Tile
++                ? (FileGallery.Tile) recycled : new FileGallery.Tile(parent.getContext());
++        FileUploadItem file = getItem(position);
++        tile.bind(file, selected.contains(file), large, previews);
++        return tile;
+     }
+ 
+-    public Collection<FileUploadItem> getSelectedItems() {
+-        return mSelectedItems;
+-    }
+-
+-    static class FileUploadViewHolder extends RecyclerView.ViewHolder {
+-        final FileUploadItemBinding binding;
+-
+-        FileUploadViewHolder(@NonNull FileUploadItemBinding binding) {
+-            super(binding.getRoot());
+-            this.binding = binding;
+-        }
++    void close() {
++        previews.close();
++        selected.clear();
++        files.clear();
++        notifyDataSetInvalidated();
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/GalleryPreviews.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/GalleryPreviews.java
+new file mode 100644
+index 0000000..a81781f
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/GalleryPreviews.java
+@@ -0,0 +1,113 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.adapters;
++
++import android.content.ContentResolver;
++import android.graphics.Bitmap;
++import android.graphics.ImageDecoder;
++import android.media.ThumbnailUtils;
++import android.net.Uri;
++import android.os.Build;
++import android.os.CancellationSignal;
++import android.os.Handler;
++import android.os.Looper;
++import android.util.Size;
++import android.widget.ImageView;
++
++import java.io.File;
++import java.io.IOException;
++import java.util.HashMap;
++import java.util.Map;
++import java.util.concurrent.LinkedBlockingQueue;
++import java.util.concurrent.ThreadPoolExecutor;
++import java.util.concurrent.TimeUnit;
++
++/** Only visible tiles own previews. Never persist a copy or log the selected path. */
++final class GalleryPreviews {
++    private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
++            new LinkedBlockingQueue<>());
++    private final Map<ImageView, Request> pending = new HashMap<>();
++    private final Handler main = new Handler(Looper.getMainLooper());
++
++    GalleryPreviews() { workers.allowCoreThreadTimeOut(true); }
++
++    void clear(ImageView view) {
++        Request old = pending.remove(view);
++        if (old != null) {
++            workers.remove(old);
++            old.signal.cancel();
++        }
++        view.setImageDrawable(null);
++    }
++
++    void load(ImageView view, FileUploadItem item, boolean large) {
++        clear(view);
++        if (workers.isShutdown() || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return;
++        String mime = item.getMimeType();
++        if (!mime.startsWith("image/") && !mime.startsWith("video/") && !mime.startsWith("audio/")) return;
++        Request request = new Request(view, item, large);
++        pending.put(view, request);
++        workers.execute(request);
++    }
++
++    void close() {
++        for (Request request : pending.values()) request.signal.cancel();
++        pending.clear();
++        workers.shutdownNow();
++    }
++
++    private final class Request implements Runnable {
++        final ImageView view;
++        final FileUploadItem item;
++        final Size bounds;
++        final CancellationSignal signal = new CancellationSignal();
++        final ContentResolver resolver;
++
++        Request(ImageView view, FileUploadItem item, boolean large) {
++            this.view = view;
++            this.item = item;
++            resolver = view.getContext().getContentResolver();
++            bounds = large ? new Size(960, 540) : new Size(640, 360);
++        }
++
++        @Override public void run() {
++            if (signal.isCanceled()) return;
++            Bitmap result = null;
++            try {
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) result = decode();
++            } catch (IOException | RuntimeException ignored) {
++                // Unreadable, unsupported, removed, cancelled or permission revoked. Keep the file icon.
++            }
++            Bitmap bitmap = result;
++            if (!signal.isCanceled()) main.post(() -> {
++                if (pending.get(view) != this) return;
++                pending.remove(view);
++                if (bitmap != null) {
++                    view.setScaleType(ImageView.ScaleType.FIT_CENTER);
++                    view.setImageBitmap(bitmap);
++                }
++            });
++        }
++
++        @androidx.annotation.RequiresApi(29)
++        private Bitmap decode() throws IOException {
++            Uri uri = item.getUri();
++            if (ContentResolver.SCHEME_CONTENT.equals(uri.getScheme()))
++                return resolver.loadThumbnail(uri, bounds, signal);
++            if (!ContentResolver.SCHEME_FILE.equals(uri.getScheme()) || uri.getPath() == null) return null;
++            File file = new File(uri.getPath());
++            if (item.getMimeType().startsWith("video/"))
++                return ThumbnailUtils.createVideoThumbnail(file, bounds, signal);
++            if (item.getMimeType().startsWith("audio/"))
++                return ThumbnailUtils.createAudioThumbnail(file, bounds, signal);
++            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file), (decoder, info, source) -> {
++                signal.throwIfCanceled();
++                Size size = info.getSize();
++                float scale = Math.min(1f, Math.min((float) bounds.getWidth() / size.getWidth(),
++                        (float) bounds.getHeight() / size.getHeight()));
++                decoder.setTargetSize(Math.max(1, Math.round(size.getWidth() * scale)),
++                        Math.max(1, Math.round(size.getHeight() * scale)));
++                decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
++            });
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/callbacks/FileUploadItemCallback.java b/app/src/common/shared/com/igalia/wolvic/ui/callbacks/FileUploadItemCallback.java
+deleted file mode 100644
+index 75390aa..0000000
+--- a/app/src/common/shared/com/igalia/wolvic/ui/callbacks/FileUploadItemCallback.java
++++ /dev/null
+@@ -1,11 +0,0 @@
+-package com.igalia.wolvic.ui.callbacks;
+-
+-import android.view.View;
+-
+-import androidx.annotation.NonNull;
+-
+-import com.igalia.wolvic.ui.adapters.FileUploadItem;
+-
+-public interface FileUploadItemCallback {
+-    void onClick(@NonNull View view, @NonNull FileUploadItem item);
+-}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/callbacks/FileUploadSelectionCallback.java b/app/src/common/shared/com/igalia/wolvic/ui/callbacks/FileUploadSelectionCallback.java
+deleted file mode 100644
+index b384580..0000000
+--- a/app/src/common/shared/com/igalia/wolvic/ui/callbacks/FileUploadSelectionCallback.java
++++ /dev/null
+@@ -1,9 +0,0 @@
+-package com.igalia.wolvic.ui.callbacks;
+-
+-import android.net.Uri;
+-
+-import androidx.annotation.NonNull;
+-
+-public interface FileUploadSelectionCallback {
+-    void onSelection(@NonNull Uri[] uris);
+-}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index e47fd06..77202b5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -176,7 +176,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         p.parentAnchorY=p.anchorY=0.5f;
+         p.translationX=p.translationY=0;
+         p.translationZ=WidgetPlacement.unitFromMeters(0.14f);
+-        p.worldWidth=0.74f;
++        p.worldWidth=dialog instanceof com.igalia.wolvic.ui.widgets.prompts.FilePromptWidget ? 1.18f : 0.74f;
+         p.cylinder=p.layer=false;
+         dialog.setVisibilityListener(visible->{
+             if(visible || chooser!=dialog) return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index b07f9a1..08f467b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -4,40 +4,36 @@ import android.content.Context;
+ import android.net.Uri;
+ import android.os.Build;
+ import android.util.AttributeSet;
+-import android.util.Log;
+-import android.view.LayoutInflater;
+-import android.view.View;
+ 
+ import androidx.annotation.NonNull;
+-import androidx.databinding.DataBindingUtil;
+ 
+ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.audio.AudioEngine;
+-import com.igalia.wolvic.databinding.PromptFileBinding;
+ import com.igalia.wolvic.downloads.Download;
+ import com.igalia.wolvic.downloads.DownloadsManager;
+-import com.igalia.wolvic.ui.adapters.FileUploadAdapter;
++import com.igalia.wolvic.ui.adapters.FileGallery;
+ import com.igalia.wolvic.ui.adapters.FileUploadItem;
+-import com.igalia.wolvic.ui.callbacks.FileUploadSelectionCallback;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+ 
+ import java.io.File;
+ import java.util.ArrayList;
+-import java.util.Collection;
+ import java.util.List;
+ import java.util.stream.Collectors;
+ 
+-public class FilePromptWidget extends PromptWidget implements DownloadsManager.DownloadsListener {
+-
++public class FilePromptWidget extends PromptWidget {
+ 
+     public interface FilePromptDelegate extends PromptDelegate {
+         void confirm(@NonNull Uri[] uris);
+     }
+ 
+     private AudioEngine mAudio;
+-    private PromptFileBinding mBinding;
+-    private FileUploadAdapter mFileUploadAdapter;
++    private FileGallery gallery;
++    private boolean closed, picking;
++    private volatile int generation;
++    private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
++    private static final java.util.concurrent.ExecutorService catalog =
++            java.util.concurrent.Executors.newSingleThreadExecutor();
+     private DownloadsManager mDownloadsManager;
+     // BitBrowser: asking for the headset's photos, once per picker.
+     private static final int MEDIA_PERMISSION_REQUEST = 7302;
+@@ -63,101 +59,79 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+         mDownloadsManager = ((VRBrowserActivity) getContext()).getServicesProvider().getDownloadsManager();
+         mAudio = AudioEngine.fromContext(aContext);
+ 
+-        LayoutInflater inflater = LayoutInflater.from(aContext);
+-        mBinding = DataBindingUtil.inflate(inflater, R.layout.prompt_file, this, true);
+-
+-        mLayout = mBinding.layout;
+-
+-        mFileUploadAdapter = new FileUploadAdapter(mOnSelectionCallback);
+-        mBinding.filesList.setAdapter(mFileUploadAdapter);
+-        mBinding.filesList.setHasFixedSize(true);
+-        mBinding.filesList.setItemViewCacheSize(20);
+-        // Drawing Cache is deprecated in API level 28: https://developer.android.com/reference/android/view/View#getDrawingCache().
+-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
+-            mBinding.filesList.setDrawingCacheEnabled(true);
+-            mBinding.filesList.setDrawingCacheQuality(View.DRAWING_CACHE_QUALITY_HIGH);
+-        }
+-
+-        onDownloadsUpdate(mDownloadsManager.getDownloads());
+-
+-        mTitle = findViewById(R.id.promptTitle);
+-        mMessage = findViewById(R.id.promptMessage);
+-
+-        mBinding.negativeButton.setOnClickListener(view -> {
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
++        gallery = new FileGallery(aContext, this::browse, this::onDismiss, this::finish);
++        mLayout = gallery;
++        addView(gallery, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
++    }
+ 
+-            mPromptDelegate.dismiss();
+-            hide(REMOVE_WIDGET);
++    // Always display the native heading even when Chromium supplies an empty title.
++    @Override public void setTitle(String title) {}
++
++    private void browse() {
++        if (closed || picking) return;
++        picking = true;
++        if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
++        ((VRBrowserActivity) getContext()).pickWithSystemPicker(mMimeTypes, mMultiple, uris -> {
++            picking = false;
++            if (uris.length == 0) onDismiss();
++            else finish(uris);
+         });
++    }
+ 
+-        mBinding.positiveButton.setOnClickListener(view -> {
+-            if (mPromptDelegate instanceof FilePromptDelegate) {
+-                Collection<FileUploadItem> selectedItems = mFileUploadAdapter.getSelectedItems();
+-                if (selectedItems.size() > 0) {
+-                    Uri[] selectedUris = selectedItems.stream().map(FileUploadItem::getUri).toArray(Uri[]::new);
+-                    ((FilePromptDelegate) mPromptDelegate).confirm(selectedUris);
+-                } else {
+-                    mPromptDelegate.dismiss();
+-                }
+-            } else {
+-                Log.w(LOGTAG, "Prompt delegate is not an instance of FilePromptDelegate");
+-                mPromptDelegate.dismiss();
+-            }
+-            hide(REMOVE_WIDGET);
+-        });
+-        // hidden unless multiple selection is enabled
+-        mBinding.positiveButton.setVisibility(GONE);
++    private void finish(Uri[] uris) {
++        if (closed || picking || uris.length == 0 || (!mMultiple && uris.length > 1)) return;
++        if (!(mPromptDelegate instanceof FilePromptDelegate)) {
++            onDismiss();
++            return;
++        }
++        closed = true;
++        ((FilePromptDelegate) mPromptDelegate).confirm(uris);
++        hide(REMOVE_WIDGET);
++    }
+ 
+-        // BitBrowser: the headset's own picker, for what this list can't see.
+-        mBinding.systemButton.setOnClickListener(view -> {
+-            if (mAudio != null) {
+-                mAudio.playSound(AudioEngine.Sound.CLICK);
+-            }
+-            ((VRBrowserActivity) getContext()).pickWithSystemPicker(mMimeTypes, mMultiple, uris -> {
+-                if (!(mPromptDelegate instanceof FilePromptDelegate)) {
+-                    return;
+-                }
+-                if (uris.length > 0) {
+-                    ((FilePromptDelegate) mPromptDelegate).confirm(uris);
+-                } else {
+-                    mPromptDelegate.dismiss();
+-                }
+-                hide(REMOVE_WIDGET);
+-            });
+-        });
++    @Override protected void onDismiss() {
++        if (!closed) super.onDismiss();
+     }
+ 
+     private String[] mMimeTypes;
+     private boolean mMultiple;
+ 
+-    public void setIsMultipleSelection(boolean isMultipleSelection) {
+-        mMultiple = isMultipleSelection;
+-        mFileUploadAdapter.setIsMultipleSelection(isMultipleSelection);
+-        mBinding.positiveButton.setVisibility(isMultipleSelection ? VISIBLE : GONE);
++    public void setIsMultipleSelection(boolean multiple) { mMultiple = multiple; }
++    public void setMimeTypes(String[] types) { mMimeTypes = types; }
+ 
+-        onDownloadsUpdate(mDownloadsManager.getDownloads());
+-    }
+-
+-    public void setMimeTypes(String[] mimeTypes) {
+-        mMimeTypes = mimeTypes;
+-        mFileUploadAdapter.setMimeTypes(mimeTypes);
++    @Override public void show(@ShowFlags int flags) { show(flags, false); }
+ 
+-        onDownloadsUpdate(mDownloadsManager.getDownloads());
++    @Override public void show(@ShowFlags int flags, boolean addLast) {
++        if (closed) return;
++        super.show(flags, addLast);
++        askForMediaOnce();
++        refresh();
+     }
+ 
+-    private final FileUploadSelectionCallback mOnSelectionCallback = uris -> {
+-        ((FilePromptDelegate) mPromptDelegate).confirm(uris);
+-        hide(REMOVE_WIDGET);
+-    };
+-
+-    @Override
+-    public void show(@ShowFlags int aShowFlags) {
+-        super.show(aShowFlags);
+-
+-        onDownloadsUpdate(mDownloadsManager.getDownloads());
+-        askForMediaOnce();
++    // Enumerate once after the site's filters have been set. MediaStore and recording
++    // duration lookups must not block the controller or keyboard while the picker opens.
++    private void refresh() {
++        if (closed) return;
++        int revision = ++generation;
++        catalog.execute(() -> {
++            if (revision != generation) return;
++            List<FileUploadItem> items = new ArrayList<>();
++            try {
++                items.addAll(getFileItemsFromMedia());
++            } catch (SecurityException ignored) {
++                // A revoked media grant must not block the downloads or system picker.
++            }
++            if (revision != generation) return;
++            try {
++                items.addAll(getFileItemsFromDownloads(mDownloadsManager.getDownloads()));
++            } catch (RuntimeException ignored) {
++                // Downloads may be unavailable while the headset is changing permissions.
++            }
++            items.sort((a, b) -> Long.compare(b.getDateMs(), a.getDateMs()));
++            ui.post(() -> {
++                if (!closed && revision == generation) gallery.setFiles(items, mMimeTypes, mMultiple);
++            });
++        });
+     }
+ 
+     /**
+@@ -176,7 +150,7 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+                 if (requestCode == MEDIA_PERMISSION_REQUEST) {
+                     com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "photos "
+                             + (canReadMedia() ? "allowed" : "not allowed"));
+-                    onDownloadsUpdate(mDownloadsManager.getDownloads());
++                    refresh();
+                 }
+             };
+ 
+@@ -200,10 +174,7 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+     };
+ 
+     private List<FileUploadItem> getFileItemsFromMedia() {
+-        // Asked here, not in show(): the picker is opened through show(int, boolean) too.
+-        askForMediaOnce();
+         List<FileUploadItem> items = getFileItemsFromMediaStore();
+-        int fromLibrary = items.size();
+         java.util.Set<String> seen = new java.util.HashSet<>();
+         for (FileUploadItem item : items) {
+             seen.add(item.getUri().getPath());
+@@ -235,37 +206,11 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+             }
+             items.add(item);
+         }
+-        // wolvic 0054: one list, newest first, whichever way each was found (the folders find a
+-        // recording the media library hasn't indexed yet; it was listed after all the others).
+-        items.sort((a, b) -> Long.compare(b.getDateMs(), a.getDateMs()));
+-        int videos = 0;
+-        for (FileUploadItem item : items) {
+-            if (item.getMimeType().startsWith("video/")) {
+-                videos++;
+-            }
+-        }
+-        File shots = new File(root, "Oculus/VideoShots");
+-        String[] inShots = shots.list();
+-        String newest = items.isEmpty() ? "" : ", newest " + items.get(0).getFilename()
+-                + (items.get(0).getDurationMs() > 0 ? " (" + FileUploadItem.lengthString(items.get(0).getDurationMs()) + ")" : "");
+-        String line = "photos allowed=" + canReadMedia()
+-                + ", from the media library " + fromLibrary + ", from the folders " + (items.size() - fromLibrary)
+-                + ", videos " + videos
+-                + ", Oculus/Screenshots readable=" + new File(root, "Oculus/Screenshots").canRead()
+-                + ", Oculus/VideoShots readable=" + shots.canRead()
+-                + " (" + (inShots == null ? "-" : String.valueOf(inShots.length)) + " files)" + newest;
+-        // Once per change: the picker lists three times as it opens.
+-        if (!line.equals(sLastLine)) {
+-            sLastLine = line;
+-            com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", line);
+-        }
+         return items;
+     }
+ 
+-    private static String sLastLine;
+-
+     // A video's length, read from the file once and kept (by path, size and time).
+-    private static final java.util.Map<String, Long> sLengths = new java.util.HashMap<>();
++    private static final android.util.LruCache<String, Long> sLengths = new android.util.LruCache<>(MEDIA_LIMIT);
+ 
+     private static long videoLength(@NonNull File f) {
+         String key = f.getAbsolutePath() + "|" + f.length() + "|" + f.lastModified();
+@@ -339,17 +284,17 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+                 items.add(item);
+             }
+         } catch (Exception e) {
+-            Log.w(LOGTAG, "the headset's photos couldn't be listed: " + e);
+-            com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "the media library failed: " + e);
++            // Directly readable screenshot folders and downloads may still be available.
+         }
+         return items;
+     }
+ 
+     @Override
+     public void hide(int aHideFlags) {
++        closed = true;
++        generation++;
++        gallery.close();
+         super.hide(aHideFlags);
+-
+-        mDownloadsManager.removeListener(this);
+         if (mWidgetManager != null) {
+             mWidgetManager.removePermissionListener(mMediaListener);
+         }
+@@ -358,6 +303,7 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+     @Override
+     protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+         super.initializeWidgetPlacement(aPlacement);
++        aPlacement.worldWidth = 1.28f;
+         aPlacement.width = WidgetPlacement.dpDimension(getContext(), R.dimen.prompt_file_width);
+         aPlacement.height = WidgetPlacement.dpDimension(getContext(), R.dimen.prompt_file_height);
+     }
+@@ -365,32 +311,12 @@ public class FilePromptWidget extends PromptWidget implements DownloadsManager.D
+     private List<FileUploadItem> getFileItemsFromDownloads(@NonNull List<Download> downloads) {
+         return downloads.
+                 stream().
+-                filter(download -> download.getStatus() == Download.SUCCESSFUL).
++                filter(download -> download.getStatus() == Download.SUCCESSFUL && download.getOutputFileUri() != null).
+                 map(download -> new FileUploadItem(
+                         download.getFilename(),
+                         download.getOutputFileUri(),
+-                        download.getMediaType(),
+-                        download.getSizeBytes())).
++                        download.getMediaType() == null ? "application/octet-stream" : download.getMediaType(),
++                        download.getSizeBytes()).withDate(download.getLastModified())).
+                 collect(Collectors.toList());
+     }
+-
+-    public void onDownloadsUpdate(@NonNull List<Download> downloads) {
+-        List<FileUploadItem> fileItems = getFileItemsFromMedia();
+-        fileItems.addAll(getFileItemsFromDownloads(downloads));
+-        mFileUploadAdapter.setFilesList(fileItems);
+-        mBinding.setIsEmpty(mFileUploadAdapter.getItemCount() == 0);
+-    }
+-
+-    public void onDownloadCompleted(@NonNull Download download) {
+-        List<FileUploadItem> fileItems = getFileItemsFromMedia();
+-        fileItems.addAll(getFileItemsFromDownloads(mDownloadsManager.getDownloads()));
+-        mFileUploadAdapter.setFilesList(fileItems);
+-        mBinding.setIsEmpty(mFileUploadAdapter.getItemCount() == 0);
+-    }
+-
+-    public void onDownloadError(@NonNull String error, @NonNull String file) {
+-        List<FileUploadItem> fileItems = getFileItemsFromDownloads(mDownloadsManager.getDownloads());
+-        mFileUploadAdapter.setFilesList(fileItems);
+-        mBinding.setIsEmpty(mFileUploadAdapter.getItemCount() == 0);
+-    }
+ }
+diff --git a/app/src/main/res/layout/file_upload_item.xml b/app/src/main/res/layout/file_upload_item.xml
+deleted file mode 100644
+index 27c96a6..0000000
+--- a/app/src/main/res/layout/file_upload_item.xml
++++ /dev/null
+@@ -1,83 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<layout xmlns:android="http://schemas.android.com/apk/res/android"
+-    xmlns:tools="http://schemas.android.com/tools">
+-
+-    <data>
+-
+-        <import type="com.igalia.wolvic.ui.adapters.FileUploadItem" />
+-
+-        <variable
+-            name="item"
+-            type="com.igalia.wolvic.ui.adapters.FileUploadItem" />
+-
+-        <variable
+-            name="callback"
+-            type="com.igalia.wolvic.ui.callbacks.FileUploadItemCallback" />
+-
+-    </data>
+-
+-    <FrameLayout
+-        android:layout_width="match_parent"
+-        android:layout_height="wrap_content"
+-        android:layout_marginEnd="20dp"
+-        android:background="@color/void_color">
+-
+-        <LinearLayout
+-            android:id="@+id/layout"
+-            android:layout_width="match_parent"
+-            android:layout_height="match_parent"
+-            android:addStatesFromChildren="true"
+-            android:background="@drawable/library_item_selectable_background_color"
+-            android:orientation="horizontal"
+-            android:clickable="true"
+-            android:focusable="true"
+-            android:gravity="center_vertical"
+-            android:onClick="@{(view) -> callback.onClick(view, item)}"
+-            android:paddingStart="10dp"
+-            android:paddingEnd="10dp"
+-            android:paddingTop="5dp"
+-            android:paddingBottom="5dp"
+-            android:soundEffectsEnabled="false">
+-
+-            <ImageView
+-                android:id="@+id/thumbnail"
+-                android:layout_width="@dimen/thumbnailSize"
+-                android:layout_height="@dimen/thumbnailSize"
+-                android:layout_gravity="center"
+-                android:layout_marginEnd="10dp"
+-                android:scaleType="centerCrop"
+-                android:src="@drawable/ic_generic_file" />
+-
+-            <TextView
+-                android:id="@+id/filename"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:layout_gravity="start|center_vertical"
+-                android:ellipsize="middle"
+-                android:layout_marginEnd="20dp"
+-                android:layout_weight="1"
+-                android:scrollHorizontally="true"
+-                android:singleLine="true"
+-                android:text="@{item.filename}"
+-                android:textColor="@color/library_panel_title_text_color"
+-                android:textSize="@dimen/library_item_title_text_size"
+-                android:textStyle="bold"
+-                tools:text="example.png" />
+-
+-            <TextView
+-                android:id="@+id/size"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:layout_gravity="end|center_vertical"
+-                android:ellipsize="end"
+-                android:gravity="end"
+-                android:layout_marginEnd="20dp"
+-                android:scrollHorizontally="true"
+-                android:singleLine="true"
+-                android:text="@{item.getSizeString(context)}"
+-                android:textColor="@color/library_panel_description_color"
+-                android:textSize="@dimen/library_item_url_text_size"
+-                tools:text="1MB" />
+-        </LinearLayout>
+-    </FrameLayout>
+-</layout>
+diff --git a/app/src/main/res/layout/prompt_file.xml b/app/src/main/res/layout/prompt_file.xml
+deleted file mode 100644
+index 8f46480..0000000
+--- a/app/src/main/res/layout/prompt_file.xml
++++ /dev/null
+@@ -1,144 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<layout xmlns:android="http://schemas.android.com/apk/res/android"
+-    xmlns:app="http://schemas.android.com/apk/res-auto"
+-    xmlns:tools="http://schemas.android.com/tools">
+-
+-    <data>
+-
+-        <variable
+-            name="isEmpty"
+-            type="boolean" />
+-    </data>
+-
+-    <LinearLayout
+-        android:id="@+id/layout"
+-        android:layout_width="match_parent"
+-        android:layout_height="wrap_content"
+-        android:background="@drawable/prompt_background"
+-        android:orientation="vertical">
+-
+-        <TextView
+-            android:id="@+id/promptTitle"
+-            android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:layout_marginStart="20dp"
+-            android:layout_marginTop="10dp"
+-            android:layout_marginEnd="20dp"
+-            android:layout_marginBottom="10dp"
+-            android:ellipsize="end"
+-            android:gravity="center_horizontal"
+-            android:maxLines="2"
+-            android:minLines="1"
+-            android:textColor="@color/fog"
+-            android:textSize="@dimen/text_bigger_size"
+-            android:textStyle="bold"
+-            app:layout_constraintEnd_toEndOf="parent"
+-            app:layout_constraintStart_toStartOf="parent"
+-            app:layout_constraintTop_toTopOf="parent"
+-            tools:text="Title" />
+-
+-        <LinearLayout
+-            android:layout_width="match_parent"
+-            android:layout_height="0dp"
+-            android:layout_marginStart="20dp"
+-            android:layout_marginTop="10dp"
+-            android:layout_marginEnd="20dp"
+-            android:layout_weight="100"
+-            android:gravity="center_vertical|center_horizontal"
+-            android:maxHeight="@dimen/prompt_content_max_height"
+-            android:minHeight="400dp"
+-            android:orientation="vertical"
+-            app:visibleGone="@{isEmpty}">
+-
+-            <TextView
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:layout_marginTop="35dp"
+-                android:fontFamily="sans-serif"
+-                android:text="@string/upload_list_empty"
+-                android:textAlignment="center"
+-                android:textAllCaps="false"
+-                android:textColor="@color/fog"
+-                android:textSize="@dimen/text_biggest_size"
+-                android:textStyle="bold" />
+-        </LinearLayout>
+-
+-        <com.igalia.wolvic.ui.views.CustomRecyclerView
+-            android:id="@+id/filesList"
+-            style="@style/customRecyclerViewStyle"
+-            android:layout_width="match_parent"
+-            android:layout_height="0dp"
+-            android:layout_marginStart="20dp"
+-            android:layout_marginTop="10dp"
+-            android:layout_marginEnd="20dp"
+-            android:layout_weight="100"
+-            android:fadingEdgeLength="60dp"
+-            android:maxHeight="@dimen/prompt_content_max_height"
+-            android:minHeight="400dp"
+-            android:requiresFadingEdge="vertical"
+-            android:smoothScrollbar="true"
+-            app:layoutManager="LinearLayoutManager"
+-            app:visibleGone="@{!isEmpty}" />
+-
+-        <androidx.constraintlayout.widget.ConstraintLayout
+-            android:id="@+id/buttonsLayout"
+-            android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:layout_marginStart="20dp"
+-            android:layout_marginTop="10dp"
+-            android:layout_marginEnd="20dp"
+-            android:layout_marginBottom="20dp"
+-            android:orientation="horizontal"
+-            app:layout_constraintBottom_toBottomOf="parent"
+-            app:layout_constraintEnd_toEndOf="parent"
+-            app:layout_constraintTop_toBottomOf="@+id/bodyContainer">
+-
+-            <!-- BitBrowser: the headset's own file picker, which needs no permission. -->
+-            <Button
+-                android:id="@+id/systemButton"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
+-                android:minWidth="120dp"
+-                android:padding="10dp"
+-                android:text="@string/bitbrowser_picker_headset_files"
+-                android:textColor="@drawable/prompt_button_text_color"
+-                android:textStyle="bold"
+-                app:layout_constraintStart_toStartOf="parent"
+-                app:layout_constraintTop_toTopOf="parent" />
+-
+-            <Button
+-                android:id="@+id/negativeButton"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:layout_marginEnd="10dp"
+-                android:background="@drawable/dialog_regular_button_background"
+-                android:fontFamily="sans-serif"
+-                android:minWidth="120dp"
+-                android:padding="10dp"
+-                android:scaleType="fitCenter"
+-                android:text="@string/cancel_button"
+-                android:textColor="@drawable/prompt_button_text_color"
+-                android:textStyle="bold"
+-                app:layout_constraintEnd_toStartOf="@+id/positiveButton"
+-                app:layout_constraintTop_toTopOf="parent" />
+-
+-            <Button
+-                android:id="@+id/positiveButton"
+-                android:layout_width="wrap_content"
+-                android:layout_height="wrap_content"
+-                android:background="@drawable/dialog_highlighted_button_background"
+-                android:fontFamily="sans-serif"
+-                android:minWidth="120dp"
+-                android:padding="10dp"
+-                android:scaleType="fitCenter"
+-                android:text="@string/upload_button"
+-                android:textColor="@drawable/prompt_button_text_color"
+-                android:textStyle="bold"
+-                app:layout_constraintEnd_toEndOf="parent"
+-                app:layout_constraintTop_toTopOf="parent" />
+-        </androidx.constraintlayout.widget.ConstraintLayout>
+-
+-    </LinearLayout>
+-</layout>
+\ No newline at end of file
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index 43e285b..511ad5f 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -170,8 +170,8 @@
+     <dimen name="prompt_choice_min_height">300dp</dimen>
+     <dimen name="prompt_choice_max_height">520dp</dimen>
+     <dimen name="prompt_min_height">400dp</dimen>
+-    <dimen name="prompt_file_width">600dp</dimen>
+-    <dimen name="prompt_file_height">600dp</dimen>
++    <dimen name="prompt_file_width">1040dp</dimen>
++    <dimen name="prompt_file_height">680dp</dimen>
+     <dimen name="prompt_datetime_width">1000dp</dimen>
+ 
+     <!-- Dialog buttons -->
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+new file mode 100644
+index 0000000..11c4ea3
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+@@ -0,0 +1,123 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.adapters;
++
++import android.app.Application;
++import android.net.Uri;
++import android.view.View;
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import java.util.Arrays;
++import java.util.Collections;
++
++import static org.junit.Assert.*;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(application = Application.class, qualifiers = "en-rUS-w1400dp-h900dp-land-mdpi")
++public class FileGalleryTest {
++    private FileGallery gallery;
++    private Uri[] chosen;
++    private boolean cancelled, browsed;
++    private FileUploadItem first, second;
++
++    @Before public void open() {
++        gallery = new FileGallery(RuntimeEnvironment.getApplication(), () -> browsed = true,
++                () -> cancelled = true, files -> chosen = files);
++        first = new FileUploadItem("first.txt", Uri.parse("file:///first.txt"), "text/plain", 128);
++        second = new FileUploadItem("second.txt", Uri.parse("file:///second.txt"), "text/plain", 256);
++    }
++
++    @After public void close() { gallery.close(); }
++
++    private void layout() {
++        gallery.measure(View.MeasureSpec.makeMeasureSpec(1040, View.MeasureSpec.EXACTLY),
++                View.MeasureSpec.makeMeasureSpec(680, View.MeasureSpec.EXACTLY));
++        gallery.layout(0, 0, 1040, 680);
++    }
++
++    private void select(int index) {
++        layout();
++        gallery.grid.performItemClick(gallery.grid.getChildAt(index), index, index);
++    }
++
++    @Test public void changingSizeKeepsSelectionUntilExplicitConfirmation() {
++        gallery.setFiles(Arrays.asList(first, second), null, true);
++        select(1);
++        assertNull(chosen);
++        assertEquals(3, gallery.grid.getNumColumns());
++        assertTrue(gallery.grid.getChildAt(0).getWidth() >= 315);
++        gallery.large.performClick();
++        select(0);
++        assertEquals(2, gallery.grid.getNumColumns());
++        assertTrue(gallery.grid.getChildAt(0).getWidth() >= 480);
++        assertNull(chosen);
++        gallery.confirm.performClick();
++        assertArrayEquals(new Uri[]{second.getUri(), first.getUri()}, chosen);
++    }
++
++    @Test public void singleSelectionCanBeChangedOrCleared() {
++        gallery.setFiles(Arrays.asList(first, second), null, false);
++        select(0);
++        select(0);
++        assertFalse(gallery.confirm.isEnabled());
++        select(0);
++        select(1);
++        assertNull(chosen);
++        gallery.confirm.performClick();
++        assertArrayEquals(new Uri[]{second.getUri()}, chosen);
++    }
++
++    @Test public void refreshDropsReplacedAndMissingItems() {
++        gallery.setFiles(Arrays.asList(first, first, second), null, true);
++        assertEquals(2, gallery.grid.getCount());
++        select(0);
++        select(1);
++        gallery.setFiles(Collections.singletonList(first), new String[]{"image/*"}, true);
++        assertEquals(0, gallery.grid.getCount());
++        assertFalse(gallery.confirm.isEnabled());
++        assertEquals(View.VISIBLE, gallery.empty.getVisibility());
++        gallery.cancelButton.performClick();
++        assertTrue(cancelled);
++        assertNull(chosen);
++    }
++
++    @Test public void selectionKeepsTheCurrentPreview() {
++        gallery.setFiles(Collections.singletonList(first), null, false);
++        layout();
++        FileGallery.Tile tile = (FileGallery.Tile) gallery.grid.getChildAt(0);
++        android.graphics.drawable.Drawable preview = tile.image.getDrawable();
++        select(0);
++        layout();
++        assertSame(preview, tile.image.getDrawable());
++        assertTrue(tile.isActivated());
++    }
++
++    @Test public void changedTimestampInvalidatesSelection() {
++        gallery.setFiles(Collections.singletonList(first), null, false);
++        select(0);
++        FileUploadItem changed = new FileUploadItem(first.getFilename(), first.getUri(),
++                first.getMimeType(), first.getSizeBytes()).withDate(7);
++        gallery.setFiles(Collections.singletonList(changed), null, false);
++        assertFalse(gallery.confirm.isEnabled());
++    }
++
++    @Test public void emptyPickerOffersHeadsetFiles() {
++        gallery.setFiles(Collections.emptyList(), null, false);
++        gallery.browseButton.performClick();
++        assertTrue(browsed);
++        assertNull(chosen);
++    }
++
++    @Test public void acceptFiltersHandleSpacesAndUppercase() {
++        assertTrue(FileUploadAdapter.accepts("Quest 3S.JPG", "application/octet-stream", new String[]{".jpg"}));
++        assertTrue(FileUploadAdapter.accepts("still", "image/png", new String[]{"image/*"}));
++        assertTrue(FileUploadAdapter.accepts("clip", "video/mp4", new String[]{"*/*"}));
++        assertFalse(FileUploadAdapter.accepts("a.jpg.zip", "application/zip", new String[]{".jpg","image/*"}));
++        assertFalse(FileUploadAdapter.accepts("still", "image/png", new String[]{"video/*"}));
++    }
++}
+-- 
+2.43.0
+

@@ -79,7 +79,7 @@ a payment, never learns what BitLogin is.
 - [x] **Find the `/shell/` endless reload.** A renderer killed over on-device speech recognition, then reloaded without end; fixed in chromium 0004, reloads capped in wolvic 0008.
 - [x] **Confirm the `/shell/` fix on the headset.** Confirmed 2026-12-08 with the log: it loads once, no renderer killed (APK `bitbrowser-speechfix-2026-12-08.apk`).
 - [ ] **Check the icon tile under Unknown Sources.** The first run showed no icon; sideloaded apps may only ever get a plain tile.
-- [ ] **Check the home page in the window.** Readable, the door animation runs, Go and Search Cyberspace work.
+- [ ] **Check the responsive home page on a headset.** With two and six saved places, confirm all rows clear the address bar after resizing, the keyboard leaves Search visible and the door opens Cyberspace. Wolvic 0108 is emulated only.
 - [ ] **Check the cyberspace room.** Door ahead and the right way up, seams lining up; which face is "ahead" was a guess.
 - [ ] **BitPortal checks in BitBrowser (roadmap piece 2).** The room and a door, the `/xr-test/` baseline, rooms with voice, the Foundry, text sharpness, a sign-in window finishing.
 - [ ] **Try immersive features on by default (piece 3).** Which actually work in Wolvic's XR device.

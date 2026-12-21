@@ -1,0 +1,250 @@
+From 518bf3bb04a43cf9f4ce51f8093d9e6962020985 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 01:37:57 -0500
+Subject: [PATCH] BitBrowser: keep activated blob downloads on Chromium's
+ original stream
+
+Use the source WebContents for destination approval. Only a fresh pending Downloads row goes back to the original active document. Leave non-blob URL handling in place.
+---
+ wolvic/BUILD.gn                               |  1 +
+ .../wolvic_download_manager_delegate.cc       | 75 ++++++++++++++++++-
+ .../wolvic_download_manager_delegate.h        |  4 +
+ .../browser/wolvic_web_contents_delegate.cc   | 15 ++++
+ wolvic/browser/wolvic_web_contents_delegate.h |  4 +
+ .../wolvic/WolvicWebContentsDelegate.java     | 13 ++++
+ 6 files changed, 111 insertions(+), 1 deletion(-)
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 464e017..68cff74 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -146,8 +146,9 @@ shared_library("libcontent_native") {
+   deps = [
+     ":bitbrowser_mojom",
+     ":content_native_lib",
+     ":jni_headers",
++    "//components/download/public/common:public",
+     "//components/os_crypt/async/browser",
+     "//components/page_info/android",
+     "//components/payments/content/android",
+     "//components/payments/core",
+diff --git a/wolvic/browser/downloads/wolvic_download_manager_delegate.cc b/wolvic/browser/downloads/wolvic_download_manager_delegate.cc
+index 403702a..32ac7f6 100644
+--- a/wolvic/browser/downloads/wolvic_download_manager_delegate.cc
++++ b/wolvic/browser/downloads/wolvic_download_manager_delegate.cc
+@@ -3,18 +3,87 @@
+ // found in the LICENSE file.
+ 
+ #include "wolvic/browser/downloads/wolvic_download_manager_delegate.h"
+ 
++#include <utility>
++
+ #include "base/android/jni_string.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
+ #include "base/logging.h"
++#include "base/task/thread_pool.h"
++#include "components/download/public/common/download_target_info.h"
+ #include "content/public/browser/browser_task_traits.h"
+ #include "content/public/browser/browser_thread.h"
++#include "content/public/browser/download_item_utils.h"
++#include "content/public/browser/render_frame_host.h"
++#include "content/public/browser/weak_document_ptr.h"
++#include "content/public/browser/web_contents.h"
++#include "url/url_constants.h"
++#include "wolvic/browser/wolvic_contents.h"
++#include "wolvic/browser/wolvic_web_contents_delegate.h"
+ #include "wolvic/jni_headers/DownloadManagerBridge_jni.h"
+ 
+ namespace wolvic {
+ 
+ using base::android::ScopedJavaLocalRef;
+ 
++namespace {
++
++// Only the shell can supply this new pending MediaStore row. Chromium owns
++// the original stream and publishes the row only after the download completes.
++void OnBlobTarget(content::WeakDocumentPtr document,
++                  download::DownloadTargetCallback callback,
++                  std::string uri) {
++  download::DownloadTargetInfo target;
++  base::FilePath path(uri);
++  auto* frame = document.AsRenderFrameHostIfValid();
++  if (path.IsContentUri() && uri.starts_with("content://media/")) {
++    if (!frame || !frame->IsActive() || callback.IsCancelled()) {
++      base::ThreadPool::PostTask(
++          FROM_HERE, {base::MayBlock()},
++          base::BindOnce([](base::FilePath stale) { base::DeleteFile(stale); },
++                         std::move(path)));
++    } else {
++      target.target_path = path;
++      target.intermediate_path = path;
++    }
++  }
++  std::move(callback).Run(std::move(target));
++}
++
++}  // namespace
++
++bool WolvicDownloadManagerDelegate::DetermineDownloadTarget(
++    download::DownloadItem* item,
++    download::DownloadTargetCallback* callback) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (!item->GetURL().SchemeIs(url::kBlobScheme)) {
++    return false;
++  }
++
++  auto* contents = content::DownloadItemUtils::GetWebContents(item);
++  auto* frame = content::DownloadItemUtils::GetRenderFrameHost(item);
++  if (!item->HasUserGesture() || item->IsTransient() || item->IsDangerous() ||
++      item->IsInsecure() || item->GetOriginalUrl() != item->GetURL() ||
++      item->GetLastReason() != download::DOWNLOAD_INTERRUPT_REASON_NONE ||
++      !contents || !frame || !frame->IsActive() ||
++      frame != contents->GetPrimaryMainFrame() ||
++      !frame->GetLastCommittedOrigin().IsSameOriginWith(item->GetURL()) ||
++      !WolvicContents::FromWebContents(contents) || !contents->GetDelegate()) {
++    std::move(*callback).Run(download::DownloadTargetInfo());
++    return true;
++  }
++
++  auto* delegate =
++      static_cast<WolvicWebContentsDelegate*>(contents->GetDelegate());
++  delegate->RequestBlobTarget(
++      item->GetSuggestedFilename(),
++      base::BindOnce(&OnBlobTarget, frame->GetWeakDocumentPtr(),
++                     std::move(*callback)));
++  return true;
++}
++
+ bool WolvicDownloadManagerDelegate::InterceptDownloadIfApplicable(
+     const GURL& url,
+     const std::string& user_agent,
+     const std::string& content_disposition,
+@@ -30,9 +99,13 @@ bool WolvicDownloadManagerDelegate::InterceptDownloadIfApplicable(
+   if (!web_contents) {
+     return true;
+   }
+ 
+-  DVLOG(1) << "Forwarding the download to Wolvic: " << url.spec();
++  // Returning true makes InProgressDownloadManager cancel the producer and
++  // destroy its stream. A blob URL cannot be re-fetched by Android.
++  if (url.SchemeIs(url::kBlobScheme)) {
++    return is_transient;
++  }
+ 
+   ScopedJavaLocalRef<jstring> jstring_url =
+       base::android::ConvertUTF8ToJavaString(env, url.spec());
+   Java_DownloadManagerBridge_newDownload(env, jstring_url);
+diff --git a/wolvic/browser/downloads/wolvic_download_manager_delegate.h b/wolvic/browser/downloads/wolvic_download_manager_delegate.h
+index 0519539..b46db75 100644
+--- a/wolvic/browser/downloads/wolvic_download_manager_delegate.h
++++ b/wolvic/browser/downloads/wolvic_download_manager_delegate.h
+@@ -19,8 +19,12 @@ class WolvicDownloadManagerDelegate : public content::DownloadManagerDelegate {
+ 
+   ~WolvicDownloadManagerDelegate() override = default;
+ 
+   // content::DownloadManagerDelegate implementation.
++  bool DetermineDownloadTarget(
++      download::DownloadItem* item,
++      download::DownloadTargetCallback* callback) override;
++
+   bool InterceptDownloadIfApplicable(
+       const GURL& url,
+       const std::string& user_agent,
+       const std::string& content_disposition,
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 1ee7a6a..816faf1 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -5,8 +5,9 @@
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+ 
+ #include "base/logging.h"
+ #include "wolvic/bitbrowser/nswp_host.h"
++#include "base/android/callback_android.h"
+ #include "base/android/jni_android.h"
+ #include "base/android/jni_string.h"
+ #include "base/android/scoped_java_ref.h"
+ #include "content/public/browser/browser_context.h"
+@@ -31,8 +32,22 @@ WolvicWebContentsDelegate::WolvicWebContentsDelegate(
+ WolvicWebContentsDelegate::~WolvicWebContentsDelegate() = default;
+ 
+ using base::android::ScopedJavaLocalRef;
+ 
++void WolvicWebContentsDelegate::RequestBlobTarget(
++    const std::string& name,
++    base::OnceCallback<void(std::string)> reply) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  auto delegate = GetJavaDelegate(env);
++  if (delegate.is_null()) {
++    std::move(reply).Run(std::string());
++    return;
++  }
++  Java_WolvicWebContentsDelegate_requestBlobTarget(
++      env, delegate, base::android::ConvertUTF8ToJavaString(env, name),
++      base::android::ToJniCallback(env, std::move(reply)));
++}
++
+ void WolvicWebContentsDelegate::OnDidGetManifest(
+     content::WebContents* web_contents,
+     const std::string& raw_manifest) {
+   DCHECK(web_contents);
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 28dacd9..b8e38d3 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -4,8 +4,9 @@
+ 
+ #ifndef WOLVIC_BROWSER_WOLVIC_WEB_CONTENTS_DELEGATE_H_
+ #define WOLVIC_BROWSER_WOLVIC_WEB_CONTENTS_DELEGATE_H_
+ 
++#include "base/functional/callback_forward.h"
+ #include "base/scoped_multi_source_observation.h"
+ #include "components/embedder_support/android/delegate/web_contents_delegate_android.h"
+ #include "components/find_in_page/find_result_observer.h"
+ #include "components/find_in_page/find_tab_helper.h"
+@@ -21,8 +22,11 @@ class WolvicWebContentsDelegate
+   WolvicWebContentsDelegate(JNIEnv* env,
+                             const base::android::JavaRef<jobject>& obj);
+   ~WolvicWebContentsDelegate() override;
+ 
++  void RequestBlobTarget(const std::string& name,
++                         base::OnceCallback<void(std::string)> reply);
++
+   void OnDidGetManifest(content::WebContents* web_contents,
+                         const std::string& raw_manifest);
+ 
+   // BitBrowser: a page asked for a door through window.nswp. The browser
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index 8bffb5d..ecd1a74 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -11,15 +11,28 @@ import androidx.annotation.NonNull;
+ 
+ import org.jni_zero.CalledByNative;
+ import org.jni_zero.JNINamespace;
+ 
++import org.chromium.base.Callback;
+ import org.chromium.components.embedder_support.delegate.WebContentsDelegateAndroid;
+ import org.chromium.components.find_in_page.FindMatchRectsDetails;
+ import org.chromium.components.find_in_page.FindNotificationDetails;
+ import org.chromium.content_public.browser.WebContents;
+ 
+ @JNINamespace("wolvic")
+ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndroid {
++    // A browser-only hook on the originating tab. Older shells decline.
++    @CalledByNative
++    final void requestBlobTarget(
++            String name,
++            Callback<String> reply) {
++        onBlobDownload(name, reply::onResult);
++    }
++
++    protected void onBlobDownload(String name, java.util.function.Consumer<String> reply) {
++        reply.accept("");
++    }
++
+     @CalledByNative
+     public abstract void onCreateNewWindow(WebContents webContents);
+ 
+     @CalledByNative

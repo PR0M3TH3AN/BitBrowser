@@ -113,7 +113,9 @@ cp ~/bitbrowser-build/chromium/src/out/Default/snapshot_blob.bin app/src/chromiu
 cp ~/bitbrowser-build/chromium/src/out/Default/icudtl.dat ~/bitbrowser-build/chromium/src/out/Default/wolvic.pak app/src/chromium/assets/
 ```
 
-All 25 patches should apply cleanly.
+Repeat the three asset copies in **every new shell checkout** and after
+changing the engine. The AARs omit these files. ARM64 Chromium builds
+with patch 0105 reject missing or empty inputs before compilation.
 
 ## 5. The Android SDK (owner accepts the licence)
 
@@ -171,6 +173,15 @@ at `/apk/<file name>`. `/apk` stays the newest, or the file named in
 
 The debug build is signed with `~/.android/debug.keystore`, which Gradle makes
 on first use. That's enough to sideload.
+
+Before distribution, check the final APK against the Chromium output that
+produced its AARs. Repeat on the signed download. This checks that Android
+can open the three assets uncompressed and that all four files match the
+engine build. It complements signature and alignment checks.
+
+```bash
+python3 ~/Documents/GitHub/BitBrowser/tools/check-quest-apk.py "$B" ~/bitbrowser-build/chromium/src/out/Default
+```
 
 ## 8. Serve it to the Quest
 
