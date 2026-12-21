@@ -269,6 +269,19 @@ Chromium 0038 and Wolvic 0092 pair the native interstitial with fresh
 stereo texture acquisition during carried navigation. See
 [the handoff and host checks](../docs/carry-frames.md).
 
+**The engine set after the picker build** (chromium 0040-0043, wolvic 0117, 0118, 0120, 0121; wolvic 0116 goes
+before them):
+- Compiled JavaScript and WebAssembly are kept between visits, 64 MB each at most, never for private windows; Clear
+  empties them. Developer options › "Keep compiled code between visits" turns it off, to compare (chromium 0040,
+  wolvic 0117).
+- The debug log gets a door's press to first drawn frame, each process's memory, the GPU's name, and how a world is
+  drawn as it enters VR: route, size and samples. A GPU or CPU time over a second is no reading (chromium 0041, 0042,
+  wolvic 0118). `sh tests/door/test.sh <patched wolvic>` checks the door timer.
+- Display settings' anti-aliasing choice, which nothing read, sets the samples of worlds in VR: 4x by default, and
+  only where the GPU resolves them in its tile memory (chromium 0042, wolvic 0121).
+- "Cookies & Site Data", which did nothing, works after a warning; Menu › Browser clears the open site alone
+  (chromium 0043, wolvic 0120).
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
