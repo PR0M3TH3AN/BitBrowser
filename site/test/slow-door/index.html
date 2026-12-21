@@ -1,0 +1,167 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- A test page for BitBrowser's loading door, linked from nowhere. Two doors:
+     one to an address nobody answers (203.0.113.1, reserved for documentation),
+     one to this page again, which then takes 20 seconds to finish loading. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="robots" content="noindex">
+<title>Slow door test</title>
+<style>
+body{margin:0;background:#050d20;color:#f7faff;font:18px/1.5 system-ui,sans-serif;display:grid;place-content:center;min-height:100vh;text-align:center;padding:0 24px}
+button{font:inherit;padding:14px 28px;border:0;border-radius:12px;background:#65e5ff;color:#050d20;font-weight:700}
+</style>
+</head>
+<body>
+<h1>Slow door test</h1>
+<p id="say">Two doors in VR: one never answers, one takes 20 seconds to load.</p>
+<p><button id="go">Enter VR</button></p>
+<script>
+'use strict';
+const NOBODY = 'https://203.0.113.1/';
+const HOLD_MS = 20000;
+const slow = location.search === '?slow';
+const say = t => { document.getElementById('say').textContent = t; };
+const born = performance.now();
+let session = null;
+
+if (slow) {
+  document.title = 'The slow world';
+  say('Loading for 20 seconds…');
+  // An image nobody answers for keeps the page loading until it is let go.
+  const hold = new Image();
+  hold.src = NOBODY + 'hold.png';
+  hold.hidden = true;
+  document.body.append(hold);
+  setTimeout(() => { hold.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA='; }, HOLD_MS);
+}
+const loaded = new Promise(done => addEventListener('load', done, {once: true}));
+
+async function enter() {
+  if (session || !navigator.xr) { if (!navigator.xr) say('This browser has no WebXR.'); return; }
+  try {
+    session = await navigator.xr.requestSession('immersive-vr', {requiredFeatures: ['local-floor']});
+  } catch (e) {
+    say('VR did not start: ' + e.message);
+    return;
+  }
+  session.addEventListener('end', () => { session = null; });
+  await run(session);
+}
+document.getElementById('go').onclick = enter;
+if (navigator.xr) {
+  // Arriving through a door in VR: no press is needed. The slow world asks
+  // only once it has loaded, as a heavy one does.
+  navigator.xr.addEventListener('sessiongranted', async () => { if (slow) await loaded; enter(); });
+}
+loaded.then(() => say(slow ? 'Loaded after ' + Math.round((performance.now() - born) / 1000) + ' seconds.' : 'Two doors in VR: one never answers, one takes 20 seconds to load.'));
+
+const DOORS = [
+  {x: -0.8, z: -2.4, title: 'Never answers', to: NOBODY},
+  {x: 0.8, z: -2.4, title: '20 seconds to load', to: '?slow'},
+];
+const W = 1.1, H = 2.1;
+
+function picture(gl, draw, w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const t = gl.createTexture();
+  const show = () => {
+    const k = c.getContext('2d'); k.clearRect(0, 0, w, h); draw(k, w, h);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  };
+  show();
+  return {t, show};
+}
+
+async function run(xr) {
+  const gl = document.createElement('canvas').getContext('webgl', {xrCompatible: true, antialias: true});
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s); };
+  const p = gl.createProgram();
+  sh(gl.VERTEX_SHADER, 'attribute vec2 q;uniform mat4 v,m;varying vec2 u;void main(){u=q+.5;gl_Position=v*m*vec4(q,0.,1.);}');
+  sh(gl.FRAGMENT_SHADER, 'precision mediump float;varying vec2 u;uniform sampler2D s;uniform float lit;void main(){vec4 c=texture2D(s,u);gl_FragColor=vec4(c.rgb*lit,1.);}');
+  gl.bindAttribLocation(p, 0, 'q'); gl.linkProgram(p); gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-.5, -.5, .5, -.5, -.5, .5, .5, .5]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.enable(gl.DEPTH_TEST);
+  const at = n => gl.getUniformLocation(p, n);
+  const uV = at('v'), uM = at('m'), uLit = at('lit');
+
+  for (const d of DOORS) {
+    d.pic = picture(gl, (k, w, h) => {
+      k.fillStyle = '#0a1c3f'; k.fillRect(0, 0, w, h);
+      k.strokeStyle = '#65e5ff'; k.lineWidth = 12; k.strokeRect(6, 6, w - 12, h - 12);
+      k.fillStyle = '#f7faff'; k.textAlign = 'center'; k.font = '700 46px sans-serif'; k.fillText(d.title, w / 2, h / 2, w - 50);
+    }, 512, 977);
+  }
+  // Counts for as long as this page has lived: if it starts again, the page was loaded again.
+  const seconds = () => Math.floor((performance.now() - born) / 1000);
+  const board = picture(gl, (k, w, h) => {
+    k.fillStyle = '#050d20'; k.fillRect(0, 0, w, h);
+    k.fillStyle = '#f7faff'; k.textAlign = 'center'; k.font = '700 54px sans-serif';
+    k.fillText(slow ? 'The slow world' : 'Slow door test', w / 2, 80);
+    k.fillStyle = '#b2c7df'; k.font = '44px sans-serif';
+    k.fillText('This page has been open for ' + seconds() + ' s', w / 2, 170);
+  }, 1024, 220);
+  const floor = picture(gl, (k, w) => {
+    k.fillStyle = '#081530'; k.fillRect(0, 0, w, w); k.strokeStyle = '#27508a'; k.lineWidth = 2;
+    for (let i = 0; i <= 12; i++) { const a = i * w / 12; k.beginPath(); k.moveTo(a, 0); k.lineTo(a, w); k.moveTo(0, a); k.lineTo(w, a); k.stroke(); }
+  }, 1024, 1024);
+  const beam = picture(gl, (k, w, h) => { k.fillStyle = '#65e5ff'; k.fillRect(0, 0, w, h); }, 4, 4);
+
+  const layer = new XRWebGLLayer(xr, gl);
+  xr.updateRenderState({baseLayer: layer});
+  const space = await xr.requestReferenceSpace('local-floor');
+  const quad = (view, m, pic, lit) => {
+    gl.uniformMatrix4fv(uV, false, view); gl.uniformMatrix4fv(uM, false, m); gl.uniform1f(uLit, lit);
+    gl.bindTexture(gl.TEXTURE_2D, pic.t); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+  const upright = (x, y, z, w, h) => [w, 0, 0, 0, 0, h, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+  const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let i = 0; i < 4; i++) o[c * 4 + r] += a[i * 4 + r] * b[c * 4 + i]; return o; };
+
+  function aimed(pose) {
+    if (!pose) return null;
+    const m = pose.transform.matrix, dz = -m[10];
+    if (dz >= 0) return null;
+    const t = (DOORS[0].z - m[14]) / dz, x = m[12] - m[8] * t, y = m[13] - m[9] * t;
+    return t > 0 && y > 0 && y < H ? DOORS.find(d => Math.abs(x - d.x) < W / 2) || null : null;
+  }
+  xr.addEventListener('select', e => {
+    const d = aimed(e.frame.getPose(e.inputSource.targetRaySpace, space));
+    if (d) location.href = d.to;
+  });
+
+  let shown = -1;
+  xr.requestAnimationFrame(function frame(_, f) {
+    xr.requestAnimationFrame(frame);
+    const pose = f.getViewerPose(space);
+    if (!pose) return;
+    if (seconds() !== shown) { shown = seconds(); board.show(); }
+    const rays = [...xr.inputSources].map(s => f.getPose(s.targetRaySpace, space)).filter(Boolean);
+    const lit = new Set(rays.map(aimed));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+    gl.clearColor(.02, .05, .125, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    for (const v of pose.views) {
+      const r = layer.getViewport(v); gl.viewport(r.x, r.y, r.width, r.height);
+      const view = mul(v.projectionMatrix, v.transform.inverse.matrix);
+      quad(view, [12, 0, 0, 0, 0, 0, -12, 0, 0, 1, 0, 0, 0, 0, 0, 1], floor, 1);
+      for (const d of DOORS) quad(view, upright(d.x, H / 2, d.z, W, H), d.pic, lit.has(d) ? 1.6 : 1);
+      quad(view, upright(0, 2.6, -2.4, 2.4, .52), board, 1);
+      for (const ray of rays) {
+        const m = ray.transform.matrix;
+        // A strip 2.5 m long, lying along the ray.
+        quad(view, mul(m, [.006, 0, 0, 0, 0, 0, -2.5, 0, 0, 1, 0, 0, 0, 0, -1.25, 1]), beam, 1);
+      }
+    }
+  });
+}
+</script>
+</body>
+</html>
