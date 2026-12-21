@@ -1,6 +1,6 @@
 # BitBrowser native menu
 
-The browser dock and the left Menu button in a world open the same Android view on separate browser-owned surfaces. The profile button opens the account section. The dock's Menu button opens Settings with the full navigation rail available. Page tools preserves the original page commands. The panel uses the menu study’s artwork, Ubuntu Sans, navy palette and cyan selection treatment. It contains no HTML, embedded BitLogin frame or injected page script.
+The browser dock and the left Menu button in a world open the same Android view on separate browser-owned surfaces. The profile button opens the account section. The dock's Menu button opens Settings with the full navigation rail available. Page tools preserves the original page commands. The panel uses the menu study’s artwork, Ubuntu Sans, navy palette and cyan selection treatment. The menu controls are native. Agents uses its own top-level browser surface inside the menu. There is no embedded BitLogin frame or injected page script.
 
 ## Main window and dock
 
@@ -26,7 +26,7 @@ After applying the patches run `python3 tests/window/check.py /path/to/patched-w
 ## What lives where
 
 - **Profile** shows the name, public key and picture reported by BitLogin. Account options and a public share card are native. The card displays the full public key, copies just that key, and draws a Nostr profile QR locally. The name is omitted from this card because it can be the login fallback. A change of account returns to the profile overview. Sign in, account switching and sign out open the existing BitLogin destinations. Open Edit public profile to load the independent account page. Its public form can be edited from Profile → Edit here, Browser → Page actions, or the Profile button above the VR panel. Review sends the draft to that same page. The last publication press and signing stay in BitLogin.
-- **Agents** opens a native thread sidebar and conversation area using BitPortal’s palette, grid and Ubuntu Sans. All, Codex, Claude and Search threads filter the current numbered list locally by provider, label or status. Filtering never renumbers a target. Selecting a thread expands the conversation for plain-text replies. Threads returns to the current list, preserving the filter until refresh or close. The gear, microphone and Computers lead to settings, voice help and setup. BitBrowser returns to the browser menu. The navigation-only chooser on an existing VR website panel is separate. This native view never receives private thread names, groups or files.
+- **Agents** opens the shared BitPortal workspace directly under the browser’s origin strip. Use the same thread list, projects, message tools and composer as on the site. **Quick chat** switches to the smaller native conversation view. The navigation-only chooser on an existing VR website panel is separate.
 - **Files** opens to a paginated list of downloads. Documents, Images and Archives filter by filename. Select a row to review its status, size, date and source. Android DownloadManager supplies the history. On Android 10 and later the menu also queries the primary Downloads collection for published rows owned by this app, including completed browser-created saves. Matching MediaStore IDs collapse duplicate entries. The view reads metadata only and requests no extra permissions. The flat browser can open the existing download manager for history entries. BitLogin Files opens the shared cloud chooser. Use Files on the dock with that page focused, or Files above the VR panel, to view up to 24 private and public filenames and folders in the native menu. Decryption, contents and changes remain on the site.
 - **Wallet** provides wallet navigation, a privacy explanation and a shortcut to purchases. On the focused wallet page, the native Wallet section shows the currently available navigation buttons for funding, receiving, invoice entry or mint setup. BitBrowser receives no balances, credentials or payment authority.
 - **Browser** has tabs, private browsing, bookmarks, history, downloads and page tools. World controls retains Resume, history when available, Leave VR, Agents, tabs, microphone revocation, saving and reporting.
@@ -36,7 +36,15 @@ After applying the patches run `python3 tests/window/check.py /path/to/patched-w
 
 Private browsing omits Profile, Agents, Files, Wallet and the sign-in scan shortcut from this menu. It does not change the permissions granted to any origin.
 
-## Native conversations
+## Shared Agents workspace
+
+Wolvic patch 0113 opens the exact https://portal.bitblocks.network/agents/ document in a dedicated Chromium session using the normal browser profile. Its 1104 × 608 surface sits below a 68-unit menu strip. There is no extra browser tab. The site draws its own content and controls, including thread titles. This mode does not open the native conversation channel. The browser owns the origin, settings, Quick chat and close controls.
+
+A recent press can open a separate BitLogin approval at https://bitlogin.network/connect/ in that space. The original document remains its opener. Back can dismiss approval and return to the workspace. Input and display require a matching document and the original focused, non-private browser session. Changing sections or closing the menu ends the workspace. Finish or save a draft before leaving. If display is unavailable or loading fails, the menu falls back to Quick chat.
+
+## Native conversations (Quick chat)
+
+Patch 0112 styles this fallback with BitPortal’s palette and adds local provider and text filters. Filtering retains the original thread indices. The limits below apply to Quick chat only.
 
 Wolvic patch 0107 adds [the conversation interface](conversations.md) on top of 0106. The dock and world menu can start this view from an ordinary page. It creates a short-lived, top-level Chromium document for the BitPortal client while this view is active. It never adds a tab to the window, displays page pixels, injects JavaScript, requests a grant or reads other tabs. A matching BitPortal build, an existing sign-in with message access and a paired computer are required. No connection is opened in private browsing.
 
@@ -71,9 +79,11 @@ Use a separate test build and test identity. This patch has no physical headset 
 12. In flat mode, try the Wallet and Files buttons with and without each matching page focused. Verify native choices appear on the matching page. From a different tab, confirm no service opens or receives a request before the explicit handoff. Check that switching back reuses a normal tab and ignores private windows and popups.
 
 13. Filter by Claude and search by state. Confirm the visible thread keeps its original number, a non-match offers no target and a withdrawn list clears search. Check that the BitBrowser button returns to the menu.
-14. Open an unrelated page, select Agents in the dock, and check that neither browser tab count nor page URL changes. Choose a thread on a test computer, scroll the history, type and return to Threads. Confirm the keyboard closes. Verify Send on a disposable fixture only, including double presses, slow replies and an account change. Switch to Computers and back, leave VR, sleep the headset and try a private window. Check for stale text or unexpected browser windows.
+14. Open an unrelated page, select Agents in the dock, switch to Quick chat, and check that neither browser tab count nor page URL changes. Choose a thread on a test computer, scroll the history, type and return to Threads. Confirm the keyboard closes. Verify Send on a disposable fixture only, including double presses, slow replies and an account change. Switch to Computers and back, leave VR, sleep the headset and try a private window. Check for stale text or unexpected browser windows.
 
-Only a browser-opened, non-private website panel still at the exact Agents address can resume this way. Its existing tab goes inactive while hidden. The browser saves no thread or draft for recovery. Closing or reclaiming the tab can lose the draft. Leaving VR ends the shortcut and returns tab handling to the flat browser.
+15. Compare the dock workspace with the Agents website at the same size. In flat mode and VR, test scrolling, keyboard focus, project and model pickers, microphone denial, file selection and cancellation, download confirmation and Back. Wait over 20 seconds before opening BitLogin. Confirm the origin changes and closing it restores the original workspace. Check that leaving the menu removes the surface and keyboard.
+
+Only a browser-opened, non-private website panel still at the exact Agents address can resume as in step 9. Its existing tab goes inactive while hidden. The browser saves no thread or draft for recovery. Closing or reclaiming the tab can lose the draft. Leaving VR ends the shortcut and returns tab handling to the flat browser.
 
 ## Page actions
 
