@@ -12,6 +12,13 @@ BitBrowser's landing page: static HTML with a same-site usage script. The public
 - When the download comes, BitBrowser's changes must be published with it:
   this repository is private today.
 
+## Test pages
+
+- `test/slow-door/` is for trying the loading door on a headset. It is linked
+  from nowhere and asks not to be indexed. In VR it has two doors: one to an
+  address nobody answers, one to a world that takes 20 seconds to load. A
+  deploy must copy `test/` too.
+
 ## The dev build and its update file
 
 - The Download section links the newest dev release's APK, with its size and
