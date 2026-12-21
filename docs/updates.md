@@ -62,8 +62,8 @@ The debug log names the path that reopened it (`reopen (package-replaced)`,
 Install, so one real update shows what the Quest allows.
 
 **Testers' dev builds update themselves from the site** (wolvic 0040, the
-owner's ask of 2026-12-15). A dev build made without a laptop (the testers'
-builds on GitHub Releases, built with `-PbitbrowserNoLog`) asks
+owner's ask of 2026-12-15). A dev build with no laptop set (the testers'
+builds on GitHub Releases) asks
 `https://browser.bitblocks.network/updates/dev.json` at launch, at most once a
 day, and from Settings › Privacy › "Check for updates now". The answer has the
 same shape as the drop page's, plus a one-line `notes`:
