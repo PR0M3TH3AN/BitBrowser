@@ -1,0 +1,458 @@
+From e665ca5d6d66c87c71ee8e48d20feffd8f7feeb0 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:18:58 -0500
+Subject: [PATCH] BitBrowser: read the headset's graphics time for our own
+ speed tests
+
+window.nswp.gpuTime (chromium 0044), which the engine offers only on listed
+pages. Reads this app's own VrApi log lines while a call is open, and answers
+once: null if VR ended or a panel of ours was up. Nothing is kept or sent.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |   2 +
+ .../api/impl/TabWebContentsDelegate.java      |  15 ++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  13 +
+ .../ui/widgets/WidgetManagerDelegate.java     |   2 +
+ .../wolvic/utils/BitBrowserGpuTime.java       | 238 ++++++++++++++++++
+ .../wolvic/utils/BitBrowserGpuTimeTest.java   |  93 +++++++
+ 6 files changed, 363 insertions(+)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserGpuTimeTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 105b630..702dddb 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -103,6 +103,8 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+                         org.chromium.wolvic.Tab.forgetAnswers();
+                     }
+                 });
++        org.chromium.wolvic.WolvicWebContentsDelegate.setGpuTimeGoneListener(
++                com.igalia.wolvic.utils.BitBrowserGpuTime::cancel);
+         org.chromium.wolvic.WolvicWebContentsDelegate.setScanGoneListener(
+                 () -> com.igalia.wolvic.utils.BitBrowserQrScan.cancel("the page went away"));
+         final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index f7260e5..3bfa50b 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -250,6 +250,21 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+         BitBrowserDebugLog.record("perfmeter", visit);
+     }
+ 
++    @Override
++    protected void onNswpGpuTime(int seconds) {
++        // BitBrowser: one of our own speed tests (checked in the engine) asks how hard the headset
++        // works for a few seconds. The answer comes on the reader's thread.
++        android.content.Context context = mSession.mRuntime.getContext();
++        com.igalia.wolvic.utils.BitBrowserGpuTime.start(seconds,
++                () -> context instanceof com.igalia.wolvic.ui.widgets.WidgetManagerDelegate
++                        && ((com.igalia.wolvic.ui.widgets.WidgetManagerDelegate) context).isWorldInClearView(),
++                figures -> PostTask.postTask(TaskTraits.UI_DEFAULT, () -> {
++                    if (!mWebContents.isDestroyed()) {
++                        org.chromium.wolvic.Tab.nswpGpuTimeResult(mWebContents, figures);
++                    }
++                }));
++    }
++
+     @Override
+     protected void onNswpScanCode() {
+         // BitBrowser (wolvic 0057): BitLogin's headset page asked for the phone's QR code, at
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 310eae3..0eda624 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1627,6 +1627,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Keep
+     @SuppressWarnings("unused")
+     void onWebXRRenderStateChange(boolean aRendering) {
++        mWorldDrawn = aRendering;
+         runOnUiThread(() -> {
+             if (aRendering) {
+                 sayWorldPermissions();
+@@ -2658,6 +2659,17 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     }
+ 
+     private @Nullable Runnable mImmersivePanelDismiss;
++    private volatile boolean mImmersivePanelUp;
++    // The world itself is drawn (true from its first frame, not at the loading door).
++    private volatile boolean mWorldDrawn;
++
++    // BitBrowser: a page's world is all there is to see in VR: no panel of ours, no loading door.
++    // Read from any thread (BitBrowserGpuTime).
++    @Override
++    public boolean isWorldInClearView() {
++        return Boolean.TRUE.equals(mIsPresentingImmersive.getValue()) && mWorldDrawn
++                && !mImmersivePanelUp;
++    }
+ 
+     @Override
+     public void setImmersivePanelDismiss(@Nullable Runnable aOnMenu) {
+@@ -2666,6 +2678,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     public void setImmersivePanel(int aHandle) {
++        mImmersivePanelUp = aHandle != 0;
+         queueRunnable(() -> setImmersivePanelNative(aHandle));
+         // The world under the panel is told it is "visible-blurred" meanwhile.
+         if (mWindows != null && mWindows.getFocusedWindow() != null
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 2fb1dba..509e112 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -127,6 +127,8 @@ public interface WidgetManagerDelegate {
+     void setWebXRIntersitialState(@WebXRInterstitialState int aState);
+     boolean isWebXRIntersitialHidden();
+     boolean isWebXRPresenting();
++    /** BitBrowser: in VR with a page's world, and nothing of the browser's drawn over it. */
++    boolean isWorldInClearView();
+     // BitBrowser: a window opened by a page while it is in VR is shown as a
+     // panel in front of the running session. Returns false if it can't be.
+     boolean showImmersivePanel(@NonNull com.igalia.wolvic.browser.engine.Session aSession);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
+new file mode 100644
+index 0000000..30e4c33
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
+@@ -0,0 +1,238 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.io.BufferedReader;
++import java.io.InputStreamReader;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++import java.util.function.BooleanSupplier;
++import java.util.function.Consumer;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * BitBrowser: how hard the headset worked for a few seconds, for our own speed tests
++ * (window.nswp.gpuTime, docs/gpu-time.md). The engine lets only their pages ask.
++ *
++ * Once a second the headset's VR software writes a line of figures to this app's own system log,
++ * under the tag VrApi. It is read only while a call is open; nothing is kept, logged or sent. A
++ * page can write to the same log through its console, but never under that tag, so the tag and the
++ * process are checked, not the words.
++ */
++public final class BitBrowserGpuTime {
++    static final int MAX_SECONDS = 30;
++    static final int MIN_READINGS = 2;
++    static final int HIGH_READINGS = 20;
++    // A longer time is no reading: the headset has given billions of ms.
++    static final double MAX_MS = 600;
++    private static final long POLL_MS = 200;
++    // A line is written just after its second ends, and takes a moment to come through.
++    private static final long LATE_MS = 400;
++
++    // "1797893518.123 15191 15450 I VrApi   : FPS=..." (logcat -v epoch)
++    private static final Pattern LINE = Pattern.compile(
++            "^\\s*(\\d{1,12})\\.(\\d{3})\\s+(\\d+)\\s+\\d+\\s+[A-Z]\\s+VrApi\\s*: (FPS=.*)$");
++    private static final Pattern APP = Pattern.compile("(?:^|,)App=(-?\\d{1,15}(?:\\.\\d+)?)ms(?:,|$)");
++    private static final Pattern CLOCK = Pattern.compile("(?:^|,)CPU\\d+/GPU=\\d+/\\d+,\\d+/(\\d{1,5})MHz(?:,|$)");
++    private static final Pattern GPU = Pattern.compile("(?:^|,)GPU%=(\\d(?:\\.\\d+)?)(?:,|$)");
++    private static final Pattern CPU = Pattern.compile("(?:^|,)CPU%=(\\d(?:\\.\\d+)?)(?:\\(|,|$)");
++    private static final Pattern STALE = Pattern.compile("(?:^|,)Stale=(\\d{1,5})(?:,|$)");
++
++    /** One second's figures; null for what the line didn't say. */
++    static final class Reading {
++        long atMs;
++        int gpuMs;  // hundredths of a millisecond
++        Integer gpuMHz;
++        Integer gpuPct;
++        Integer cpuPct;
++        Integer stale;
++    }
++
++    private static volatile Thread sCall;
++
++    private BitBrowserGpuTime() {}
++
++    /** The line's reading, or null: not the headset's own line, or no graphics time in it. */
++    static @Nullable Reading read(@NonNull String line, int pid) {
++        Matcher m = LINE.matcher(line);
++        if (!m.matches() || !m.group(3).equals(String.valueOf(pid))) {
++            return null;
++        }
++        String figures = m.group(4);
++        Matcher app = APP.matcher(figures);
++        if (!app.find()) {
++            return null;
++        }
++        double ms = Double.parseDouble(app.group(1));
++        // 0 is a second in which no frame was timed: unknown, not fast.
++        if (!(ms > 0) || ms > MAX_MS) {
++            return null;
++        }
++        Reading r = new Reading();
++        r.atMs = Long.parseLong(m.group(1)) * 1000 + Long.parseLong(m.group(2));
++        r.gpuMs = (int) Math.round(ms * 100);
++        Integer clock = whole(CLOCK, figures, 1, 2000);
++        r.gpuMHz = clock != null && clock > 0 ? clock : null;
++        r.gpuPct = whole(GPU, figures, 100, 100);
++        r.cpuPct = whole(CPU, figures, 100, 100);
++        r.stale = whole(STALE, figures, 1, 4000);
++        return r;
++    }
++
++    private static @Nullable Integer whole(Pattern pattern, String figures, int times, int max) {
++        Matcher m = pattern.matcher(figures);
++        if (!m.find()) {
++            return null;
++        }
++        long value = Math.round(Double.parseDouble(m.group(1)) * times);
++        return value >= 0 && value <= max ? (int) value : null;
++    }
++
++    /**
++     * The answer as JSON, or null with too few readings. Only seconds wholly inside the call count:
++     * a line speaks for the second before it.
++     */
++    static @Nullable String figures(@NonNull List<Reading> all, long startMs, long endMs) {
++        List<Reading> in = new ArrayList<>();
++        for (Reading r : all) {
++            if (r.atMs - 1000 >= startMs && r.atMs <= endMs && in.size() < MAX_SECONDS) {
++                in.add(r);
++            }
++        }
++        if (in.size() < MIN_READINGS) {
++            return null;
++        }
++        List<Integer> ms = new ArrayList<>(), clock = new ArrayList<>(), gpu = new ArrayList<>(),
++                cpu = new ArrayList<>(), stale = new ArrayList<>();
++        StringBuilder each = new StringBuilder();
++        for (Reading r : in) {
++            ms.add(r.gpuMs);
++            add(clock, r.gpuMHz);
++            add(gpu, r.gpuPct);
++            add(cpu, r.cpuPct);
++            add(stale, r.stale);
++            each.append(each.length() == 0 ? "" : ",").append("{\"gpuMs\":").append(r.gpuMs)
++                    .append(",\"gpuPct\":").append(r.gpuPct).append(",\"gpuMHz\":").append(r.gpuMHz)
++                    .append(",\"stale\":").append(r.stale).append('}');
++        }
++        // A sum with a second missing would say too little.
++        Integer late = null;
++        if (stale.size() == in.size()) {
++            int sum = 0;
++            for (int s : stale) sum += s;
++            late = Math.min(sum, 4000);
++        }
++        return "{\"seconds\":" + in.size() + ",\"gpuMs\":" + at(ms, 0.5)
++                + ",\"gpuMsHigh\":" + (in.size() >= HIGH_READINGS ? at(ms, 0.95) : null)
++                + ",\"gpuMHz\":" + at(clock, 0.5) + ",\"gpuPct\":" + at(gpu, 0.5)
++                + ",\"cpuPct\":" + at(cpu, 0.5) + ",\"stale\":" + late
++                + ",\"readings\":[" + each + "]}";
++    }
++
++    private static void add(List<Integer> to, @Nullable Integer value) {
++        if (value != null) {
++            to.add(value);
++        }
++    }
++
++    /** The middle (the mean of the middle two), or a percentile by nearest rank; null under two. */
++    static @Nullable Integer at(@NonNull List<Integer> values, double part) {
++        int n = values.size();
++        if (n < MIN_READINGS) {
++            return null;
++        }
++        int[] v = new int[n];
++        for (int i = 0; i < n; i++) v[i] = values.get(i);
++        Arrays.sort(v);
++        if (part == 0.5) {
++            return n % 2 == 1 ? v[n / 2] : (int) Math.round((v[n / 2 - 1] + v[n / 2]) / 2.0);
++        }
++        return v[(int) Math.ceil(part * n) - 1];
++    }
++
++    /**
++     * Reads for {@code seconds}, then answers once, on a thread of its own: the figures, or null if
++     * {@code clear} was ever false (VR ended, or a panel of ours was up). A cancelled call never
++     * answers. One call at a time: another is answered null.
++     */
++    public static synchronized void start(int seconds, @NonNull BooleanSupplier clear,
++                                          @NonNull Consumer<String> answer) {
++        if (sCall != null || seconds < 1 || seconds > MAX_SECONDS || !clear.getAsBoolean()) {
++            answer.accept(null);
++            return;
++        }
++        Thread call = new Thread(() -> run(seconds, clear, answer), "BitBrowserGpuTime");
++        sCall = call;
++        call.start();
++    }
++
++    /** The page that asked has gone. */
++    public static synchronized void cancel() {
++        Thread call = sCall;
++        sCall = null;
++        if (call != null) {
++            call.interrupt();
++        }
++    }
++
++    private static void run(int seconds, BooleanSupplier clear, Consumer<String> answer) {
++        final int pid = android.os.Process.myPid();
++        final long start = System.currentTimeMillis();
++        final long end = start + seconds * 1000L;
++        final List<Reading> readings = new ArrayList<>();
++        Process log = null;
++        String figures = null;
++        try {
++            log = Runtime.getRuntime().exec(new String[] {"logcat", "-v", "epoch", "-T", "1",
++                    "--pid=" + pid, "-s", "VrApi:I"});
++            final Process reading = log;
++            Thread lines = new Thread(() -> {
++                try (BufferedReader in = new BufferedReader(new InputStreamReader(
++                        reading.getInputStream(), StandardCharsets.UTF_8))) {
++                    String line;
++                    while ((line = in.readLine()) != null) {
++                        Reading r = read(line, pid);
++                        if (r != null) {
++                            synchronized (readings) {
++                                readings.add(r);
++                            }
++                        }
++                    }
++                } catch (java.io.IOException ignored) {
++                    // Closed when the call ends.
++                }
++            }, "BitBrowserGpuTime-lines");
++            lines.start();
++            boolean kept = true;
++            while (kept && System.currentTimeMillis() < end + LATE_MS) {
++                Thread.sleep(POLL_MS);
++                kept = clear.getAsBoolean();
++            }
++            if (kept) {
++                synchronized (readings) {
++                    figures = figures(readings, start, end);
++                }
++            }
++        } catch (InterruptedException e) {
++            // Cancelled: sCall is no longer this thread.
++        } catch (java.io.IOException | RuntimeException e) {
++            figures = null;
++        } finally {
++            if (log != null) {
++                log.destroy();
++            }
++        }
++        synchronized (BitBrowserGpuTime.class) {
++            if (sCall != Thread.currentThread()) {
++                return;
++            }
++            sCall = null;
++        }
++        answer.accept(figures);
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserGpuTimeTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserGpuTimeTest.java
+new file mode 100644
+index 0000000..8217fb7
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserGpuTimeTest.java
+@@ -0,0 +1,93 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++import java.util.ArrayList;
++import java.util.List;
++
++public class BitBrowserGpuTimeTest {
++    private static final int PID = 15191;
++
++    // The headset's own line, as a Quest 3S wrote it.
++    private static String line(long at, int pid, String tag, String app, String clock) {
++        return "        " + at / 1000 + "." + String.format("%03d", at % 1000) + " " + pid + " 15450 I " + tag
++                + "   : FPS=69/72,Prd=31ms,Tear=0,Early=19,Stale=1,Stale2/5/10/max=0/0/0/1,VSnc=1,Lat=-4,Fov=0,CPU4/GPU=4/4,"
++                + clock + ",OC=3F,TA=0/0/0,SP=N/N/N,Mem=3196MHz,Free=3528MB,PLS=0,Temp=22.0C/0.0C,TW=0.89ms,App=" + app
++                + ",GD=0.00ms,SPC=0.00ms,CPU&GPU=3.97ms,LCnt=2(DR0,LM0),GPU%=0.32,CPU%=0.93(W0.94),CFL=12.74/19.61";
++    }
++
++    private static BitBrowserGpuTime.Reading good(long at, String app) {
++        return BitBrowserGpuTime.read(line(at, PID, "VrApi", app, "1651/456MHz"), PID);
++    }
++
++    @Test
++    public void readsTheHeadsetsLine() {
++        BitBrowserGpuTime.Reading r = good(1797893518123L, "3.39ms");
++        assertEquals(1797893518123L, r.atMs);
++        assertEquals(339, r.gpuMs);
++        assertEquals(Integer.valueOf(456), r.gpuMHz);
++        assertEquals(Integer.valueOf(32), r.gpuPct);
++        assertEquals(Integer.valueOf(93), r.cpuPct);
++        assertEquals(Integer.valueOf(1), r.stale);
++    }
++
++    @Test
++    public void refusesLinesThatArentTheHeadsets() {
++        // A page's console line carries the browser's tag, whatever its words.
++        assertNull(BitBrowserGpuTime.read(line(5000, PID, "chromium", "3.39ms", "1651/456MHz"), PID));
++        String real = line(5000, PID, "VrApi", "3.39ms", "1651/456MHz");
++        assertNull(BitBrowserGpuTime.read(
++                "        5.000 " + PID + " 15450 I chromium: [INFO:CONSOLE:1] \"" + real + "\"", PID));
++        assertNull(BitBrowserGpuTime.read(line(5000, 999, "VrApi", "3.39ms", "1651/456MHz"), PID));
++        assertNull(BitBrowserGpuTime.read("", PID));
++        assertNull(BitBrowserGpuTime.read("--------- beginning of main", PID));
++    }
++
++    @Test
++    public void dropsSecondsWithNoRealTime() {
++        assertNull(good(5000, "0.00ms"));
++        assertNull(good(5000, "-1.00ms"));
++        assertNull(good(5000, "600.01ms"));
++        assertNull(good(5000, "4294967295.00ms"));
++        assertEquals(60000, good(5000, "600.00ms").gpuMs);
++    }
++
++    @Test
++    public void whatALineDoesntSayIsNull() {
++        BitBrowserGpuTime.Reading r = BitBrowserGpuTime.read(
++                "5.000 " + PID + " 1 I VrApi: FPS=72/72,App=3.00ms,CPU4/GPU=4/4,1651/0MHz", PID);
++        assertNotNull(r);
++        assertNull(r.gpuMHz);
++        assertNull(r.gpuPct);
++        assertNull(r.cpuPct);
++        assertNull(r.stale);
++    }
++
++    @Test
++    public void countsOnlySecondsInsideTheCall() {
++        List<BitBrowserGpuTime.Reading> all = new ArrayList<>();
++        // The first two speak for time before the call began at 10.5 s; the last came after it.
++        long[] at = {10000, 11000, 12000, 13000, 14000, 17000};
++        String[] app = {"90.00ms", "90.00ms", "2.00ms", "4.00ms", "3.00ms", "90.00ms"};
++        for (int i = 0; i < at.length; i++) all.add(good(at[i], app[i]));
++        String json = BitBrowserGpuTime.figures(all, 10500, 16500);
++        assertTrue(json, json.startsWith("{\"seconds\":3,\"gpuMs\":300,\"gpuMsHigh\":null,\"gpuMHz\":456,"
++                + "\"gpuPct\":32,\"cpuPct\":93,\"stale\":3,\"readings\":[{\"gpuMs\":200,\"gpuPct\":32,"
++                + "\"gpuMHz\":456,\"stale\":1},"));
++        assertNull(BitBrowserGpuTime.figures(all, 12500, 14000));
++    }
++
++    @Test
++    public void highNeedsTwentyReadingsAndThirtyAreKept() {
++        List<BitBrowserGpuTime.Reading> all = new ArrayList<>();
++        for (int i = 1; i <= 40; i++) all.add(good(1000L + i * 1000, i + ".00ms"));
++        assertTrue(BitBrowserGpuTime.figures(all.subList(0, 19), 0, 99000).contains("\"gpuMsHigh\":null"));
++        assertTrue(BitBrowserGpuTime.figures(all.subList(0, 20), 0, 99000).contains("\"gpuMs\":1050,\"gpuMsHigh\":1900"));
++        assertTrue(BitBrowserGpuTime.figures(all, 0, 99000).startsWith("{\"seconds\":30,"));
++    }
++}
+-- 
+2.43.0
+
