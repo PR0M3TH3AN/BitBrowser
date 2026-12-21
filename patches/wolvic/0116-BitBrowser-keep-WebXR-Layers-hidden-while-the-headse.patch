@@ -1,4 +1,4 @@
-From 4d874ca8efc3a8b593e05f1d959ad42a69945ff7 Mon Sep 17 00:00:00 2001
+From 73beee128f9fdcf4f3d5d74a93f7f2cb994bd4e8 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 16:45:28 -0500
 Subject: [PATCH] BitBrowser: keep WebXR Layers hidden while the headset device
@@ -12,22 +12,24 @@ a copy every frame. Hidden, three.js uses XRWebGLLayer and the engine's
 own 2x multisampling.
 
 Developer options gains 'Faster drawing in VR worlds', on by default: off,
-after a restart, gives the old route back, to compare.
+after a restart, gives the old route back, to compare. The debug log says which was offered as
+each world enters VR.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../wolvic/browser/api/impl/RuntimeImpl.java       | 11 +++++++++++
- .../ui/widgets/settings/DeveloperOptionsView.java  | 14 ++++++++++++++
- .../com/igalia/wolvic/utils/BitBrowserPerf.java    | 14 ++++++++++++++
- app/src/main/res/layout/options_developer.xml      |  6 ++++++
- app/src/main/res/values/strings.xml                |  1 +
- 5 files changed, 46 insertions(+)
+ .../wolvic/browser/api/impl/RuntimeImpl.java  | 13 +++++++++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  1 +
+ .../settings/DeveloperOptionsView.java        | 14 ++++++++++
+ .../igalia/wolvic/utils/BitBrowserPerf.java   | 28 +++++++++++++++++++
+ app/src/main/res/layout/options_developer.xml |  6 ++++
+ app/src/main/res/values/strings.xml           |  1 +
+ 6 files changed, 63 insertions(+)
 
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
-index 32e27b1..71ca763 100644
+index 32e27b1..07ea135 100644
 --- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
 +++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
-@@ -217,6 +217,17 @@ public class RuntimeImpl implements WRuntime {
+@@ -217,6 +217,19 @@ public class RuntimeImpl implements WRuntime {
          // detection (no mesh source on this device). Layers and plane detection are on upstream.
          CommandLine.getInstance().appendSwitchWithValue("enable-features", "WebXRIncubations");
  
@@ -39,12 +41,26 @@ index 32e27b1..71ca763 100644
 +        // multisamples (2x on Android) and can resolve inside the GPU's tile memory. The rest of
 +        // XRWebGLBinding stays. Remove this when the device offers layers. Developer options can
 +        // turn it off, to compare.
-+        if (com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(context))
++        boolean hideLayers = com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(context);
++        com.igalia.wolvic.utils.BitBrowserPerf.startedWithLayersHidden(hideLayers);
++        if (hideLayers)
 +            CommandLine.getInstance().appendSwitchWithValue("disable-blink-features", "WebXRLayers");
 +
          // Every user agent Wolvic builds carries this token, including the ones
          // built natively for requests that do not belong to a session.
          // BitBrowser: says its own name first; Wolvic's token stays for the sites
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 2437a61..310eae3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1529,6 +1529,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+         mImmersiveStartMs = SystemClock.elapsedRealtime();
+         com.igalia.wolvic.utils.BitBrowserCameraSpike.onEnterWorld(this);
++        com.igalia.wolvic.utils.BitBrowserPerf.logRoute();
+ 
+         PauseCompositorRunnable runnable = new PauseCompositorRunnable();
+ 
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
 index 29710b6..162f677 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
@@ -78,10 +94,10 @@ index 29710b6..162f677 100644
          mBinding.bypassCacheOnReloadSwitch.setOnCheckedChangeListener(null);
          mBinding.bypassCacheOnReloadSwitch.setValue(value, false);
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
-index f129a1a..0720e21 100644
+index f129a1a..8a36a7d 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
-@@ -76,6 +76,20 @@ public final class BitBrowserPerf {
+@@ -76,6 +76,34 @@ public final class BitBrowserPerf {
          return sLastFps;
      }
  
@@ -97,6 +113,20 @@ index f129a1a..0720e21 100644
 +        // commit: the restart that follows ends the process.
 +        android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
 +                .putBoolean(PREF_BASE_LAYER, on).commit();
++    }
++
++    // What this run of the engine was started with, whatever the switch says since.
++    private static volatile boolean sLayersHidden;
++
++    public static void startedWithLayersHidden(boolean hidden) {
++        sLayersHidden = hidden;
++    }
++
++    /** One log line as a world enters VR: which way of drawing it was offered. */
++    public static void logRoute() {
++        BitBrowserDebugLog.record("route", sLayersHidden
++                ? "world enters VR: WebXR Layers hidden since launch, so it draws on the base layer"
++                : "world enters VR: WebXR Layers shown since launch, so it may draw on a projection layer or the base layer");
 +    }
 +
      private static boolean wanted() {
@@ -120,14 +150,14 @@ index f2ffb4b..ee2c8f3 100644
                      android:id="@+id/performance_monitor_switch"
                      android:layout_width="match_parent"
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 773cd6a..f002b54 100644
+index 773cd6a..2e9cc14 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -2820,6 +2820,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
      <string name="bitbrowser_agents" translatable="false">Agents</string>
      <string name="bitbrowser_world_loading" translatable="false">Loading %1$d%%</string>
      <string name="bitbrowser_world_starting" translatable="false">Starting VR…</string>
-+    <string name="bitbrowser_base_layer" translatable="false">Faster drawing in VR worlds</string>
++    <string name="bitbrowser_base_layer" translatable="false">Faster drawing in VR worlds (needs a restart)</string>
      <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
      <string name="bitbrowser_world_mic_on" translatable="false">This world can use your microphone.</string>
      <string name="bitbrowser_world_report" translatable="false">Report this world</string>
