@@ -274,6 +274,10 @@ dialog that the Airlock and questions in VR use, and the address bar over a
 trusted panel follow [docs/design.md](../docs/design.md) (wolvic 0115). The
 Airlock says what goes with you as its box is ticked, panels in VR fit what they
 say, and the Agents bar says what Dictate will do.
+WebXR Layers stay hidden from pages while the headset device doesn't offer
+them (wolvic 0116). three.js picks its frame path by whether
+`XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
+and the engine's own multisampling. 0115 is a separate change (the prompts).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
