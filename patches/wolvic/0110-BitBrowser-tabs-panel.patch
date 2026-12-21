@@ -1,0 +1,1091 @@
+From 86293552c1cc96ea2a74ccbdc95a53f3dd214436 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 20:23:36 -0500
+Subject: [PATCH] BitBrowser: theme the tab switcher and floating window
+ controls
+
+Fit three labeled cards per row, with compact short lists, branded fallbacks and a bounded scroll area. Drop listeners and stale previews on card reuse. Route the immersive picker to the current private mode.
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   1 +
+ .../com/igalia/wolvic/ui/views/TabLabel.java  |  52 +++++
+ .../com/igalia/wolvic/ui/views/TabView.java   | 170 +++++++--------
+ .../igalia/wolvic/ui/views/TabsBarItem.java   |  32 ++-
+ .../igalia/wolvic/ui/widgets/TabsWidget.java  |  38 +++-
+ app/src/main/res/layout/tab_view.xml          | 197 +++++++-----------
+ app/src/main/res/layout/tabs.xml              |  91 ++++----
+ app/src/main/res/layout/top_bar.xml           |  34 ++-
+ app/src/main/res/values/bb_tabs.xml           |  23 ++
+ app/src/main/res/values/dimen.xml             |   4 +-
+ 10 files changed, 353 insertions(+), 289 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/views/TabLabel.java
+ create mode 100644 app/src/main/res/values/bb_tabs.xml
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index c312fa7..dbf0186 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2609,6 +2609,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             mVrTabs = new com.igalia.wolvic.ui.widgets.VrTabsWidget(this);
+         }
+         Session world = mWindows.getFocusedWindow() != null ? mWindows.getFocusedWindow().getSession() : null;
++        mVrTabs.setPrivateMode(world != null ? world.isPrivateMode() : mWindows.isInPrivateMode());
+         mVrTabs.open(world, mWindows, () -> queueRunnable(this::exitImmersiveNative));
+     }
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/TabLabel.java b/app/src/common/shared/com/igalia/wolvic/ui/views/TabLabel.java
+new file mode 100644
+index 0000000..ef8403d
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/TabLabel.java
+@@ -0,0 +1,52 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.views;
++
++import android.content.Context;
++import android.net.Uri;
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.utils.BitBrowserAgents;
++import com.igalia.wolvic.utils.UrlUtils;
++
++/** Presentation only. Never use a title or a card icon for origin or permission checks. */
++final class TabLabel {
++    final String title, subtitle;
++    final int icon;
++
++    private TabLabel(String title, String subtitle, int icon) {
++        this.title = title;
++        this.subtitle = subtitle;
++        this.icon = icon;
++    }
++
++    boolean usesLocalIcon() {
++        return icon == R.drawable.bb_door || icon == R.drawable.bb_bot || icon == R.drawable.bb_file;
++    }
++
++    static TabLabel forPage(Context context, String address, String title) {
++        String url = address == null ? "" : address;
++        Uri uri = Uri.parse(url);
++        String page = uri.isHierarchical() ? uri.buildUpon().clearQuery().fragment(null).build().toString() : url;
++        if (page.equals(context.getString(R.string.HOMEPAGE_URL))) {
++            return new TabLabel(context.getString(R.string.bb_settings_brand),
++                    context.getString(R.string.home_tooltip), R.drawable.bb_door);
++        }
++        if (page.equals(BitBrowserAgents.PANEL_URL)) {
++            return new TabLabel(context.getString(R.string.bb_window_agents), uri.getHost(), R.drawable.bb_bot);
++        }
++        if ("file".equalsIgnoreCase(uri.getScheme()) || "content".equalsIgnoreCase(uri.getScheme())) {
++            return new TabLabel(context.getString(R.string.bb_tabs_local), "", R.drawable.bb_file);
++        }
++        if (url.isEmpty() || UrlUtils.isNewTabUrl(url)) {
++            return new TabLabel(context.getString(R.string.new_tab), "", R.drawable.bb_plus);
++        }
++        // No paths, credentials, queries or fragment text in the address line.
++        String host = uri.getHost();
++        if (host == null) host = "";
++        if (!host.isEmpty() && uri.getPort() != -1) host += ":" + uri.getPort();
++        if (title == null || title.trim().isEmpty() || title.equals(url)) {
++            title = host.isEmpty() ? context.getString(R.string.new_tab) : host;
++            host = "";
++        }
++        return new TabLabel(title, host, R.drawable.bb_globe);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/TabView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/TabView.java
+index 4942a17..076e7ed 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/TabView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/TabView.java
+@@ -3,7 +3,6 @@ package com.igalia.wolvic.ui.views;
+ import android.content.Context;
+ import android.graphics.Bitmap;
+ import android.util.AttributeSet;
+-import android.util.Log;
+ import android.view.MotionEvent;
+ import android.view.View;
+ import android.widget.ImageView;
+@@ -16,26 +15,19 @@ import androidx.annotation.Nullable;
+ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.engine.Session;
+-import com.igalia.wolvic.browser.engine.SessionStore;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+ import com.igalia.wolvic.utils.AnimationHelper;
+ import com.igalia.wolvic.utils.BitmapCache;
+-import com.igalia.wolvic.utils.SystemUtils;
+-import com.igalia.wolvic.utils.UrlUtils;
+
+ import java.util.concurrent.CompletableFuture;
+
+-import mozilla.components.browser.icons.IconRequest;
+-
+-public class TabView extends RelativeLayout implements WSession.ContentDelegate, Session.BitmapChangedListener {
+-
+-    private static final String LOGTAG = SystemUtils.createLogtag(TabView.class);
++public class TabView extends RelativeLayout implements WSession.ContentDelegate, WSession.NavigationDelegate, Session.BitmapChangedListener {
+
+     protected RelativeLayout mTabCardView;
+     protected RelativeLayout mTabAddView;
+-    protected View mTabOverlay;
+     protected ImageView mPreview;
+-    protected ImageView mFavicon;
++    private ImageView mFallback;
++    private String mAddress;
+     protected TextView mURL;
+     protected TextView mTitle;
+     protected UIButton mCloseButton;
+@@ -45,7 +37,6 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+     protected Delegate mDelegate;
+     protected Session mSession;
+     protected ImageView mTabAddIcon;
+-    protected View mTabShadow;
+     protected boolean mShowAddTab;
+     protected boolean mSelecting;
+     protected boolean mActive;
+@@ -53,7 +44,6 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+     protected int mMaxIconPadding;
+     protected boolean mPressed;
+     protected CompletableFuture<Bitmap> mBitmapFuture;
+-    protected boolean mUsingPlaceholder;
+     private boolean mSendTabEnabled;
+     private static final int ICON_ANIMATION_DURATION = 100;
+
+@@ -110,13 +100,10 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+         mCloseButton.setOnHoverListener(mIconHoverListener);
+
+         mPreview = findViewById(R.id.tabViewPreview);
+-        mFavicon = findViewById(R.id.tabFavicon);
++        mFallback = findViewById(R.id.tabFallback);
+         mURL = findViewById(R.id.tabViewUrl);
+         mTitle = findViewById(R.id.tabViewTitle);
+-        mTitle.setVisibility(View.GONE);
+         mTabAddIcon = findViewById(R.id.tabAddIcon);
+-        mTabOverlay = findViewById(R.id.tabOverlay);
+-        mTabShadow = findViewById(R.id.tabShadow);
+
+         mMinIconPadding = WidgetPlacement.pixelDimension(getContext(), R.dimen.tabs_icon_padding_min);
+         mMaxIconPadding = WidgetPlacement.pixelDimension(getContext(), R.dimen.tabs_icon_padding_max);
+@@ -128,56 +115,65 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+         @Override
+         public void onClick(View v) {
+             if (mDelegate != null) {
+-                if (!mShowAddTab && mSession != null) {
+-                    mDelegate.onClick(TabView.this);
+-                } else {
++                if (mShowAddTab && !mSelecting) {
+                     mDelegate.onAdd(TabView.this);
++                } else if (!mShowAddTab && mSession != null) {
++                    mDelegate.onClick(TabView.this);
+                 }
+             }
+         }
+     };
+
+-    public void attachToSession(@Nullable Session aSession, @NonNull BitmapCache aBitmapCache) {
++    public void detachSession() {
+         if (mSession != null) {
+             mSession.removeContentListener(this);
++            mSession.removeNavigationListener(this);
+             mSession.removeBitmapChangedListener(this);
++            mSession = null;
+         }
++        mAddress = null;
++        clearPreview();
++        mTitle.setText(null);
++        mURL.setText(null);
++        mFallback.setImageDrawable(null);
++    }
++
++    private void clearPreview() {
+         if (mBitmapFuture != null) {
+             mBitmapFuture.cancel(false);
+             mBitmapFuture = null;
+         }
++        mPreview.setImageDrawable(null);
++        mFallback.setVisibility(VISIBLE);
++    }
++
++    private void label(String url, String title) {
++        TabLabel label = TabLabel.forPage(getContext(), url, title);
++        mTitle.setText(label.title);
++        mURL.setText(label.subtitle);
++        mFallback.setImageResource(label.icon);
++        mFallback.setColorFilter(label.icon == R.drawable.bb_door ? null :
++                new android.graphics.PorterDuffColorFilter(getContext().getColor(R.color.bb_settings_ice),
++                        android.graphics.PorterDuff.Mode.SRC_IN));
++    }
++
++    public void attachToSession(@NonNull Session session, @NonNull BitmapCache cache) {
++        detachSession();
+         setAddTabMode(false);
+-        mSession = aSession;
+-        mSession.addContentListener(this);
+-        mSession.addBitmapChangedListener(this);
+-        mShowAddTab = false;
+-        mBitmapFuture = aBitmapCache.getBitmap(mSession.getId());
+-        mPreview.setImageResource(R.drawable.ic_icon_tabs_placeholder);
+-        mUsingPlaceholder = true;
+-        mBitmapFuture.thenAccept(bitmap -> {
++        mSession = session;
++        mAddress = session.getCurrentUri();
++        label(mAddress, session.getCurrentTitle());
++        session.addContentListener(this);
++        session.addNavigationListener(this);
++        session.addBitmapChangedListener(this);
++        CompletableFuture<Bitmap> request = cache.getBitmap(session.getId());
++        mBitmapFuture = request;
++        request.whenComplete((bitmap, error) -> {
++            // A recycled card or a newer live frame always wins over a late cache read.
++            if (session != mSession || request != mBitmapFuture) return;
+             mBitmapFuture = null;
+-            if (bitmap != null) {
+-                mPreview.setImageBitmap(bitmap);
+-                mUsingPlaceholder = false;
+-                updateState();
+-            }
+-
+-        }).exceptionally(throwable -> {
+-            Log.d(LOGTAG, "Error getting the bitmap: " + throwable.getLocalizedMessage());
+-            throwable.printStackTrace();
+-            return null;
++            if (bitmap != null) onBitmapChanged(session, bitmap);
+         });
+-
+-        SessionStore.get().getBrowserIcons().loadIntoView(
+-                mFavicon, aSession.getCurrentUri(), IconRequest.Size.DEFAULT);
+-        mURL.setText(UrlUtils.stripProtocol(aSession.getCurrentUri()));
+-        if (!mShowAddTab) {
+-            if (mSession.getCurrentUri().equals(mSession.getHomeUri())) {
+-                mTitle.setText(getResources().getString(R.string.url_home_title, getResources().getString(R.string.app_name)));
+-            } else {
+-                mTitle.setText(aSession.getCurrentTitle());
+-            }
+-        }
+         updateState();
+     }
+
+@@ -193,18 +189,11 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+         if (mShowAddTab == aShow) {
+             return;
+         }
++        if (aShow) detachSession();
+         mShowAddTab = aShow;
+-        if (mShowAddTab) {
+-            mTabCardView.setVisibility(View.GONE);
+-            mFavicon.setVisibility(View.INVISIBLE);
+-            mURL.setVisibility(View.INVISIBLE);
+-            mTabAddView.setVisibility(View.VISIBLE);
+-        } else {
+-            mTabCardView.setVisibility(View.VISIBLE);
+-            mTabAddView.setVisibility(View.GONE);
+-            mFavicon.setVisibility(View.VISIBLE);
+-            mURL.setVisibility(View.VISIBLE);
+-        }
++        mTabCardView.setVisibility(aShow ? GONE : VISIBLE);
++        mTabAddView.setVisibility(aShow ? VISIBLE : GONE);
++        updateState();
+     }
+
+     public void setSelecting(boolean aSelecting) {
+@@ -212,10 +201,10 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+         if (!mSelecting) {
+             setSelected(false);
+         }
+-        if (mShowAddTab) {
+-            setOnClickListener(mSelecting ? null : mCardClickListener);
+-            mTabAddView.setDuplicateParentStateEnabled(!mSelecting);
+-        }
++        boolean allow = !mShowAddTab || !mSelecting;
++        setEnabled(allow);
++        setAlpha(allow ? 1f : 0.45f);
++        updateState();
+     }
+
+     public void setActive(boolean aActive) {
+@@ -240,10 +229,6 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+     public void setSelected(boolean selected) {
+         super.setSelected(selected);
+         updateState();
+-        if (selected) {
+-            mSelectionImage.setVisibility(View.VISIBLE);
+-            mUnselectImage.setVisibility(View.GONE);
+-        }
+     }
+
+     @Override
+@@ -272,16 +257,9 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+
+         mCloseButton.setVisibility(interacted && !selected && !mSelecting ? View.VISIBLE : View.GONE);
+         mSendTabButton.setVisibility(mSendTabEnabled && interacted && !selected && !mSelecting ? View.VISIBLE : View.GONE);
+-        mTitle.setVisibility(interacted && !selected ? View.VISIBLE : View.GONE);
+-        mTabOverlay.setPressed(mPressed);
+-        if (mSelecting) {
+-            mTabOverlay.setBackgroundResource(selected ? R.drawable.tab_overlay_checked : R.drawable.tab_overlay_unchecked);
+-        } else if (mActive) {
+-            mTabOverlay.setBackgroundResource(R.drawable.tab_overlay_active);
+-        } else {
+-            mTabOverlay.setBackgroundResource(mUsingPlaceholder ? R.drawable.tab_overlay_placeholder : R.drawable.tab_overlay);
+-        }
+-        mTabShadow.setVisibility(interacted && mSelecting && !mShowAddTab ? View.VISIBLE : View.GONE);
++        boolean highlighted = !mShowAddTab && (mSelecting ? selected : mActive);
++        setBackgroundResource(highlighted ? R.drawable.bb_window_selected : R.drawable.bb_tab);
++        mTitle.setTextColor(getContext().getColor(highlighted ? R.color.bb_settings_ice : R.color.bb_settings_text));
+
+         mSelectionImage.setVisibility(selected && !interacted ? View.VISIBLE : View.GONE);
+         mUnselectImage.setVisibility(selected && interacted ? View.VISIBLE : View.GONE);
+@@ -298,32 +276,32 @@ public class TabView extends RelativeLayout implements WSession.ContentDelegate,
+
+     @Override
+     public void onTitleChange(@NonNull WSession session, @Nullable String title) {
+-        if (!mShowAddTab) {
+-            mTitle.setText(title);
+-        }
++        if (mSession != null && mSession.getWSession() == session) label(mAddress, title);
+     }
+
+     @Override
+-    public void onCloseRequest(@NonNull WSession aSession) {
+-        if (mSession.getWSession() == aSession) {
++    public void onLocationChange(@NonNull WSession session, @Nullable String url) {
++        if (mSession == null || mSession.getWSession() != session || java.util.Objects.equals(mAddress, url)) return;
++        clearPreview();
++        mAddress = url;
++        label(url, null);
++    }
++
++    @Override
++    public void onCloseRequest(@NonNull WSession session) {
++        if (mSession != null && mSession.getWSession() == session && mDelegate != null) {
+             mDelegate.onClose(this);
+         }
+     }
+
+     @Override
+-    public void onBitmapChanged(Session aSession, Bitmap aBitmap) {
+-        if (aSession != mSession) {
+-            return;
++    public void onBitmapChanged(Session session, Bitmap bitmap) {
++        if (session != mSession) return;
++        clearPreview();
++        if (bitmap != null) {
++            mPreview.setImageBitmap(bitmap);
++            mFallback.setVisibility(GONE);
+         }
+-        if (aBitmap != null) {
+-            mPreview.setImageBitmap(aBitmap);
+-            mUsingPlaceholder = false;
+-        } else {
+-            mPreview.setImageResource(R.drawable.ic_icon_tabs_placeholder);
+-            mUsingPlaceholder = true;
+-        }
+-
+-        updateState();
+     }
+
+     private View.OnHoverListener mIconHoverListener = (view, motionEvent) -> {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
+index 1b0865e..400a67d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/TabsBarItem.java
+@@ -38,6 +38,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+     protected Button mCloseButton;
+     protected Delegate mDelegate;
+     protected Session mSession;
++    private String mLastAddress;
+     protected ViewModel mViewModel;
+
+     public interface Delegate {
+@@ -104,10 +105,7 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+             String title = mSession.getCurrentTitle();
+             String uri = mSession.getCurrentUri();
+             mTitle.setText(getTitleForDisplay(uri, title));
+-            mSubtitle.setText(UrlUtils.isAboutPage(uri) ? "" : UrlUtils.stripProtocol(uri));
+-
+-            SessionStore.get().getBrowserIcons().loadIntoView(
+-                    mFavicon, mSession.getCurrentUri(), IconRequest.Size.DEFAULT);
++            updateSite(uri);
+
+             if (getContext() instanceof WidgetManagerDelegate) {
+                 WidgetManagerDelegate widgetManager = (WidgetManagerDelegate) getContext();
+@@ -149,18 +147,32 @@ public class TabsBarItem extends RelativeLayout implements WSession.ContentDeleg
+             return;
+         }
+
+-        Windows.ContentType contentType = UrlUtils.getContentType(url);
+-        if (contentType != Windows.ContentType.WEB_CONTENT) {
+-            mTitle.setText(contentType.titleResId);
+-            mSubtitle.setText("");
+-        } else {
+-            mSubtitle.setText(UrlUtils.stripProtocol(url));
++        if (!Objects.equals(mLastAddress, url)) {
++            mTitle.setText(getTitleForDisplay(url, null));
++        }
++        updateSite(url);
++    }
++
++    private void updateSite(String url) {
++        mLastAddress = url;
++        TabLabel label = TabLabel.forPage(getContext(), url, null);
++        if (label.usesLocalIcon()) {
++            mTitle.setText(label.title);
++            mSubtitle.setText(label.subtitle);
++            mFavicon.setImageResource(label.icon);
++            return;
+         }
++        mSubtitle.setText(url == null || UrlUtils.isAboutPage(url) ? "" : UrlUtils.stripProtocol(url));
+         SessionStore.get().getBrowserIcons().loadIntoView(
+                 mFavicon, mSession.getCurrentUri(), IconRequest.Size.DEFAULT);
+     }
+
+     private String getTitleForDisplay(String url, String title) {
++        if (url == null) return "";
++        TabLabel label = TabLabel.forPage(getContext(), url, title);
++        if (label.usesLocalIcon()) {
++            return label.title;
++        }
+         Windows.ContentType contentType = UrlUtils.getContentType(url);
+         if (contentType == Windows.ContentType.WEB_CONTENT) {
+             return StringUtils.isEmpty(title) ? UrlUtils.stripCommonSubdomains(UrlUtils.getHost(url)) : title;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
+index 270a320..26d66c7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TabsWidget.java
+@@ -79,12 +79,14 @@ public class TabsWidget extends UIDialog {
+         inflate(getContext(), R.layout.tabs, this);
+
+         mTabsList = findViewById(R.id.tabsRecyclerView);
+-        mTabsList.setHasFixedSize(true);
+-        final int columns = 4;
++        // Wrap short lists inside the existing bounded flat / XR surface.
++        mTabsList.setHasFixedSize(false);
++        final int columns = 3;
+         mLayoutManager = new GridLayoutManager(getContext(), columns);
+         mTabsList.setLayoutManager(mLayoutManager);
+         mTabsList.addItemDecoration(new GridSpacingItemDecoration(getContext(), columns));
+
++        findViewById(R.id.tabsPrivate).setVisibility(mPrivateMode ? View.VISIBLE : View.GONE);
+         mTabsAvailableCounter = findViewById(R.id.tabsAvailableCounter);
+         mSelectedTabsCounter = findViewById(R.id.tabsSelectedCounter);
+
+@@ -167,7 +169,16 @@ public class TabsWidget extends UIDialog {
+     }
+
+     public void setPrivateMode(boolean privateMode) {
+-        mPrivateMode = privateMode;
++        if (privateMode != mPrivateMode) {
++            exitSelectMode();
++            // Drop recycled views before showing tabs from the other browsing mode.
++            mTabsList.setAdapter(null);
++            mAdapter = new TabAdapter();
++            mTabsList.setAdapter(mAdapter);
++            mPrivateMode = privateMode;
++            findViewById(R.id.tabsPrivate).setVisibility(privateMode ? View.VISIBLE : View.GONE);
++            if (isVisible()) refreshTabs();
++        }
+     }
+
+     @Override
+@@ -181,14 +192,15 @@ public class TabsWidget extends UIDialog {
+
+     @Override
+     public void show(int aShowFlags) {
+-        super.show(aShowFlags);
+         refreshTabs();
++        super.show(aShowFlags);
+         invalidate();
+         mTabsList.requestFocusFromTouch();
+     }
+
+     @Override
+     public void hide(@HideFlags int aHideFlags) {
++        exitSelectMode();
+         super.hide(aHideFlags);
+         if (mRenderer != null) {
+             mRenderer.clearSurface();
+@@ -225,7 +237,7 @@ public class TabsWidget extends UIDialog {
+         }
+
+         void updateTabCounter() {
+-            if (mTabs.size() > 1) {
++            if (mTabs.size() != 1) {
+                 mTabsAvailableCounter.setText(getContext().getString(R.string.tabs_counter_plural, String.valueOf(mTabs.size())));
+             } else {
+                 mTabsAvailableCounter.setText(R.string.tabs_counter_singular);
+@@ -240,6 +252,13 @@ public class TabsWidget extends UIDialog {
+             return new MyViewHolder(view);
+         }
+
++        @Override
++        public void onViewRecycled(MyViewHolder holder) {
++            holder.tabView.detachSession();
++            holder.tabView.setDelegate(null);
++            super.onViewRecycled(holder);
++        }
++
+         @Override
+         public void onBindViewHolder(MyViewHolder holder, int position) {
+             if (position > 0) {
+@@ -276,8 +295,13 @@ public class TabsWidget extends UIDialog {
+                             aSender.attachToSession(latestTabs.get(0), mBitmapCache);
+                             return;
+                         }
+-                        mTabs.remove(holder.getBindingAdapterPosition() - 1);
+-                        mAdapter.notifyItemRemoved(holder.getBindingAdapterPosition());
++                        int index = mTabs.indexOf(aSender.getSession());
++                        if (index < 0) {
++                            refreshTabs();
++                            return;
++                        }
++                        mTabs.remove(index);
++                        mAdapter.notifyItemRemoved(index + 1);
+                         updateTabCounter();
+
+                     } else {
+diff --git a/app/src/main/res/layout/tab_view.xml b/app/src/main/res/layout/tab_view.xml
+index b580b86..9a1c803 100644
+--- a/app/src/main/res/layout/tab_view.xml
++++ b/app/src/main/res/layout/tab_view.xml
+@@ -1,161 +1,124 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-
+ <com.igalia.wolvic.ui.views.TabView xmlns:android="http://schemas.android.com/apk/res/android"
+     android:layout_width="match_parent"
+     android:layout_height="@dimen/tab_view_height"
+-    xmlns:tools="http://schemas.android.com/tools">
+-
+-    <View android:id="@+id/tabShadow"
+-        android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:layout_alignParentTop="true"
+-        android:layout_alignParentStart="true"
+-        android:layout_marginBottom="12dp"
+-        android:layout_marginStart="3dp"
+-        android:visibility="gone"
+-        android:background="@drawable/tab_shadow" />
++    android:background="@drawable/bb_tab"
++    android:focusable="true"
++    android:padding="5dp">
+
+     <RelativeLayout
+         android:id="@+id/tabCardView"
+         android:layout_width="match_parent"
+-        android:layout_height="match_parent"
+-        android:layout_alignParentTop="true"
+-        android:layout_alignParentStart="true"
+-        android:layout_marginBottom="@dimen/tab_view_url_height"
+-        android:paddingStart="@dimen/tab_shadow_padding"
+-        android:paddingEnd="@dimen/tab_shadow_padding"
+-        android:layout_weight="100"
+-        android:duplicateParentState="true">
++        android:layout_height="match_parent">
+
+-        <RelativeLayout
++        <FrameLayout
++            android:id="@+id/tabPreviewFrame"
+             android:layout_width="match_parent"
+             android:layout_height="match_parent"
+-            android:duplicateParentState="true">
++            android:layout_marginBottom="49dp"
++            android:background="@drawable/bb_settings_body"
++            android:clipToOutline="true">
++
+             <ImageView
+                 android:id="@+id/tabViewPreview"
+                 android:layout_width="match_parent"
+                 android:layout_height="match_parent"
+-                android:src="@drawable/ic_icon_tabs_placeholder"
+-                android:background="#00000000"
+                 android:scaleType="centerCrop" />
+-            <View
+-                android:id="@+id/tabOverlay"
+-                android:layout_width="match_parent"
+-                android:layout_height="match_parent"
+-                android:background="@drawable/tab_overlay"
+-                android:duplicateParentState="true"/>
+-        </RelativeLayout>
+-
++            <ImageView
++                android:id="@+id/tabFallback"
++                android:layout_width="46dp"
++                android:layout_height="46dp"
++                android:layout_gravity="center"
++                android:importantForAccessibility="no" />
++        </FrameLayout>
+
+         <TextView
+             android:id="@+id/tabViewTitle"
+             android:layout_width="match_parent"
+-            android:layout_height="wrap_content"
+-            android:layout_centerVertical="true"
+-            android:paddingStart="5dp"
+-            android:paddingEnd="5dp"
++            android:layout_height="24dp"
++            android:layout_alignParentBottom="true"
++            android:layout_marginBottom="22dp"
++            android:paddingHorizontal="6dp"
++            android:fontFamily="@font/bb_ubuntu"
++            android:textSize="15sp"
++            android:textStyle="bold"
++            android:textColor="@color/bb_settings_text"
++            android:gravity="start|center_vertical"
++            android:ellipsize="end"
++            android:singleLine="true" />
++        <TextView
++            android:id="@+id/tabViewUrl"
++            android:layout_width="match_parent"
++            android:layout_height="19dp"
++            android:layout_alignParentBottom="true"
++            android:paddingHorizontal="6dp"
++            android:fontFamily="@font/bb_ubuntu"
+             android:textSize="12sp"
+-            android:gravity="center"
+-            android:shadowColor="#00000000"
+-            android:textColor="#ffffff"
+-            android:lines="1"
+-            tools:text="Title"/>
++            android:textColor="@color/bb_settings_soft"
++            android:gravity="start|center_vertical"
++            android:ellipsize="middle"
++            android:singleLine="true" />
+
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/tabViewCloseButton"
+-            android:layout_width="30dp"
+-            android:layout_height="30dp"
++            android:layout_width="34dp"
++            android:layout_height="34dp"
+             android:padding="@dimen/tabs_icon_padding_max"
+-            android:src="@drawable/ic_icon_exit"
+-            android:tint="@drawable/tab_close_icon_color"
+-            android:tintMode="multiply"
+-            android:layout_alignParentEnd="true"
+-            android:layout_alignParentTop="true" />
+-
++            android:src="@drawable/bb_x"
++            android:contentDescription="@string/close_tab"
++            android:background="@drawable/bb_settings_button"
++            android:tint="@color/bb_settings_action"
++            android:layout_alignParentEnd="true" />
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/tabViewSendButton"
+-            android:layout_width="30dp"
+-            android:layout_height="30dp"
++            android:layout_width="34dp"
++            android:layout_height="34dp"
+             android:padding="@dimen/tabs_icon_padding_max"
++            android:background="@drawable/bb_settings_button"
+             android:src="@drawable/ic_icon_tabs_sendtodevice"
+-            android:tint="@drawable/tab_close_icon_color"
+-            android:tintMode="multiply"
+-            android:layout_alignParentStart="true"
+-            android:layout_alignParentTop="true" />
+-
++            android:tint="@color/bb_settings_action" />
+         <ImageView
+             android:id="@+id/tabViewSelected"
+-            android:layout_width="40dp"
+-            android:layout_height="40dp"
+-            android:src="@drawable/ic_icon_check"
+-            android:tint="@color/azure"
+-            android:background="@android:color/transparent"
+-            android:layout_centerVertical="true"
+-            android:layout_centerHorizontal="true" />
+-
++            android:layout_width="32dp"
++            android:layout_height="32dp"
++            android:layout_alignParentEnd="true"
++            android:background="@drawable/bb_settings_focus"
++            android:padding="5dp"
++            android:src="@drawable/bb_check"
++            android:tint="@color/bb_settings_ice" />
+         <ImageView
+             android:id="@+id/tabViewUnselect"
+-            android:layout_width="40dp"
+-            android:layout_height="40dp"
+-            android:src="@drawable/ic_icon_exit"
+-            android:tint="@color/azure"
+-            android:background="@android:color/transparent"
+-            android:layout_centerVertical="true"
+-            android:layout_centerHorizontal="true" />
+-
++            android:layout_width="32dp"
++            android:layout_height="32dp"
++            android:layout_alignParentEnd="true"
++            android:background="@drawable/bb_settings_focus"
++            android:padding="5dp"
++            android:src="@drawable/bb_x"
++            android:tint="@color/bb_settings_ice" />
+     </RelativeLayout>
+
+     <RelativeLayout
+         android:id="@+id/tabAddView"
+         android:layout_width="match_parent"
+         android:layout_height="match_parent"
+-        android:layout_alignParentTop="true"
+-        android:layout_alignParentStart="true"
+-        android:layout_marginBottom="@dimen/tab_view_url_height"
+-        android:paddingStart="@dimen/tab_shadow_padding"
+-        android:paddingEnd="@dimen/tab_shadow_padding"
+-        android:visibility="gone"
+-        android:background="@drawable/tab_add_background"
+-        android:duplicateParentState="true">
++        android:gravity="center"
++        android:visibility="gone">
+         <ImageView
+             android:id="@+id/tabAddIcon"
+-            android:layout_width="50dp"
+-            android:layout_height="50dp"
++            android:layout_width="48dp"
++            android:layout_height="48dp"
++            android:layout_centerHorizontal="true"
+             android:padding="@dimen/tabs_icon_padding_max"
+-            android:src="@drawable/ic_icon_newtab"
+-            android:tint="@color/rhino"
+-            android:tintMode="multiply"
+-            android:scaleType="fitCenter"
+-            android:layout_centerVertical="true"
++            android:src="@drawable/bb_plus"
++            android:tint="@color/bb_settings_ice" />
++        <TextView
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
+             android:layout_centerHorizontal="true"
+-            android:duplicateParentState="true"/>
++            android:layout_below="@id/tabAddIcon"
++            android:fontFamily="@font/bb_ubuntu"
++            android:text="@string/new_tab"
++            android:textColor="@color/bb_settings_ice"
++            android:textSize="16sp" />
+     </RelativeLayout>
+-
+-    <ImageView
+-        android:id="@+id/tabFavicon"
+-        android:layout_width="@dimen/tab_view_url_height"
+-        android:layout_height="@dimen/tab_view_url_height"
+-        android:layout_alignParentStart="true"
+-        android:layout_alignParentBottom="true"
+-        android:layout_centerHorizontal="true"
+-        android:layout_centerVertical="true"
+-        android:paddingStart="@dimen/tab_shadow_padding"
+-        android:paddingEnd="@dimen/tab_shadow_padding"
+-        android:scaleType="fitCenter"
+-        android:src="@drawable/ic_icon_globe" />
+-
+-    <TextView
+-        android:id="@+id/tabViewUrl"
+-        android:layout_width="match_parent"
+-        android:layout_height="@dimen/tab_view_url_height"
+-        android:layout_toEndOf="@id/tabFavicon"
+-        android:paddingStart="@dimen/tab_shadow_padding"
+-        android:paddingEnd="@dimen/tab_shadow_padding"
+-        android:textSize="12sp"
+-        android:textColor="@color/rhino"
+-        android:gravity="start"
+-        android:lines="1"
+-        android:layout_alignParentBottom="true"
+-        android:background="@android:color/transparent"/>
+-
+-</com.igalia.wolvic.ui.views.TabView>
+\ No newline at end of file
++</com.igalia.wolvic.ui.views.TabView>
+diff --git a/app/src/main/res/layout/tabs.xml b/app/src/main/res/layout/tabs.xml
+index a4624a4..4ebcef8 100644
+--- a/app/src/main/res/layout/tabs.xml
++++ b/app/src/main/res/layout/tabs.xml
+@@ -1,26 +1,27 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+     xmlns:app="http://schemas.android.com/apk/res-auto"
++    android:layout_gravity="center"
+     android:orientation="vertical"
+     android:layout_width="match_parent"
+-    android:layout_height="match_parent"
+-    android:background="@drawable/tabs_dialog_background">
++    android:layout_height="wrap_content"
++    android:background="@drawable/bb_settings_panel">
+     <LinearLayout
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+         android:orientation="horizontal"
+-        android:paddingStart="35dp"
+-        android:paddingEnd="35dp"
++        android:paddingStart="20dp"
++        android:paddingEnd="20dp"
+         android:layout_marginTop="10dp"
+         android:layout_marginBottom="10dp">
+
+         <com.igalia.wolvic.ui.views.UIButton
+             android:id="@+id/tabsBackButton"
+-            style="?attr/headerBarButtonStyle"
++            style="@style/BitSettingsHeadingButton"
+             android:padding="8dp"
+-            app:tintColorList="@drawable/main_button_icon_color_active"
+-            android:tint="@color/midnight"
+-            android:src="@drawable/ic_icon_back" />
++            android:contentDescription="@string/back_button"
++            android:tint="@color/bb_settings_action"
++            android:src="@drawable/bb_back" />
+
+         <TextView
+             android:id="@+id/tabsAvailableCounter"
+@@ -29,7 +30,25 @@
+             android:layout_gravity="center_vertical"
+             android:paddingStart="5dp"
+             android:paddingEnd="5dp"
+-            android:textSize="18sp" />
++            android:textSize="20sp"
++            android:layout_marginStart="8dp"
++            android:fontFamily="@font/bb_ubuntu"
++            android:textStyle="bold"
++            android:textColor="@color/bb_settings_text" />
++
++        <TextView
++            android:id="@+id/tabsPrivate"
++            android:layout_width="wrap_content"
++            android:layout_height="wrap_content"
++            android:layout_gravity="center_vertical"
++            android:layout_marginStart="10dp"
++            android:paddingHorizontal="12dp"
++            android:paddingVertical="4dp"
++            android:background="@drawable/bb_private_address"
++            android:fontFamily="@font/bb_ubuntu"
++            android:textColor="#E3D3FF"
++            android:text="@string/bb_window_private"
++            android:visibility="gone" />
+
+         <Space
+             android:layout_width="0dp"
+@@ -38,12 +57,12 @@
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/tabsSelectButton"
+-            style="@style/tabsButton"
++            style="@style/BitTabsButton"
+             android:text="@string/tabs_select" />
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/tabsDoneButton"
+-            style="@style/tabsButton"
++            style="@style/BitTabsButton"
+             android:visibility="gone"
+             android:text="@string/tabs_select_done" />
+
+@@ -51,9 +70,10 @@
+
+     <View
+         android:layout_width="match_parent"
+-        style="?attr/separatorStyle"
+-        android:layout_marginStart="35dp"
+-        android:layout_marginEnd="35dp"
++        android:layout_height="1dp"
++        android:background="@color/bb_settings_line"
++        android:layout_marginStart="20dp"
++        android:layout_marginEnd="20dp"
+         android:layout_marginTop="0dp"/>
+
+     <LinearLayout
+@@ -61,72 +81,69 @@
+         android:layout_width="match_parent"
+         android:layout_height="wrap_content"
+         android:orientation="horizontal"
+-        android:paddingStart="35dp"
+-        android:paddingEnd="35dp"
++        android:paddingStart="20dp"
++        android:paddingEnd="20dp"
+         android:layout_marginTop="10dp"
+         android:visibility="gone">
+
+         <TextView
+             android:id="@+id/tabsSelectedCounter"
+-            android:layout_width="wrap_content"
++            android:layout_width="0dp"
++            android:layout_weight="1"
+             android:layout_height="wrap_content"
+             android:layout_gravity="center_vertical"
+-            android:textColor="@color/fog_blur"
++            android:textColor="@color/bb_settings_soft"
+             android:shadowColor="#00000000"
+-            android:textSize="12sp" />
+-
+-        <Space
+-            android:layout_width="0dp"
+-            android:layout_height="match_parent"
+-            android:layout_weight="100" />
++            android:fontFamily="@font/bb_ubuntu"
++            android:textSize="14sp" />
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/tabsCloseButton"
+-            style="@style/tabsButton"
++            style="@style/BitTabsButton"
+             android:visibility="gone"
+             android:text="@string/tabs_close_selected" />
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/tabsBookmarkButton"
+-            style="@style/tabsButton"
++            style="@style/BitTabsButton"
+             android:visibility="gone"
+             android:text="@string/tabs_bookmark_selected" />
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/tabsCloseOthersButton"
+-            style="@style/tabsButton"
++            style="@style/BitTabsButton"
+             android:text="@string/tabs_close_others" />
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/tabsCloseAllButton"
+-            style="@style/tabsButton"
++            style="@style/BitTabsButton"
+             android:text="@string/tabs_close_all" />
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/tabsSelectAllButton"
+-            style="@style/tabsButton"
++            style="@style/BitTabsButton"
+             android:text="@string/tabs_select_all" />
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/tabsUnselectButton"
+-            style="@style/tabsButton"
++            style="@style/BitTabsButton"
+             android:visibility="gone"
+             android:text="@string/tabs_unselect" />
+     </LinearLayout>
+
+     <com.igalia.wolvic.ui.views.CustomRecyclerView
+         android:id="@+id/tabsRecyclerView"
+-        style="@style/customRecyclerViewStyle"
++        style="@style/BitSettingsList"
+         android:layout_width="match_parent"
+-        android:layout_height="match_parent"
++        android:layout_height="wrap_content"
+         android:requiresFadingEdge="vertical"
+         android:layout_marginStart="15dp"
+         android:layout_marginEnd="15dp"
+-        android:paddingStart="15dp"
+-        android:paddingEnd="15dp"
++        android:paddingStart="0dp"
++        android:paddingEnd="10dp"
+         android:layout_marginTop="10dp"
+-        android:layout_marginBottom="10dp"
+-        android:fadingEdgeLength="50dp">
++        android:layout_marginBottom="18dp"
++        android:fadingEdgeLength="12dp">
+     </com.igalia.wolvic.ui.views.CustomRecyclerView>
+
+-</LinearLayout>
+\ No newline at end of file
++</LinearLayout>
+diff --git a/app/src/main/res/layout/top_bar.xml b/app/src/main/res/layout/top_bar.xml
+index bee57ab..c68ebb8 100644
+--- a/app/src/main/res/layout/top_bar.xml
++++ b/app/src/main/res/layout/top_bar.xml
+@@ -16,14 +16,9 @@
+         android:gravity="center_horizontal"
+         app:visibleGone="@{viewmodel.isWindowVisible}">
+
+-        <FrameLayout
+-            android:layout_width="45dp"
+-            android:layout_height="40dp"
+-            android:layout_gravity="center"
+-            android:background="@drawable/fullscreen_button" />
+-
+         <LinearLayout
+             android:id="@+id/multiWindowControlsContainer"
++            android:background="@{viewmodel.isPrivateSession ? @drawable/bb_private_address : @drawable/bb_surface}"
+             android:layout_width="match_parent"
+             android:layout_height="match_parent"
+             android:gravity="center_horizontal"
+@@ -32,35 +27,34 @@
+
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/moveWindowLeftButton"
+-                style="@style/uiButtonTheme"
+-                android:background="@drawable/fullscreen_button_first"
++                style="@style/BitWindowMove"
++                android:contentDescription="@string/bb_tabs_move_left"
+                 android:src="@drawable/ic_icon_window_left"
+                 android:enabled="@{viewmodel.placement != WindowPlacement.LEFT}"
+-                app:privateMode="@{viewmodel.isPrivateSession}"
+-                app:privateModeBackground="@drawable/fullscreen_button_private_first" />
++                app:privateMode="@{viewmodel.isPrivateSession}" />
+
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/closeWindowButton"
+-                style="@style/uiButtonTheme"
+-                android:background="@drawable/fullscreen_button"
+-                android:src="@drawable/ic_icon_window_exit"
+-                app:privateMode="@{viewmodel.isPrivateSession}"
+-                app:privateModeBackground="@drawable/fullscreen_button_private" />
++                style="@style/BitWindowMove"
++                android:contentDescription="@string/bb_tabs_close_window"
++                android:src="@drawable/bb_x"
++                app:privateMode="@{viewmodel.isPrivateSession}" />
+
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/moveWindowRightButton"
+-                style="@style/uiButtonTheme"
+-                android:background="@drawable/fullscreen_button_last"
++                style="@style/BitWindowMove"
++                android:contentDescription="@string/bb_tabs_move_right"
+                 android:src="@drawable/ic_icon_window_right"
+                 android:enabled="@{viewmodel.placement != WindowPlacement.RIGHT}"
+-                app:privateMode="@{viewmodel.isPrivateSession}"
+-                app:privateModeBackground="@drawable/fullscreen_button_private_last" />
++                app:privateMode="@{viewmodel.isPrivateSession}" />
+         </LinearLayout>
+
+         <com.igalia.wolvic.ui.views.UITextButton
+             android:id="@+id/clearButton"
+             style="@style/textButtonTheme"
+-            android:background="@drawable/text_button_private"
++            android:background="@drawable/bb_private_address"
++            android:fontFamily="@font/bb_ubuntu"
++            android:textColor="#E3D3FF"
+             android:text="@string/private_clear_button"
+             android:textAllCaps="true"
+             android:textSize="@dimen/text_medium_big_size"
+diff --git a/app/src/main/res/values/bb_tabs.xml b/app/src/main/res/values/bb_tabs.xml
+new file mode 100644
+index 0000000..76812e1
+--- /dev/null
++++ b/app/src/main/res/values/bb_tabs.xml
+@@ -0,0 +1,23 @@
++<resources>
++    <style name="BitTabsButton" parent="tabsButton">
++        <item name="android:background">@drawable/bb_settings_button</item>
++        <item name="android:textColor">@color/bb_settings_action</item>
++        <item name="android:fontFamily">@font/bb_ubuntu</item>
++        <item name="android:textSize">14sp</item>
++        <item name="android:minHeight">36dp</item>
++        <item name="android:minWidth">94dp</item>
++        <item name="android:textAllCaps">false</item>
++        <item name="android:gravity">center</item>
++    </style>
++    <style name="BitWindowMove" parent="uiButtonTheme">
++        <item name="android:background">@drawable/bb_control_bg</item>
++        <item name="privateModeBackground">@drawable/bb_control_bg</item>
++        <item name="tintColorList">@color/bb_control</item>
++        <item name="privateModeTintColorList">@color/bb_control</item>
++        <item name="android:padding">9dp</item>
++    </style>
++    <string name="bb_tabs_local">Local file</string>
++    <string name="bb_tabs_move_left">Move window left</string>
++    <string name="bb_tabs_move_right">Move window right</string>
++    <string name="bb_tabs_close_window">Close window</string>
++</resources>
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index 03b059e..43e285b 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -113,8 +113,8 @@
+     <!-- Tabs -->
+     <dimen name="tabs_width">650dp</dimen>
+     <dimen name="tabs_height">490dp</dimen>
+-    <dimen name="tabs_spacing_h">6dp</dimen>
+-    <dimen name="tab_view_height">87dp</dimen>
++    <dimen name="tabs_spacing_h">10dp</dimen>
++    <dimen name="tab_view_height">154dp</dimen>
+     <dimen name="tab_view_url_height">16dp</dimen>
+     <dimen name="tab_shadow_padding">2dp</dimen>
+     <dimen name="tabs_icon_padding_max">7dp</dimen>
