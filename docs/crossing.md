@@ -52,13 +52,16 @@ below:
   to go back to). Until the next page arrives, Go back stops the load and the
   world left is there again, still running. After that it goes to the page
   before.
-- **Leave VR always works, and waits for nobody** (wolvic 0123, chromium
+- **Leave VR works at the loading door, whatever the next world does** (wolvic 0123, chromium
   0045). It used to end only a page's session, not the browser's own hold
   between two worlds, so at the loading door it did nothing and the old
   15-second limit covered for it. Now the headset side drops the hold at once,
   whatever the engine is doing, and the engine forgets the trip: the next page
   opens flat and can't bring the visitor back into VR without a press. Neither
   uses the command that stops a load, so it works even if Go back doesn't.
+  **Known limit:** a world whose session is still running ends it at its next
+  frame, as with any Leave VR. If that world has frozen, leaving waits for it;
+  the headset's own Meta button is then the way out.
 - **A world can hear that the visitor came back** (wolvic 0123). When Go back
   stops the load, the page left is still running, in the same session, and
   should put away whatever it drew for the trip (a tunnel, "Opening…"):
