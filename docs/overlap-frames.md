@@ -58,9 +58,10 @@ after the wait has the position it was drawn for too, and so have the badge and 
 software moves the origin at a moment it names, and a position read before then means another spot after it. A picture
 held across that moment would stand turned away until the page's next one: as long as the stall. It goes with the head
 instead until a picture from its own side comes. If tracking is lost just then, the last valid place stays, as it does
-for every position while tracking is lost. The stand-in headset recentres some 700 times to check it, and loses tracking
-in between. Known: with two recentres within one stall, the picture can still stand turned between the headset's telling
-of the second and its taking effect.
+for every position while tracking is lost. Each position
+says which origin it was read in, so several recentres within one stall are told apart (wolvic 0138). Before the headset
+has given any position, a frame looks straight ahead. The stand-in headset recentres some 1,200 times to check it, a
+third of them soon after another, and loses tracking in between and before the first position.
 
 ## How old the positions get
 
@@ -82,7 +83,8 @@ leaves out what the two sides cost each other when they run at once.
 
 `frameParts` ([headset-load.md](headset-load.md)) means something else with it on: one frame's parts still follow each
 other, but the next frame's `pageMs` runs during them, so together they can be more than `frameMs`. `pageMs` leaves
-out the wait for the last copy, `askMs` is close to 0, and `waitMs` ends when the picture has been fetched. The
+out the wait for the last copy, `askMs` is close to 0, and `waitMs` ends when the picture has been fetched. `copyMs`
+also holds the wait for the shell to fetch the picture before, so a long one doesn't show by itself that a buffer was short. The
 page's wait for its next position is in none of the parts, only in `frameMs`. Compare
 only frame times, frames and refreshes between on and off.
 

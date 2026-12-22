@@ -141,6 +141,7 @@ XrResult xrEndFrame(XrSession, const XrFrameEndInfo* aInfo) {
       hs.endedX = view.pose.position.x;
       const auto& turn = view.pose.orientation;
       MUST(turn.x * turn.x + turn.y * turn.y + turn.z * turn.z + turn.w * turn.w == 1, "a frame the headset refuses, with no valid place");
+      MUST(view.fov.angleRight > view.fov.angleLeft && view.fov.angleUp > view.fov.angleDown, "a frame drawn for eyes that see nothing");
       MUST(hs.lost || SideOf(hs.endedX) == SideOf(aInfo->displayTime), "after a recentre, a picture left standing turned");
     }
   }
@@ -167,7 +168,7 @@ XrResult xrLocateViews(XrSession, const XrViewLocateInfo* aInfo, XrViewState* aS
   }
   if (hs.lost) {
     aState->viewStateFlags = 0;
-    for (uint32_t i = 0; i < aCount; ++i) aViews[i].pose = {};
+    for (uint32_t i = 0; i < aCount; ++i) aViews[i].pose = {}, aViews[i].fov = {};
   } else {
     hs.locatedAt = aInfo->displayTime;
   }
@@ -738,7 +739,18 @@ static void Turn() {
   hs.turnNews.push_back(hs.turns.back());
 }
 static void Turned() {
-  int turns = 0, losses = 0;
+  int turns = 0, twice = 0, losses = 0;
+  // The headset has never had a place yet when BitBrowser starts, nor when a world does.
+  hs.lost = true;
+  for (int i = 0; i < 3; ++i) Menu();
+  SetMode(device::RenderMode::Immersive);
+  for (int i = 0; i < 3; ++i) Loading();
+  for (int i = 0; i < 6; ++i) World(i % 2);
+  for (int i = 0; i < 6; ++i) Overlapped(i % 2);
+  drawing.clear();
+  SetMode(device::RenderMode::StandAlone);
+  hs.lost = false;
+  Menu();
   for (int visit = 0; visit < 300; ++visit) {
     for (int i = random_() % 3; i > 0; --i) Menu();
     SetMode(device::RenderMode::Immersive);
@@ -748,10 +760,12 @@ static void Turned() {
       drawing.clear();
       for (int i = 0; i < 6; ++i) overlapped ? (void) Overlapped(true) : World(true);
       if (Chance(70)) Turn(), ++turns;
+      const int again = Chance(40) ? static_cast<int>(random_() % 8) : 12;  // a second time, in the same stall
       const int lost = Chance(40) ? static_cast<int>(random_() % 12) : 12;  // for three rounds, or not at all
       for (int i = 0; i < 12; ++i) {
         hs.lost = i >= lost && i < lost + 3;
         losses += i == lost;
+        if (i == again) Turn(), ++turns, ++twice;
         skips = !overlapped && Chance(20);
         overlapped ? (void) Overlapped(answers) : World(!skips && (answers || i % 5 == 4));
       }
@@ -762,8 +776,8 @@ static void Turned() {
     SetMode(device::RenderMode::StandAlone);
     Menu();
   }
-  std::printf("ok   the wearer recentres %d times and tracking is lost %d times, overlapped or not: no picture is left\n"
-              "     standing turned, and no frame goes out without a valid place\n", turns, losses);
+  std::printf("ok   the wearer recentres %d times, %d of them soon after another, and tracking is lost %d times and before\n"
+              "     the first place: no picture is left standing turned, and no frame goes out without a valid place\n", turns, twice, losses);
 }
 #endif
 

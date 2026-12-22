@@ -1,0 +1,163 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 05:35:00 -0500
+Subject: [PATCH] BitBrowser: two recentres in one stall, and no tracking at
+ the very start
+
+A place now says which origin it was read in, counted over the moves the
+headset has told of. Before, only the last move was kept, so with two in
+one stall a held picture could stand turned until the second took effect.
+
+The views begin straight ahead instead of as zeroes, which the headset
+refuses if tracking is lost before it ever gave a place.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp | 59 ++++++++++++---------
+ 1 file changed, 33 insertions(+), 26 deletions(-)
+
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 4d50516..210cbdc 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -28,6 +28,7 @@
+ #include <vector>
+ #include <array>
+ #include <algorithm>
++#include <deque>
+ #include <assert.h>
+ #include <cstdlib>
+ #include <unistd.h>
+@@ -100,20 +101,24 @@ struct DeviceDelegateOpenXR::State {
+   XrPosef prevPredictedPose = {};
+   int64_t takenAt = 0;  // BitBrowser: when the newest position was read (PositionAge.h)
+ 
+-  // BitBrowser: when the wearer recentres, a place from before it means another spot after it, and a
+-  // picture held across it would stand turned away until the next one. So each place says the time
+-  // it is for, and how many recentres the headset had told of when it was read.
+-  struct When {
+-    XrTime at = 0;
+-    int recentres = 0;
+-  };
+-  XrTime recentredAt = 0;  // the last one takes effect
+-  int recentres = 0;
+-  bool Fits(const When& aPlace, XrTime aShown) const {
+-    if (recentres == 0) return true;
+-    return (aPlace.recentres < recentres || aPlace.at < recentredAt) == (aShown < recentredAt);
++  // BitBrowser: when the wearer recentres, the headset moves the origin at a moment it names, and a
++  // place from before it means another spot after it. A picture held across it would stand turned
++  // away until the next one. So each place says which origin it was read in: how many moves the
++  // headset had told of by then that its time is past.
++  static constexpr size_t kMovesKept = 8;
++  std::deque<XrTime> moves;  // the latest, in the order they were told
++  int movesBefore = 0;       // older ones: past for any frame still to come
++  void OriginMoves(XrTime aWhen) {
++    moves.push_back(aWhen);
++    if (moves.size() > kMovesKept) {
++      moves.pop_front();
++      ++movesBefore;
++    }
++  }
++  int OriginAt(XrTime aTime) const {
++    return movesBefore + (int) std::count_if(moves.begin(), moves.end(), [=](XrTime a) { return a <= aTime; });
+   }
+-  When newestWhen, prevWhen;
++  int newestOrigin = 0, prevOrigin = 0;
+   std::vector<XrView> nowViews, lastViews;
+ 
+   // BitBrowser, overlapped frames: what a picture is shown with, kept by its number.
+@@ -122,7 +127,7 @@ struct DeviceDelegateOpenXR::State {
+     vrb::Matrix head = vrb::Matrix::Identity();
+     XrTime askedIn = 0;  // the round in which it was asked for
+     int64_t takenAt = 0;
+-    When when;
++    int origin = 0;
+   };
+   OverlapFrames<Placed> overlap;
+   OverlapAhead overlapAhead;
+@@ -575,7 +580,10 @@ struct DeviceDelegateOpenXR::State {
+               depthRangeExt.minNearZ, depthRangeExt.maxFarZ, depthRangeExt.recommendedNearZ, depthRangeExt.recommendedFarZ);
+     }
+     // Cache view buffer (used in xrLocateViews)
+-    views.resize(viewCount, {XR_TYPE_VIEW});
++    // BitBrowser: straight ahead, 45 degrees each way, until the headset first gives a place: it refuses
++    // a frame with the zeroes these would start with.
++    const float side = (float) M_PI_4;
++    views.resize(viewCount, {XR_TYPE_VIEW, nullptr, {{0, 0, 0, 1}, {0, 0, 0}}, {-side, side, side, -side}});
+ 
+     vrb::RenderContextPtr render = context.lock();
+ 
+@@ -1298,8 +1306,7 @@ DeviceDelegateOpenXR::ProcessEvents() {
+         m.reorientRequested = true;
+         if (const auto& change = *reinterpret_cast<const XrEventDataReferenceSpaceChangePending*>(ev);
+             change.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
+-          m.recentredAt = change.changeTime;
+-          ++m.recentres;
++          m.OriginMoves(change.changeTime);
+         }
+         VRB_DEBUG("OpenXR: reference space changed. User recentered the view?");
+         break;
+@@ -1374,7 +1381,7 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+   if (m.pageTook) {
+     m.page.views = m.views;
+     m.page.head = m.newestHead;
+-    m.page.when = m.newestWhen;
++    m.page.origin = m.newestOrigin;
+     m.pageTook = false;
+   }
+   m.overlappedRound = false;
+@@ -1388,7 +1395,7 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+     m.prevPredictedDisplayTime = m.predictedDisplayTime;
+     m.prevPredictedPose = m.predictedPose;
+     m.prevViews = m.views;
+-    m.prevWhen = m.newestWhen;
++    m.prevOrigin = m.newestOrigin;
+     m.predictedDisplayTime = frameState.predictedDisplayTime + frameState.predictedDisplayPeriod;
+   } else {
+     m.predictedDisplayTime = frameState.predictedDisplayTime;
+@@ -1521,7 +1528,7 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+   viewLocateInfo.space = m.localSpace;
+   CHECK_XRCMD(xrLocateViews(m.session, &viewLocateInfo, &viewState, viewCapacityInput, &viewCountOutput, m.views.data()));
+   if (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) {
+-    m.newestWhen = {m.predictedDisplayTime, m.recentres};
++    m.newestOrigin = m.OriginAt(m.predictedDisplayTime);
+   } else {
+     m.views = m.lastViews;
+   }
+@@ -1573,7 +1580,7 @@ DeviceDelegateOpenXR::LocateOverlapped(uint64_t aNumber) {
+   frameState.predictedDisplayPeriod = m.roundPeriod;
+   m.predictedDisplayTime = m.roundTime + m.overlapAhead.ahead(m.roundPeriod);
+   LocateEverything(frameState);
+-  m.overlap.answer(aNumber, {m.views, m.cameras[0]->GetHeadTransform(), m.roundTime, m.takenAt, m.newestWhen});
++  m.overlap.answer(aNumber, {m.views, m.cameras[0]->GetHeadTransform(), m.roundTime, m.takenAt, m.newestOrigin});
+   return true;
+ }
+ 
+@@ -1680,19 +1687,19 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   const bool again = !m.overlappedRound && !m.drew && m.renderMode == device::RenderMode::Immersive;
+   const bool ownPlace = m.overlappedRound && !m.shown.views.empty();
+   const bool heldPlace = again && !m.drawnFor.views.empty();
+-  auto when = ownPlace ? m.shown.when : m.pagePicture ? m.page.when : heldPlace ? m.drawnFor.when
+-              : frameAhead ? m.prevWhen : m.newestWhen;
++  int origin = ownPlace ? m.shown.origin : m.pagePicture ? m.page.origin : heldPlace ? m.drawnFor.origin
++               : frameAhead ? m.prevOrigin : m.newestOrigin;
+   // Across a recentre, a picture goes with the head until one from its own side comes.
+-  const bool turned = mShouldRender && m.renderMode == device::RenderMode::Immersive && !m.Fits(when, displayTime) &&
++  const bool turned = mShouldRender && m.renderMode == device::RenderMode::Immersive && origin != m.OriginAt(displayTime) &&
+                       m.LocateNow(displayTime);
+   if (turned) {
+-    when = {displayTime, m.recentres};
++    origin = m.OriginAt(displayTime);
+   }
+   auto& targetViews = turned ? m.nowViews : ownPlace ? m.shown.views : m.pagePicture ? m.page.views
+                       : heldPlace ? m.drawnFor.views : frameAhead ? m.prevViews : m.views;
+   if (m.drew) {
+     m.drawnFor.views = targetViews;
+-    m.drawnFor.when = when;
++    m.drawnFor.origin = origin;
+   }
+ 
+   std::vector<const XrCompositionLayerBaseHeader*>& layers = m.frameEndLayers;
+-- 
+2.43.0
+
