@@ -85,7 +85,7 @@ from this.
 6. Start VR again. The same test from the same place, Send, and the same minute by the fires.
 7. Off once more, if there is time: a third run shows how much two equal runs differ.
 
-What decides it: frame times, frames and refreshes from the reports, and by eye whether hands and controllers follow
+What decides it: frame times, frames and refreshes from the reports, the average of `positionAgeMs` on against off, and by eye whether hands and controllers follow
 late, or anything shakes or jumps. Don't go by the open menu on the forearm: it eases after the arm on purpose. If later hands bother you, it stays off, whatever the figures say.
 
 BitBrowser says with each test whether the switch was on and how old the positions were (`overlapFrames` and

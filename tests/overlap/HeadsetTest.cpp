@@ -473,6 +473,8 @@ static void Menu() {
 }
 // One round of a world, today's way. No picture: the page skipped, or doesn't answer.
 static bool skips = false;  // no picture because the page drew nothing, not because it is late
+static std::vector<int64_t> ages;  // of every new picture shown, either way
+static int64_t pageHas = 0;        // when today's page got its position. 0: not known
 static void World(bool aPicture) {
 #ifdef OVERLAP_KNOWN
   using Page = PositionAge::Page;  // as TickImmersive says it, after its wait
@@ -484,6 +486,9 @@ static void World(bool aPicture) {
   const bool show = aPicture && device_->ShouldRender();
   if (show) Draw();
   device_->EndFrame(show ? End::APPLY : End::DISCARD);
+  if (show && pageHas) ages.push_back(hs.now + 2 * kPeriod - pageHas);
+  if (aPicture && device_->ShouldRender()) pageHas = hs.now;
+  if (!aPicture && skips) pageHas = 0;
   if (++worlds > 1) MustBeAt(placed);
   placed = PoseAt(hs.locatedAt, 0).position.x;
 }
@@ -491,6 +496,10 @@ static void World(bool aPicture) {
 static void Loading() {
   device_->ProcessEvents();
   if (!device_->IsInVRMode()) return;
+#ifdef OVERLAP_KNOWN
+  PositionAge::Get().Round(PositionAge::Page::Skipped);
+#endif
+  pageHas = 0;
   device_->StartFrame(Mode::NO_FRAME_AHEAD);
   if (device_->ShouldRender()) Draw();
   device_->EndFrame(End::APPLY);
@@ -565,10 +574,10 @@ static void Answer(int aPercent) {
   }
 }
 static int shown = 0;
-static std::vector<int64_t> ages;  // of every picture shown while it was on
 
 static bool Overlapped(bool aAnswers) {
   worlds = 0;
+  pageHas = 0;
   device_->ProcessEvents();
   if (!device_->IsInVRMode()) {
     drawing.clear();
@@ -604,13 +613,16 @@ static bool Overlapped(bool aAnswers) {
 }
 
 static void Ages(const char* aWhen) {
-  int32_t middle = 0, high = 0;
-  MUST(PositionAge::Get().Stop(middle, high), "no position age");
+  int32_t middle = 0, high = 0, average = 0;
+  MUST(PositionAge::Get().Stop(middle, high, average), "no position age");
+  int64_t sum = 0;
+  for (int64_t age : ages) sum += age;
   std::sort(ages.begin(), ages.end());
+  MUST(average == sum / static_cast<int64_t>(ages.size()) / 10000, "another average age than the pictures'");
   MUST(middle == ages[(ages.size() * 50 + 99) / 100 - 1] / 10000 && high == ages[(ages.size() * 95 + 99) / 100 - 1] / 10000,
        "another position age than the pictures'");
-  std::printf("ok   %s, positions are %.1f ms old when shown, 95 in 100 under %.1f, by the stand-in's clock\n", aWhen,
-              middle / 100.0, high / 100.0);
+  std::printf("ok   %s, positions are %.1f ms old when shown, 95 in 100 under %.1f, %.1f on average, by the stand-in's clock\n", aWhen,
+              middle / 100.0, high / 100.0, average / 100.0);
   ages.clear();
 }
 
@@ -620,14 +632,10 @@ static void On() {
   World(true);
   PositionAge::Get().Start();
   // Or of an older round, when it was slow and rounds went by without it.
-  int64_t before = hs.now;
+  ages.clear();
   for (int i = 0; i < 400; ++i) {
-    const bool picture = i % 5 > 1;
     skips = i % 50 < 2;
-    World(picture);
-    if (picture && before) ages.push_back(hs.now + 2 * kPeriod - before);
-    if (picture) before = hs.now;
-    if (skips) before = 0;
+    World(i % 5 > 1);
   }
   skips = false;
   Ages("switched off");

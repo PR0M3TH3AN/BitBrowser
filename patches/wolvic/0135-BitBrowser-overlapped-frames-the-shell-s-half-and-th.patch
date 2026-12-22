@@ -30,14 +30,14 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  app/src/main/cpp/ExternalVR.cpp               |  72 +++++++++-
  app/src/main/cpp/ExternalVR.h                 |  14 ++
  app/src/main/cpp/OverlapFrames.h              | 100 ++++++++++++++
- app/src/main/cpp/PositionAge.h                |  88 ++++++++++++
+ app/src/main/cpp/PositionAge.h                |  94 +++++++++++++
  app/src/main/cpp/moz_external_vr.h            |   9 ++
  app/src/main/res/layout/options_developer.xml |  15 +++
  app/src/main/res/values/strings.xml           |   2 +
  app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 125 +++++++++++++++---
  app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   7 +
- .../wolvic/utils/BitBrowserLoadTest.java      |  15 ++-
- 22 files changed, 645 insertions(+), 25 deletions(-)
+ .../wolvic/utils/BitBrowserLoadTest.java      |  16 ++-
+ 22 files changed, 652 insertions(+), 25 deletions(-)
  create mode 100644 app/src/main/cpp/OverlapFrames.h
  create mode 100644 app/src/main/cpp/PositionAge.h
 
@@ -102,7 +102,7 @@ index dc1baf2..f82ed2f 100644
      private void setBaseLayer(boolean value, boolean doApply) {
          mBinding.baseLayerSwitch.setOnCheckedChangeListener(null);
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
-index 66c5528..a16b323 100644
+index 66c5528..adf3dfc 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
 @@ -58,6 +58,7 @@ public final class BitBrowserLoad {
@@ -132,9 +132,9 @@ index 66c5528..a16b323 100644
 +                + ",\"overlapFrames\":" + overlap + ",\"positionAgeMs\":" + age(age) + "}";
 +    }
 +
-+    /** From the native side: [middle, 95th percentile] in one number, 0 when not known. */
-+    static @Nullable String age(long both) {
-+        return both == 0 ? null : "[" + (both >> 32) + "," + (both & 0xffffffffL) + "]";
++    /** From the native side: [middle, 95th percentile, average] in one number, 0 when not known. */
++    static @Nullable String age(long all) {
++        return all == 0 ? null : "[" + (all >> 32) + "," + (all >> 16 & 0xffff) + "," + (all & 0xffff) + "]";
 +    }
 +
 +    private static native void nativeStartPositionAge();
@@ -220,7 +220,7 @@ index 0e0fbf6..2cff18b 100644
      private static final String PREF_BASE_LAYER = "bitbrowser_base_layer_only";
  
 diff --git a/app/src/main/cpp/BitBrowserPerf.cpp b/app/src/main/cpp/BitBrowserPerf.cpp
-index 08dc84e..fe93218 100644
+index 08dc84e..d981c60 100644
 --- a/app/src/main/cpp/BitBrowserPerf.cpp
 +++ b/app/src/main/cpp/BitBrowserPerf.cpp
 @@ -2,6 +2,7 @@
@@ -241,12 +241,12 @@ index 08dc84e..fe93218 100644
 +  crow::PositionAge::Get().Start();
 +}
 +
-+// The middle in the upper half, the 95th percentile in the lower. 0: not known.
++// The middle, the 95th percentile and the average, 16 bits each from the top. 0: not known.
 +JNIEXPORT jlong JNICALL
 +Java_com_igalia_wolvic_utils_BitBrowserLoad_nativeStopPositionAge(JNIEnv*, jclass) {
-+  int32_t middle = 0, high = 0;
-+  if (!crow::PositionAge::Get().Stop(middle, high)) return 0;
-+  return (static_cast<jlong>(middle) << 32) | high;
++  int32_t middle = 0, high = 0, average = 0;
++  if (!crow::PositionAge::Get().Stop(middle, high, average)) return 0;
++  return (static_cast<jlong>(middle) << 32) | (static_cast<jlong>(high) << 16) | average;
 +}
 +
  } // extern "C"
@@ -761,10 +761,10 @@ index 0000000..1e98248
 +#endif  // BITBROWSER_OVERLAP_FRAMES_H
 diff --git a/app/src/main/cpp/PositionAge.h b/app/src/main/cpp/PositionAge.h
 new file mode 100644
-index 0000000..6d9ae4f
+index 0000000..8142fd3
 --- /dev/null
 +++ b/app/src/main/cpp/PositionAge.h
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,94 @@
 +// SPDX-License-Identifier: MIT
 +#ifndef BITBROWSER_POSITION_AGE_H
 +#define BITBROWSER_POSITION_AGE_H
@@ -822,8 +822,10 @@ index 0000000..6d9ae4f
 +    mAges.push_back(aShown - aTaken);
 +  }
 +
-+  // Stops. [middle, 95th percentile] in hundredths of a millisecond; false: not known.
-+  bool Stop(int32_t& aMiddle, int32_t& aHigh) {
++  // Stops. The middle, the 95th percentile and the average, in hundredths of a millisecond; false:
++  // not known. Times to show a picture come in whole refreshes, so a middle moves by a whole one or
++  // not at all; the average shows less than that. A few late pictures can take it above the 95th.
++  bool Stop(int32_t& aMiddle, int32_t& aHigh, int32_t& aAverage) {
 +    std::lock_guard<std::mutex> lock(mLock);
 +    mOn = false;
 +    std::vector<int64_t> ages;
@@ -832,9 +834,13 @@ index 0000000..6d9ae4f
 +    std::sort(ages.begin(), ages.end());
 +    const int64_t middle = ages[(ages.size() * 50 + 99) / 100 - 1] / 10000;
 +    const int64_t high = ages[(ages.size() * 95 + 99) / 100 - 1] / 10000;
-+    if (middle < 1 || high > 65535) return false;
++    int64_t sum = 0;
++    for (int64_t age : ages) sum += age;
++    const int64_t average = sum / static_cast<int64_t>(ages.size()) / 10000;
++    if (middle < 1 || high > 65535 || average < 1 || average > 65535) return false;
 +    aMiddle = static_cast<int32_t>(middle);
 +    aHigh = static_cast<int32_t>(high);
++    aAverage = static_cast<int32_t>(average);
 +    return true;
 +  }
 +
@@ -1134,17 +1140,18 @@ index a9c1d2f..e4352fd 100644
    VRB_NO_DEFAULTS(DeviceDelegateOpenXR)
    void updateEyeGaze();
 diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
-index 28762ad..5b0c087 100644
+index 28762ad..d8fe9f5 100644
 --- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
 +++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
-@@ -44,7 +44,18 @@ public class BitBrowserLoadTest {
+@@ -44,7 +44,19 @@ public class BitBrowserLoadTest {
                  + "\"slowed\":null,\"battery\":70,\"charging\":false,\"stale\":27,\"dropped\":null}",
                  BitBrowserLoad.block(all, 10_000, 14_000, device()));
          assertEquals("{\"hz\":72,\"foveationLevel\":0,\"cpuLevel\":4,\"gpuLevel\":3,\"cpuMHz\":[1651,1651],"
 -                + "\"busiestCorePct\":[63,63]}", BitBrowserLoad.vr(all, 10_000, 14_000));
-+                + "\"busiestCorePct\":[63,63],\"overlapFrames\":true,\"positionAgeMs\":[4167,5556]}",
-+                BitBrowserLoad.vr(all, 10_000, 14_000, true, (4167L << 32) | 5556));
++                + "\"busiestCorePct\":[63,63],\"overlapFrames\":true,\"positionAgeMs\":[4167,5556,4480]}",
++                BitBrowserLoad.vr(all, 10_000, 14_000, true, (4167L << 32) | (5556L << 16) | 4480));
 +        assertNull(BitBrowserLoad.age(0));
++        assertEquals("[65535,65535,65535]", BitBrowserLoad.age(0xffff_ffff_ffffL));
 +    }
 +
 +    @Test
@@ -1157,7 +1164,7 @@ index 28762ad..5b0c087 100644
      }
  
      @Test
-@@ -67,7 +78,7 @@ public class BitBrowserLoadTest {
+@@ -67,7 +79,7 @@ public class BitBrowserLoadTest {
          List<BitBrowserLoad.Second> all = new ArrayList<>();
          all.add(second(11_500, "10.20", "0.87", "492", 0));
          assertNull(BitBrowserLoad.block(all, 10_000, 14_000, device()));

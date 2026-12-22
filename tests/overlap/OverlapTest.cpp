@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "OverlapFrames.h"
+#include "PositionAge.h"
 #include "wvr_overlap.h"
 
 static_assert(crow::OverlapFrames<int>::kKept == wolvic::WvrOverlap::kKept, "both halves keep the same number");
@@ -197,6 +198,18 @@ int main() {
       said += waits.Started(now);
     }
     ok = ok && said == 1 && waits.middle == 4000 && waits.longest == 9000 && waits.frames == 501;
+    // A speed test's three figures: a few very late pictures take the average above the 95th.
+    auto& position = crow::PositionAge::Get();
+    int32_t middle = 0, high = 0, average = 0;
+    position.Start();
+    for (int i = 0; i < 19; ++i) position.Shown(1000000, 51000000, 51000000);
+    ok = ok && !position.Stop(middle, high, average);  // too few
+    position.Start();
+    for (int i = 0; i < 100; ++i) position.Shown(1000000, i < 4 ? 601000000 : i % 2 ? 41000000 : 55000000, 51000000);
+    ok = ok && position.Stop(middle, high, average) && middle == 5400 && high == 5400 && average == 6912;
+    position.Start();
+    for (int i = 0; i < 30; ++i) position.Shown(1000000, 5000000000, 1000000);  // another clock
+    ok = ok && !position.Stop(middle, high, average);
     std::printf("%s how far ahead, how old, how long waited, and numbers that start afresh\n", ok ? "ok  " : "FAIL");
     if (!ok) failed = 1;
   }
