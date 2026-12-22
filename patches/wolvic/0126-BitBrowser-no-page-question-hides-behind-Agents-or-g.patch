@@ -1,0 +1,332 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:33:53 -0500
+Subject: [PATCH 126/127] BitBrowser: no page question hides behind Agents, or
+ goes unanswered in VR
+
+Sign-in, colour, date, text, alert, confirm, leave-page and saved-login
+questions opened on the window, behind the Agents menu, as the microphone's
+did. They now open in front of it, first among BitBrowser's dialogs rather than
+queued unseen behind another. One that can't be shown there, or while a world
+is running, is answered no at once instead of leaving the page waiting.
+
+A press beside a question closes the question only; the menu stays, with what
+was typed in it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/browser/PromptDelegate.java | 77 ++++++++++++-------
+ .../wolvic/ui/widgets/AgentsSurface.java      |  4 +-
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  5 +-
+ .../ui/widgets/prompts/PromptWidget.java      |  5 ++
+ 4 files changed, 60 insertions(+), 31 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 174f6d5..f97c760 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -186,14 +186,36 @@ public class PromptDelegate implements
+             return result;
+         }
+ 
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+ 
++    private int windowHandle() {
++        return mAttachedWindow == null ? -1 : mAttachedWindow.getHandle();
++    }
++
++    // BitBrowser: a page's question is asked where it can be seen. With Agents open it goes in front
++    // of the menu; on the window it would be behind it, taking every press. If it can't be shown
++    // (a world is running, or another question is already up) the page is told no at once.
++    private void ask(@NonNull PromptWidget aPrompt) {
++        ask(aPrompt, UIWidget.REQUEST_FOCUS, aPrompt::refuse);
++    }
++
++    private void ask(@NonNull com.igalia.wolvic.ui.widgets.dialogs.UIDialog aDialog, int aFlags,
++                     @NonNull Runnable aNo) {
++        if (mWidgetManager.workspaceActive()) {
++            if (!mWidgetManager.showWorkspaceChooser(aDialog)) aNo.run();
++        } else if (mAttachedWindow == null || mWidgetManager.isWebXRPresenting()) {
++            aNo.run();
++        } else {
++            aDialog.show(aFlags, true);
++        }
++    }
++
+     // BitBrowser: who is asking, for a question drawn in VR: the page's own title if it gave one,
+     // else its address, so a world can't pass its words off as the browser's.
+     private String vrTitle(@NonNull WSession session, @Nullable String aTitle) {
+@@ -221,13 +243,13 @@ public class PromptDelegate implements
+         }
+ 
+         mPrompt = new AlertPromptWidget(mContext);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         mPrompt.setTitle(alertPrompt.title());
+         mPrompt.setMessage(alertPrompt.message());
+         mPrompt.setPromptDelegate(() -> result.complete(alertPrompt.dismiss()));
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+@@ -247,7 +269,7 @@ public class PromptDelegate implements
+         }
+ 
+         mPrompt = new ConfirmPromptWidget(mContext);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         mPrompt.setTitle(buttonPrompt.title());
+@@ -267,7 +289,7 @@ public class PromptDelegate implements
+                 result.complete(buttonPrompt.dismiss());
+             }
+         });
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+@@ -285,7 +307,7 @@ public class PromptDelegate implements
+         }
+ 
+         mPrompt = new TextPromptWidget(mContext);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         mPrompt.setTitle(textPrompt.title());
+@@ -302,7 +324,7 @@ public class PromptDelegate implements
+                 result.complete(textPrompt.dismiss());
+             }
+         });
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+@@ -313,7 +335,7 @@ public class PromptDelegate implements
+         final WResult<PromptResponse> result = WResult.create();
+ 
+         mPrompt = new AuthPromptWidget(mContext);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         mPrompt.setTitle(authPrompt.title());
+@@ -335,7 +357,7 @@ public class PromptDelegate implements
+                 result.complete(authPrompt.confirm(username, password));
+             }
+         });
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+@@ -345,9 +367,8 @@ public class PromptDelegate implements
+     public WResult<PromptResponse> onChoicePrompt(@NonNull WSession session, @NonNull ChoicePrompt choicePrompt) {
+         final WResult<PromptResponse> result = WResult.create();
+ 
+-        if (mAttachedWindow==null) return WResult.fromValue(choicePrompt.dismiss());
+         mPrompt = new ChoicePromptWidget(mContext);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         mPrompt.setTitle(choicePrompt.title());
+@@ -365,9 +386,7 @@ public class PromptDelegate implements
+                 result.complete(choicePrompt.dismiss());
+             }
+         });
+-        if (mContext instanceof com.igalia.wolvic.VRBrowserActivity &&
+-                ((com.igalia.wolvic.VRBrowserActivity)mContext).showWorkspaceChooser(mPrompt)) return result;
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+@@ -378,7 +397,7 @@ public class PromptDelegate implements
+         final WResult<PromptResponse> result = WResult.create();
+ 
+         mPrompt = new ColorPromptWidget(mContext);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         mPrompt.setTitle(prompt.title());
+@@ -393,7 +412,7 @@ public class PromptDelegate implements
+                 result.complete(prompt.dismiss());
+             }
+         });
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+@@ -404,7 +423,7 @@ public class PromptDelegate implements
+         final WResult<PromptResponse> result = WResult.create();
+ 
+         mPrompt = new DateTimePromptWidget(mContext, prompt);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         mPrompt.setTitle(prompt.title());
+@@ -418,7 +437,7 @@ public class PromptDelegate implements
+                 result.complete(prompt.dismiss());
+             }
+         });
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+         return result;
+     }
+ 
+@@ -497,11 +516,11 @@ public class PromptDelegate implements
+                     }
+                 });
+                 mSaveLoginPrompt.setDelegate(() -> result.complete(autocompleteRequest.dismiss()));
+-                mSaveLoginPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++                mSaveLoginPrompt.getPlacement().parentHandle = windowHandle();
+                 mSaveLoginPrompt.getPlacement().parentAnchorY = 0.0f;
+                 mSaveLoginPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+                 mSaveLoginPrompt.setLogin(LoginDelegateWrapper.toLogin(saveOption.value));
+-                mSaveLoginPrompt.show(UIWidget.REQUEST_FOCUS, true);
++                ask(mSaveLoginPrompt, UIWidget.REQUEST_FOCUS, () -> result.complete(autocompleteRequest.dismiss()));
+             }
+ 
+         } else {
+@@ -535,10 +554,10 @@ public class PromptDelegate implements
+             });
+             mSelectLoginPrompt.setItems(logins);
+             mSelectLoginPrompt.setDelegate(() -> result.complete(autocompleteRequest.dismiss()));
+-            mSelectLoginPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++            mSelectLoginPrompt.getPlacement().parentHandle = windowHandle();
+             mSelectLoginPrompt.getPlacement().parentAnchorY = 0.0f;
+             mSelectLoginPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+-            mSelectLoginPrompt.show(UIWidget.KEEP_FOCUS, true);
++            ask(mSelectLoginPrompt, UIWidget.KEEP_FOCUS, () -> result.complete(autocompleteRequest.dismiss()));
+ 
+         } else {
+             result.complete(autocompleteRequest.dismiss());
+@@ -553,7 +572,7 @@ public class PromptDelegate implements
+         final WResult<WSlowScriptResponse> result = WResult.create();
+         if (mSlowScriptPrompt == null) {
+             mSlowScriptPrompt = new ConfirmPromptWidget(mContext);
+-            mSlowScriptPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++            mSlowScriptPrompt.getPlacement().parentHandle = windowHandle();
+             mSlowScriptPrompt.getPlacement().parentAnchorY = 0.0f;
+             mSlowScriptPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+             mSlowScriptPrompt.setTitle(mContext.getResources().getString(R.string.slow_script_dialog_title));
+@@ -572,7 +591,7 @@ public class PromptDelegate implements
+                     result.complete(WSlowScriptResponse.CONTINUE);
+                 }
+             });
+-            mSlowScriptPrompt.show(UIWidget.REQUEST_FOCUS, true);
++            ask(mSlowScriptPrompt);
+         }
+ 
+         return result.then(value -> {
+@@ -596,7 +615,7 @@ public class PromptDelegate implements
+         final WResult<PromptResponse> result = WResult.create();
+ 
+         mPrompt = new ConfirmPromptWidget(mContext);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         String message = mContext.getString(R.string.before_unload_prompt_message);
+@@ -620,7 +639,7 @@ public class PromptDelegate implements
+                 result.complete(prompt.dismiss());
+             }
+         });
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+@@ -631,7 +650,7 @@ public class PromptDelegate implements
+         final WResult<PromptResponse> result = WResult.create();
+ 
+         mPrompt = new ConfirmPromptWidget(mContext);
+-        mPrompt.getPlacement().parentHandle = mAttachedWindow.getHandle();
++        mPrompt.getPlacement().parentHandle = windowHandle();
+         mPrompt.getPlacement().parentAnchorY = 0.0f;
+         mPrompt.getPlacement().translationY = WidgetPlacement.unitFromMeters(mContext, R.dimen.js_prompt_y_distance);
+         mPrompt.setTitle(mContext.getString(R.string.repost_confirm_title));
+@@ -651,7 +670,7 @@ public class PromptDelegate implements
+                 result.complete(prompt.dismiss());
+             }
+         });
+-        mPrompt.show(UIWidget.REQUEST_FOCUS, true);
++        ask(mPrompt);
+ 
+         return result;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index b6c7ccb..2af587d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -167,6 +167,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         ui.post(()->{ if(owner.workspace==this) fallback.run(); });
+     }
+     private com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser;
++    boolean choosing() { return chooser!=null; }
+     boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog dialog) {
+         if (!owns(showing) || chooser!=null) return false;
+         chooser=dialog;
+@@ -187,7 +188,8 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+                 if(current()) mWidgetManager.setImmersivePanel(owner.getHandle());
+             }
+         });
+-        dialog.show(REQUEST_FOCUS,true);
++        // First, not last: behind another dialog it would wait unseen while the menu takes no presses.
++        dialog.show(REQUEST_FOCUS,false);
+         if(owner.immersive()) {
+             mWidgetManager.setImmersivePanel(dialog.getHandle());
+             mWidgetManager.setImmersivePanelDismiss(dialog::cancelMenuChoice);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index dadfcdc..beaedfc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -64,7 +64,10 @@ public class VrMenuWidget extends UIWidget {
+             present(page);
+             mWidgetManager.addWorldClickListener(this);
+         }
+-        @Override public void onWorldClick() { if (isOpen()) post(this::close); }
++        @Override public void onWorldClick() {
++            // A press beside a question answers the question; the menu and what was typed stay.
++            if (isOpen() && (workspace==null || !workspace.choosing())) post(this::close);
++        }
+         @Override public void close() {
+             if (isOpen()) mWidgetManager.removeWorldClickListener(this);
+             super.close();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
+index 72f042d..16e2eed 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
+@@ -44,6 +44,11 @@ public class PromptWidget extends UIDialog {
+         mPromptDelegate = delegate;
+     }
+ 
++    /** BitBrowser: it can't be shown, so the page is told no. */
++    public void refuse() {
++        if (mPromptDelegate != null) mPromptDelegate.dismiss();
++    }
++
+     public void setTitle(String title) {
+         if (title == null || title.isEmpty()) {
+             mTitle.setVisibility(View.GONE);
+-- 
+2.43.0
+

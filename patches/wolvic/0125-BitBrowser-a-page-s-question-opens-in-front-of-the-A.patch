@@ -1,0 +1,1040 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:28:58 -0500
+Subject: [PATCH 125/127] BitBrowser: a page's question opens in front of the
+ Agents menu, and always gets an answer
+
+Pressing the microphone in Agents asked its question on the window, 0.5 m
+behind the Agents menu, while the menu took no presses until it was answered.
+It now opens in front, as the file picker does, and the menu comes back after.
+In VR, answering goes back to the panel it was asked over.
+
+A question closed without a press is a no for this time; the page used to be
+left waiting. An empty answer from Android is no longer taken as a yes, and the
+engine can't be answered twice.
+
+About & help > Last crash shows why BitBrowser last stopped, from Android's own
+record: code places, no page addresses, nothing sent.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../api/impl/ChromiumPermissionDelegate.java  |   8 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  22 +-
+ .../igalia/wolvic/VRBrowserApplication.java   |   1 +
+ .../wolvic/browser/PermissionDelegate.java    |  69 +++--
+ .../igalia/wolvic/browser/api/WSession.java   |   9 +
+ .../wolvic/ui/widgets/AgentsSurface.java      |   4 +-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  38 +++
+ .../wolvic/ui/widgets/VrMenuWidget.java       |   2 +-
+ .../ui/widgets/WidgetManagerDelegate.java     |   4 +
+ .../ui/widgets/dialogs/PermissionWidget.java  |  39 ++-
+ .../wolvic/ui/widgets/dialogs/UIDialog.java   |   3 +
+ .../ui/widgets/prompts/PromptWidget.java      |   2 -
+ .../com/igalia/wolvic/utils/LastCrash.java    | 293 ++++++++++++++++++
+ .../com/igalia/wolvic/utils/OneAnswer.java    |  69 +++++
+ .../igalia/wolvic/utils/LastCrashTest.java    |  64 ++++
+ .../igalia/wolvic/utils/OneAnswerTest.java    |  66 ++++
+ 16 files changed, 652 insertions(+), 41 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/OneAnswer.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/OneAnswerTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
+index 6e33b2e..4ee2276 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
+@@ -244,8 +244,14 @@ public class ChromiumPermissionDelegate implements PermissionManagerBridge.Deleg
+                                          PermissionManagerBridge.MediaCallback callback) {
+         mPermissionDelegate.onMediaPermissionRequest(mSession, url, toWolvicMediaSources(video),
+                 toWolvicMediaSources(audio), new WSession.PermissionDelegate.MediaCallback() {
++                    // BitBrowser: the engine frees the request at the first answer, so a second
++                    // one would reach freed memory.
++                    private boolean mAnswered;
++
+                     @Override
+                     public void grant(@Nullable String video, @Nullable String audio) {
++                        if (mAnswered) return;
++                        mAnswered = true;
+                         callback.onMediaPermissionResult(true, video, audio);
+                     }
+ 
+@@ -257,6 +263,8 @@ public class ChromiumPermissionDelegate implements PermissionManagerBridge.Deleg
+ 
+                     @Override
+                     public void reject() {
++                        if (mAnswered) return;
++                        mAnswered = true;
+                         callback.onMediaPermissionResult(false, null, null);
+                     }
+                 });
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 3339af9..9a3d72c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2324,12 +2324,14 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     }
+ 
+     // Chromium owns the picker callback. Only position the existing chooser and restore input.
++    @Override
+     public boolean workspaceActive() {
+         VrMenuWidget menu=isWebXRPresenting()?mVrMenu:mFlatMenu;
+         return menu!=null && menu.hasWorkspace();
+     }
+ 
+-    public boolean showWorkspaceChooser(com.igalia.wolvic.ui.widgets.prompts.PromptWidget chooser) {
++    @Override
++    public boolean showWorkspaceChooser(@NonNull com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+         VrMenuWidget menu=isWebXRPresenting()?mVrMenu:mFlatMenu;
+         return menu!=null && menu.hasWorkspace() && menu.showChooser(chooser);
+     }
+@@ -2451,10 +2453,26 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mVrQuestion == null) {
+             mVrQuestion = new com.igalia.wolvic.ui.widgets.VrQuestionWidget(this);
+         }
+-        mVrQuestion.open(aTitle, aBody, aIcon, aNoLabel, aYesLabel, aNo, aYes);
++        // Answering takes the panel down: the menu or page panel it was asked over comes back.
++        final int under = panelUnderQuestion();
++        final Runnable back = () -> {
++            if (under != 0 && under == panelUnderQuestion()) setImmersivePanel(under);
++        };
++        mVrQuestion.open(aTitle, aBody, aIcon, aNoLabel, aYesLabel, () -> {
++            back.run();
++            aNo.run();
++        }, aYes == null ? null : () -> {
++            back.run();
++            aYes.run();
++        });
+         return true;
+     }
+ 
++    private int panelUnderQuestion() {
++        if (mVrMenu != null && mVrMenu.isOpen()) return mVrMenu.getHandle();
++        return mImmersivePanel != null && mImmersivePanel.isOpen() ? mImmersivePanel.getHandle() : 0;
++    }
++
+     // BitBrowser: the browser's own question in VR when Menu is pressed and there's history.
+     private com.igalia.wolvic.ui.widgets.VrMenuWidget mVrMenu;
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+index a570446..6a750c4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserApplication.java
+@@ -105,6 +105,7 @@ public class VRBrowserApplication extends Application implements AppServicesProv
+         final boolean bitbrowserMain = isBitBrowserMainProcess();
+         // BitBrowser: a fresh install's developer settings are Wolvic's defaults, once (2026-12-15).
+         if (bitbrowserMain) {
++            com.igalia.wolvic.utils.LastCrash.watch(this);
+             com.igalia.wolvic.browser.SettingsStore.getInstance(this).bitbrowserDeveloperDefaultsOnce();
+         }
+         // TODO: eventually add .penaltyDeath() to the policies once we have fixed all the issues.
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index 4d3daf8..816b59f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -24,6 +24,7 @@ import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
+ import com.igalia.wolvic.ui.widgets.WindowWidget;
+ import com.igalia.wolvic.ui.widgets.dialogs.PermissionWidget;
+ import com.igalia.wolvic.utils.DeviceType;
++import com.igalia.wolvic.utils.OneAnswer;
+ import com.igalia.wolvic.utils.SystemUtils;
+ import com.igalia.wolvic.utils.UrlUtils;
+ 
+@@ -39,7 +40,7 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+     private Context mContext;
+     private int mParentWidgetHandle;
+     private WidgetManagerDelegate mWidgetManager;
+-    private WSession.PermissionDelegate.Callback mCallback;
++    private final OneAnswer mAndroidAnswer = new OneAnswer();
+     private PermissionWidget mPermissionWidget;
+     private SitePermissionViewModel mSitePermissionModel;
+     private List<SitePermission> mSitePermissions;
+@@ -64,23 +65,10 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+ 
+     @Override
+     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+-        if (requestCode != PERMISSION_REQUEST_CODE || mCallback == null) {
++        if (requestCode != PERMISSION_REQUEST_CODE) {
+             return;
+         }
+-
+-        boolean granted = true;
+-        for (int result: grantResults) {
+-            if (result != PackageManager.PERMISSION_GRANTED) {
+-                granted = false;
+-                break;
+-            }
+-        }
+-
+-        if (granted) {
+-            mCallback.grant();
+-        } else {
+-            mCallback.reject();
+-        }
++        mAndroidAnswer.answer(OneAnswer.allGranted(grantResults));
+     }
+ 
+     private @SitePermission.Category int toSitePermission(final PermissionWidget.PermissionType aType) {
+@@ -114,6 +102,13 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+             }
+         }
+ 
++        // BitBrowser: over the Agents menu the question goes in front of it. On the window it was
++        // behind the menu, unseen, while the menu took no presses until it was answered.
++        if (mWidgetManager.workspaceActive()) {
++            askOverMenu(aUri, aType, aCallback);
++            return;
++        }
++
+         // BitBrowser: in VR the flat prompt can't be seen; the browser asks over the world.
+         if (mWidgetManager.isWebXRPresenting()) {
+             int[] ids = PermissionWidget.promptIds(aType);
+@@ -129,6 +124,26 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+         mPermissionWidget.showWebsitePermissionsPrompt(aUri, aType, aCallback);
+     }
+ 
++    // Its own widget: the menu gives it another place, which the window's one mustn't keep.
++    private void askOverMenu(String aUri, PermissionWidget.PermissionType aType, Callback aCallback) {
++        final PermissionWidget question = new PermissionWidget(mContext);
++        final Runnable release = () -> new android.os.Handler(android.os.Looper.getMainLooper())
++                .post(question::releaseWidget);
++        if (!question.setWebsitePrompt(aUri, aType, new Callback() {
++            @Override public void grant() { release.run(); aCallback.grant(); }
++            @Override public void reject() { release.run(); aCallback.reject(); }
++            @Override public void dismiss() { release.run(); aCallback.dismiss(); }
++        })) {
++            return;
++        }
++        // "Remember" is read from the window's question; the microphone's answer is kept without it.
++        question.setCheckboxVisible(false);
++        if (!mWidgetManager.showWorkspaceChooser(question)) {
++            // Another dialog is already in front of the menu.
++            question.closeUnseen();
++        }
++    }
++
+     private Observer<List<SitePermission>> mSitePermissionObserver = sites -> {
+         mSitePermissions = sites;
+     };
+@@ -162,7 +177,7 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+         mSitePermissionModel.getAll().removeObserver(mSitePermissionObserver);
+         mWidgetManager.removePermissionListener(this);
+         SessionStore.get().setPermissionDelegate(null);
+-        mCallback = null;
++        mAndroidAnswer.dismiss();
+         mContext = null;
+         mWidgetManager = null;
+     }
+@@ -194,7 +209,7 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+             }
+         } else {
+             Log.d(LOGTAG, "Request Android permissions: " + missingPermissions);
+-            mCallback = aCallback;
++            mAndroidAnswer.ask(aCallback);
+ 
+             // Some stores require giving an explanation of why the permission is required.
+             if (DeviceType.isHVRBuild() && DeviceType.getStoreType() == DeviceType.StoreType.MAINLAND_CHINA) {
+@@ -211,10 +226,7 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+ 
+                     @Override
+                     public void reject() {
+-                        if (mCallback != null) {
+-                            mCallback.reject();
+-                            mCallback = null;
+-                        }
++                        mAndroidAnswer.answer(false);
+                     }
+                 });
+             } else {
+@@ -260,6 +272,11 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+             }
+             final WResult<Integer> asked = WResult.create();
+             handlePermission(perm.uri, PermissionWidget.PermissionType.StorageAccess, new Callback() {
++                @Override
++                public void dismiss() {
++                    asked.complete(ContentPermission.VALUE_DENY);
++                }
++
+                 @Override
+                 public void grant() {
+                     BitBrowserPlace.setSiteAnswer(mContext, "storage", perm.uri, true);
+@@ -431,7 +448,8 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+         if (aForPlace) {
+             String door = BitBrowserPlace.originOf(SettingsStore.getInstance(mContext).getBitBrowserDoor());
+             String doorHost = door == null ? "" : android.net.Uri.parse(door).getHost();
+-            if (mWidgetManager.isWebXRPresenting() && mWidgetManager.askInVr(
++            if (mWidgetManager.isWebXRPresenting() && !mWidgetManager.workspaceActive()
++                    && mWidgetManager.askInVr(
+                     mContext.getString(R.string.bitbrowser_place_mic_title),
+                     mContext.getString(R.string.bitbrowser_place_mic_body, doorHost),
+                     R.drawable.ic_icon_microphone,
+@@ -450,6 +468,11 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+             public void reject() {
+                 no.run();
+             }
++
++            @Override
++            public void dismiss() {
++                aCallback.dismiss(); // Closed, not refused: asked again next time.
++            }
+         });
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 6533991..ffbb73c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -2037,6 +2037,15 @@ public interface WSession {
+              */
+             @UiThread
+             default void reject() {}
++
++            /**
++             * BitBrowser: the question was closed or replaced without an answer. A no for this time;
++             * an implementation that keeps answers doesn't keep this one.
++             */
++            @UiThread
++            default void dismiss() {
++                reject();
++            }
+         }
+ 
+         /**
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 77202b5..b6c7ccb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -166,8 +166,8 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(isVisible()) hide(REMOVE_WIDGET);
+         ui.post(()->{ if(owner.workspace==this) fallback.run(); });
+     }
+-    private com.igalia.wolvic.ui.widgets.prompts.PromptWidget chooser;
+-    boolean showChooser(com.igalia.wolvic.ui.widgets.prompts.PromptWidget dialog) {
++    private com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser;
++    boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog dialog) {
+         if (!owns(showing) || chooser!=null) return false;
+         chooser=dialog;
+         WidgetPlacement p=dialog.getPlacement();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index ac09fa9..ec15a52 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1591,16 +1591,54 @@ final class BitMenuView extends LinearLayout {
+                 note("Choose Phone to see your room. Hold grip and point to move the window. Press Back to close it.");
+                 action(bb_back,"About BitBrowser",()->select(Page.SETTINGS,6));
+                 break;
++            case 9:
++                lastCrash();
++                break;
+             default:
+                 title("BitBrowser");
+                 note("Version "+BuildConfig.VERSION_NAME+"  ·  "+BuildConfig.VERSION_CODE);
+                 item(bb_update,"Updates","View update preferences",()->select(Page.UPDATES,0));
+                 item(bb_info,"Using BitBrowser","Menu, phone and world controls",()->select(Page.SETTINGS,7));
++                item(bb_reload,"Last crash","If BitBrowser closed by itself, see why",()->select(Page.SETTINGS,9));
+                 setting(bb_shield,"Privacy policy","Read the policy",SettingViewType.PRIVACY_POLICY);
+                 setting(bb_file,"Terms of service","Read the terms",SettingViewType.TERMS_OF_SERVICE);
+         }
+     }
+ 
++    // BitBrowser: read on the headset, or copied by the visitor. Nothing is sent.
++    private void lastCrash() {
++        title("Last crash");
++        TextView all=label("Looking…",18,TEXT,false);
++        all.setMaxLines(Integer.MAX_VALUE);
++        all.setLineSpacing(dp(6),1);
++        add(body,all,MATCH_PARENT,WRAP_CONTENT);
++        gap(body,14);
++        TextView feedback=label("",17,SOFT,false);
++        String[] found={""};
++        View copy=button(bb_copy,"Copy",true,()->{
++            android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
++            if(clipboard==null) { feedback.setText("Clipboard unavailable"); return; }
++            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Last crash",
++                    "BitBrowser "+BuildConfig.VERSION_NAME+"\n"+found[0]));
++            feedback.setText("Copied");
++        });
++        copy.setVisibility(GONE);
++        add(body,copy,MATCH_PARENT,55);
++        gap(body,8);
++        add(body,feedback,MATCH_PARENT,WRAP_CONTENT);
++        gap(body,8);
++        add(body,button(bb_back,"About BitBrowser",false,()->select(Page.SETTINGS,6)),MATCH_PARENT,55);
++        Context app=activity.getApplicationContext();
++        CompletableFuture.supplyAsync(()->com.igalia.wolvic.utils.LastCrash.read(app)).whenComplete((text,error)->
++                activity.runOnUiThread(()->{
++                    if(!all.isAttachedToWindow()) return;
++                    found[0]=text==null?"":text;
++                    all.setText(found[0].isEmpty() ? "No crash on record."
++                            : "The latest first. No page addresses are kept, and nothing is sent.\n\n"+found[0]);
++                    copy.setVisibility(found[0].isEmpty()?GONE:VISIBLE);
++                }));
++    }
++
+     private void updates() {
+         title("BitBrowser  ·  "+BuildConfig.VERSION_NAME);
+         if(!BitBrowserDevUpdate.available(activity)) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index c84bea7..dadfcdc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -13,7 +13,7 @@ public class VrMenuWidget extends UIWidget {
+     private BitMenuView content;
+     AgentsSurface workspace;
+     public boolean hasWorkspace() { return workspace!=null && isOpen(); }
+-    public boolean showChooser(com.igalia.wolvic.ui.widgets.prompts.PromptWidget chooser) {
++    public boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+         return workspace!=null && workspace.showChooser(chooser);
+     }
+     public boolean ownsSurface(Widget widget) { return workspace!=null && workspace==widget; }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 544bfa3..279a251 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -162,6 +162,10 @@ public interface WidgetManagerDelegate {
+     boolean askInVr(@NonNull CharSequence aTitle, @NonNull CharSequence aBody, int aIcon,
+                     @NonNull CharSequence aNoLabel, @Nullable CharSequence aYesLabel,
+                     @NonNull Runnable aNo, @Nullable Runnable aYes);
++    /** BitBrowser: the Agents workspace is open in the menu, in front of the windows. */
++    default boolean workspaceActive() { return false; }
++    /** BitBrowser: shows a dialog in front of that menu, which waits for it. False if it can't. */
++    default boolean showWorkspaceChooser(@NonNull com.igalia.wolvic.ui.widgets.dialogs.UIDialog aDialog) { return false; }
+     boolean isPermissionGranted(@NonNull String permission);
+     boolean isLaunchImmersive();
+     void requestPermission(String originator, @NonNull String permission, OriginatorType originatorType, WSession.PermissionDelegate.Callback aCallback);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/PermissionWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/PermissionWidget.java
+index 28a373b..b0f67c5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/PermissionWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/PermissionWidget.java
+@@ -25,6 +25,7 @@ public class PermissionWidget extends PromptDialogWidget {
+ 
+     private enum DialogType {PERMISSIONS_RATIONALE, WEBSITE_PERMISSIONS}
+ 
++    private final com.igalia.wolvic.utils.OneAnswer mAnswer = new com.igalia.wolvic.utils.OneAnswer();
+     private WSession.PermissionDelegate.Callback mPermissionCallback;
+     private String mUri;
+     private final List<String> mPermissions = new ArrayList<>();
+@@ -125,6 +126,7 @@ public class PermissionWidget extends PromptDialogWidget {
+         }
+ 
+         mPermissionCallback = aCallback;
++        mAnswer.ask(aCallback);
+         mUri = getContext().getString(R.string.app_name);
+         mPermissions.clear();
+         mPermissions.addAll(permissions);
+@@ -201,17 +203,25 @@ public class PermissionWidget extends PromptDialogWidget {
+     }
+ 
+     public void showWebsitePermissionsPrompt(String aUri, PermissionType aType, WSession.PermissionDelegate.Callback aCallback) {
++        if (setWebsitePrompt(aUri, aType, aCallback)) {
++            show(REQUEST_FOCUS);
++        }
++    }
++
++    /** BitBrowser: the question's words, for a caller that shows it somewhere else. */
++    public boolean setWebsitePrompt(String aUri, PermissionType aType, WSession.PermissionDelegate.Callback aCallback) {
+         int[] ids = promptIds(aType);
+         if (ids == null) {
+             Log.e(LOGTAG, "Unimplemented permission type: " + aType);
+             aCallback.reject();
+-            return;
++            return false;
+         }
+         int titleId = ids[0];
+         int messageId = ids[1];
+         int iconId = ids[2];
+ 
+         mPermissionCallback = aCallback;
++        mAnswer.ask(aCallback);
+         mUri = aUri;
+         mPermissionType = aType;
+ 
+@@ -222,8 +232,7 @@ public class PermissionWidget extends PromptDialogWidget {
+         setBody(str);
+         setCheckboxVisible(true);
+         setChecked(false);
+-
+-        show(REQUEST_FOCUS);
++        return true;
+     }
+ 
+     String getRequesterName(String aUri) {
+@@ -245,16 +254,24 @@ public class PermissionWidget extends PromptDialogWidget {
+     }
+ 
+     private synchronized void handlePermissionResult(boolean aGranted) {
+-        if (mPermissionCallback == null) {
++        if (!mAnswer.isOpen()) {
+             return;
+         }
+-        if (aGranted) {
+-            mPermissionCallback.grant();
+-        } else {
+-            mPermissionCallback.reject();
+-        }
+-        mPermissionCallback = null;
++        // Closed first, so that whatever it was in front of is back before the page goes on.
++        hide(REMOVE_WIDGET);
++        mAnswer.answer(aGranted);
++    }
+ 
+-        onDismiss();
++    /** BitBrowser: a question that couldn't be shown. */
++    public void closeUnseen() {
++        mAnswer.dismiss();
++    }
++
++    // BitBrowser: closed without a press (a click beside it, Back, the menu under it closing).
++    // The page is told no for this time; it used to be left waiting for good.
++    @Override
++    protected void onDismiss() {
++        super.onDismiss();
++        mAnswer.dismiss();
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
+index c4274c9..219cee4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
+@@ -121,6 +121,9 @@ public abstract class UIDialog extends UIWidget implements WidgetManagerDelegate
+         new LinkedList<>(mDialogs).forEach(dialog -> dialog.onDismiss());
+     }
+ 
++    /** BitBrowser: the menu this dialog is in front of closes it, as a press beside it does. */
++    public void cancelMenuChoice() { if (isVisible()) onDismiss(); }
++
+     public interface VisibilityListener {
+         void onUIDialogVisibilityChanged(boolean isVisible);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
+index 3d514c0..72f042d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/PromptWidget.java
+@@ -97,8 +97,6 @@ public class PromptWidget extends UIDialog {
+         }
+     }
+ 
+-    public void cancelMenuChoice() { if (isVisible()) onDismiss(); }
+-
+     @Override
+     protected void onDismiss() {
+         hide(REMOVE_WIDGET);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+new file mode 100644
+index 0000000..37fe41b
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -0,0 +1,293 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import android.app.ActivityManager;
++import android.app.ApplicationExitInfo;
++import android.content.Context;
++import android.os.Build;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.InputStream;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.text.SimpleDateFormat;
++import java.util.ArrayList;
++import java.util.Date;
++import java.util.List;
++import java.util.Locale;
++
++/**
++ * BitBrowser: why it last stopped, to read in the menu (About &amp; help). Android keeps the reasons
++ * an app's processes ended, and an app may read its own. Code places only: page addresses are
++ * taken out of the engine's message, and an exception's own message is never kept. Nothing is sent.
++ */
++public final class LastCrash {
++    private static final String FILE = "last-crash.txt";
++    private static final int MOST_BYTES = 4 * 1024 * 1024;
++    private static final int FRAMES = 10;
++    private static final int SHOWN = 3;
++
++    private LastCrash() {}
++
++    /** Keeps where an uncaught exception came from: Android's own record leaves that out. */
++    public static void watch(@NonNull Context aContext) {
++        final File file = new File(aContext.getFilesDir(), FILE);
++        final Thread.UncaughtExceptionHandler next = Thread.getDefaultUncaughtExceptionHandler();
++        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
++            try {
++                Files.write(file.toPath(), (when(System.currentTimeMillis()) + "\n" + places(error))
++                        .getBytes(StandardCharsets.UTF_8));
++            } catch (Throwable ignored) {
++                // Never stand between the app and its own crash handling.
++            }
++            if (next != null) {
++                next.uncaughtException(thread, error);
++            }
++        });
++    }
++
++    /** The latest stops that weren't the visitor's doing, newest first; empty for none. Reads files. */
++    public static @NonNull String read(@NonNull Context aContext) {
++        List<String> found = new ArrayList<>();
++        File file = new File(aContext.getFilesDir(), FILE);
++        try {
++            if (file.exists()) {
++                found.add("App code, " + new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
++            }
++        } catch (Exception ignored) {
++            // Android's own records may still be there.
++        }
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
++            try {
++                ActivityManager manager = aContext.getSystemService(ActivityManager.class);
++                int shown = 0;
++                for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(null, 0, 0)) {
++                    boolean whole = aContext.getPackageName().equals(exit.getProcessName());
++                    String reason = reason(exit.getReason(), whole);
++                    if (reason == null) {
++                        continue;
++                    }
++                    found.add(when(exit.getTimestamp()) + "\n" + (whole ? "BitBrowser " : "A page ") + reason
++                            + trace(exit));
++                    if (++shown == SHOWN) {
++                        break;
++                    }
++                }
++            } catch (RuntimeException ignored) {
++                // No record to show.
++            }
++        }
++        return String.join("\n\n", found);
++    }
++
++    /** Null for an ordinary end: closed by the visitor, or a page's process no longer needed. */
++    static @Nullable String reason(int aReason, boolean aWhole) {
++        switch (aReason) {
++            case ApplicationExitInfo.REASON_CRASH:
++                return "crashed in app code";
++            case ApplicationExitInfo.REASON_CRASH_NATIVE:
++                return "crashed in the engine";
++            case ApplicationExitInfo.REASON_ANR:
++                return "stopped responding";
++            case ApplicationExitInfo.REASON_LOW_MEMORY:
++                return aWhole ? "was closed: the headset ran out of memory" : null;
++            case ApplicationExitInfo.REASON_SIGNALED:
++                return aWhole ? "was stopped by the headset" : null;
++            default:
++                return null;
++        }
++    }
++
++    private static String when(long aTime) {
++        return new SimpleDateFormat("d MMM HH:mm", Locale.US).format(new Date(aTime));
++    }
++
++    /** Class and code places, without the exception's message, which may hold a page's words. */
++    static String places(@NonNull Throwable aError) {
++        StringBuilder text = new StringBuilder();
++        Throwable error = aError;
++        for (int depth = 0; error != null && depth < 3; depth++, error = error.getCause()) {
++            text.append(depth == 0 ? "" : "\nfrom ").append(error.getClass().getName());
++            StackTraceElement[] trace = error.getStackTrace();
++            for (int i = 0; i < Math.min(trace.length, FRAMES); i++) {
++                text.append("\n  ").append(trace[i]);
++            }
++        }
++        return text.toString();
++    }
++
++    private static String trace(ApplicationExitInfo aExit) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
++                || aExit.getReason() != ApplicationExitInfo.REASON_CRASH_NATIVE) {
++            return "";
++        }
++        try (InputStream in = aExit.getTraceInputStream()) {
++            if (in == null) {
++                return "";
++            }
++            ByteArrayOutputStream all = new ByteArrayOutputStream();
++            byte[] part = new byte[16384];
++            for (int n; (n = in.read(part)) > 0 && all.size() < MOST_BYTES; ) {
++                all.write(part, 0, n);
++            }
++            return tombstone(all.toByteArray());
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
++    /**
++     * The signal, the engine's last message and the crashed thread's first places, from Android's
++     * tombstone (debuggerd's tombstone.proto). Empty for anything that isn't one.
++     */
++    static @NonNull String tombstone(@NonNull byte[] aBytes) {
++        try {
++            long tid = 0;
++            String signal = "";
++            String message = "";
++            List<byte[]> threads = new ArrayList<>();
++            Proto stone = new Proto(aBytes);
++            while (stone.next()) {
++                if (stone.field == 6) {
++                    tid = stone.number;
++                } else if (stone.field == 10 && stone.bytes != null) {
++                    Proto s = new Proto(stone.bytes);
++                    while (s.next()) {
++                        if (s.field == 2 && s.bytes != null) {
++                            signal = s.text();
++                        }
++                    }
++                } else if (stone.field == 14 && stone.bytes != null) {
++                    message = clean(stone.text());
++                } else if (stone.field == 16 && stone.bytes != null) {
++                    threads.add(stone.bytes);
++                }
++            }
++            StringBuilder text = new StringBuilder();
++            if (!signal.isEmpty()) {
++                text.append("\n").append(signal);
++            }
++            if (!message.isEmpty()) {
++                text.append("\n").append(message);
++            }
++            for (byte[] entry : threads) {
++                long id = 0;
++                byte[] thread = null;
++                Proto e = new Proto(entry);
++                while (e.next()) {
++                    if (e.field == 1) {
++                        id = e.number;
++                    } else if (e.field == 2) {
++                        thread = e.bytes;
++                    }
++                }
++                if (id != tid || thread == null) {
++                    continue;
++                }
++                int frames = 0;
++                Proto t = new Proto(thread);
++                while (t.next()) {
++                    if (t.field == 2 && t.bytes != null) {
++                        text.append("\nthread ").append(t.text());
++                    } else if (t.field == 4 && t.bytes != null && frames++ < FRAMES) {
++                        text.append("\n  ").append(frame(t.bytes));
++                    }
++                }
++            }
++            return text.toString();
++        } catch (RuntimeException e) {
++            return "";
++        }
++    }
++
++    private static String frame(byte[] aBytes) {
++        long at = 0;
++        String function = "";
++        String file = "";
++        Proto f = new Proto(aBytes);
++        while (f.next()) {
++            if (f.field == 1) {
++                at = f.number;
++            } else if (f.field == 4 && f.bytes != null) {
++                function = f.text();
++            } else if (f.field == 6 && f.bytes != null) {
++                file = f.text();
++            }
++        }
++        return file.substring(file.lastIndexOf('/') + 1) + " " + Long.toHexString(at)
++                + (function.isEmpty() ? "" : " " + function);
++    }
++
++    /** Addresses and long codes out, and short. */
++    static String clean(@NonNull String aMessage) {
++        String text = aMessage.replaceAll("[a-zA-Z][a-zA-Z0-9+.-]*://\\S+", "(address)")
++                .replaceAll("\\b(npub|nsec|naddr|nprofile|nevent|note)1[a-z0-9]+", "(code)")
++                .replaceAll("[0-9a-fA-F]{32,}", "(code)").trim();
++        return text.length() > 200 ? text.substring(0, 200) : text;
++    }
++
++    /** Just enough of protocol buffers to walk one message. */
++    private static final class Proto {
++        private final byte[] mAll;
++        private int mAt;
++        int field;
++        long number;
++        byte[] bytes;
++
++        Proto(byte[] aAll) {
++            mAll = aAll;
++        }
++
++        boolean next() {
++            if (mAt >= mAll.length) {
++                return false;
++            }
++            long key = varint();
++            field = (int) (key >>> 3);
++            number = 0;
++            bytes = null;
++            switch ((int) (key & 7)) {
++                case 0:
++                    number = varint();
++                    break;
++                case 1:
++                    mAt += 8;
++                    break;
++                case 2:
++                    long length = varint();
++                    if (length < 0 || length > mAll.length - mAt) {
++                        throw new IllegalArgumentException();
++                    }
++                    bytes = java.util.Arrays.copyOfRange(mAll, mAt, mAt + (int) length);
++                    mAt += (int) length;
++                    break;
++                case 5:
++                    mAt += 4;
++                    break;
++                default:
++                    throw new IllegalArgumentException();
++            }
++            return true;
++        }
++
++        String text() {
++            return new String(bytes, StandardCharsets.UTF_8);
++        }
++
++        private long varint() {
++            long value = 0;
++            for (int shift = 0; shift < 64; shift += 7) {
++                byte b = mAll[mAt++];
++                value |= (long) (b & 0x7f) << shift;
++                if (b >= 0) {
++                    return value;
++                }
++            }
++            throw new IllegalArgumentException();
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/OneAnswer.java b/app/src/common/shared/com/igalia/wolvic/utils/OneAnswer.java
+new file mode 100644
+index 0000000..e0d94d8
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/OneAnswer.java
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.browser.api.WSession.PermissionDelegate.Callback;
++
++/**
++ * BitBrowser: a page's question waiting for the visitor. Whoever asked gets exactly one answer: a
++ * question closed or replaced without a press is a no for this time. A page left without an answer
++ * waited for good, and the engine must never be answered twice.
++ */
++public final class OneAnswer {
++    private Callback mAsker;
++
++    public boolean isOpen() {
++        return mAsker != null;
++    }
++
++    /** A new question. One still open is closed first; the same one shown again stays open. */
++    public void ask(@NonNull Callback aAsker) {
++        if (mAsker == aAsker) {
++            return;
++        }
++        Callback earlier = take();
++        mAsker = aAsker;
++        if (earlier != null) {
++            earlier.dismiss();
++        }
++    }
++
++    public void answer(boolean aGranted) {
++        Callback asker = take();
++        if (asker == null) {
++            return;
++        }
++        if (aGranted) {
++            asker.grant();
++        } else {
++            asker.reject();
++        }
++    }
++
++    /** Closed without a press. */
++    public void dismiss() {
++        Callback asker = take();
++        if (asker != null) {
++            asker.dismiss();
++        }
++    }
++
++    // Forgotten before it is called: the answer may bring the next question at once.
++    private @Nullable Callback take() {
++        Callback asker = mAsker;
++        mAsker = null;
++        return asker;
++    }
++
++    /** Android's own answer. An empty one is a question it closed, not a yes. */
++    public static boolean allGranted(@NonNull int[] aResults) {
++        for (int result : aResults) {
++            if (result != android.content.pm.PackageManager.PERMISSION_GRANTED) {
++                return false;
++            }
++        }
++        return aResults.length > 0;
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+new file mode 100644
+index 0000000..63d5112
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+@@ -0,0 +1,64 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import android.app.ApplicationExitInfo;
++
++import org.junit.Test;
++
++import java.io.ByteArrayOutputStream;
++import java.nio.charset.StandardCharsets;
++
++public class LastCrashTest {
++    private static byte[] join(byte[]... parts) {
++        ByteArrayOutputStream out = new ByteArrayOutputStream();
++        for (byte[] part : parts) out.write(part, 0, part.length);
++        return out.toByteArray();
++    }
++    private static byte[] varint(long v) {
++        ByteArrayOutputStream out = new ByteArrayOutputStream();
++        do { int b = (int) (v & 0x7f); v >>>= 7; out.write(v != 0 ? b | 0x80 : b); } while (v != 0);
++        return out.toByteArray();
++    }
++    private static byte[] num(int field, long v) { return join(varint(field << 3), varint(v)); }
++    private static byte[] msg(int field, byte[] v) { return join(varint(field << 3 | 2), varint(v.length), v); }
++    private static byte[] str(int field, String v) { return msg(field, v.getBytes(StandardCharsets.UTF_8)); }
++    private static byte[] thread(long id, String name, String function) {
++        return msg(16, join(num(1, id), msg(2, join(num(1, id), str(2, name),
++                msg(4, join(num(1, 0x12ab34), str(4, function), str(6, "/data/app/x/libcontent_native.so")))))));
++    }
++
++    @Test public void theCrashedThreadOnly() {
++        byte[] stone = join(num(6, 7), msg(10, join(num(1, 5), str(2, "SIGTRAP"))),
++                str(14, "Check failed: x. https://example.com/a?b=c"), thread(6, "other", "Idle"), thread(7, "main", "Boom"));
++        assertEquals("\nSIGTRAP\nCheck failed: x. (address)\nthread main\n  libcontent_native.so 12ab34 Boom",
++                LastCrash.tombstone(stone));
++    }
++
++    @Test public void brokenRecordsAreNoCrashOfTheirOwn() {
++        assertEquals("", LastCrash.tombstone(new byte[] {(byte) 0x82, 1, 127, 1}));
++        assertEquals("", LastCrash.tombstone(new byte[] {(byte) 0xff}));
++        assertEquals("", LastCrash.tombstone(new byte[0]));
++    }
++
++    @Test public void addressesAndCodesStayOut() {
++        assertEquals("at (address) by (code) (code)", LastCrash.clean(
++                "at wss://relay.example/x by npub1qqqsyq 0123456789abcdef0123456789abcdef"));
++        String text = LastCrash.places(new IllegalStateException("secret words", new RuntimeException("more")));
++        assertFalse(text.contains("secret") || text.contains("more"));
++        assertTrue(text.startsWith("java.lang.IllegalStateException\n  com.igalia.wolvic.utils.LastCrashTest."));
++        assertTrue(text.contains("\nfrom java.lang.RuntimeException"));
++    }
++
++    @Test public void ordinaryEndsAreNotCrashes() {
++        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_USER_REQUESTED, true));
++        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_EXIT_SELF, true));
++        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_LOW_MEMORY, false));
++        assertNotNull(LastCrash.reason(ApplicationExitInfo.REASON_CRASH_NATIVE, false));
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/OneAnswerTest.java b/app/src/test/java/com/igalia/wolvic/utils/OneAnswerTest.java
+new file mode 100644
+index 0000000..4329e7d
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/OneAnswerTest.java
+@@ -0,0 +1,66 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.browser.api.WSession.PermissionDelegate.Callback;
++
++import org.junit.Test;
++
++public class OneAnswerTest {
++    private final StringBuilder heard = new StringBuilder();
++    private Callback asker(String name) {
++        return new Callback() {
++            @Override public void grant() { heard.append(name).append("+"); }
++            @Override public void reject() { heard.append(name).append("-"); }
++            @Override public void dismiss() { heard.append(name).append("x"); }
++        };
++    }
++
++    @Test public void allowRefuseAndCloseEachAnswerOnce() {
++        OneAnswer q = new OneAnswer();
++        q.ask(asker("a")); q.answer(true); q.answer(true); q.dismiss();
++        q.ask(asker("b")); q.answer(false); q.dismiss();
++        q.ask(asker("c")); q.dismiss(); q.answer(true);
++        assertEquals("a+b-cx", heard.toString());
++        assertFalse(q.isOpen());
++    }
++
++    @Test public void aNewQuestionClosesTheOneBefore() {
++        OneAnswer q = new OneAnswer();
++        q.ask(asker("a")); q.ask(asker("b"));
++        assertEquals("ax", heard.toString());
++        q.answer(true);
++        assertEquals("axb+", heard.toString());
++    }
++
++    @Test public void theSameQuestionDrawnAgainStaysOpen() {
++        OneAnswer q = new OneAnswer();
++        Callback a = asker("a");
++        q.ask(a); q.ask(a);
++        assertTrue(q.isOpen());
++        assertEquals("", heard.toString());
++    }
++
++    @Test public void aQuestionAskedByTheAnswerIsKept() {
++        OneAnswer q = new OneAnswer();
++        q.ask(new Callback() { @Override public void grant() { q.ask(asker("next")); } });
++        q.answer(true);
++        assertTrue(q.isOpen());
++        q.answer(false);
++        assertEquals("next-", heard.toString());
++    }
++
++    @Test public void closingIsANoUnlessToldApart() {
++        new Callback() { @Override public void reject() { heard.append("no"); } }.dismiss();
++        assertEquals("no", heard.toString());
++    }
++
++    @Test public void androidClosingItsQuestionIsNotAYes() {
++        assertFalse(OneAnswer.allGranted(new int[0]));
++        assertFalse(OneAnswer.allGranted(new int[] {0, -1}));
++        assertTrue(OneAnswer.allGranted(new int[] {0}));
++    }
++}
+-- 
+2.43.0
+

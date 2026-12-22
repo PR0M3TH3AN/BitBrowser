@@ -1,0 +1,213 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:35:38 -0500
+Subject: [PATCH 127/127] BitBrowser: Last crash covers a freeze, and the
+ graphics part
+
+The owner saw a freeze and a black screen, which Last crash would have missed.
+It now names the engine's drawing process and shows any end of it, gives the
+main thread's first ten places when BitBrowser stopped responding (nothing else
+from Android's text), and says when it was last closed by hand, since a frozen
+app usually ends that way.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/utils/LastCrash.java    | 88 +++++++++++++++----
+ .../igalia/wolvic/utils/LastCrashTest.java    | 36 +++++++-
+ 2 files changed, 105 insertions(+), 19 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 37fe41b..19851cd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -29,7 +29,8 @@ public final class LastCrash {
+     private static final String FILE = "last-crash.txt";
+     private static final int MOST_BYTES = 4 * 1024 * 1024;
+     private static final int FRAMES = 10;
+-    private static final int SHOWN = 3;
++    private static final int SHOWN = 4;
++    private static final String APP = "BitBrowser", GRAPHICS = "The graphics part", PAGE = "A page";
+ 
+     private LastCrash() {}
+ 
+@@ -65,17 +66,21 @@ public final class LastCrash {
+             try {
+                 ActivityManager manager = aContext.getSystemService(ActivityManager.class);
+                 int shown = 0;
++                boolean closed = false;
+                 for (ApplicationExitInfo exit : manager.getHistoricalProcessExitReasons(null, 0, 0)) {
+-                    boolean whole = aContext.getPackageName().equals(exit.getProcessName());
+-                    String reason = reason(exit.getReason(), whole);
+-                    if (reason == null) {
++                    String part = part(aContext.getPackageName(), exit.getProcessName());
++                    if (part.equals(APP) && closedByVisitor(exit.getReason())) {
++                        // The latest only: a frozen app is closed by hand, so this dates the freeze.
++                        if (!closed) found.add("You closed it, " + when(exit.getTimestamp()));
++                        closed = true;
+                         continue;
+                     }
+-                    found.add(when(exit.getTimestamp()) + "\n" + (whole ? "BitBrowser " : "A page ") + reason
+-                            + trace(exit));
+-                    if (++shown == SHOWN) {
+-                        break;
++                    String reason = reason(exit.getReason(), part);
++                    if (reason == null || shown == SHOWN) {
++                        continue;
+                     }
++                    found.add(when(exit.getTimestamp()) + "\n" + part + " " + reason + trace(exit));
++                    shown++;
+                 }
+             } catch (RuntimeException ignored) {
+                 // No record to show.
+@@ -84,8 +89,19 @@ public final class LastCrash {
+         return String.join("\n\n", found);
+     }
+ 
++    /** The engine draws from a process of its own; without it the picture goes black. */
++    static @NonNull String part(@NonNull String aPackage, @Nullable String aProcess) {
++        return aPackage.equals(aProcess) ? APP
++                : aProcess != null && aProcess.contains(":privileged_process") ? GRAPHICS : PAGE;
++    }
++
++    static boolean closedByVisitor(int aReason) {
++        return aReason == ApplicationExitInfo.REASON_USER_REQUESTED
++                || aReason == ApplicationExitInfo.REASON_USER_STOPPED;
++    }
++
+     /** Null for an ordinary end: closed by the visitor, or a page's process no longer needed. */
+-    static @Nullable String reason(int aReason, boolean aWhole) {
++    static @Nullable String reason(int aReason, @NonNull String aPart) {
+         switch (aReason) {
+             case ApplicationExitInfo.REASON_CRASH:
+                 return "crashed in app code";
+@@ -94,11 +110,15 @@ public final class LastCrash {
+             case ApplicationExitInfo.REASON_ANR:
+                 return "stopped responding";
+             case ApplicationExitInfo.REASON_LOW_MEMORY:
+-                return aWhole ? "was closed: the headset ran out of memory" : null;
++                return aPart.equals(PAGE) ? null : "was closed: the headset ran out of memory";
+             case ApplicationExitInfo.REASON_SIGNALED:
+-                return aWhole ? "was stopped by the headset" : null;
+-            default:
++                return aPart.equals(PAGE) ? null : "was stopped by the headset";
++            case ApplicationExitInfo.REASON_USER_REQUESTED:
++            case ApplicationExitInfo.REASON_USER_STOPPED:
+                 return null;
++            default:
++                // It should last as long as BitBrowser does, so any other end is worth seeing.
++                return aPart.equals(GRAPHICS) ? "ended (Android's reason " + aReason + ")" : null;
+         }
+     }
+ 
+@@ -121,8 +141,11 @@ public final class LastCrash {
+     }
+ 
+     private static String trace(ApplicationExitInfo aExit) {
+-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+-                || aExit.getReason() != ApplicationExitInfo.REASON_CRASH_NATIVE) {
++        // Android 11 gives the text for a freeze; an engine crash's record came with 12.
++        boolean freeze = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
++                && aExit.getReason() == ApplicationExitInfo.REASON_ANR;
++        if (!freeze && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
++                || aExit.getReason() != ApplicationExitInfo.REASON_CRASH_NATIVE)) {
+             return "";
+         }
+         try (InputStream in = aExit.getTraceInputStream()) {
+@@ -134,12 +157,47 @@ public final class LastCrash {
+             for (int n; (n = in.read(part)) > 0 && all.size() < MOST_BYTES; ) {
+                 all.write(part, 0, n);
+             }
+-            return tombstone(all.toByteArray());
++            return freeze
++                    ? mainThread(new String(all.toByteArray(), StandardCharsets.UTF_8))
++                    : tombstone(all.toByteArray());
+         } catch (Exception e) {
+             return "";
+         }
+     }
+ 
++    private static final java.util.regex.Pattern JAVA_PLACE =
++            java.util.regex.Pattern.compile("\\s+at ([\\w.$<>-]+)\\(([\\w.$ -]+(?::\\d+)?)\\)");
++    private static final java.util.regex.Pattern ENGINE_PLACE =
++            java.util.regex.Pattern.compile("\\s+native: #\\d+ pc ([0-9a-f]+)\\s+(\\S+).*");
++
++    /** The main thread's first places from Android's text for an app that stopped responding. */
++    static @NonNull String mainThread(@NonNull String aText) {
++        StringBuilder text = new StringBuilder();
++        int places = 0;
++        boolean main = false;
++        for (String line : aText.split("\n")) {
++            if (!main) {
++                main = line.startsWith("\"main\" ");
++                continue;
++            }
++            if (line.trim().isEmpty() || places == FRAMES) {
++                break;
++            }
++            java.util.regex.Matcher java = JAVA_PLACE.matcher(line);
++            java.util.regex.Matcher engine = ENGINE_PLACE.matcher(line);
++            if (java.matches()) {
++                text.append("\n  ").append(java.group(1)).append(" (").append(java.group(2)).append(")");
++                places++;
++            } else if (engine.matches()) {
++                String file = engine.group(2);
++                text.append("\n  ").append(file.substring(file.lastIndexOf('/') + 1)).append(" ")
++                        .append(engine.group(1));
++                places++;
++            }
++        }
++        return text.toString();
++    }
++
+     /**
+      * The signal, the engine's last message and the crashed thread's first places, from Android's
+      * tombstone (debuggerd's tombstone.proto). Empty for anything that isn't one.
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+index 63d5112..3f0c4ff 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+@@ -56,9 +56,37 @@ public class LastCrashTest {
+     }
+ 
+     @Test public void ordinaryEndsAreNotCrashes() {
+-        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_USER_REQUESTED, true));
+-        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_EXIT_SELF, true));
+-        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_LOW_MEMORY, false));
+-        assertNotNull(LastCrash.reason(ApplicationExitInfo.REASON_CRASH_NATIVE, false));
++        String app = LastCrash.part("a.b", "a.b"), page = LastCrash.part("a.b", "a.b:sandboxed_process3");
++        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_USER_REQUESTED, app));
++        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_EXIT_SELF, app));
++        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_LOW_MEMORY, page));
++        assertNull(LastCrash.reason(ApplicationExitInfo.REASON_SIGNALED, page));
++        assertNotNull(LastCrash.reason(ApplicationExitInfo.REASON_CRASH_NATIVE, page));
++        assertTrue(LastCrash.closedByVisitor(ApplicationExitInfo.REASON_USER_REQUESTED));
++        assertFalse(LastCrash.closedByVisitor(ApplicationExitInfo.REASON_ANR));
++    }
++
++    @Test public void theGraphicsPartIsAlwaysShown() {
++        String part = LastCrash.part("a.b", "a.b:privileged_process0");
++        assertEquals("The graphics part", part);
++        for (int reason : new int[] {ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_SIGNALED,
++                ApplicationExitInfo.REASON_CRASH_NATIVE, ApplicationExitInfo.REASON_EXIT_SELF,
++                ApplicationExitInfo.REASON_OTHER}) {
++            assertNotNull(LastCrash.reason(reason, part));
++        }
++    }
++
++    @Test public void aFreezeGivesTheMainThreadsPlacesOnly() {
++        StringBuilder text = new StringBuilder("----- pid 1 at 2026 -----\nCmd line: secret.example\n\n"
++                + "\"Signal Catcher\" daemon prio=5\n  at a.Other.no(Other.java:1)\n\n"
++                + "\"main\" prio=5 tid=1 Native\n  | group=\"main\" secret\n"
++                + "  native: #00 pc 0004f1 /apex/x/lib64/libc.so (syscall+28)\n"
++                + "  at a.B$C.wait(Native method)\n  - waiting to lock <0x1> (a secret.Lock) held by thread 9\n");
++        for (int i = 0; i < 12; i++) text.append("  at a.B.f").append(i).append("(B.java:").append(i).append(")\n");
++        String found = LastCrash.mainThread(text + "\n\"next\" prio=5\n  at a.Next.no(Next.java:1)\n");
++        assertTrue(found.startsWith("\n  libc.so 0004f1\n  a.B$C.wait (Native method)\n  a.B.f0 (B.java:0)"));
++        assertEquals(10, found.split("\n  ").length - 1);
++        assertFalse(found.contains("secret") || found.contains("no") || found.contains("f8"));
++        assertEquals("", LastCrash.mainThread("nothing here"));
+     }
+ }
+-- 
+2.43.0
+

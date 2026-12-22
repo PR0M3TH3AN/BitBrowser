@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 23:44:37 -0500
+Subject: [PATCH] BitBrowser: the keyboard's listening box opens in front of
+ Agents
+
+The microphone on BitBrowser's keyboard opened its box on the window, behind
+the Agents menu, whether or not the microphone was already allowed. The box
+hid the keyboard, dimmed the surroundings and took every press, and stayed when
+it heard nothing. It now opens in front of the menu, which takes presses again
+when the box closes. Where it can't be drawn the keyboard simply stays.
+
+Last crash also keeps the microphone's latest steps with their times: our own
+words only, on the headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/PermissionDelegate.java    |  5 +++
+ .../wolvic/ui/widgets/AgentsSurface.java      |  2 +-
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 19 +++++++++-
+ .../wolvic/ui/widgets/dialogs/UIDialog.java   |  3 ++
+ .../ui/widgets/dialogs/VoiceSearchWidget.java | 20 +++++++++--
+ .../com/igalia/wolvic/utils/LastCrash.java    | 35 +++++++++++++++++++
+ .../igalia/wolvic/utils/LastCrashTest.java    |  6 ++++
+ 7 files changed, 86 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index 816b59f..8cb9247 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -385,6 +385,9 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+                     BitBrowserPlace.siteAnswer(mContext, "mic", aUri));
+             Log.i(LOGTAG, "microphone, " + (inPlace ? "in the place" : "its own site") + ": "
+                     + decision + " " + aUri);
++            com.igalia.wolvic.utils.LastCrash.step("page asked for the microphone: "
++                    + (decision == BitBrowserPlace.Decision.GRANT ? "already allowed"
++                    : decision == BitBrowserPlace.Decision.REJECT ? "already refused" : "asking you"));
+             switch (decision) {
+                 case GRANT:
+                     aMediaCallback.grant(null, audio);
+@@ -430,6 +433,7 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+     private void askMicrophoneOnce(@NonNull String aUri, boolean aForPlace,
+                                    @NonNull WSession.PermissionDelegate.Callback aCallback) {
+         Runnable yes = () -> {
++            com.igalia.wolvic.utils.LastCrash.step("you allowed it");
+             if (aForPlace) {
+                 BitBrowserPlace.setPlaceMicAnswer(mContext, true);
+             } else {
+@@ -438,6 +442,7 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+             aCallback.grant();
+         };
+         Runnable no = () -> {
++            com.igalia.wolvic.utils.LastCrash.step("you refused it");
+             if (aForPlace) {
+                 BitBrowserPlace.setPlaceMicAnswer(mContext, false);
+             } else {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 2af587d..cf7546f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -189,7 +189,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+             }
+         });
+         // First, not last: behind another dialog it would wait unseen while the menu takes no presses.
+-        dialog.show(REQUEST_FOCUS,false);
++        dialog.show(dialog.menuFocus(),false);
+         if(owner.immersive()) {
+             mWidgetManager.setImmersivePanel(dialog.getHandle());
+             mWidgetManager.setImmersivePanelDismiss(dialog::cancelMenuChoice);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index eb2a4e6..e40a5e2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -122,6 +122,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private boolean mIsCapsLock;
+     private ImageView mPopupKeyboardLayer;
+     private boolean mIsInVoiceInput = false;
++    private boolean mVoiceOverMenu;
+     private String mComposingText = "";
+     private String mComposingDisplayText = "";
+     private boolean mInternalDeleteHint = false;
+@@ -1329,6 +1330,15 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         if (mIsInVoiceInput) {
+             return;
+         }
++        com.igalia.wolvic.utils.LastCrash.step("keyboard microphone pressed");
++        // BitBrowser: in front of Agents it is placed on the menu, so the window's isn't reused.
++        final boolean overMenu = mWidgetManager.workspaceActive();
++        if (mVoiceSearchWidget != null && mVoiceOverMenu != overMenu) {
++            mWidgetManager.removeWidget(mVoiceSearchWidget);
++            mVoiceSearchWidget.releaseWidget();
++            mVoiceSearchWidget = null;
++        }
++        mVoiceOverMenu = overMenu;
+         if (mVoiceSearchWidget == null) {
+             mVoiceSearchWidget = new VoiceSearchWidget(getContext());
+             mVoiceSearchWidget.setInputMode(VoiceSearchWidget.InputMode.TEXT_INPUT);
+@@ -1339,6 +1349,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         TelemetryService.voiceInputEvent();
+         mVoiceSearchWidget.setPlacement(this.getHandle());
+         mVoiceSearchWidget.show(CLEAR_FOCUS);
++        if (!mVoiceSearchWidget.isVisible()) {
++            // It couldn't open: the keyboard stays, and the button works next time.
++            mIsInVoiceInput = false;
++            return;
++        }
+         mWidgetPlacement.visible = false;
+         mWidgetManager.updateWidget(this);
+     }
+@@ -1667,7 +1682,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     private void exitVoiceInputMode() {
+         if (mIsInVoiceInput && mVoiceSearchWidget != null) {
+-            mVoiceSearchWidget.hide(KEEP_WIDGET);
++            com.igalia.wolvic.utils.LastCrash.step("listening box closed");
++            // Removed, the menu takes presses again.
++            mVoiceSearchWidget.hide(mVoiceOverMenu ? REMOVE_WIDGET : KEEP_WIDGET);
+             mWidgetPlacement.visible = true;
+             mWidgetManager.updateWidget(this);
+             mIsInVoiceInput = false;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
+index 219cee4..c87da1f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
+@@ -124,6 +124,9 @@ public abstract class UIDialog extends UIWidget implements WidgetManagerDelegate
+     /** BitBrowser: the menu this dialog is in front of closes it, as a press beside it does. */
+     public void cancelMenuChoice() { if (isVisible()) onDismiss(); }
+ 
++    /** BitBrowser: what opening in front of the menu does to the focus. */
++    public int menuFocus() { return REQUEST_FOCUS; }
++
+     public interface VisibilityListener {
+         void onUIDialogVisibilityChanged(boolean isVisible);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
+index 7b4da39..59cd781 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
+@@ -184,6 +184,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+         public void onStartListening() {
+             // Handle when the api successfully opened the microphone and started listening
+             Log.d(LOGTAG, "===> START_LISTEN");
++            com.igalia.wolvic.utils.LastCrash.step("listening");
+             setState(mInitialState);
+         }
+ 
+@@ -395,12 +396,27 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+             return;
+         }
+ 
+-        mWidgetPlacement.parentHandle = mWidgetManager.getFocusedWindow().getHandle();
+-        super.show(aShowFlags);
++        // BitBrowser: over Agents it goes in front of the menu. On the window it was behind it, and
++        // took every press. Over a world with no menu it can't be drawn.
++        if (mWidgetManager.workspaceActive()) {
++            if (!mWidgetManager.showWorkspaceChooser(this)) return;
++        } else if (mWidgetManager.isWebXRPresenting()) {
++            return;
++        } else {
++            mWidgetPlacement.parentHandle = mWidgetManager.getFocusedWindow().getHandle();
++            super.show(aShowFlags);
++        }
++        com.igalia.wolvic.utils.LastCrash.step("listening box opened");
+ 
+         ensurePermissionsAndStartVoiceSearch();
+     }
+ 
++    /** The words go into the box the visitor is typing in, so that keeps the focus. */
++    @Override
++    public int menuFocus() {
++        return CLEAR_FOCUS;
++    }
++
+     @Override
+     public void hide(@HideFlags int aHideFlags) {
+         super.hide(aHideFlags);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 19851cd..e218a13 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -32,10 +32,37 @@ public final class LastCrash {
+     private static final int SHOWN = 4;
+     private static final String APP = "BitBrowser", GRAPHICS = "The graphics part", PAGE = "A page";
+ 
++    private static final String STEPS = "last-microphone.txt";
++    private static final int MOST_STEPS = 12;
++    private static volatile File sSteps;
++    private static final java.util.concurrent.ExecutorService sWriter =
++            java.util.concurrent.Executors.newSingleThreadExecutor();
++
+     private LastCrash() {}
+ 
++    /** The microphone's latest steps, with times, so a freeze shows where it got to. Our words only. */
++    public static void step(@NonNull String aStep) {
++        final File file = sSteps;
++        if (file == null) return;
++        final String line = new SimpleDateFormat("d MMM HH:mm:ss.SSS", Locale.US).format(new Date()) + "  " + aStep;
++        sWriter.execute(() -> {
++            try {
++                String kept = file.exists() ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
++                Files.write(file.toPath(), latest(kept, line).getBytes(StandardCharsets.UTF_8));
++            } catch (Exception ignored) {
++                // Only a note.
++            }
++        });
++    }
++
++    static @NonNull String latest(@NonNull String aKept, @NonNull String aLine) {
++        String[] lines = (aKept.isEmpty() ? aLine : aKept + "\n" + aLine).split("\n");
++        return String.join("\n", java.util.Arrays.copyOfRange(lines, Math.max(0, lines.length - MOST_STEPS), lines.length));
++    }
++
+     /** Keeps where an uncaught exception came from: Android's own record leaves that out. */
+     public static void watch(@NonNull Context aContext) {
++        sSteps = new File(aContext.getFilesDir(), STEPS);
+         final File file = new File(aContext.getFilesDir(), FILE);
+         final Thread.UncaughtExceptionHandler next = Thread.getDefaultUncaughtExceptionHandler();
+         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+@@ -86,6 +113,14 @@ public final class LastCrash {
+                 // No record to show.
+             }
+         }
++        File steps = new File(aContext.getFilesDir(), STEPS);
++        try {
++            if (steps.exists()) {
++                found.add("Microphone, last steps\n" + new String(Files.readAllBytes(steps.toPath()), StandardCharsets.UTF_8));
++            }
++        } catch (Exception ignored) {
++            // Only a note.
++        }
+         return String.join("\n\n", found);
+     }
+ 
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+index 3f0c4ff..b101595 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+@@ -89,4 +89,10 @@ public class LastCrashTest {
+         assertFalse(found.contains("secret") || found.contains("no") || found.contains("f8"));
+         assertEquals("", LastCrash.mainThread("nothing here"));
+     }
++
++    @Test public void onlyTheLatestStepsAreKept() {
++        String kept = "";
++        for (int i = 0; i < 20; i++) kept = LastCrash.latest(kept, "step " + i);
++        assertTrue(kept.startsWith("step 8\n") && kept.endsWith("\nstep 19"));
++    }
+ }
+-- 
+2.43.0
+
