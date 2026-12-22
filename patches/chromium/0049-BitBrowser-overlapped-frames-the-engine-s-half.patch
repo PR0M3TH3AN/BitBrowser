@@ -1,0 +1,991 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:03:59 -0500
+Subject: [PATCH] BitBrowser: overlapped frames, the engine's half
+
+While the shell allows it, a page may start its next frame before its last one
+has been drawn and shown. Every head position and every picture has a number, and
+a picture is shown with the position it was drawn for. A second thread waits for
+the shell's news. The parts of a frame are timed by its number.
+
+The shell allows it only with "Overlap frames in VR worlds" on, which is off by
+default. Without it every frame goes the way it did (tests/overlap).
+
+Not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                               |   3 +
+ wolvic/browser/vr/moz_external_vr.h           |   9 +
+ wolvic/browser/vr/wvr_api.cc                  |  34 +++
+ wolvic/browser/vr/wvr_api.h                   |  17 ++
+ wolvic/browser/vr/wvr_frame_steps.cc          |  66 ++++++
+ wolvic/browser/vr/wvr_frame_steps.h           |  13 ++
+ wolvic/browser/vr/wvr_graphics_delegate.cc    |  19 +-
+ wolvic/browser/vr/wvr_graphics_delegate.h     |   7 +-
+ wolvic/browser/vr/wvr_manager.cc              | 205 ++++++++++++++++--
+ wolvic/browser/vr/wvr_manager.h               |  22 ++
+ wolvic/browser/vr/wvr_overlap.h               | 144 ++++++++++++
+ wolvic/browser/vr/wvr_overlap_waiter.cc       |  73 +++++++
+ wolvic/browser/vr/wvr_overlap_waiter.h        |  43 ++++
+ .../chromium/wolvic/WVRSurfaceTexture.java    |   9 +
+ 14 files changed, 641 insertions(+), 23 deletions(-)
+ create mode 100644 wolvic/browser/vr/wvr_overlap.h
+ create mode 100644 wolvic/browser/vr/wvr_overlap_waiter.cc
+ create mode 100644 wolvic/browser/vr/wvr_overlap_waiter.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 6d535db22e..56c5775ed7 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -95,6 +95,9 @@ shared_library("libcontent_native") {
+     "browser/vr/wvr_device_provider.h",
+     "browser/vr/wvr_frame_steps.cc",
+     "browser/vr/wvr_frame_steps.h",
++    "browser/vr/wvr_overlap.h",
++    "browser/vr/wvr_overlap_waiter.cc",
++    "browser/vr/wvr_overlap_waiter.h",
+     "browser/vr/wvr_graphics_delegate.cc",
+     "browser/vr/wvr_graphics_delegate.h",
+     "browser/vr/wvr_manager.cc",
+diff --git a/wolvic/browser/vr/moz_external_vr.h b/wolvic/browser/vr/moz_external_vr.h
+index dd97804073..92c73869c9 100644
+--- a/wolvic/browser/vr/moz_external_vr.h
++++ b/wolvic/browser/vr/moz_external_vr.h
+@@ -723,6 +723,9 @@ struct VRBrowserState {
+   VRHapticState hapticState[kVRHapticsMaxCount];
+   VRDisplayBlendMode blendMode;
+   ImmersiveXRSessionType sessionType;
++  // BitBrowser, overlapped frames: the number of the head position the engine
++  // wants next. It stays set until answered. 0: frames aren't overlapped.
++  uint64_t overlapWish;
+ 
+ #ifdef MOZILLA_INTERNAL_API
+   void Clear() { memset(this, 0, sizeof(VRBrowserState)); }
+@@ -734,6 +737,12 @@ struct VRSystemState {
+   VRDisplayState displayState;
+   VRHMDSensorState sensorState;
+   std::array<VRControllerState, kVRControllerMaxCount> controllerState;
++  // BitBrowser, overlapped frames: whether the visitor has them switched on,
++  // the last wish answered (sensorState and controllerState are that answer),
++  // and the last picture fetched from the queue.
++  bool overlapAllowed;
++  uint64_t overlapAnswered;
++  uint64_t overlapFetched;
+ };
+ static_assert(std::is_pod<VRDisplayState>::value);
+ static_assert(std::is_pod<VRHMDSensorState>::value);
+diff --git a/wolvic/browser/vr/wvr_api.cc b/wolvic/browser/vr/wvr_api.cc
+index ab9ce9e3d4..37f91fdd21 100644
+--- a/wolvic/browser/vr/wvr_api.cc
++++ b/wolvic/browser/vr/wvr_api.cc
+@@ -104,6 +104,7 @@ void WvrApi::StartWebXR() {
+ void WvrApi::ExitWebXR() {
+   browser_state_.presentationActive = false;
+   browser_state_.layerState[0].type = mozilla::gfx::VRLayerType::LayerType_None;
++  browser_state_.overlapWish = 0;
+   PushState(NotifyCondition::YES);
+ }
+ 
+@@ -165,4 +166,37 @@ void WvrApi::PullSystemState() {
+   });
+ }
+ 
++void WvrApi::OverlapWish(uint64_t number) {
++  browser_state_.overlapWish = number;
++  PushState(NotifyCondition::YES);
++}
++
++void WvrApi::OverlapOffer(uint64_t number,
++                          int32_t texture_handle,
++                          const gfx::Size& size,
++                          mozilla::gfx::VRDisplayBlendMode blend_mode,
++                          mozilla::gfx::ImmersiveXRSessionType session_type,
++                          uint64_t wish) {
++  if (wish) {
++    browser_state_.overlapWish = wish;
++  }
++  auto& layer = browser_state_.layerState[0].layer_stereo_immersive;
++  layer.frameId = ++sync_frame_index_;
++  layer.inputFrameId = number;
++  layer.textureSize.width = size.width();
++  layer.textureSize.height = size.height();
++  layer.textureHandle = texture_handle;
++  layer.leftEyeRect = {0.f, 0.f, 0.5f, 1.f};
++  layer.rightEyeRect = {0.5f, 0.f, 0.5f, 1.f};
++  browser_state_.dropFrame = false;
++  browser_state_.blendMode = blend_mode;
++  browser_state_.sessionType = session_type;
++  PushState(NotifyCondition::YES);
++}
++
++void WvrApi::OverlapFetched() {
++  browser_state_.layerState[0].layer_stereo_immersive.textureHandle = 0;
++  PushState();
++}
++
+ }  // namespace wolvic
+diff --git a/wolvic/browser/vr/wvr_api.h b/wolvic/browser/vr/wvr_api.h
+index 1e0f1aa981..3b2b29e8cc 100644
+--- a/wolvic/browser/vr/wvr_api.h
++++ b/wolvic/browser/vr/wvr_api.h
+@@ -38,6 +38,23 @@ class WvrApi {
+                  mozilla::gfx::ImmersiveXRSessionType);
+   void PullSystemState();
+ 
++  // BitBrowser, overlapped frames. None of these waits. SyncState above stays
++  // as it is, and is the only way when the switch is off.
++  void OverlapWish(uint64_t number);
++  // With the next wish, if there is one to ask for already. 0: none.
++  void OverlapOffer(uint64_t number,
++                    int32_t texture_handle,
++                    const gfx::Size& size,
++                    mozilla::gfx::VRDisplayBlendMode,
++                    mozilla::gfx::ImmersiveXRSessionType,
++                    uint64_t wish);
++  void OverlapFetched();
++  // The state the waiter brought, for this thread to use.
++  void SetSystemState(const mozilla::gfx::VRSystemState& state) {
++    system_state_ = state;
++  }
++  mozilla::gfx::VRExternalShmem* shmem() { return shmem_; }
++
+   mozilla::gfx::VRSystemState& get_system_state() { return system_state_; }
+ 
+  private:
+diff --git a/wolvic/browser/vr/wvr_frame_steps.cc b/wolvic/browser/vr/wvr_frame_steps.cc
+index 5f5816d08c..7525af2916 100644
+--- a/wolvic/browser/vr/wvr_frame_steps.cc
++++ b/wolvic/browser/vr/wvr_frame_steps.cc
+@@ -38,6 +38,17 @@ struct Record {
+   // The marks of the frame under way, and the next one due.
+   std::array<base::TimeTicks, kMarks> at;
+   size_t due = 0;
++
++  // Overlapped frames: up to three are under way at once.
++  struct Overlapped {
++    uint64_t number = 0;
++    std::array<base::TimeTicks, kMarks> at;
++    size_t due = 0;
++    base::TimeDelta waited;
++    base::TimeDelta frame;  // Until the page had the next one's data.
++  };
++  std::array<Overlapped, 4> overlapped;
++  uint64_t given = 0;
+ };
+ 
+ Record& Kept() {
+@@ -65,6 +76,8 @@ void WvrFrameSteps::Start() {
+     step.clear();
+   }
+   r.due = 0;
++  r.overlapped = {};
++  r.given = 0;
+   g_on.store(true, std::memory_order_relaxed);
+ }
+ 
+@@ -129,4 +142,57 @@ void WvrFrameSteps::PassedAt(Mark mark, base::TimeTicks now) {
+   r.due = m + 1;
+ }
+ 
++// static
++void WvrFrameSteps::OverlappedPassed(Mark mark,
++                                     uint64_t number,
++                                     base::TimeDelta waited) {
++  if (g_on.load(std::memory_order_relaxed)) {
++    OverlappedPassedAt(mark, number, base::TimeTicks::Now(), waited);
++  }
++}
++
++// static
++void WvrFrameSteps::OverlappedPassedAt(Mark mark,
++                                       uint64_t number,
++                                       base::TimeTicks now,
++                                       base::TimeDelta waited) {
++  Record& r = Kept();
++  base::AutoLock lock(r.lock);
++  if (!g_on.load(std::memory_order_relaxed)) {
++    return;
++  }
++  // Counted once it is through and the page has the next one's data.
++  auto finish = [&r](Record::Overlapped& f) {
++    if (f.due != kMarks || f.frame.is_zero() ||
++        r.steps[0].size() >= kMaxFrames) {
++      return;
++    }
++    r.steps[0].push_back(Hundredths(f.frame));
++    r.steps[1].push_back(Hundredths(f.at[1] - f.at[0] - f.waited));
++    for (size_t i = 2; i < kSteps; ++i) {
++      r.steps[i].push_back(Hundredths(f.at[i] - f.at[i - 1]));
++    }
++    f = {};
++  };
++  auto& f = r.overlapped[number % r.overlapped.size()];
++  const size_t m = static_cast<size_t>(mark);
++  if (mark == Mark::kGiven) {
++    auto& before = r.overlapped[r.given % r.overlapped.size()];
++    if (r.given != 0 && before.number == r.given) {
++      before.frame = now - before.at[0];
++      finish(before);
++    }
++    f = {};
++    f.number = r.given = number;
++  } else if (f.number != number || f.due != m) {
++    return;
++  }
++  f.at[m] = now;
++  f.due = m + 1;
++  if (mark == Mark::kSubmitted) {
++    f.waited = waited;
++  }
++  finish(f);
++}
++
+ }  // namespace wolvic
+diff --git a/wolvic/browser/vr/wvr_frame_steps.h b/wolvic/browser/vr/wvr_frame_steps.h
+index 65e0b7ed23..b0bba6c490 100644
+--- a/wolvic/browser/vr/wvr_frame_steps.h
++++ b/wolvic/browser/vr/wvr_frame_steps.h
+@@ -5,6 +5,7 @@
+ #ifndef WOLVIC_BROWSER_VR_WVR_FRAME_STEPS_H_
+ #define WOLVIC_BROWSER_VR_WVR_FRAME_STEPS_H_
+ 
++#include <cstdint>
+ #include <optional>
+ #include <string>
+ 
+@@ -39,6 +40,18 @@ class WvrFrameSteps {
+   // On the VR thread.
+   static void Passed(Mark mark);
+   static void PassedAt(Mark mark, base::TimeTicks at);
++
++  // Overlapped frames, each by its own number (wvr_overlap.h). One frame's
++  // steps still follow each other, but the next frame's page works during
++  // them. `waited` is what the page spent waiting for the copy of the frame
++  // before, and isn't its own work. Here kTaken is the picture fetched.
++  static void OverlappedPassed(Mark mark,
++                               uint64_t number,
++                               base::TimeDelta waited = {});
++  static void OverlappedPassedAt(Mark mark,
++                                 uint64_t number,
++                                 base::TimeTicks at,
++                                 base::TimeDelta waited = {});
+ };
+ 
+ }  // namespace wolvic
+diff --git a/wolvic/browser/vr/wvr_graphics_delegate.cc b/wolvic/browser/vr/wvr_graphics_delegate.cc
+index 2382b93ec8..b81c4b4518 100644
+--- a/wolvic/browser/vr/wvr_graphics_delegate.cc
++++ b/wolvic/browser/vr/wvr_graphics_delegate.cc
+@@ -27,6 +27,7 @@
+ #include "ui/gl/gl_context.h"
+ #include "ui/gl/gl_fence.h"
+ #include "ui/gl/gl_surface.h"
++#include "ui/gl/gl_surface_egl.h"
+ #include "ui/gl/gl_utils.h"
+ #include "ui/gl/gpu_preference.h"
+ #include "ui/gl/init/gl_factory.h"
+@@ -304,7 +305,8 @@ void WvrGraphicsDelegate::CreateBlitProgram() {
+ }
+ 
+ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+-    device::WebXrSharedBuffer* buffer) {
++    device::WebXrSharedBuffer* buffer,
++    uint64_t number) {
+   DCHECK(buffer);
+   DCHECK(buffer->local_eglimage.is_valid());
+   if (!webxr_surface_texture_surface_) {
+@@ -347,6 +349,21 @@ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+ 
+   glBindTexture(buffer->local_texture.target, 0);
+ 
++  if (number || marked_) {
++    marked_ = true;
++    // Android keeps a mark for every later picture until the next one. So once
++    // there has been one, a picture of today's way is marked with the time, as
++    // Android itself does: the loading door goes by it to tell a new picture.
++    const base::TimeTicks mark =
++        number ? base::TimeTicks() + base::Microseconds(number)
++               : base::TimeTicks::Now();
++    // Microseconds here, so nanoseconds at the other end: the number * 1000.
++    // CreateViewGLSurface makes this very kind on Android.
++    static_cast<gl::NativeViewGLSurfaceEGL*>(
++        webxr_surface_texture_surface_.get())
++        ->SetPresentationTimestamp(mark);
++  }
++
+   webxr_surface_texture_surface_->SwapBuffers(base::DoNothing(),
+                                               gfx::FrameData());
+ 
+diff --git a/wolvic/browser/vr/wvr_graphics_delegate.h b/wolvic/browser/vr/wvr_graphics_delegate.h
+index 369e5b7e14..fc9d5f2e40 100644
+--- a/wolvic/browser/vr/wvr_graphics_delegate.h
++++ b/wolvic/browser/vr/wvr_graphics_delegate.h
+@@ -65,7 +65,10 @@ class WvrGraphicsDelegate {
+   std::unique_ptr<gfx::GpuFence> CreateGpuFence();
+   // Blits the shared buffer onto the SurfaceTexture via an EGL window surface.
+   // Returns true if SwapBuffers was called (frame queued), false on failure.
+-  bool BlitSharedBufferToSurfaceTexture(device::WebXrSharedBuffer* buffer);
++  // BitBrowser: `number` marks the picture with its own number for the shell to
++  // read back (overlapped frames). 0: not marked, as ever.
++  bool BlitSharedBufferToSurfaceTexture(device::WebXrSharedBuffer* buffer,
++                                        uint64_t number = 0);
+ 
+  private:
+   void CreateBlitProgram();
+@@ -84,6 +87,8 @@ class WvrGraphicsDelegate {
+   // EGL window surface backed by the SurfaceTexture; used for blitting.
+   gl::ScopedANativeWindow webxr_surface_native_window_;
+   scoped_refptr<gl::GLSurface> webxr_surface_texture_surface_;
++  // A picture was marked with a number (overlapped frames).
++  bool marked_ = false;
+ 
+   gfx::Size webxr_surface_size_;
+ 
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index a1ece12c4f..11248e5d2a 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -166,9 +166,11 @@ device::mojom::XRViewPtr CreateView(
+   return view;
+ }
+ 
+-gfx::Size GetSuggestedFrameSize(WvrApi* wvr_api) {
++gfx::Size GetSuggestedFrameSize(WvrApi* wvr_api, bool pull) {
+   // Make sure we're fetching an up to date state.
+-  wvr_api->PullSystemState();
++  if (pull) {
++    wvr_api->PullSystemState();
++  }
+ 
+   const mozilla::gfx::VRDisplayState& ds =
+       wvr_api->get_system_state().displayState;
+@@ -179,10 +181,10 @@ gfx::Size GetSuggestedFrameSize(WvrApi* wvr_api) {
+ }
+ 
+ std::vector<device::mojom::XRViewPtr> CreateViews(
+-    WvrApi* wvr_api, const mozilla::gfx::VRPose* pose) {
++    WvrApi* wvr_api, const mozilla::gfx::VRPose* pose, bool pull = true) {
+   const mozilla::gfx::VRDisplayState& display_state =
+     wvr_api->get_system_state().displayState;
+-  gfx::Size suggested_size = GetSuggestedFrameSize(wvr_api);
++  gfx::Size suggested_size = GetSuggestedFrameSize(wvr_api, pull);
+ 
+   std::vector<device::mojom::XRViewPtr> views(2);
+   views[0] = CreateView(mozilla::gfx::VRDisplayState::Eye::Eye_Left,
+@@ -649,7 +651,23 @@ bool WvrManager::WebXrCanAnimateFrame() {
+ void WvrManager::GetFrameData(
+     device::mojom::XRFrameDataRequestOptionsPtr options,
+     device::mojom::XRFrameDataProvider::GetFrameDataCallback callback) {
+-  if (!WebXrCanAnimateFrame()) {
++  EndOverlapIfDone();
++  if (!overlap_ && WebXrCanAnimateFrame() &&
++      wvr_api_->get_system_state().overlapAllowed) {
++    // The last frame of today's way is handed over in today's way.
++    get_frame_data_callback_ = std::move(callback);
++    if (!SubmitFrameInternal(0)) {
++      return;
++    }
++    callback = std::move(get_frame_data_callback_);
++    StartOverlap();
++  }
++
++  if (overlap_ ? !OverlapCanStart() : !WebXrCanAnimateFrame()) {
++    if (overlap_ && !webxr_.HaveAnimatingFrame() &&
++        overlap_->LacksPosition(wvr_api_->get_system_state().overlapAnswered)) {
++      overlap_waits_.Lacks(base::TimeTicks::Now().since_origin().InMicroseconds());
++    }
+     // We bind this as a post task so that whatever processing is run when we
+     // attempt to get new frame data can complete before the pending
+     // GetFrameData call actually happens.
+@@ -672,9 +690,21 @@ void WvrManager::WebXrTryStartAnimatingFrame() {
+   frame_data->render_info = device::mojom::XRRenderInfo::New();
+   frame_data->render_info->frame_id = webxr_.StartFrameAnimating();
+ 
+-  // Push the previous frame to the VR display and synchronize with the SDK.
+-  if (!SubmitFrameInternal(frame_data->render_info->frame_id))
++  if (overlap_) {
++    overlap_->Start();
++    if (overlap_waits_.Started(
++            base::TimeTicks::Now().since_origin().InMicroseconds())) {
++      LOG(WARNING) << "BitBrowser overlap: the page waited "
++                   << overlap_waits_.middle / 1000.0
++                   << " ms for its position, the longest "
++                   << overlap_waits_.longest / 1000.0 << " ("
++                   << overlap_waits_.frames << " frames)";
++    }
++  } else if (!SubmitFrameInternal(frame_data->render_info->frame_id)) {
++    // Pushed the previous frame to the VR display and synchronized with the
++    // SDK, or found that there is no display any more.
+     return;
++  }
+ 
+   // Provide the renderer with a shared buffer to draw the next frame into.
+   const gfx::Size& frame_size = graphics_->webxr_surface_size();
+@@ -697,7 +727,8 @@ void WvrManager::WebXrTryStartAnimatingFrame() {
+   mozilla::gfx::VRSystemState system_state = wvr_api_->get_system_state();
+   const mozilla::gfx::VRPose* pose = &system_state.sensorState.pose;
+ 
+-  frame_data->render_info->views = CreateViews(wvr_api_, pose);
++  // Overlapped, everything the page gets is one answer's: nothing newer is read.
++  frame_data->render_info->views = CreateViews(wvr_api_, pose, !overlap_);
+   frame_data->input_state = GetInputSourceState();
+ 
+   frame_data->render_info->mojo_from_viewer = PoseToVRPosePtr(pose);
+@@ -716,7 +747,12 @@ void WvrManager::WebXrTryStartAnimatingFrame() {
+   frame_data->stage_parameters->mojo_from_stage = gfx::Transform();
+   frame_data->stage_parameters->mojo_from_stage.Translate3d(0, -floor_height_, 0);
+ 
+-  WvrFrameSteps::Passed(WvrFrameSteps::Mark::kGiven);
++  if (overlap_) {
++    WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kGiven,
++                                    overlap_->page());
++  } else {
++    WvrFrameSteps::Passed(WvrFrameSteps::Mark::kGiven);
++  }
+   std::move(get_frame_data_callback_).Run(std::move(frame_data));
+ }
+ 
+@@ -732,16 +768,7 @@ void WvrManager::GetEnvironmentIntegrationProvider(
+ bool WvrManager::SubmitFrameInternal(int16_t frame_index) {
+   DCHECK(IsOnWvrThread());
+ 
+-  // Force exit WebXR before pushing the frame if the presenting generation is
+-  // changed by stopping presenting in Wolvic.
+-  if (wvr_api_->PresentingGenerationChanged()) {
+-    if (!get_frame_data_callback_.is_null())
+-      std::move(get_frame_data_callback_).Run(nullptr);
+-
+-    if (exit_vr_callback_)
+-      std::move(exit_vr_callback_).Run();
+-    DLOG(WARNING) << __func__
+-                  << "Presenting generation changed. Don't submit frame";
++  if (LeaveIfGenerationChanged()) {
+     return false;
+   }
+ 
+@@ -759,6 +786,120 @@ bool WvrManager::SubmitFrameInternal(int16_t frame_index) {
+   return true;
+ }
+ 
++bool WvrManager::LeaveIfGenerationChanged() {
++  // Force exit WebXR before pushing the frame if the presenting generation is
++  // changed by stopping presenting in Wolvic.
++  if (!wvr_api_->PresentingGenerationChanged()) {
++    return false;
++  }
++  if (!get_frame_data_callback_.is_null())
++    std::move(get_frame_data_callback_).Run(nullptr);
++
++  if (exit_vr_callback_)
++    std::move(exit_vr_callback_).Run();
++  DLOG(WARNING) << __func__
++                << "Presenting generation changed. Don't submit frame";
++  return true;
++}
++
++bool WvrManager::OverlapCanStart() {
++  const auto& state = wvr_api_->get_system_state();
++  return state.overlapAllowed && !webxr_.HaveAnimatingFrame() &&
++         overlap_->CanStart(state.overlapAnswered);
++}
++
++void WvrManager::StartOverlap() {
++  // What today's way handed over is gone; nothing of it may be offered again.
++  is_frame_submmitted_ = false;
++  // A wish of an earlier time may still be answered, so its number isn't used
++  // again.
++  overlap_next_ = std::max(overlap_next_,
++                           wvr_api_->get_system_state().overlapAnswered + 1);
++  overlap_ = std::make_unique<WvrOverlap>(overlap_next_);
++  overlap_waits_ = {};
++  auto news = base::BindPostTask(
++      task_runner_, base::BindRepeating(&WvrManager::OnOverlapNews,
++                                        weak_ptr_factory_.GetWeakPtr()));
++  overlap_waiter_ = std::make_unique<WvrOverlapWaiter>(
++      wvr_api_->shmem(),
++      [news](std::unique_ptr<mozilla::gfx::VRSystemState> state) {
++        news.Run(std::move(state));
++      });
++  wvr_api_->OverlapWish(overlap_->Wish());
++}
++
++void WvrManager::EndOverlapIfDone() {
++  if (!overlap_ || wvr_api_->get_system_state().overlapAllowed ||
++      !overlap_->Empty()) {
++    return;
++  }
++  overlap_waiter_.reset();
++  overlap_next_ = overlap_->Wish() + 1;
++  overlap_.reset();
++  wvr_api_->OverlapWish(0);
++}
++
++void WvrManager::OnOverlapNews(
++    std::unique_ptr<mozilla::gfx::VRSystemState> state) {
++  DCHECK(IsOnWvrThread());
++  if (!overlap_) {
++    return;
++  }
++  wvr_api_->SetSystemState(*state);
++  if (LeaveIfGenerationChanged()) {
++    return;
++  }
++  if (state->overlapFetched) {
++    if (overlap_->Fetched(state->overlapFetched)) {
++      WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kTaken,
++                                      state->overlapFetched);
++      wvr_api_->OverlapFetched();
++    }
++  }
++  CopyOverlapped();
++  RunPendingGetFrameData();
++}
++
++void WvrManager::AskOverlapped() {
++  if (overlap_->MayAsk()) {
++    wvr_api_->OverlapWish(overlap_->Wish());
++  }
++}
++
++void WvrManager::CopyOverlapped() {
++  if (!overlap_->CanCopy()) {
++    return;
++  }
++  device::WebXrFrame* processing_frame = webxr_.GetProcessingFrame();
++  graphics_->ServerWaitForGpuFence(std::move(overlap_fence_));
++  const uint64_t number = overlap_->Copied();
++  if (graphics_->BlitSharedBufferToSurfaceTexture(
++          processing_frame->shared_buffer.get(), number)) {
++    WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kCopied, number);
++    WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kOffered, number);
++    wvr_api_->OverlapOffer(number, graphics_->webxr_texture_handle(),
++                           graphics_->webxr_surface_size(), blend_mode_,
++                           session_type_,
++                           overlap_->MayAsk() ? overlap_->Wish() : 0);
++  } else {
++    // There is no picture to fetch.
++    overlap_->Fetched(number);
++    AskOverlapped();
++  }
++  DCHECK(!pending_frames_.empty());
++  pending_frames_.pop();
++  processing_frame->state_locked = false;
++  DrawFrameSubmitNow(processing_frame);
++  // A frame the page sent in while this one was being drawn.
++  webxr_.TryDeferredProcessing();
++}
++
++void WvrManager::RunPendingGetFrameData() {
++  if (pending_getframedata_) {
++    std::move(pending_getframedata_).Run();
++  }
++}
++
+ bool WvrManager::IsSubmitFrameExpected(int16_t frame_index) {
+   // submit_client_ could be null when we exit presentation, if there were
+   // pending SubmitFrame messages queued.  XRSessionClient::OnExitPresent
+@@ -786,9 +927,15 @@ bool WvrManager::IsSubmitFrameExpected(int16_t frame_index) {
+ 
+ void WvrManager::SubmitFrameMissing(int16_t frame_index,
+                                     const gpu::SyncToken& sync_token) {
+-  is_frame_submmitted_ = false;
++  if (!overlap_) {
++    is_frame_submmitted_ = false;
++  }
+   if (!IsSubmitFrameExpected(frame_index))
+     return;
++  if (overlap_) {
++    overlap_->Skipped();
++    AskOverlapped();
++  }
+ 
+   // Renderer didn't submit a frame. Wait for the sync token to ensure
+   // that any mailbox_bridge_ operations for the next frame happen after
+@@ -834,7 +981,14 @@ void WvrManager::SubmitFrameDrawnIntoTexture(
+   if (!IsSubmitFrameExpected(frame_index))
+     return;
+ 
+-  WvrFrameSteps::Passed(WvrFrameSteps::Mark::kSubmitted);
++  if (overlap_) {
++    WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kSubmitted,
++                                    overlap_->page(), time_waited);
++    overlap_->Submitted();
++    AskOverlapped();
++  } else {
++    WvrFrameSteps::Passed(WvrFrameSteps::Mark::kSubmitted);
++  }
+   webxr_.ProcessOrDefer(
+       base::BindOnce(&WvrManager::ProcessFrameDrawnIntoTexture,
+                      weak_ptr_factory_.GetWeakPtr(), frame_index,
+@@ -872,6 +1026,15 @@ void WvrManager::OnWebXrTokenSignaled(int16_t frame_index,
+   DCHECK(IsOnWvrThread());
+   DCHECK(webxr_.HaveProcessingFrame());
+ 
++  if (overlap_) {
++    WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kSignaled,
++                                    overlap_->waiting());
++    overlap_fence_ = std::move(gpu_fence);
++    overlap_->Drawn();
++    CopyOverlapped();
++    return;
++  }
++
+   WvrFrameSteps::Passed(WvrFrameSteps::Mark::kSignaled);
+ 
+   // Block the WVR GL context until the renderer has finished writing.
+diff --git a/wolvic/browser/vr/wvr_manager.h b/wolvic/browser/vr/wvr_manager.h
+index d34c6b589b..5bc90eeb8c 100644
+--- a/wolvic/browser/vr/wvr_manager.h
++++ b/wolvic/browser/vr/wvr_manager.h
+@@ -21,6 +21,8 @@
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "wolvic/browser/vr/moz_external_vr.h"
+ #include "wolvic/browser/vr/wvr_graphics_delegate.h"
++#include "wolvic/browser/vr/wvr_overlap.h"
++#include "wolvic/browser/vr/wvr_overlap_waiter.h"
+ 
+ namespace device {
+ class MailboxToSurfaceBridge;
+@@ -114,6 +116,18 @@ class WvrManager : public device::mojom::XRPresentationProvider,
+   void OnWebXrTokenSignaled(int16_t frame_index,
+                             std::unique_ptr<gfx::GpuFence> gpu_fence);
+ 
++  // BitBrowser, overlapped frames (wvr_overlap.h). `overlap_` is there only
++  // while the shell allows them and until its last picture is fetched;
++  // without it every frame goes today's way.
++  bool OverlapCanStart();
++  void StartOverlap();
++  void EndOverlapIfDone();
++  void OnOverlapNews(std::unique_ptr<mozilla::gfx::VRSystemState> state);
++  void AskOverlapped();
++  void CopyOverlapped();
++  void RunPendingGetFrameData();
++  bool LeaveIfGenerationChanged();
++
+   void ClosePresentationBindings();
+   void OnSubmitClientMojoConnectionError();
+ 
+@@ -136,6 +150,11 @@ class WvrManager : public device::mojom::XRPresentationProvider,
+   mojo::Remote<device::mojom::XRPresentationClient> submit_client_;
+   base::queue<uint16_t> pending_frames_;
+ 
++  std::unique_ptr<WvrOverlap> overlap_;
++  std::unique_ptr<gfx::GpuFence> overlap_fence_;
++  uint64_t overlap_next_ = 1;
++  WvrOverlapWaits overlap_waits_;
++
+   raw_ptr<WvrApi> wvr_api_;
+   raw_ptr<WvrGraphicsDelegate> graphics_;
+ 
+@@ -153,6 +172,9 @@ class WvrManager : public device::mojom::XRPresentationProvider,
+   mozilla::gfx::VRDisplayBlendMode blend_mode_;
+   mozilla::gfx::ImmersiveXRSessionType session_type_;
+ 
++  // Its thread ends before anything above goes.
++  std::unique_ptr<WvrOverlapWaiter> overlap_waiter_;
++
+   base::WeakPtrFactory<WvrManager> weak_ptr_factory_{this};
+ };
+ 
+diff --git a/wolvic/browser/vr/wvr_overlap.h b/wolvic/browser/vr/wvr_overlap.h
+new file mode 100644
+index 0000000000..e367c1f8b4
+--- /dev/null
++++ b/wolvic/browser/vr/wvr_overlap.h
+@@ -0,0 +1,144 @@
++// SPDX-License-Identifier: MIT
++#ifndef WOLVIC_BROWSER_VR_WVR_OVERLAP_H_
++#define WOLVIC_BROWSER_VR_WVR_OVERLAP_H_
++
++#include <algorithm>
++#include <array>
++#include <cstddef>
++#include <cstdint>
++
++namespace wolvic {
++
++// BitBrowser: the engine's half of overlapped frames: who may start, which
++// head position a picture belongs to, and when a picture may be copied. The page
++// may start while one frame is behind it, still being drawn or waiting to be
++// fetched; with two behind it, it waits. Every frame carries its own number, so
++// skipping one never touches another. VR thread only.
++class WvrOverlap {
++ public:
++  // How many positions the shell keeps (OverlapFrames.h). A page that skips
++  // frames uses up numbers, and must not push out the position of a picture the
++  // shell hasn't fetched yet.
++  static constexpr uint64_t kKept = 4;
++
++  // Numbers go on rising from one session to the next.
++  explicit WvrOverlap(uint64_t first = 1) : wish_(first) {}
++
++  // A page's frame can start once a position it hasn't used is there.
++  uint64_t Wish() const { return wish_; }
++  bool CanStart(uint64_t answered) const {
++    const uint64_t oldest = offered_ ? offered_ : waiting_;
++    return !page_ && !held_ && !(offered_ && waiting_) && answered == wish_ &&
++           (!oldest || wish_ + 1 - oldest < kKept);
++  }
++  // Whether the position is all it waits for.
++  bool LacksPosition(uint64_t answered) const {
++    return answered != wish_ && CanStart(wish_);
++  }
++  // When to ask for the next position: once the page has handed in its frame,
++  // and none is held. Asked for earlier, it would only lie there and age, and
++  // hands and moving about would trail. With one held, that is when the frame
++  // before it is copied: the shell then answers right after fetching it.
++  bool MayAsk() const { return !page_ && !held_; }
++  uint64_t Start() {
++    page_ = wish_++;
++    return page_;
++  }
++
++  void Submitted() {
++    if (waiting_) {
++      held_ = page_;
++    } else {
++      waiting_ = page_;
++      drawn_ = false;
++    }
++    page_ = 0;
++  }
++  // The page drew nothing. What is behind it stays as it is.
++  void Skipped() { page_ = 0; }
++  // The page's drawing commands for the waiting frame are done.
++  void Drawn() { drawn_ = waiting_ != 0; }
++
++  // Only one picture may be in the queue to the shell, so the next is copied
++  // when the shell has fetched the last one, not when it has heard of it.
++  bool CanCopy() const { return waiting_ && drawn_ && !offered_; }
++  uint64_t Copied() {
++    offered_ = waiting_;
++    waiting_ = held_;
++    held_ = 0;
++    drawn_ = false;
++    return offered_;
++  }
++  // Whether that was the picture on offer; the same news can come twice.
++  bool Fetched(uint64_t number) {
++    if (!offered_ || number != offered_) {
++      return false;
++    }
++    offered_ = 0;
++    return true;
++  }
++
++  uint64_t page() const { return page_; }
++  uint64_t waiting() const { return waiting_; }
++
++  // Nothing of ours is under way: today's way may take over, or a resize.
++  bool Empty() const { return !page_ && !waiting_ && !offered_; }
++
++ private:
++  uint64_t wish_ = 1;
++  uint64_t page_ = 0;
++  uint64_t waiting_ = 0;
++  uint64_t held_ = 0;  // submitted while the one before was still being drawn
++  uint64_t offered_ = 0;
++  bool drawn_ = false;
++};
++
++// How long pages wait for their position, with nothing else in their way: for
++// the debug log, every ten seconds, the middle and the longest. It is in none
++// of the frame's steps (wvr_frame_steps.h). Times are in microseconds.
++class WvrOverlapWaits {
++ public:
++  void Lacks(int64_t now) {
++    if (!since_) {
++      since_ = now;
++    }
++  }
++  // True when there is something to say. A pause begins the ten seconds anew.
++  bool Started(int64_t now) {
++    constexpr int64_t kSecond = 1000000;
++    if (now - last_ > kSecond) {
++      from_ = now;
++      frames_ = 0;
++    }
++    last_ = now;
++    if (frames_ < waits_.size()) {
++      waits_[frames_++] = since_ ? now - since_ : 0;
++    }
++    since_ = 0;
++    if (now - from_ < 10 * kSecond) {
++      return false;
++    }
++    std::sort(waits_.begin(), waits_.begin() + frames_);
++    frames = frames_;
++    middle = waits_[frames_ / 2];
++    longest = waits_[frames_ - 1];
++    from_ = now;
++    frames_ = 0;
++    return true;
++  }
++  size_t frames = 0;
++  int64_t middle = 0;
++  int64_t longest = 0;
++
++ private:
++  // Ten seconds at 120 Hz fit.
++  std::array<int64_t, 1280> waits_ = {};
++  size_t frames_ = 0;
++  int64_t since_ = 0;
++  int64_t from_ = 0;
++  int64_t last_ = 0;
++};
++
++}  // namespace wolvic
++
++#endif  // WOLVIC_BROWSER_VR_WVR_OVERLAP_H_
+diff --git a/wolvic/browser/vr/wvr_overlap_waiter.cc b/wolvic/browser/vr/wvr_overlap_waiter.cc
+new file mode 100644
+index 0000000000..6d280c2c3c
+--- /dev/null
++++ b/wolvic/browser/vr/wvr_overlap_waiter.cc
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: MIT
++#include "wolvic/browser/vr/wvr_overlap_waiter.h"
++
++#include <utility>
++
++namespace wolvic {
++
++WvrOverlapWaiter::WvrOverlapWaiter(mozilla::gfx::VRExternalShmem* shmem,
++                                   News news)
++    : shmem_(shmem), news_(std::move(news)) {
++  started_ = pthread_create(&thread_, nullptr, &WvrOverlapWaiter::Main,
++                            this) == 0;
++}
++
++WvrOverlapWaiter::~WvrOverlapWaiter() {
++  if (!started_) {
++    return;
++  }
++  pthread_mutex_lock(&shmem_->systemMutex);
++  quit_ = true;
++  pthread_cond_broadcast(&shmem_->systemCond);
++  pthread_mutex_unlock(&shmem_->systemMutex);
++  pthread_join(thread_, nullptr);
++}
++
++// static
++void* WvrOverlapWaiter::Main(void* self) {
++  pthread_setname_np(pthread_self(), "OverlapWaiter");
++  static_cast<WvrOverlapWaiter*>(self)->Run();
++  return nullptr;
++}
++
++void WvrOverlapWaiter::Run() {
++  // Nothing has been told yet, so the first look is always news.
++  bool first = true;
++  uint64_t answered = 0;
++  uint64_t fetched = 0;
++  bool presenting = false;
++  bool allowed = false;
++  uint32_t generation = 0;
++  while (true) {
++    auto state = std::make_unique<mozilla::gfx::VRSystemState>();
++    pthread_mutex_lock(&shmem_->systemMutex);
++    while (!quit_) {
++      const auto& now = shmem_->state;
++      const bool shown =
++          now.displayState.isConnected && !now.displayState.suppressFrames;
++      if (first || now.overlapAnswered != answered ||
++          now.overlapFetched != fetched || shown != presenting ||
++          now.overlapAllowed != allowed ||
++          now.displayState.presentingGeneration != generation) {
++        first = false;
++        answered = now.overlapAnswered;
++        fetched = now.overlapFetched;
++        presenting = shown;
++        allowed = now.overlapAllowed;
++        generation = now.displayState.presentingGeneration;
++        *state = now;
++        break;
++      }
++      pthread_cond_wait(&shmem_->systemCond, &shmem_->systemMutex);
++    }
++    const bool quit = quit_;
++    pthread_mutex_unlock(&shmem_->systemMutex);
++    if (quit) {
++      return;
++    }
++    // Outside the lock: whoever listens may take its own.
++    news_(std::move(state));
++  }
++}
++
++}  // namespace wolvic
+diff --git a/wolvic/browser/vr/wvr_overlap_waiter.h b/wolvic/browser/vr/wvr_overlap_waiter.h
+new file mode 100644
+index 0000000000..fd4c6cddc0
+--- /dev/null
++++ b/wolvic/browser/vr/wvr_overlap_waiter.h
+@@ -0,0 +1,43 @@
++// SPDX-License-Identifier: MIT
++#ifndef WOLVIC_BROWSER_VR_WVR_OVERLAP_WAITER_H_
++#define WOLVIC_BROWSER_VR_WVR_OVERLAP_WAITER_H_
++
++#include <pthread.h>
++
++#include <cstdint>
++#include <functional>
++#include <memory>
++
++#include "wolvic/browser/vr/moz_external_vr.h"
++
++namespace wolvic {
++
++// BitBrowser: waits for the shell in place of the VR thread while frames are
++// overlapped. It works on its own copy of the shell's state and hands that
++// over; it never touches the VR thread's. The shell wakes it with a broadcast.
++class WvrOverlapWaiter {
++ public:
++  // Called on the waiting thread, and expected only to post.
++  using News = std::function<void(
++      std::unique_ptr<mozilla::gfx::VRSystemState>)>;
++
++  WvrOverlapWaiter(mozilla::gfx::VRExternalShmem* shmem, News news);
++  WvrOverlapWaiter(const WvrOverlapWaiter&) = delete;
++  WvrOverlapWaiter& operator=(const WvrOverlapWaiter&) = delete;
++  // Wakes the thread and waits for it to end, which it does at once.
++  ~WvrOverlapWaiter();
++
++ private:
++  static void* Main(void* self);
++  void Run();
++
++  mozilla::gfx::VRExternalShmem* const shmem_;
++  const News news_;
++  bool quit_ = false;  // under the shell's systemMutex
++  bool started_ = false;
++  pthread_t thread_{};
++};
++
++}  // namespace wolvic
++
++#endif  // WOLVIC_BROWSER_VR_WVR_OVERLAP_WAITER_H_
+diff --git a/wolvic/java/org/chromium/wolvic/WVRSurfaceTexture.java b/wolvic/java/org/chromium/wolvic/WVRSurfaceTexture.java
+index 8b53ec142c..7428911285 100644
+--- a/wolvic/java/org/chromium/wolvic/WVRSurfaceTexture.java
++++ b/wolvic/java/org/chromium/wolvic/WVRSurfaceTexture.java
+@@ -79,6 +79,15 @@ import java.util.concurrent.atomic.AtomicInteger;
+         }
+     }
+ 
++    // What the engine marked the picture held now with (overlapped frames).
++    public synchronized long pictureStamp() {
++        try {
++            return mSurfaceTexture.getTimestamp();
++        } catch (RuntimeException failed) {
++            return 0;
++        }
++    }
++
+     // Synchronous JNI from the shell GL thread, only during a carried handoff.
+     // updateTexImage may leave the old buffer attached without throwing.
+     // Compare only within this SurfaceTexture, never across origins or clocks.
+-- 
+2.43.0
+

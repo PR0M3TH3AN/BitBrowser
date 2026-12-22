@@ -1,4 +1,6 @@
 #include "wolvic/browser/vr/wvr_frame_steps.h"
+#include <algorithm>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 
@@ -75,10 +77,37 @@ void APartTooShortStillEnds() {
              got->find("\"pageMs\":[400,400]") != std::string::npos);
 }
 
+// Overlapped: a frame every 15 ms, each under way for 23, so the next one's page works meanwhile.
+// The page waits 2 ms for the last copy, which isn't its own work. Every fifth frame isn't drawn.
+void TimesOverlappedFramesByTheirNumber() {
+  WvrFrameSteps::Start();
+  struct Event { int at; Mark mark; uint64_t number; int waited; };
+  std::vector<Event> events;
+  for (int i = 1; i <= 100; ++i) {
+    const int at = i * 15000;
+    const uint64_t n = i;
+    events.push_back({at, Mark::kGiven, n, 0});
+    if (i % 5 == 0) continue;
+    events.push_back({at + 14000, Mark::kSubmitted, n, 2000});
+    events.push_back({at + 16000, Mark::kSignaled, n, 0});
+    events.push_back({at + 17000, Mark::kCopied, n, 0});
+    events.push_back({at + 17001, Mark::kOffered, n, 0});
+    events.push_back({at + 23001, Mark::kTaken, n, 0});
+  }
+  std::stable_sort(events.begin(), events.end(), [](const Event& a, const Event& b) { return a.at < b.at; });
+  for (const Event& e : events) {
+    WvrFrameSteps::OverlappedPassedAt(e.mark, e.number, At(e.at), base::Microseconds(e.waited));
+  }
+  const auto got = WvrFrameSteps::Stop();
+  CHECK_THAT(got == "{\"frames\":80,\"frameMs\":[1500,1500],\"pageMs\":[1200,1200],"
+                    "\"commandsMs\":[200,200],\"copyMs\":[100,100],\"askMs\":[0,0],\"waitMs\":[600,600]}");
+}
+
 int main() {
+  TimesOverlappedFramesByTheirNumber();
   APartTooShortStillEnds();
   SaysEachStep();
   SaysNothingFromTooFewOrOnceStopped();
   LeavesOutFramesThePageDidNotDraw();
-  std::puts("step times: 4 checks pass");
+  std::puts("step times: 5 checks pass");
 }

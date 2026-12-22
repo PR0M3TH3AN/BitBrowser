@@ -1,0 +1,1178 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 01:03:59 -0500
+Subject: [PATCH] BitBrowser: overlapped frames, the shell's half and the
+ switch
+
+"Overlap frames in VR worlds" in Developer settings, off by default and read as
+each VR session starts. With it on, a position is given as soon as the engine
+asks, for as far ahead as the last pictures took, and each picture is shown with
+its own. Back to the usual way while a menu or a loading door covers the world.
+
+With it off, every frame goes the way it did (tests/overlap).
+
+Not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +
+ .../settings/DeveloperOptionsView.java        |  12 ++
+ .../igalia/wolvic/utils/BitBrowserLoad.java   |  45 ++++++-
+ .../igalia/wolvic/utils/BitBrowserPerf.java   |  11 ++
+ app/src/main/cpp/BitBrowserPerf.cpp           |  15 +++
+ app/src/main/cpp/BrowserWorld.cpp             | 105 +++++++++++++++
+ app/src/main/cpp/BrowserWorld.h               |   3 +
+ app/src/main/cpp/DeviceDelegate.h             |   5 +
+ app/src/main/cpp/EngineSurfaceTexture.cpp     |  13 ++
+ app/src/main/cpp/EngineSurfaceTexture.h       |   2 +
+ app/src/main/cpp/ExternalBlitter.cpp          |   5 +
+ app/src/main/cpp/ExternalBlitter.h            |   1 +
+ app/src/main/cpp/ExternalVR.cpp               |  72 +++++++++-
+ app/src/main/cpp/ExternalVR.h                 |  14 ++
+ app/src/main/cpp/OverlapFrames.h              | 100 ++++++++++++++
+ app/src/main/cpp/PositionAge.h                |  94 +++++++++++++
+ app/src/main/cpp/moz_external_vr.h            |   9 ++
+ app/src/main/res/layout/options_developer.xml |  15 +++
+ app/src/main/res/values/strings.xml           |   2 +
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 125 +++++++++++++++---
+ app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   7 +
+ .../wolvic/utils/BitBrowserLoadTest.java      |  16 ++-
+ 22 files changed, 652 insertions(+), 25 deletions(-)
+ create mode 100644 app/src/main/cpp/OverlapFrames.h
+ create mode 100644 app/src/main/cpp/PositionAge.h
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 369c47a..a34ad3c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1616,6 +1616,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             }
+         });
+         mImmersiveStartMs = SystemClock.elapsedRealtime();
++        // On the render thread already, before the page's first frame.
++        final boolean overlap = com.igalia.wolvic.utils.BitBrowserPerf.overlapsFrames(this);
++        setOverlapFramesNative(overlap);
++        com.igalia.wolvic.utils.BitBrowserLoad.inVr(overlap);
+         com.igalia.wolvic.utils.BitBrowserCameraSpike.onEnterWorld(this);
+         com.igalia.wolvic.utils.BitBrowserPerf.logRoute();
+ 
+@@ -1678,6 +1682,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             }
+             mVrStart.ended(SystemClock.elapsedRealtime());
+         });
++        com.igalia.wolvic.utils.BitBrowserLoad.inVr(null);
+ 
+         // Show the window in front of you when you exit immersive mode.
+         recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
+@@ -3364,5 +3369,6 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void setIsServo(boolean aIsServo);
+     private native void setPointerModeNative(@PointerMode int aMode);
+     private native void setHandTrackingEnabledNative(boolean value);
++    private native void setOverlapFramesNative(boolean value);
+ 
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+index dc1baf2..f82ed2f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+@@ -83,6 +83,7 @@ class DeveloperOptionsView extends SettingsView {
+                 com.igalia.wolvic.utils.BitBrowserPerf.setBadge(getContext(), value));
+ 
+         setBaseLayer(com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(getContext()), false);
++        setOverlapFrames(com.igalia.wolvic.utils.BitBrowserPerf.overlapsFrames(getContext()), false);
+         setCodeCache(com.igalia.wolvic.utils.BitBrowserPerf.keepsCompiledCode(getContext()), false);
+ 
+         mBinding.performanceMonitorSwitch.setOnCheckedChangeListener(mPerformanceListener);
+@@ -240,6 +241,17 @@ class DeveloperOptionsView extends SettingsView {
+         }
+     }
+ 
++    // BitBrowser: on starts a world's next frame before the last one is shown, to compare the two.
++    private void setOverlapFrames(boolean value, boolean doApply) {
++        mBinding.overlapFramesSwitch.setOnCheckedChangeListener(null);
++        mBinding.overlapFramesSwitch.setValue(value, false);
++        mBinding.overlapFramesSwitch.setOnCheckedChangeListener((button, on, apply) -> setOverlapFrames(on, apply));
++
++        if (doApply) {
++            com.igalia.wolvic.utils.BitBrowserPerf.setOverlapsFrames(getContext(), value);
++        }
++    }
++
+     // BitBrowser (wolvic 0116): off gives worlds WebXR Layers back, to compare the two.
+     private void setBaseLayer(boolean value, boolean doApply) {
+         mBinding.baseLayerSwitch.setOnCheckedChangeListener(null);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
+index 66c5528..adf3dfc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
+@@ -58,6 +58,7 @@ public final class BitBrowserLoad {
+ 
+     /** A test under way: its readings, and the log being read for them. */
+     private static final class Test {
++        final @Nullable Boolean overlap = sOverlap;
+         final long start = System.currentTimeMillis();
+         final List<Second> seconds = Collections.synchronizedList(new ArrayList<>());
+         @Nullable Process log;
+@@ -143,7 +144,8 @@ public final class BitBrowserLoad {
+     }
+ 
+     /** What the VR software was asked for and gave: beside `load`, which takes no other fields. */
+-    static @Nullable String vr(@NonNull List<Second> all, long startMs, long endMs) {
++    static @Nullable String vr(@NonNull List<Second> all, long startMs, long endMs, @Nullable Boolean overlap,
++            long age) {
+         List<Second> in = inside(all, startMs, endMs);
+         Integer hz = middle(in, s -> s.hz);
+         if (hz == null) {
+@@ -152,7 +154,29 @@ public final class BitBrowserLoad {
+         return "{\"hz\":" + hz + ",\"foveationLevel\":" + middle(in, s -> s.foveation)
+                 + ",\"cpuLevel\":" + middle(in, s -> s.cpuLevel) + ",\"gpuLevel\":" + middle(in, s -> s.gpuLevel)
+                 + ",\"cpuMHz\":" + pair(in, s -> s.cpuMHz, true)
+-                + ",\"busiestCorePct\":" + pair(in, s -> s.corePct, false) + "}";
++                + ",\"busiestCorePct\":" + pair(in, s -> s.corePct, false)
++                + ",\"overlapFrames\":" + overlap + ",\"positionAgeMs\":" + age(age) + "}";
++    }
++
++    /** From the native side: [middle, 95th percentile, average] in one number, 0 when not known. */
++    static @Nullable String age(long all) {
++        return all == 0 ? null : "[" + (all >> 32) + "," + (all >> 16 & 0xffff) + "," + (all & 0xffff) + "]";
++    }
++
++    private static native void nativeStartPositionAge();
++    private static native long nativeStopPositionAge();
++
++    // "Overlap frames in VR worlds" as the VR session under way began with. Null outside VR.
++    private static volatile @Nullable Boolean sOverlap;
++
++    public static void inVr(@Nullable Boolean overlap) {
++        sOverlap = overlap;
++    }
++
++    /** A test may begin before VR does, or end after it. Two sessions that differ: unknown. */
++    static @Nullable Boolean overlap(@Nullable Boolean atStart, @Nullable Boolean atEnd) {
++        if (atStart == null) return atEnd;
++        return atEnd == null || atEnd.equals(atStart) ? atStart : null;
+     }
+ 
+     private static List<Second> inside(List<Second> all, long startMs, long endMs) {
+@@ -229,6 +253,8 @@ public final class BitBrowserLoad {
+                     return;
+                 }
+                 final long end = System.currentTimeMillis();
++                final Boolean overlap = overlap(test.overlap, sOverlap);
++                final long age = nativeStopPositionAge();
+                 later("BitBrowserLoad-end", LATE_MS, () -> {
+                     stop(test);
+                     List<Second> seconds;
+@@ -236,7 +262,7 @@ public final class BitBrowserLoad {
+                         seconds = new ArrayList<>(test.seconds);
+                     }
+                     answer.accept(answer(build(version), block(seconds, test.start, end, device(app)),
+-                            steps, vr(seconds, test.start, end)));
++                            steps, vr(seconds, test.start, end, overlap, age)));
+                 });
+                 return;
+             }
+@@ -268,13 +294,22 @@ public final class BitBrowserLoad {
+     /** The page that asked has gone. */
+     public static void cancel() {
+         Test test = take();
+-        if (test != null) stop(test);
++        if (test != null) {
++            stop(test);
++            nativeStopPositionAge();
++        }
+     }
+ 
+     private static synchronized boolean begin() {
+         if (sTest != null) stop(sTest);
+         sTest = new Test();
+-        return follow(sTest);
++        if (!follow(sTest)) {
++            sTest = null;
++            nativeStopPositionAge();  // Of the test before, if that was still open.
++            return false;
++        }
++        nativeStartPositionAge();
++        return true;
+     }
+ 
+     private static synchronized @Nullable Test take() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+index 0e0fbf6..2cff18b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -77,6 +77,17 @@ public final class BitBrowserPerf {
+         return sLastFps;
+     }
+ 
++    private static final String PREF_OVERLAP_FRAMES = "bitbrowser_overlap_frames";
++
++    /** Whether a world may start its next frame before the last one is shown. Off unless switched on; read as VR starts. */
++    public static boolean overlapsFrames(@NonNull Context context) {
++        return android.preference.PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_OVERLAP_FRAMES, false);
++    }
++
++    public static void setOverlapsFrames(@NonNull Context context, boolean on) {
++        android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(PREF_OVERLAP_FRAMES, on).apply();
++    }
++
+     // wolvic 0116: whether worlds draw on XRWebGLLayer alone, with WebXR Layers hidden. Read at launch.
+     private static final String PREF_BASE_LAYER = "bitbrowser_base_layer_only";
+ 
+diff --git a/app/src/main/cpp/BitBrowserPerf.cpp b/app/src/main/cpp/BitBrowserPerf.cpp
+index 08dc84e..d981c60 100644
+--- a/app/src/main/cpp/BitBrowserPerf.cpp
++++ b/app/src/main/cpp/BitBrowserPerf.cpp
+@@ -2,6 +2,7 @@
+ // BitBrowser: the headset's frame rate and load, sampled for the debug log (2026-12-15).
+ 
+ #include "BitBrowserPerf.h"
++#include "PositionAge.h"
+ 
+ #include <jni.h>
+ #include <atomic>
+@@ -231,4 +232,18 @@ Java_com_igalia_wolvic_utils_BitBrowserPerf_nativeMetricsOn(JNIEnv*, jclass) {
+   return crow::BitBrowserPerf::MetricsOn() ? JNI_TRUE : JNI_FALSE;
+ }
+ 
++// BitBrowserLoad's position age, for one speed test.
++JNIEXPORT void JNICALL
++Java_com_igalia_wolvic_utils_BitBrowserLoad_nativeStartPositionAge(JNIEnv*, jclass) {
++  crow::PositionAge::Get().Start();
++}
++
++// The middle, the 95th percentile and the average, 16 bits each from the top. 0: not known.
++JNIEXPORT jlong JNICALL
++Java_com_igalia_wolvic_utils_BitBrowserLoad_nativeStopPositionAge(JNIEnv*, jclass) {
++  int32_t middle = 0, high = 0, average = 0;
++  if (!crow::PositionAge::Get().Stop(middle, high, average)) return 0;
++  return (static_cast<jlong>(middle) << 32) | (static_cast<jlong>(high) << 16) | average;
++}
++
+ } // extern "C"
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 2de0e81..1d7e41a 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -12,6 +12,7 @@
+ #include "EngineSurfaceTexture.h"
+ #include "ExternalBlitter.h"
+ #include "BitBrowserPerf.h"
++#include "PositionAge.h"
+ #include "CarryFrame.h"
+ #include "DoorTimer.h"
+ #include "ExternalVR.h"
+@@ -214,6 +215,7 @@ struct BrowserWorld::State {
+   std::unordered_map<vrb::Node*, std::pair<Widget*, float>> depthSorting;
+   std::function<void(device::Eye)> drawHandler;
+   std::function<void()> frameEndHandler;
++  bool overlapFrames = false;  // the setting, read as each VR session starts
+   bool wasInGazeMode = false;
+   WebXRInterstialState webXRInterstialState;
+   vrb::Matrix widgetsYaw;
+@@ -2108,6 +2110,11 @@ BrowserWorld::SetPointerMode(crow::DeviceDelegate::PointerMode pointerMode) {
+   m.device->SetPointerMode(pointerMode);
+ }
+ 
++void
++BrowserWorld::SetOverlapFrames(bool value) {
++  m.overlapFrames = value;
++}
++
+ void
+ BrowserWorld::SetHandTrackingEnabled(bool value) {
+     m.device->SetHandTrackingEnabled(value);
+@@ -2221,6 +2228,91 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
+   VRB_GL_CHECK(glDepthMask(GL_TRUE));
+ }
+ 
++// BitBrowser: one round of the display while the engine overlaps frames. False: it no longer
++// does, nothing was begun, and today's way takes this round.
++bool
++BrowserWorld::TickOverlapped() {
++  // False: the headset has no position to give, and the wish stays set.
++  const auto answer = [&](uint64_t aWish) {
++    if (!m.device->LocateOverlapped(aWish)) return false;
++    if (m.immersivePanelHandle) {
++      // The page gets no input while the panel is up.
++      m.ClearWebXRControllerData();
++    }
++    m.externalVR->AnswerWish(aWish, m.device->GetHeadTransform(), m.controllers->GetControllers(),
++                             m.context->GetTimestamp());
++    return true;
++  };
++  uint64_t number = 0;
++  bool picture = false;
++  for (bool waiting = true; waiting;) {
++    switch (m.externalVR->WaitOverlapped(m.device->ShouldRender(), number)) {
++      case ExternalVR::OverlapNews::Over:
++        return false;
++      case ExternalVR::OverlapNews::Wish:
++        waiting = answer(number);
++        break;
++      case ExternalVR::OverlapNews::Picture:
++        picture = true;
++        waiting = false;
++        break;
++      case ExternalVR::OverlapNews::Nothing:
++        waiting = false;
++        break;
++    }
++  }
++
++  m.device->StartOverlappedFrame();
++  bool fetched = false;
++  if (picture) {
++    int32_t surfaceHandle, textureWidth, textureHeight = 0;
++    device::EyeRect leftEye, rightEye;
++    m.externalVR->GetFrameResult(surfaceHandle, textureWidth, textureHeight, leftEye, rightEye);
++    const uint64_t said = number;
++    if (m.device->ShouldRender()) {
++      if (textureWidth > 0 && textureHeight > 0) {
++        m.device->SetImmersiveSize((uint32_t) textureWidth/2, (uint32_t) textureHeight);
++        m.blitter->SetSourceSize(textureWidth, textureHeight);
++      }
++      fetched = m.blitter->StartFrame(surfaceHandle, leftEye, rightEye, false);
++      if (fetched) {
++        // The picture says itself which one it is, so it's never shown with another's position.
++        const uint64_t marked = m.blitter->PictureNumber();
++        if (marked && marked != number) {
++          VRB_ERROR("BitBrowser overlap: picture %llu came as number %llu",
++                    (unsigned long long) marked, (unsigned long long) number);
++          number = marked;
++        }
++      }
++    } else {
++      // Not shown, but it must leave the queue, or every later one is shown a picture late.
++      m.blitter->CancelFrame(surfaceHandle);
++    }
++    m.externalVR->SayFetched(said);
++  }
++  // The page may be waiting for its next position: it gets one now, not after this round. Before
++  // ShowOverlapped, which puts the cameras where this round's picture belongs.
++  if (const uint64_t wish = m.externalVR->WaitingWish()) answer(wish);
++  const bool show = fetched && m.device->ShowOverlapped(number);
++  if (show) {
++    if (!m.wasWebXRRendering) {
++      VRBrowser::OnWebXRRenderStateChange(true);
++      m.wasWebXRRendering = true;
++    }
++    if (m.immersivePanelHandle) {
++      m.rootWebXRInterstitial->SetTransform(m.immersivePanelAnchor);
++      m.drawHandler = [=](device::Eye aEye) { DrawImmersiveWithPanel(aEye); };
++    } else {
++      m.drawHandler = [=](device::Eye aEye) { DrawImmersive(aEye); };
++    }
++  }
++  m.frameEndHandler = [=]() {
++    m.device->EndFrame(show ? DeviceDelegate::FrameEndMode::APPLY : DeviceDelegate::FrameEndMode::DISCARD);
++    m.blitter->EndFrame();
++  };
++  return true;
++}
++
+ void
+ BrowserWorld::TickImmersive() {
+   m.externalVR->SetCompositorEnabled(false);
+@@ -2228,6 +2320,12 @@ BrowserWorld::TickImmersive() {
+   m.device->SetImmersiveBlendMode(m.externalVR->GetImmersiveBlendMode());
+   m.device->SetImmersiveXRSessionType(m.externalVR->GetImmersiveXRSessionType());
+ 
++  // BitBrowser: overlapped frames, if switched on, and only while nothing of ours covers the world.
++  m.externalVR->AllowOverlap(m.overlapFrames && m.externalVR->GetVRState() == ExternalVR::VRState::Rendering &&
++                             m.webXRInterstialState == WebXRInterstialState::HIDDEN && !m.immersivePanelHandle &&
++                             m.carry.owner() != CarryFrame::Owner::Cover);
++  if (m.externalVR->IsOverlapped() && TickOverlapped()) return;
++
+   const bool supportsFrameAhead = m.device->SupportsFramePrediction(DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD);
+   auto framePrediction = DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD;
+   if (!supportsFrameAhead || (m.externalVR->GetVRState() != ExternalVR::VRState::Rendering) || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+@@ -2254,6 +2352,8 @@ BrowserWorld::TickImmersive() {
+   };
+   observeCarry();
+   bool aDiscardFrame = !m.externalVR->WaitFrameResult(m.carry.owner() == CarryFrame::Owner::Cover);
++  PositionAge::Get().Round(!aDiscardFrame ? PositionAge::Page::Handed
++                           : m.externalVR->SkippedFrame() ? PositionAge::Page::Skipped : PositionAge::Page::Late);
+   observeCarry(); // a transition can start while waiting
+   const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
+   if (covering) {
+@@ -2755,6 +2855,11 @@ JNI_METHOD(void, setPointerModeNative)
+     crow::BrowserWorld::Instance().SetPointerMode(pointerMode);
+ }
+ 
++JNI_METHOD(void, setOverlapFramesNative)
++(JNIEnv*, jobject, jboolean value) {
++    crow::BrowserWorld::Instance().SetOverlapFrames(value);
++}
++
+ JNI_METHOD(void, setHandTrackingEnabledNative)
+ (JNIEnv*, jobject, jboolean value) {
+     crow::BrowserWorld::Instance().SetHandTrackingEnabled(value);
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index a8c52f2..4637583 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -87,6 +87,8 @@ public:
+   void SetIsServo(const bool aIsServo);
+   void SetPointerMode(crow::DeviceDelegate::PointerMode);
+   void SetHandTrackingEnabled(bool);
++  // BitBrowser: read as each VR session starts (OverlapFrames.h).
++  void SetOverlapFrames(bool);
+   JNIEnv* GetJNIEnv() const;
+   void OnReorient() override;
+ #if HVR
+@@ -99,6 +101,7 @@ protected:
+   ~BrowserWorld() = default;
+   void TickWorld();
+   void TickImmersive();
++  bool TickOverlapped();
+   void TickSplashAnimation();
+   void TickWebXRInterstitial();
+   void DrawWorld(device::Eye aEye);
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index d42e755..76ea7ea 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -95,6 +95,11 @@ public:
+   virtual void StartFrame(const FramePrediction aPrediction = FramePrediction::NO_FRAME_AHEAD) = 0;
+   virtual void BindEye(const device::Eye aWhich) = 0;
+   virtual bool ShouldRender() const { return mShouldRender; };
++  // BitBrowser, overlapped frames (OverlapFrames.h). Positions are asked for by number, apart from
++  // the display's rounds, and a picture is shown with its own number's.
++  virtual bool LocateOverlapped(uint64_t aNumber) { return false; }
++  virtual void StartOverlappedFrame() {}
++  virtual bool ShowOverlapped(uint64_t aNumber) { return false; }
+   virtual void EndFrame(const FrameEndMode aMode = FrameEndMode::APPLY) = 0;
+   virtual bool IsInGazeMode() const { return false; };
+   virtual int32_t GazeModeIndex() const { return -1; };
+diff --git a/app/src/main/cpp/EngineSurfaceTexture.cpp b/app/src/main/cpp/EngineSurfaceTexture.cpp
+index 207d037..25c8872 100644
+--- a/app/src/main/cpp/EngineSurfaceTexture.cpp
++++ b/app/src/main/cpp/EngineSurfaceTexture.cpp
+@@ -23,6 +23,7 @@ jmethodID sIsAttachedToGLContext;
+ jmethodID sDetachFromGLContext;
+ jmethodID sUpdateTexImage;
+ jmethodID sAcquireFreshFrame;
++jmethodID sPictureStamp;
+ jmethodID sReleaseTexImage;
+ jmethodID sIncrementUse;
+ jmethodID sDecrementUse;
+@@ -101,6 +102,7 @@ EngineSurfaceTexture::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+ #if CHROMIUM
+   // An older engine retains the original interstitial path.
+   sAcquireFreshFrame = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, "acquireFreshFrame", "()Z");
++  sPictureStamp = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, "pictureStamp", "()J");
+ #endif
+   sReleaseTexImage = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, kReleaseTexImageName, kReleaseTexImageSignature);
+   sIncrementUse = FindJNIMethodID(sEnv, sEngineSurfaceTextureClass, kIncrementUseName, kIncrementUseSignature);
+@@ -127,6 +129,7 @@ EngineSurfaceTexture::ShutdownJava() {
+     sReleaseTexImage = nullptr;
+     sUpdateTexImage = nullptr;
+     sAcquireFreshFrame = nullptr;
++    sPictureStamp = nullptr;
+     sIncrementUse = nullptr;
+     sDecrementUse = nullptr;
+     sEnv = nullptr;
+@@ -222,6 +225,16 @@ EngineSurfaceTexture::AcquireFreshFrame() {
+   return result == JNI_TRUE;
+ }
+ 
++uint64_t
++EngineSurfaceTexture::PictureNumber() {
++  // An older engine doesn't mark its pictures.
++  if (!sPictureStamp || !ValidateMethodID(sEnv, m.surface, sPictureStamp, __FUNCTION__)) return 0;
++  const jlong stamp = sEnv->CallLongMethod(m.surface, sPictureStamp);
++  CheckJNIException(sEnv, __FUNCTION__);
++  // The engine marks in microseconds, and Android reads nanoseconds.
++  return stamp > 0 ? static_cast<uint64_t>(stamp) / 1000 : 0;
++}
++
+ void
+ EngineSurfaceTexture::ReleaseTexImage() {
+   if (!ValidateMethodID(sEnv, m.surface, sReleaseTexImage, __FUNCTION__)) { return; }
+diff --git a/app/src/main/cpp/EngineSurfaceTexture.h b/app/src/main/cpp/EngineSurfaceTexture.h
+index f4fab41..c50d9a8 100644
+--- a/app/src/main/cpp/EngineSurfaceTexture.h
++++ b/app/src/main/cpp/EngineSurfaceTexture.h
+@@ -29,6 +29,8 @@ public:
+   void UpdateTexImage();
+   static bool SupportsFreshFrames();
+   bool AcquireFreshFrame();
++  // BitBrowser: the number the engine marked the picture held now with. 0: none.
++  uint64_t PictureNumber();
+   bool StillRegistered(int32_t aHandle) const;
+   void ReleaseTexImage();
+   void IncrementUse();
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index e8075c1..d46d714 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -339,6 +339,11 @@ ExternalBlitter::StopPresenting() {
+   m.surfaceMap.clear();
+ }
+ 
++uint64_t
++ExternalBlitter::PictureNumber() {
++  return m.surface ? m.surface->PictureNumber() : 0;
++}
++
+ void
+ ExternalBlitter::CancelFrame(const int32_t aSurfaceHandle) {
+   EngineSurfaceTexturePtr surface;
+diff --git a/app/src/main/cpp/ExternalBlitter.h b/app/src/main/cpp/ExternalBlitter.h
+index 19a2115..6797872 100644
+--- a/app/src/main/cpp/ExternalBlitter.h
++++ b/app/src/main/cpp/ExternalBlitter.h
+@@ -22,6 +22,7 @@ class ExternalBlitter : protected vrb::ResourceGL {
+ public:
+   static ExternalBlitterPtr Create(vrb::CreationContextPtr& aContext);
+   bool StartFrame(const int32_t aSurfaceHandle, const device::EyeRect& aLeftEye, const device::EyeRect& aRightEye, bool aRequireFresh = false);
++  uint64_t PictureNumber();
+   void Draw(const device::Eye aEye);
+   void EndFrame();
+   void StopPresenting();
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 8edd411..9928bba 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -432,7 +432,8 @@ ExternalVR::PushSystemState() {
+   Lock lock(&(m.data.systemMutex));
+   if (lock.IsLocked()) {
+     memcpy(&(m.data.state), &(m.system), sizeof(mozilla::gfx::VRSystemState));
+-    pthread_cond_signal(&m.data.systemCond);
++    // BitBrowser: to all: with overlapped frames the engine's waiter may be here beside another.
++    pthread_cond_broadcast(&m.data.systemCond);
+   }
+ }
+ 
+@@ -650,6 +651,9 @@ ExternalVR::WaitFrameResult(bool aCover) {
+     }
+ #endif
+ 
++    // BitBrowser: the engine has just gone over to overlapped frames. Nothing comes this way now.
++    if (m.browser.overlapWish != 0) return false;
++
+     // During carry there is already a complete background. Do not block
+     // head tracking for the normal 250 ms while waiting for a producer.
+     if (aCover || m.browser.navigationTransitionActive) return false;
+@@ -672,6 +676,72 @@ ExternalVR::WaitFrameResult(bool aCover) {
+   return true;
+ }
+ 
++void
++ExternalVR::AllowOverlap(bool aAllowed) {
++  if (m.system.overlapAllowed == aAllowed) return;
++  m.system.overlapAllowed = aAllowed;
++  PushSystemState();
++}
++
++bool
++ExternalVR::IsOverlapped() const {
++  return m.browser.overlapWish != 0 && m.browser.presentationActive && !m.browser.navigationTransitionActive &&
++         !m.waitingForExit;
++}
++
++ExternalVR::OverlapNews
++ExternalVR::WaitOverlapped(bool aCanAnswer, uint64_t& aNumber) {
++  Wait wait(m.browserMutex, m.browserCond);
++  wait.Lock();
++  while (true) {
++    m.PullBrowserStateWhileLocked();
++    if (!IsOverlapped()) return OverlapNews::Over;
++    // A picture first: the page can't start on a new position while two are behind it anyway.
++    const auto& layer = m.browser.layerState[0].layer_stereo_immersive;
++    if (layer.frameId != m.lastFrameId) {
++      m.lastFrameId = layer.frameId;
++      m.firstPresentingFrame = false;
++      aNumber = layer.inputFrameId;
++      return OverlapNews::Picture;
++    }
++    if (m.browser.overlapWish != m.system.overlapAnswered) {
++      // No position to give: go on with the display's rounds, which say when there is one again.
++      if (!aCanAnswer) return OverlapNews::Nothing;
++      aNumber = m.browser.overlapWish;
++      return OverlapNews::Wish;
++    }
++    if (!wait.DoWait(0.25f)) return OverlapNews::Nothing;
++  }
++}
++
++bool
++ExternalVR::SkippedFrame() const {
++  return m.browser.dropFrame;
++}
++
++uint64_t
++ExternalVR::WaitingWish() const {
++  // Only looked at: the round goes on with the state it began with.
++  Lock lock(m.browserMutex);
++  if (!lock.IsLocked()) return 0;
++  const auto& live = *m.sourceBrowserState;
++  return live.presentationActive && !live.navigationTransitionActive && !m.waitingForExit &&
++         live.overlapWish != m.system.overlapAnswered ? live.overlapWish : 0;
++}
++
++void
++ExternalVR::AnswerWish(uint64_t aNumber, const vrb::Matrix& aHeadTransform,
++                       const std::vector<Controller>& aControllers, const double aTimestamp) {
++  m.system.overlapAnswered = aNumber;
++  PushFramePoses(aHeadTransform, aControllers, aTimestamp);
++}
++
++void
++ExternalVR::SayFetched(uint64_t aNumber) {
++  m.system.overlapFetched = aNumber;
++  PushSystemState();
++}
++
+ // A redirect, exit or replacement may arrive while acquiring the first
+ // buffer. Recheck the live publication before choosing either eye. The
+ // producer may already have acknowledged the handle and cleared it.
+diff --git a/app/src/main/cpp/ExternalVR.h b/app/src/main/cpp/ExternalVR.h
+index 19e7015..11e4b7e 100644
+--- a/app/src/main/cpp/ExternalVR.h
++++ b/app/src/main/cpp/ExternalVR.h
+@@ -62,6 +62,20 @@ public:
+   void PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<Controller>& aControllers, const double aTimestamp);
+   bool WaitFrameResult(bool aCover = false);
+   bool StillPresentingFrame() const;
++  // BitBrowser, overlapped frames (OverlapFrames.h). The engine overlaps only while it's allowed
++  // to, and says itself when its last overlapped picture is done.
++  enum class OverlapNews { Wish, Picture, Nothing, Over };
++  void AllowOverlap(bool aAllowed);
++  bool IsOverlapped() const;
++  // Waits as WaitFrameResult does. aNumber: the wish, or the picture's.
++  OverlapNews WaitOverlapped(bool aCanAnswer, uint64_t& aNumber);
++  // The page drew nothing in its last frame. As of the last wait.
++  bool SkippedFrame() const;
++  // A wish that came in the middle of a round, without waiting. 0: none.
++  uint64_t WaitingWish() const;
++  void AnswerWish(uint64_t aNumber, const vrb::Matrix& aHeadTransform,
++                  const std::vector<Controller>& aControllers, const double aTimestamp);
++  void SayFetched(uint64_t aNumber);
+   void GetFrameResult(int32_t& aSurfaceHandle,
+                       int32_t& aTextureWidth,
+                       int32_t& aTextureHeight,
+diff --git a/app/src/main/cpp/OverlapFrames.h b/app/src/main/cpp/OverlapFrames.h
+new file mode 100644
+index 0000000..1e98248
+--- /dev/null
++++ b/app/src/main/cpp/OverlapFrames.h
+@@ -0,0 +1,100 @@
++// SPDX-License-Identifier: MIT
++#ifndef BITBROWSER_OVERLAP_FRAMES_H
++#define BITBROWSER_OVERLAP_FRAMES_H
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++#include <vector>
++
++namespace crow {
++
++// BitBrowser: the shell's half of overlapped frames. The engine wishes for a head position by
++// number; the shell answers each wish once, and keeps the last answers, so that a picture is
++// shown with the position it was drawn for and never with "the one before".
++template <typename Position>
++class OverlapFrames {
++ public:
++  // One picture with the engine, one with the page, one just asked for, and one to spare.
++  static constexpr size_t kKept = 4;
++
++  // The wish stays set until it's answered, so one made while the shell draws isn't lost.
++  // Numbers rise, also from one session to the next; a lower one means the engine started afresh.
++  bool wanted(uint64_t aWish) const { return aWish != 0 && aWish != mAnswered; }
++
++  void answer(uint64_t aWish, const Position& aPosition) {
++    if (!wanted(aWish)) return;
++    if (aWish < mAnswered) mKept = {};
++    mKept[aWish % kKept] = {aWish, aPosition};
++    mAnswered = aWish;
++  }
++
++  uint64_t answered() const { return mAnswered; }
++
++  // Null when the number is unknown: that picture must not be shown.
++  const Position* find(uint64_t aNumber) const {
++    const Kept& kept = mKept[aNumber % kKept];
++    return aNumber != 0 && kept.number == aNumber ? &kept.position : nullptr;
++  }
++
++ private:
++  struct Kept {
++    uint64_t number = 0;
++    Position position{};
++  };
++  std::array<Kept, kKept> mKept{};
++  uint64_t mAnswered = 0;
++};
++
++// How far ahead to ask for a position: as long as the last pictures took from being asked for to
++// being shown. One slow frame changes nothing. Times are the runtime's, in nanoseconds.
++class OverlapAhead {
++ public:
++  void took(int64_t aTime) {
++    mTook[mNext++ % mTook.size()] = aTime;
++  }
++  int64_t ahead(int64_t aPeriod) const {
++    if (mNext < mTook.size()) return 2 * aPeriod;
++    auto sorted = mTook;
++    std::sort(sorted.begin(), sorted.end());
++    return std::clamp(sorted[sorted.size() / 2], aPeriod, 6 * aPeriod);
++  }
++
++ private:
++  std::array<int64_t, 5> mTook{};
++  size_t mNext = 0;
++};
++
++// How old the positions were when their pictures were shown, for the debug log: every ten seconds,
++// the middle and the oldest. Tells "the hands lag" from "the frame is late".
++class OverlapAge {
++ public:
++  // True when there is something to say. Pictures from before a pause don't count with later ones.
++  bool shown(int64_t aNow, int64_t aAge) {
++    constexpr int64_t kSecond = 1000000000;
++    if (aNow - mLast > kSecond || aNow < mLast) {
++      mSince = aNow;
++      mAges.clear();
++    }
++    mLast = aNow;
++    mAges.push_back(aAge);
++    if (aNow - mSince < 10 * kSecond) return false;
++    std::sort(mAges.begin(), mAges.end());
++    pictures = mAges.size();
++    middle = mAges[mAges.size() / 2];
++    oldest = mAges.back();
++    mSince = aNow;
++    mAges.clear();
++    return true;
++  }
++  size_t pictures = 0;
++  int64_t middle = 0, oldest = 0;
++
++ private:
++  std::vector<int64_t> mAges;
++  int64_t mSince = 0, mLast = 0;
++};
++
++}  // namespace crow
++
++#endif  // BITBROWSER_OVERLAP_FRAMES_H
+diff --git a/app/src/main/cpp/PositionAge.h b/app/src/main/cpp/PositionAge.h
+new file mode 100644
+index 0000000..8142fd3
+--- /dev/null
++++ b/app/src/main/cpp/PositionAge.h
+@@ -0,0 +1,94 @@
++// SPDX-License-Identifier: MIT
++#ifndef BITBROWSER_POSITION_AGE_H
++#define BITBROWSER_POSITION_AGE_H
++
++#include <algorithm>
++#include <atomic>
++#include <cstdint>
++#include <mutex>
++#include <vector>
++
++namespace crow {
++
++// BitBrowser: how long lies between taking a head and hand position and showing the picture that
++// was drawn for it, over one of our own speed tests (docs/headset-load.md). Overlapped frames or
++// not, it runs from the moment the position is read to the time the headset's software gave for
++// showing that round's picture. With no test, a picture costs one read of
++// a flag. Times are in nanoseconds.
++class PositionAge {
++ public:
++  static PositionAge& Get() {
++    static PositionAge sAge;
++    return sAge;
++  }
++
++  // Begins, and forgets what was there.
++  void Start() {
++    std::lock_guard<std::mutex> lock(mLock);
++    mAges.clear();
++    mAges.reserve(kMost);
++    mUnknown = false;
++    mOn = true;
++  }
++
++  // Today's way, on the frame's thread. The page gets a position when the shell takes its frame, and
++  // draws the next one for it, however many rounds go by before that comes.
++  enum class Page { Handed, Skipped, Late };
++  void Round(Page aPage) { mRound = aPage; }
++  // The position this round's new picture was drawn for. 0: not known.
++  int64_t DrawnFor() const { return mPageHas; }
++  // This round's newest position has gone out. After a skipped frame the shell doesn't wait, and
++  // can't tell in which round the page went on, so the next picture isn't counted.
++  void RoundDone(int64_t aTaken) {
++    if (mRound == Page::Handed) mPageHas = aTaken;
++    if (mRound == Page::Skipped) mPageHas = 0;
++  }
++
++  bool On() const { return mOn.load(std::memory_order_relaxed); }
++
++  // A new picture is handed over. One shown again isn't new.
++  void Shown(int64_t aTaken, int64_t aShown, int64_t aNow) {
++    std::lock_guard<std::mutex> lock(mLock);
++    // The headset's times are on our clock, or nothing can be said: OpenXR doesn't promise it.
++    if (aShown < aNow - kSecond || aShown > aNow + kSecond) mUnknown = true;
++    if (aTaken == 0 || mAges.size() >= kMost) return;
++    mAges.push_back(aShown - aTaken);
++  }
++
++  // Stops. The middle, the 95th percentile and the average, in hundredths of a millisecond; false:
++  // not known. Times to show a picture come in whole refreshes, so a middle moves by a whole one or
++  // not at all; the average shows less than that. A few late pictures can take it above the 95th.
++  bool Stop(int32_t& aMiddle, int32_t& aHigh, int32_t& aAverage) {
++    std::lock_guard<std::mutex> lock(mLock);
++    mOn = false;
++    std::vector<int64_t> ages;
++    ages.swap(mAges);
++    if (mUnknown || ages.size() < kFewest) return false;
++    std::sort(ages.begin(), ages.end());
++    const int64_t middle = ages[(ages.size() * 50 + 99) / 100 - 1] / 10000;
++    const int64_t high = ages[(ages.size() * 95 + 99) / 100 - 1] / 10000;
++    int64_t sum = 0;
++    for (int64_t age : ages) sum += age;
++    const int64_t average = sum / static_cast<int64_t>(ages.size()) / 10000;
++    if (middle < 1 || high > 65535 || average < 1 || average > 65535) return false;
++    aMiddle = static_cast<int32_t>(middle);
++    aHigh = static_cast<int32_t>(high);
++    aAverage = static_cast<int32_t>(average);
++    return true;
++  }
++
++ private:
++  static constexpr int64_t kSecond = 1000000000;
++  static constexpr size_t kFewest = 20;
++  static constexpr size_t kMost = 60000;
++  std::atomic<bool> mOn{false};
++  std::mutex mLock;
++  std::vector<int64_t> mAges;
++  bool mUnknown = false;
++  Page mRound = Page::Skipped;
++  int64_t mPageHas = 0;
++};
++
++}  // namespace crow
++
++#endif  // BITBROWSER_POSITION_AGE_H
+diff --git a/app/src/main/cpp/moz_external_vr.h b/app/src/main/cpp/moz_external_vr.h
+index 3d9825a..1225f40 100644
+--- a/app/src/main/cpp/moz_external_vr.h
++++ b/app/src/main/cpp/moz_external_vr.h
+@@ -726,6 +726,9 @@ struct VRBrowserState {
+   VRHapticState hapticState[kVRHapticsMaxCount];
+   VRDisplayBlendMode blendMode;
+   ImmersiveXRSessionType sessionType;
++  // BitBrowser, overlapped frames: the number of the head position the engine
++  // wants next. It stays set until answered. 0: frames aren't overlapped.
++  uint64_t overlapWish;
+ 
+ #ifdef MOZILLA_INTERNAL_API
+   void Clear() { memset(this, 0, sizeof(VRBrowserState)); }
+@@ -737,6 +740,12 @@ struct VRSystemState {
+   VRDisplayState displayState;
+   VRHMDSensorState sensorState;
+   std::array<VRControllerState, kVRControllerMaxCount> controllerState;
++  // BitBrowser, overlapped frames: whether the visitor has them switched on,
++  // the last wish answered (sensorState and controllerState are that answer),
++  // and the last picture fetched from the queue.
++  bool overlapAllowed;
++  uint64_t overlapAnswered;
++  uint64_t overlapFetched;
+ };
+ static_assert(std::is_pod<VRDisplayState>::value);
+ static_assert(std::is_pod<VRHMDSensorState>::value);
+diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
+index 3fe4baa..12d9e53 100644
+--- a/app/src/main/res/layout/options_developer.xml
++++ b/app/src/main/res/layout/options_developer.xml
+@@ -85,6 +85,21 @@
+                     android:layout_height="wrap_content"
+                     app:description="@string/bitbrowser_base_layer" />
+ 
++                <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                    android:id="@+id/overlap_frames_switch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:description="@string/bitbrowser_overlap_frames" />
++
++                <TextView
++                    android:id="@+id/bitbrowser_overlap_note"
++                    style="@style/settingsDescription"
++                    android:layout_width="match_parent"
++                    android:layout_marginBottom="8dp"
++                    android:textColor="@color/fog"
++                    android:textSize="12sp"
++                    android:text="@string/bitbrowser_overlap_note" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/code_cache_switch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index b43f39a..262c8c2 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2836,6 +2836,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_world_opening" translatable="false">Opening…</string>
+     <string name="bitbrowser_world_menu_back" translatable="false">Press Menu, then Go back</string>
+     <string name="bitbrowser_world_menu_leave" translatable="false">Press Menu, then Leave VR</string>
++    <string name="bitbrowser_overlap_frames" translatable="false">Overlap frames in VR worlds</string>
++    <string name="bitbrowser_overlap_note" translatable="false">Heavy worlds may run smoother. Hands and controllers may follow a little later. It counts from the next time you enter VR.</string>
+     <string name="bitbrowser_base_layer" translatable="false">Faster drawing in VR worlds (needs a restart)</string>
+     <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
+     <string name="bitbrowser_code_cache" translatable="false">Keep compiled code between visits</string>
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 30661f5..a9424fc 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -3,6 +3,8 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++#include "OverlapFrames.h"
++#include "PositionAge.h"
+ #include "DeviceDelegateOpenXR.h"
+ #include "BitBrowserPerf.h"
+ #include "DeviceUtils.h"
+@@ -96,6 +98,22 @@ struct DeviceDelegateOpenXR::State {
+   XrTime predictedDisplayTime = 0;
+   XrPosef predictedPose = {};
+   XrPosef prevPredictedPose = {};
++  int64_t takenAt = 0;  // BitBrowser: when the newest position was read (PositionAge.h)
++
++  // BitBrowser, overlapped frames: what a picture is shown with, kept by its number.
++  struct Placed {
++    std::vector<XrView> views;
++    vrb::Matrix head = vrb::Matrix::Identity();
++    XrTime askedIn = 0;  // the round in which it was asked for
++    int64_t takenAt = 0;
++  };
++  OverlapFrames<Placed> overlap;
++  OverlapAhead overlapAhead;
++  OverlapAge overlapAge;
++  Placed shown;
++  bool overlappedRound = false;
++  XrTime roundTime = 0;
++  XrDuration roundPeriod = 0;
+   uint32_t discardedFrameIndex = 0;
+   int discardCount = 0;
+   vrb::Color clearColor;
+@@ -1304,10 +1322,35 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+   CHECK(m.session != XR_NULL_HANDLE);
+   CHECK(m.viewSpace != XR_NULL_HANDLE);
+ 
++  XrFrameState frameState{XR_TYPE_FRAME_STATE};
++  WaitAndBegin(frameState);
++  m.overlappedRound = false;
++  m.roundTime = frameState.predictedDisplayTime;
++  m.roundPeriod = frameState.predictedDisplayPeriod;
++
++  m.framePrediction = aPrediction;
++  if (aPrediction == FramePrediction::ONE_FRAME_AHEAD) {
++    m.prevPredictedDisplayTime = m.predictedDisplayTime;
++    m.prevPredictedPose = m.predictedPose;
++    m.prevViews = m.views;
++    m.predictedDisplayTime = frameState.predictedDisplayTime + frameState.predictedDisplayPeriod;
++  } else {
++    m.predictedDisplayTime = frameState.predictedDisplayTime;
++  }
++
++  mShouldRender = frameState.shouldRender;
++  if (!frameState.shouldRender)
++    return;
++
++  LocateEverything(frameState);
++}
++
++// BitBrowser: the two parts of StartFrame, moved out of it as they were.
++void
++DeviceDelegateOpenXR::WaitAndBegin(XrFrameState& frameState) {
+   // Throttle the application frame loop in order to synchronize
+   // application frame submissions with the display.
+   XrFrameWaitInfo frameWaitInfo{XR_TYPE_FRAME_WAIT_INFO};
+-  XrFrameState frameState{XR_TYPE_FRAME_STATE};
+   CHECK_XRCMD(xrWaitFrame(m.session, &frameWaitInfo, &frameState));
+ 
+   // BitBrowser: the frame rate as the runtime sees it, for the debug log (BitBrowserPerf.h).
+@@ -1323,21 +1366,11 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+   // Begin frame and select the predicted display time
+   XrFrameBeginInfo frameBeginInfo{XR_TYPE_FRAME_BEGIN_INFO};
+   CHECK_XRCMD(xrBeginFrame(m.session, &frameBeginInfo));
++}
+ 
+-  m.framePrediction = aPrediction;
+-  if (aPrediction == FramePrediction::ONE_FRAME_AHEAD) {
+-    m.prevPredictedDisplayTime = m.predictedDisplayTime;
+-    m.prevPredictedPose = m.predictedPose;
+-    m.prevViews = m.views;
+-    m.predictedDisplayTime = frameState.predictedDisplayTime + frameState.predictedDisplayPeriod;
+-  } else {
+-    m.predictedDisplayTime = frameState.predictedDisplayTime;
+-  }
+-
+-  mShouldRender = frameState.shouldRender;
+-  if (!frameState.shouldRender)
+-    return;
+-
++void
++DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
++  m.takenAt = BitBrowserPerf::Now();
+   // Query head location
+   XrSpaceLocation location {XR_TYPE_SPACE_LOCATION};
+   CHECK_XRCMD(xrLocateSpace(m.viewSpace, m.localSpace, m.predictedDisplayTime, &location));
+@@ -1463,6 +1496,52 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+   }
+ }
+ 
++bool
++DeviceDelegateOpenXR::LocateOverlapped(uint64_t aNumber) {
++  // Told not to draw, the runtime has no position: an old one must not get a new number.
++  if (!m.vrReady || !mShouldRender || m.roundTime == 0)
++    return false;
++  XrFrameState frameState{XR_TYPE_FRAME_STATE};
++  frameState.predictedDisplayTime = m.roundTime;
++  frameState.predictedDisplayPeriod = m.roundPeriod;
++  m.predictedDisplayTime = m.roundTime + m.overlapAhead.ahead(m.roundPeriod);
++  LocateEverything(frameState);
++  m.overlap.answer(aNumber, {m.views, m.cameras[0]->GetHeadTransform(), m.roundTime, m.takenAt});
++  return true;
++}
++
++void
++DeviceDelegateOpenXR::StartOverlappedFrame() {
++  mShouldRender = false;
++  if (!m.vrReady) {
++    VRB_ERROR("OpenXR StartOverlappedFrame called while not in VR mode");
++    return;
++  }
++  XrFrameState frameState{XR_TYPE_FRAME_STATE};
++  WaitAndBegin(frameState);
++  m.overlappedRound = true;
++  m.roundTime = frameState.predictedDisplayTime;
++  m.roundPeriod = frameState.predictedDisplayPeriod;
++  mShouldRender = frameState.shouldRender;
++}
++
++bool
++DeviceDelegateOpenXR::ShowOverlapped(uint64_t aNumber) {
++  const auto* placed = m.overlap.find(aNumber);
++  if (!placed)
++    return false;
++  m.shown = *placed;
++  m.overlapAhead.took(m.roundTime - m.shown.askedIn);
++  if (m.overlapAge.shown(m.roundTime, m.roundTime - m.shown.takenAt)) {
++    VRB_LOG("BitBrowser overlap: positions were %.1f ms old when shown, the oldest %.1f (%zu pictures)",
++            m.overlapAge.middle / 1e6, m.overlapAge.oldest / 1e6, m.overlapAge.pictures);
++  }
++  // The badge and notices over the world are drawn for the picture's position, not the newest.
++  m.cameras[0]->SetHeadTransform(m.shown.head);
++  m.cameras[1]->SetHeadTransform(m.shown.head);
++  return true;
++}
++
+ void
+ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
+   if (!m.vrReady) {
+@@ -1514,8 +1593,11 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+ 
+   const bool frameAhead = m.framePrediction == FramePrediction::ONE_FRAME_AHEAD;
+   const XrPosef& predictedPose = frameAhead ? m.prevPredictedPose : m.predictedPose;
+-  const XrTime displayTime = frameAhead ? m.prevPredictedDisplayTime : m.predictedDisplayTime;
+-  auto& targetViews = frameAhead ? m.prevViews : m.views;
++  // An overlapped frame has this round's time, and the place its picture was drawn for.
++  const XrTime displayTime = m.overlappedRound ? m.roundTime
++                                               : frameAhead ? m.prevPredictedDisplayTime : m.predictedDisplayTime;
++  auto& targetViews = m.overlappedRound && !m.shown.views.empty() ? m.shown.views
++                                                                  : frameAhead ? m.prevViews : m.views;
+ 
+   std::vector<const XrCompositionLayerBaseHeader*>& layers = m.frameEndLayers;
+   layers.clear();
+@@ -1550,6 +1632,15 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+       return layers.size() < std::max(1u, maxLayers);
+   };
+ 
++  // BitBrowser: how old the position is that this new picture was drawn for.
++  auto& age = PositionAge::Get();
++  if (age.On() && mShouldRender && aEndMode == FrameEndMode::APPLY && m.renderMode == device::RenderMode::Immersive &&
++      (m.overlappedRound || frameAhead)) {
++    age.Shown(m.overlappedRound ? m.shown.takenAt : age.DrawnFor(), m.roundTime, BitBrowserPerf::Now());
++  }
++  if (m.overlappedRound) age.Round(PositionAge::Page::Skipped);
++  age.RoundDone(m.takenAt);
++
+   if (!mShouldRender) {
+       submitEndFrame();
+       return;
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.h b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+index a9c1d2f..e4352fd 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.h
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+@@ -12,6 +12,8 @@
+ #include "JNIUtil.h"
+ #include <memory>
+ 
++struct XrFrameState;
++
+ class android_app;
+ namespace crow {
+ 
+@@ -47,6 +49,9 @@ public:
+   void ProcessEvents() override;
+   bool SupportsFramePrediction(FramePrediction aPrediction) const override;
+   void StartFrame(const FramePrediction aPrediction) override;
++  bool LocateOverlapped(uint64_t aNumber) override;
++  void StartOverlappedFrame() override;
++  bool ShowOverlapped(uint64_t aNumber) override;
+   void BindEye(const device::Eye aWhich) override;
+   void EndFrame(const FrameEndMode aMode) override;
+   VRLayerQuadPtr CreateLayerQuad(int32_t aWidth, int32_t aHeight,
+@@ -89,6 +94,8 @@ protected:
+   DeviceDelegateOpenXR(State& aState);
+   virtual ~DeviceDelegateOpenXR();
+ private:
++  void WaitAndBegin(XrFrameState& frameState);
++  void LocateEverything(const XrFrameState& frameState);
+   State& m;
+   VRB_NO_DEFAULTS(DeviceDelegateOpenXR)
+   void updateEyeGaze();
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
+index 28762ad..d8fe9f5 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
+@@ -44,7 +44,19 @@ public class BitBrowserLoadTest {
+                 + "\"slowed\":null,\"battery\":70,\"charging\":false,\"stale\":27,\"dropped\":null}",
+                 BitBrowserLoad.block(all, 10_000, 14_000, device()));
+         assertEquals("{\"hz\":72,\"foveationLevel\":0,\"cpuLevel\":4,\"gpuLevel\":3,\"cpuMHz\":[1651,1651],"
+-                + "\"busiestCorePct\":[63,63]}", BitBrowserLoad.vr(all, 10_000, 14_000));
++                + "\"busiestCorePct\":[63,63],\"overlapFrames\":true,\"positionAgeMs\":[4167,5556,4480]}",
++                BitBrowserLoad.vr(all, 10_000, 14_000, true, (4167L << 32) | (5556L << 16) | 4480));
++        assertNull(BitBrowserLoad.age(0));
++        assertEquals("[65535,65535,65535]", BitBrowserLoad.age(0xffff_ffff_ffffL));
++    }
++
++    @Test
++    public void saysTheOverlapSwitchOfTheSessionTested() {
++        assertEquals(true, BitBrowserLoad.overlap(true, true));
++        assertEquals(false, BitBrowserLoad.overlap(null, false));  // The test began before VR did.
++        assertEquals(true, BitBrowserLoad.overlap(true, null));  // It ended after VR.
++        assertNull(BitBrowserLoad.overlap(true, false));
++        assertNull(BitBrowserLoad.overlap(null, null));
+     }
+ 
+     @Test
+@@ -67,7 +79,7 @@ public class BitBrowserLoadTest {
+         List<BitBrowserLoad.Second> all = new ArrayList<>();
+         all.add(second(11_500, "10.20", "0.87", "492", 0));
+         assertNull(BitBrowserLoad.block(all, 10_000, 14_000, device()));
+-        assertNull(BitBrowserLoad.vr(all, 10_000, 14_000));
++        assertNull(BitBrowserLoad.vr(all, 10_000, 14_000, null, 0));
+     }
+ 
+     @Test
+-- 
+2.43.0
+
