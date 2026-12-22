@@ -13,16 +13,18 @@
 
 static_assert(crow::OverlapFrames<int>::kKept == wolvic::WvrOverlap::kKept, "both halves keep the same number");
 
-enum Fault { NONE, TAKEN_IS_FETCHED, NO_CANCEL, ONE_BEFORE, SKIP_CLEARS_ALL, OLD_POSITION, FAULTS };
+enum Fault { NONE, TAKEN_IS_FETCHED, NO_CANCEL, ONE_BEFORE, SKIP_CLEARS_ALL, OLD_POSITION, ASKED_AT_START, FAULTS };
 static const char* kNames[] = {"none", "\"taken\" said before the picture is fetched", "a round that doesn't fetch",
                                "the position before, not by number", "a skipped frame clears the one behind it",
-                               "an old position under a new number, while not drawing"};
+                               "an old position under a new number, while not drawing",
+                               "the next position asked for as the page starts"};
 
 struct Run {
   Fault fault;
   wolvic::WvrOverlap engine;
   crow::OverlapFrames<uint64_t> shell;  // the stand-in position is its own number
   std::deque<uint64_t> queue;           // each picture's own stamp
+  uint64_t wish = engine.Wish();  // what the engine has asked for
   uint64_t published = 0, taken = 0, lastStarted = 0, before = 0, now = 0;
   bool inHand = false, render = true, pageBusy = false, drawing = false, sideBySide = false;
   int shown = 0, deepest = 0;
@@ -30,15 +32,21 @@ struct Run {
 
   explicit Run(Fault aFault) : fault(aFault) {}
 
+  void ask() {
+    if (engine.MayAsk()) wish = engine.Wish();
+  }
+
   // Plays one event if it can happen now. The shell is one thread: it answers and takes only
   // while it isn't holding a round.
   bool play(int aEvent) {
     switch (aEvent) {
       case 0:  // the shell answers a wish
-        if (inHand || !shell.wanted(engine.Wish())) return false;
+        if (inHand || !shell.wanted(wish)) return false;
         // Told not to draw, the headset gives no position: the wish stays set until it does.
         if (!render && fault != OLD_POSITION) return false;
-        shell.answer(engine.Wish(), render ? engine.Wish() : now);
+        // It would only lie there until the page is done, and hands would trail.
+        if (pageBusy) wrong = "a position given before the page handed in the frame before";
+        shell.answer(wish, render ? wish : now);
         before = now;
         now = shell.answered();
         return true;
@@ -48,18 +56,21 @@ struct Run {
         if (number <= lastStarted) wrong = "a number used twice";
         lastStarted = number;
         pageBusy = true;
+        if (fault == ASKED_AT_START) wish = engine.Wish();
         sideBySide = sideBySide || drawing;
         return true;
       }
       case 2:
         if (!pageBusy) return false;
         engine.Submitted();
+        ask();
         pageBusy = false;
         drawing = true;
         return true;
       case 3:  // the page draws nothing
         if (!pageBusy) return false;
         engine.Skipped();
+        ask();
         if (fault == SKIP_CLEARS_ALL) engine.Fetched(published);
         pageBusy = false;
         return true;
@@ -70,6 +81,7 @@ struct Run {
       case 5:  // the engine copies and publishes
         if (!engine.CanCopy()) return false;
         published = engine.Copied();
+        ask();
         queue.push_back(published);
         if (static_cast<int>(queue.size()) > deepest) deepest = queue.size();
         if (queue.size() > 1) wrong = "two pictures in the queue";

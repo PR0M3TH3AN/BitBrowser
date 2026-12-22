@@ -22,6 +22,9 @@ as it always does, but hands and nearby things can trail more.
 - A position is asked for as far ahead as the last five pictures took, by their median: 1 to 6 refreshes.
 - "Fetched" is said once the picture is out of the queue; only then is the next one copied. One that isn't shown still
   leaves the queue.
+- The page's next position is asked for when it hands in a frame, not when it starts one: asked for earlier, it would
+  only age while the page works, and hands would trail more. The shell answers in the middle of a round if it must, so
+  the page doesn't wait for a whole one.
 - No position is given while the headset says not to draw.
 - The usual way comes back while a menu, a question or a loading door covers the world.
 
@@ -39,7 +42,7 @@ records made before the change, line for line:
 
 The frame loop itself (`BrowserWorld`) isn't in it: the tests call its parts in its order.
 
-With it on, the same test runs 10,000 random orders of events, five deliberate faults, and 300 visits with real
+With it on, the same test runs 10,000 random orders of events, six deliberate faults, and 300 visits with real
 threads under a thread checker.
 
 The stand-in headset also goes through 300 random visits with it on: no frame is begun twice, ended twice or left open,
@@ -49,7 +52,8 @@ and each picture is shown with its own position.
 
 `frameParts` ([headset-load.md](headset-load.md)) means something else with it on: one frame's parts still follow each
 other, but the next frame's `pageMs` runs during them, so together they can be more than `frameMs`. `pageMs` leaves
-out the wait for the last copy, `askMs` is close to 0, and `waitMs` ends when the picture has been fetched. Compare
+out the wait for the last copy, `askMs` is close to 0, and `waitMs` ends when the picture has been fetched. The
+page's wait for its next position is in none of the parts, only in `frameMs`. Compare
 only frame times, frames and refreshes between on and off.
 
 ## One evening, off then on
@@ -75,4 +79,6 @@ the page and BitPulse take that field, note which run was which.
 
 - The same scene with it on and off, the same evening: frame times, hands, and quick head movements.
 - Menus, doors and leaving VR while it's on.
+- Every ten seconds the debug log says how old the positions are when their pictures are shown: `BitBrowser overlap: a
+  picture is shown … ms after its position was asked for`. Lower is better for hands.
 - The debug log should have no `BitBrowser overlap: picture … came as number …`.

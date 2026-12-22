@@ -546,7 +546,14 @@ static std::mt19937 random_(20261222);
 static bool Chance(int aPercent) { return static_cast<int>(random_() % 100) < aPercent; }
 
 static uint64_t wish = 0;
-static std::deque<std::pair<uint64_t, float>> drawing;  // answered, and not shown yet
+struct Placed { uint64_t number; float x, head; };
+static std::deque<Placed> drawing;  // answered, and not shown yet
+static float HeadX() { return device_->GetHeadTransform().GetTranslation().x(); }
+static void Answer(int aPercent) {
+  if (drawing.size() < 2 && Chance(aPercent) && device_->LocateOverlapped(wish + 1)) {
+    drawing.push_back({++wish, PoseAt(hs.locatedAt, 0).position.x, HeadX()});
+  }
+}
 static int shown = 0;
 
 static bool Overlapped(bool aAnswers) {
@@ -557,21 +564,19 @@ static bool Overlapped(bool aAnswers) {
     return false;
   }
   const bool picture = aAnswers && !drawing.empty() && Chance(80);
-  if (drawing.size() < 2 && Chance(90)) {
-    if (device_->LocateOverlapped(++wish)) {
-      drawing.push_back({wish, PoseAt(hs.locatedAt, 0).position.x});
-    }
-  }
+  Answer(60);
   device_->StartOverlappedFrame();
   bool show = false;
-  std::pair<uint64_t, float> which;
+  Placed which;
   if (picture) {
     which = drawing.front();
     drawing.pop_front();
-    if (device_->ShouldRender()) {
-      show = device_->ShowOverlapped(which.first);
-      MUST(show, "a picture's position was forgotten");
-    }
+  }
+  Answer(60);  // a wish that came during the headset's wait, as TickOverlapped answers it
+  if (picture && device_->ShouldRender()) {
+    show = device_->ShowOverlapped(which.number);
+    MUST(show, "a picture's position was forgotten");
+    MUST(HeadX() == which.head, "the badge drawn for another position than the picture's");
   }
   if (show) Draw();
   const int before = hs.ended;
@@ -580,7 +585,7 @@ static bool Overlapped(bool aAnswers) {
   MUST(hs.endedAt == hs.now + 2 * kPeriod, "a frame ended for another round's time");
   MUST(hs.endedPicture == device_->ShouldRender(), "a frame without its picture");
   if (show) {
-    MUST(hs.endedX == which.second, "a picture shown with another's position");
+    MUST(hs.endedX == which.x, "a picture shown with another's position");
     ++shown;
   }
   return true;

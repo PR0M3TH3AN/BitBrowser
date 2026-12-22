@@ -136,6 +136,7 @@ static void visit(int aSeed) {
           overlap.Submitted();
           overlap.Drawn();
         }
+        if (overlap.MayAsk()) api.OverlapWish(overlap.Wish());
         page = false;
       }
       if (overlap.CanCopy()) {
@@ -145,14 +146,13 @@ static void visit(int aSeed) {
           queue.push_back(number);
         }
         api.OverlapOffer(number, 7, gfx::Size(3360, 1760), mozilla::gfx::VRDisplayBlendMode::Opaque,
-                         mozilla::gfx::ImmersiveXRSessionType::VR);
+                         mozilla::gfx::ImmersiveXRSessionType::VR, overlap.MayAsk() ? overlap.Wish() : 0);
       }
       if (!page && overlap.CanStart(api.get_system_state().overlapAnswered)) {
         const uint64_t number = overlap.Start();
         if (api.get_system_state().sensorState.inputFrameID != number) fail("the page got another position than its number's");
         page = true;
         ++started;
-        api.OverlapWish(overlap.Wish());
       }
     }
     api.ExitWebXR();
