@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:11:51 -0500
+Subject: [PATCH] BitBrowser: a page that goes ends only its own speed test
+ (nswp.load)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                     |  1 +
+ wolvic/bitbrowser/nswp_host.cc      | 14 +++++++----
+ wolvic/bitbrowser/nswp_host.h       |  3 +--
+ wolvic/bitbrowser/nswp_load_owner.h | 37 +++++++++++++++++++++++++++++
+ 4 files changed, 49 insertions(+), 6 deletions(-)
+ create mode 100644 wolvic/bitbrowser/nswp_load_owner.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 0d84fb6727..ea6e084c5e 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -121,6 +121,7 @@ shared_library("libcontent_native") {
+     "bitbrowser/nswp_headset.h",
+     "bitbrowser/nswp_host.cc",
+     "bitbrowser/nswp_host.h",
++    "bitbrowser/nswp_load_owner.h",
+     "bitbrowser/nswp_meter.cc",
+     "bitbrowser/nswp_meter.h",
+     "bitbrowser/nswp_scan.cc",
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index c3f5c4112c..39896c5500 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -24,6 +24,7 @@
+ #include "wolvic/bitbrowser/nswp_destination.h"
+ #include "wolvic/bitbrowser/nswp_gpu_time.h"
+ #include "wolvic/bitbrowser/nswp_headset.h"
++#include "wolvic/bitbrowser/nswp_load_owner.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+ #include "wolvic/browser/vr/wvr_frame_steps.h"
+@@ -45,6 +46,9 @@ std::map<content::GlobalRenderFrameHostId, NswpHostImpl*>& Hosts() {
+ // The page whose scan is running: one at a time, in the whole browser.
+ NswpHostImpl* g_scanning = nullptr;
+ 
++// The page whose speed test is running, likewise.
++LoadOwner g_load_owner;
++
+ // The kit refuses an arrival longer than this; a destination is far smaller.
+ constexpr size_t kMaxDestinationJson = 16 * 1024;
+ // chromium 0037: a door's card with its announcement, read only to drop the
+@@ -99,7 +103,9 @@ NswpHostImpl::~NswpHostImpl() {
+     wolvic::WolvicWebContentsDelegate::OnNswpGpuTimeGone();
+     std::move(gpu_time_pending_).Run(std::nullopt, std::string());
+   }
+-  if (load_pending_ || load_started_) {
++  // Only its own test goes with it: another page may have begun one since. A
++  // reading, or a test just ended, comes to its end by itself.
++  if (g_load_owner.End(this)) {
+     wolvic::WvrFrameSteps::Stop();
+     wolvic::WolvicWebContentsDelegate::OnNswpLoadGone();
+   }
+@@ -249,7 +255,7 @@ void NswpHostImpl::Load(const std::string& what, LoadCallback callback) {
+   const bool end = what == "end";
+   if (load_pending_ || !delegate ||
+       (!start && !step && !end && what != "now") ||
+-      ((step || end) && !load_started_) ||
++      ((step || end) && !g_load_owner.Is(this)) ||
+       !IsLoadPage(render_frame_host().GetLastCommittedURL()) ||
+       !MayAsk("load", /*need_press=*/false)) {
+     std::move(callback).Run(std::nullopt);
+@@ -265,10 +271,10 @@ void NswpHostImpl::Load(const std::string& what, LoadCallback callback) {
+   }
+   if (start) {
+     wolvic::WvrFrameSteps::Start();
+-    load_started_ = true;
++    g_load_owner.Start(this);
+   } else if (end) {
+     steps = wolvic::WvrFrameSteps::Stop();
+-    load_started_ = false;
++    g_load_owner.End(this);
+   }
+   load_pending_ = std::move(callback);
+   delegate->OnNswpLoad(
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 8c6513cfa3..3e7f9349de 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -76,9 +76,8 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   ScanCodeCallback scan_pending_;
+   // The gpuTime call this page has open.
+   GpuTimeCallback gpu_time_pending_;
+-  // The load call this page has open, and whether it began a test.
++  // The load call this page has open.
+   LoadCallback load_pending_;
+-  bool load_started_ = false;
+   content::GlobalRenderFrameHostId id_;
+ };
+ 
+diff --git a/wolvic/bitbrowser/nswp_load_owner.h b/wolvic/bitbrowser/nswp_load_owner.h
+new file mode 100644
+index 0000000000..d34609837c
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_load_owner.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0051): whose speed test is running (window.nswp.load,
++// docs/headset-load.md). There is one in the whole browser. A new one takes
++// the place of the one before, whose page then can't end it, or take it along
++// as it goes.
++
++#ifndef WOLVIC_BITBROWSER_NSWP_LOAD_OWNER_H_
++#define WOLVIC_BITBROWSER_NSWP_LOAD_OWNER_H_
++
++namespace bitbrowser {
++
++class LoadOwner {
++ public:
++  constexpr LoadOwner() = default;
++
++  void Start(const void* page) { page_ = page; }
++  bool Is(const void* page) const { return page_ == page; }
++
++  // The page ends its test, or goes. False: the test isn't its own.
++  bool End(const void* page) {
++    if (page_ != page) {
++      return false;
++    }
++    page_ = nullptr;
++    return true;
++  }
++
++ private:
++  const void* page_ = nullptr;
++};
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_LOAD_OWNER_H_
+-- 
+2.43.0
+
