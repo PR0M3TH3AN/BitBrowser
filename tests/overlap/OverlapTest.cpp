@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: MIT
+// Overlapped frames: both halves' rules, played against each other in random orders with a
+// stand-in for Android's picture queue, which hands pictures out in order, one a fetch.
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "OverlapFrames.h"
+#include "wvr_overlap.h"
+
+static_assert(crow::OverlapFrames<int>::kKept == wolvic::WvrOverlap::kKept, "both halves keep the same number");
+
+enum Fault { NONE, TAKEN_IS_FETCHED, NO_CANCEL, ONE_BEFORE, SKIP_CLEARS_ALL, FAULTS };
+static const char* kNames[] = {"none", "\"taken\" said before the picture is fetched", "a round that doesn't fetch",
+                               "the position before, not by number", "a skipped frame clears the one behind it"};
+
+struct Run {
+  Fault fault;
+  wolvic::WvrOverlap engine;
+  crow::OverlapFrames<uint64_t> shell;  // the stand-in position is its own number
+  std::deque<uint64_t> queue;           // each picture's own stamp
+  uint64_t published = 0, taken = 0, lastStarted = 0, before = 0, now = 0;
+  bool inHand = false, render = true, pageBusy = false;
+  int shown = 0, deepest = 0;
+  std::string wrong;
+
+  explicit Run(Fault aFault) : fault(aFault) {}
+
+  // Plays one event if it can happen now. The shell is one thread: it answers and takes only
+  // while it isn't holding a round.
+  bool play(int aEvent) {
+    switch (aEvent) {
+      case 0:  // the shell answers a wish
+        if (inHand || !shell.wanted(engine.Wish())) return false;
+        shell.answer(engine.Wish(), engine.Wish());
+        before = now;
+        now = shell.answered();
+        return true;
+      case 1: {  // the page starts
+        if (pageBusy || !engine.CanStart(shell.answered())) return false;
+        const uint64_t number = engine.Start();
+        if (number <= lastStarted) wrong = "a number used twice";
+        lastStarted = number;
+        pageBusy = true;
+        return true;
+      }
+      case 2:
+        if (!pageBusy) return false;
+        engine.Submitted();
+        pageBusy = false;
+        return true;
+      case 3:  // the page draws nothing
+        if (!pageBusy) return false;
+        engine.Skipped();
+        if (fault == SKIP_CLEARS_ALL) engine.Fetched(published);
+        pageBusy = false;
+        return true;
+      case 4:
+        engine.Drawn();
+        return true;
+      case 5:  // the engine copies and publishes
+        if (!engine.CanCopy()) return false;
+        published = engine.Copied();
+        queue.push_back(published);
+        if (static_cast<int>(queue.size()) > deepest) deepest = queue.size();
+        if (queue.size() > 1) wrong = "two pictures in the queue";
+        return true;
+      case 6:  // the shell hears of a picture
+        if (inHand || published == taken) return false;
+        taken = published;
+        inHand = true;
+        if (fault == TAKEN_IS_FETCHED) engine.Fetched(taken);
+        return true;
+      case 7: {  // the shell fetches it, and shows it or not
+        if (!inHand) return false;
+        inHand = false;
+        if (!render && fault == NO_CANCEL) {
+          engine.Fetched(taken);
+          return true;
+        }
+        if (queue.empty()) {
+          wrong = "nothing to fetch";
+          return true;
+        }
+        const uint64_t stamp = queue.front();
+        queue.pop_front();
+        const uint64_t* position = fault == ONE_BEFORE ? &before : shell.find(taken);
+        if (!position) {
+          wrong = "a position forgotten too early";
+        } else if (*position != stamp) {
+          wrong = "a picture shown with another's position";
+        }
+        engine.Fetched(taken);
+        if (render) ++shown;
+        return true;
+      }
+      case 8:  // the headset says not to draw for a while
+        render = !render;
+        return true;
+    }
+    return false;
+  }
+
+  // Whatever has happened, a page that goes on drawing gets a new picture shown.
+  bool goesOn() {
+    render = true;
+    const int had = shown;
+    for (int i = 0; i < 60 && shown == had; ++i) {
+      for (int event : {7, 6, 5, 4, 2, 1, 0}) {
+        play(event);
+        if (!wrong.empty()) return false;
+      }
+    }
+    return shown > had;
+  }
+};
+
+static std::string playAll(Fault aFault, int aRuns, long* aShown, bool* aOverlapped) {
+  std::mt19937 random(20261222);
+  const std::vector<int> events = {0, 0, 1, 1, 2, 2, 2, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8};
+  for (int i = 0; i < aRuns; ++i) {
+    Run run(aFault);
+    for (int step = 0; step < 1000; ++step) {
+      run.play(events[random() % events.size()]);
+      if (run.pageBusy && (run.published != run.taken || run.inHand)) *aOverlapped = true;
+      if (!run.wrong.empty()) return run.wrong;
+    }
+    if (!run.goesOn()) return run.wrong.empty() ? "it stops for good" : run.wrong;
+    *aShown += run.shown;
+  }
+  return "";
+}
+
+int main() {
+  int failed = 0;
+  for (int fault = NONE; fault < FAULTS; ++fault) {
+    long shown = 0;
+    bool overlapped = false;
+    const std::string wrong = playAll(static_cast<Fault>(fault), 10000, &shown, &overlapped);
+    const bool ok = fault == NONE ? wrong.empty() && overlapped && shown > 0 : !wrong.empty();
+    std::printf("%s fault: %s -> %s\n", ok ? "ok  " : "FAIL", kNames[fault], wrong.empty() ? "nothing wrong" : wrong.c_str());
+    if (fault == NONE) std::printf("     10000 random orders, %ld pictures shown\n", shown);
+    if (!ok) failed = 1;
+  }
+  return failed;
+}
