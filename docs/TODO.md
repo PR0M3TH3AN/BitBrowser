@@ -15,6 +15,12 @@ The line still holds ([meta-terms-checklist.md](meta-terms-checklist.md)):
 every item is generic browser work. The browser never holds a key, never draws
 a payment, never learns what BitLogin is.
 
+## 0. Starting VR
+
+- [ ] **VR from the flat page, on the headset.** 2026-12-21: pressing VR in a world left the owner on the flat page with the view following the controller. Seen on a laptop when the page is told the main pointer is a mouse; chromium 0046 says touch. Whether BitBrowser said mouse on the Quest was not measured.
+- [ ] **A VR button on the address bar,** lit when the page offers VR (`navigator.xr.offerSession`, which this Chromium lacks). The owner's ask, 2026-12-21.
+- [ ] **A start that hangs can be tried again without restarting BitBrowser.** Wolvic 0124 says it didn't start; the engine still holds the first request.
+
 ## 1. A trusted panel over the world
 
 - [x] **Milestone 1: a page-opened window as a panel over a running world.** Built 2026-11-25; hands drawn over it, input to the panel, closes on `window.close()` or Menu ([trusted-panel.md](trusted-panel.md)).

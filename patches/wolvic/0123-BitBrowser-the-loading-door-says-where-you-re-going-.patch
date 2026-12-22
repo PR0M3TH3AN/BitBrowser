@@ -1,0 +1,1084 @@
+From 67d00be003025af387b4d8d55e577bf0503294a2 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:44:29 -0500
+Subject: [PATCH] BitBrowser: the loading door says where you're going and how
+ to go back
+
+The headset never told the app that a crossing had begun, only that VR had
+ended. So after the first world the door kept the name of the world left and
+stood still, and worlds reached through a door weren't kept as recent and
+didn't say the microphone was on. It is told now, and whether the world left
+still runs behind the door.
+
+The door shows the next world's address at once, its own name once it has
+arrived, how far it has loaded, and after two seconds how to go back. Until
+the next page arrives, Go back stops the load and returns to the world left.
+
+Stopping a load did nothing in the Chromium build: the command was empty. It
+stops now, for the toolbar's stop button too, and a page that handed its door
+to nswp.navigate is answered false.
+
+Leave VR ended a page's session, but not the browser's own hold between two
+worlds, so at the loading door it did nothing. It ends the hold on the headset
+side at once, and the engine forgets the trip (chromium 0045). An exit asked
+for when VR is already over no longer waits to end the next visit.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  17 +-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  34 ++-
+ .../igalia/wolvic/browser/api/WSession.java   |   8 +
+ .../igalia/wolvic/browser/engine/Session.java |  15 ++
+ .../ui/widgets/WebXRInterstitialWidget.java   | 207 ++++++++++++++----
+ .../ui/widgets/WidgetManagerDelegate.java     |   5 +
+ .../igalia/wolvic/ui/widgets/WorldDoor.java   | 141 ++++++++++++
+ app/src/main/cpp/BrowserWorld.cpp             |  34 +++
+ app/src/main/cpp/BrowserWorld.h               |   1 +
+ app/src/main/cpp/ExternalVR.cpp               |  13 ++
+ app/src/main/cpp/ExternalVR.h                 |   4 +
+ app/src/main/cpp/VRBrowser.cpp                |  11 +
+ app/src/main/cpp/VRBrowser.h                  |   1 +
+ app/src/main/cpp/VrHold.h                     |  24 ++
+ .../main/res/layout/webxr_interstitial.xml    |  31 ++-
+ app/src/main/res/values/strings.xml           |   3 +
+ .../ui/widgets/BitBrowserWorldScreenTest.java | 104 ++++++++-
+ 17 files changed, 592 insertions(+), 61 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/WorldDoor.java
+ create mode 100644 app/src/main/cpp/VrHold.h
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 702dddb..c7ee7c7 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -299,7 +299,16 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+ 
+     @Override
+     public void stop() {
+-        // TODO: Implement
++        // BitBrowser (wolvic 0123): was empty, so nothing the browser offered could stop a load.
++        WebContents contents = isOpen() ? mTab.getActiveWebContents() : null;
++        if (contents == null || contents.isDestroyed()) {
++            return;
++        }
++        // The page left hears "navigateerror" if it was going by itself (location.assign).
++        contents.stop();
++        // A door it handed to nswp.navigate is loaded by the browser, so it hears nothing of
++        // that load: its answer is false, as when the visitor stays.
++        org.chromium.wolvic.Tab.nswpDoorDeclined(contents);
+     }
+ 
+     @Override
+@@ -354,6 +363,12 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         org.chromium.wolvic.Tab.carryNextNavigation();
+     }
+ 
++    @Override
++    public void leaveVr() {
++        WebContents contents = mTab != null ? mTab.getActiveWebContents() : null;
++        org.chromium.wolvic.Tab.leaveVr(contents == null || contents.isDestroyed() ? null : contents);
++    }
++
+     @Override
+     public void endImmersiveHold() {
+         org.chromium.wolvic.Tab.endImmersiveHold();
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 0eda624..ec706e8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1257,7 +1257,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             if (showVrMenu()) {
+                 return;
+             }
+-            queueRunnable(this::exitImmersiveNative);
++            leaveVr();
+             return;
+         }
+         if (mBackHandlers.size() > 0) {
+@@ -1289,6 +1289,18 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+     };
+ 
++    // BitBrowser (wolvic 0123): the visitor leaves VR, in a world or on the way to one. The engine
++    // forgets the trip, so the next page can't bring them back; the headset side ends VR without
++    // waiting for it. Neither uses the command that stops a load.
++    private void leaveVr() {
++        Session session = mWindows != null && mWindows.getFocusedWindow() != null
++                ? mWindows.getFocusedWindow().getSession() : null;
++        if (session != null) {
++            session.leaveVr();
++        }
++        queueRunnable(this::leaveImmersiveNative);
++    }
++
+     private void exitImmersiveSync() {
+         synchronized (mWaitLock) {
+             queueRunnable(mExitImmersive);
+@@ -1638,6 +1650,18 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    // BitBrowser (wolvic 0123): the loading door covers the world, on the way to another.
++    @Keep
++    @SuppressWarnings("unused")
++    void onWebXRCrossing(boolean aOldWorldLive) {
++        mWorldDrawn = false;
++        runOnUiThread(() -> {
++            for (WebXRListener listener: mWebXRListeners) {
++                listener.onWebXRCrossing(aOldWorldLive);
++            }
++        });
++    }
++
+     @Keep
+     @SuppressWarnings("unused")
+     void renderPointerLayer(final Surface aSurface, int color, final long aNativeCallback) {
+@@ -2408,7 +2432,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (session == null) {
+             return false;
+         }
+-        final boolean back = session.canGoBackInVr();
++        final boolean back = mWebXRInterstitial.canGoBack();
+         final boolean agents = com.igalia.wolvic.utils.BitBrowserAgents.isReady();
+         final String world = session.getCurrentUri();
+         final boolean mic = com.igalia.wolvic.utils.BitBrowserWorldPermissions.micAllowed(this, world);
+@@ -2423,7 +2447,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mVrMenu == null) {
+             mVrMenu = new com.igalia.wolvic.ui.widgets.VrMenuWidget(this);
+         }
+-        mVrMenu.open(back ? session::goBackInVr : null, () -> queueRunnable(this::exitImmersiveNative),
++        mVrMenu.open(back ? mWebXRInterstitial::goBack : null, this::leaveVr,
+                 this::openTabsInVr,
+                 mic ? () -> com.igalia.wolvic.utils.BitBrowserWorldPermissions.micOff(this, world) : null,
+                 keepable ? () -> {
+@@ -2635,7 +2659,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+         Session world = mWindows.getFocusedWindow() != null ? mWindows.getFocusedWindow().getSession() : null;
+         mVrTabs.setPrivateMode(world != null ? world.isPrivateMode() : mWindows.isInPrivateMode());
+-        mVrTabs.open(world, mWindows, () -> queueRunnable(this::exitImmersiveNative));
++        mVrTabs.open(world, mWindows, this::leaveVr);
+     }
+ 
+     // BitBrowser: settings over the world, from "Where to?".
+@@ -2679,6 +2703,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Override
+     public void setImmersivePanel(int aHandle) {
+         mImmersivePanelUp = aHandle != 0;
++        mWebXRInterstitial.setPanelUp(aHandle != 0);
+         queueRunnable(() -> setImmersivePanelNative(aHandle));
+         // The world under the panel is told it is "visible-blurred" meanwhile.
+         if (mWindows != null && mWindows.getFocusedWindow() != null
+@@ -3217,6 +3242,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void triggerHapticFeedbackNative(float aPulseDuration, float aPulseIntensity, int aControllerId);
+     private native void setTemporaryFilePath(String aPath);
+     private native void exitImmersiveNative();
++    private native void leaveImmersiveNative();
+     private native void workaroundGeckoSigAction();
+     private native void updateEnvironmentNative();
+     private native void updatePointerColorNative();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 6df4a8d..6533991 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -2655,6 +2655,14 @@ public interface WSession {
+     default void keepAwakeUnderWindow() {
+     }
+ 
++    /**
++     * BitBrowser (wolvic 0123): the visitor chose to leave VR, in a world or on the way to one. The
++     * engine forgets the trip: a page still loading opens flat, and can't bring them back into VR
++     * by itself.
++     */
++    default void leaveVr() {
++    }
++
+     /** BitBrowser (wolvic 0052): the visitor leaves the VR held between pages. */
+     default void endImmersiveHold() {
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 78fe396..d88dbb0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -840,6 +840,21 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         mState.mSession.goBack();
+     }
+ 
++    /** BitBrowser (wolvic 0123): the visitor left VR; a door they were going through opens flat. */
++    public void leaveVr() {
++        if (mState.mSession != null) {
++            mState.mSession.leaveVr();
++        }
++    }
++
++    /** BitBrowser (wolvic 0123): the page that is open is loaded again, in VR. */
++    public void reloadInVr() {
++        if (mState.mSession != null) {
++            mState.mSession.carryVrIntoNextNavigation();
++            mState.mSession.reload(WSession.LOAD_FLAGS_NONE);
++        }
++    }
++
+     public void goBack() {
+         if (isInFullScreen()) {
+             exitFullScreen();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
+index ef78e7e..e666d60 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
+@@ -172,74 +172,169 @@ public class WebXRInterstitialWidget extends UIWidget implements WidgetManagerDe
+         mSpinnerAnimation.stop();
+     }
+ 
+-    // BitBrowser (wolvic 0071): the world's name and its load, under the door.
++    // BitBrowser (wolvic 0071, 0123): where the visitor is going and how far it has loaded, under
++    // the door, and after two seconds how to go back. What it says is WorldDoor's.
++    private static final long HINT_MS = 2000;
++    private final WorldDoor mDoor = new WorldDoor();
++    private boolean mHint;
++    private boolean mCrossing;
++    private boolean mPanelUp;
++    private final Runnable mShowHint = () -> {
++        mHint = true;
++        showDoor();
++    };
+     private @androidx.annotation.Nullable com.igalia.wolvic.browser.engine.Session mWatched;
+-    private final com.igalia.wolvic.browser.api.WSession.ProgressDelegate mProgress =
+-            new com.igalia.wolvic.browser.api.WSession.ProgressDelegate() {
+-                @Override
+-                public void onProgressChange(@androidx.annotation.NonNull com.igalia.wolvic.browser.api.WSession session, int progress) {
+-                    post(() -> showLoad(progress));
+-                }
+ 
+-                @Override
+-                public void onPageStop(@androidx.annotation.NonNull com.igalia.wolvic.browser.api.WSession session, boolean success) {
+-                    post(() -> showWorld());
+-                }
+-            };
++    /** The page in VR, heard from the time VR begins: a door's address comes before its cover. */
++    private final class Watch implements com.igalia.wolvic.browser.api.WSession.ProgressDelegate,
++            com.igalia.wolvic.browser.api.WSession.NavigationDelegate,
++            com.igalia.wolvic.browser.api.WSession.ContentDelegate {
++        @Override
++        public void onProgressChange(@androidx.annotation.NonNull com.igalia.wolvic.browser.api.WSession session, int progress) {
++            mDoor.progress(progress);
++            showDoor();
++        }
++
++        @Override
++        public void onPageStop(@androidx.annotation.NonNull com.igalia.wolvic.browser.api.WSession session, boolean success) {
++            mDoor.stopped();
++            showDoor();
++        }
++
++        @Override
++        public com.igalia.wolvic.browser.api.WResult<com.igalia.wolvic.browser.api.WAllowOrDeny> onLoadRequest(
++                @androidx.annotation.NonNull com.igalia.wolvic.browser.api.WSession session,
++                @androidx.annotation.NonNull LoadRequest request) {
++            mDoor.requested(request.uri);
++            showDoor();
++            return null;
++        }
++
++        @Override
++        public void onLocationChange(@androidx.annotation.NonNull com.igalia.wolvic.browser.api.WSession session, String url) {
++            mDoor.committed(url);
++            showDoor();
++        }
++
++        @Override
++        public void onCanGoBack(@androidx.annotation.NonNull com.igalia.wolvic.browser.api.WSession session, boolean canGoBack) {
++            showDoor();
++        }
++
++        @Override
++        public void onTitleChange(@androidx.annotation.NonNull com.igalia.wolvic.browser.api.WSession session, String title) {
++            mDoor.titled(title);
++            showDoor();
++        }
++    }
++
++    private final Watch mWatch = new Watch();
++
++    private @androidx.annotation.Nullable com.igalia.wolvic.browser.engine.Session session() {
++        return mWidgetManager != null && mWidgetManager.getFocusedWindow() != null
++                ? mWidgetManager.getFocusedWindow().getSession() : null;
++    }
++
++    /** The visitor may have picked another tab since VR began. */
++    private void follow() {
++        if (session() != mWatched) {
++            watchWorld();
++        }
++    }
+ 
+     private void watchWorld() {
+-        com.igalia.wolvic.browser.engine.Session session =
+-                mWidgetManager != null && mWidgetManager.getFocusedWindow() != null
+-                        ? mWidgetManager.getFocusedWindow().getSession() : null;
+-        if (session != mWatched) {
+-            if (mWatched != null) {
+-                mWatched.removeProgressListener(mProgress);
+-            }
+-            mWatched = session;
+-            if (mWatched != null) {
+-                mWatched.addProgressListener(mProgress);
+-            }
++        unwatchWorld();
++        com.igalia.wolvic.browser.engine.Session session = session();
++        mDoor.enter(session == null ? null : session.getCurrentUri(), session == null ? null : session.getCurrentTitle());
++        mWatched = session;
++        if (mWatched != null) {
++            mWatched.addProgressListener(mWatch);
++            mWatched.addNavigationListener(mWatch);
++            mWatched.addContentListener(mWatch);
+         }
+-        showWorld();
+-        showLoad(-1);
++        waitForHint();
+     }
+ 
+     private void unwatchWorld() {
++        removeCallbacks(mShowHint);
+         if (mWatched != null) {
+-            mWatched.removeProgressListener(mProgress);
++            mWatched.removeProgressListener(mWatch);
++            mWatched.removeNavigationListener(mWatch);
++            mWatched.removeContentListener(mWatch);
+             mWatched = null;
+         }
+     }
+ 
+-    /** The page's title, or its host while it has none. */
+-    private void showWorld() {
++    private void waitForHint() {
++        removeCallbacks(mShowHint);
++        mHint = false;
++        postDelayed(mShowHint, HINT_MS);
++        showDoor();
++    }
++
++    /** Where Go back leads now, for the menu too, so the door and the menu never disagree. */
++    WorldDoor.Back back() {
++        return mDoor.back(mWatched != null && mWatched.canGoBackInVr());
++    }
++
++    /** Whether the menu can offer Go back. */
++    public boolean canGoBack() {
++        follow();
++        return back() != WorldDoor.Back.NONE;
++    }
++
++    /** Go back, from a world or from the door to one; the visitor stays in VR. */
++    public void goBack() {
++        follow();
+         if (mWatched == null) {
+-            mBinding.webxrTitle.setText("");
+             return;
+         }
+-        mBinding.webxrTitle.setText(worldName(mWatched.getCurrentTitle(), mWatched.getCurrentUri()));
++        switch (back()) {
++            case RETURN:
++                // The world left is still there: with the load stopped, it is drawn again.
++                mWatched.stop();
++                break;
++            case RELOAD:
++                mWatched.reloadInVr();
++                break;
++            case PREVIOUS:
++                mWatched.goBackInVr();
++                break;
++            default:
++                break;
++        }
+     }
+ 
+-    @androidx.annotation.VisibleForTesting
+-    static String worldName(@androidx.annotation.Nullable String title, @androidx.annotation.Nullable String uri) {
+-        if (title != null && !title.trim().isEmpty()) {
+-            return title.trim();
+-        }
+-        String host = uri == null ? null : android.net.Uri.parse(uri).getHost();
+-        return host == null ? "" : host;
++    /** A panel of the browser's is up in front, with its own words and its own way back. */
++    public void setPanelUp(boolean up) {
++        mPanelUp = up;
++        showDoor();
+     }
+ 
+-    /** "Loading 45%" while the page loads; then "Starting VR" until the world's first frame. */
+-    private void showLoad(int progress) {
+-        if (progress >= 0 && progress < 100) {
+-            mBinding.webxrProgress.setText(getContext().getString(R.string.bitbrowser_world_loading, progress));
+-        } else {
+-            mBinding.webxrProgress.setText(R.string.bitbrowser_world_starting);
++    private void showDoor() {
++        mBinding.webxrTitle.setText(mDoor.name());
++        mBinding.webxrAddress.setText(mDoor.address());
++        switch (mPanelUp ? WorldDoor.Says.NOTHING : mDoor.says()) {
++            case OPENING:
++                mBinding.webxrProgress.setText(R.string.bitbrowser_world_opening);
++                break;
++            case LOADING:
++                mBinding.webxrProgress.setText(getContext().getString(R.string.bitbrowser_world_loading, mDoor.percent()));
++                break;
++            case STARTING:
++                mBinding.webxrProgress.setText(R.string.bitbrowser_world_starting);
++                break;
++            default:
++                mBinding.webxrProgress.setText("");
+         }
++        mBinding.webxrHint.setText(!mHint || mPanelUp ? "" : getContext().getString(back() != WorldDoor.Back.NONE
++                ? R.string.bitbrowser_world_menu_back : R.string.bitbrowser_world_menu_leave));
+     }
+ 
+     @Override
+     public void onEnterWebXR() {
++        mWebXRRendering = false;
++        mCrossing = false;
+         watchWorld();
+         startAnimation();
+         if (firstEnterXR) {
+@@ -278,12 +373,28 @@ public class WebXRInterstitialWidget extends UIWidget implements WidgetManagerDe
+     @Override
+     public void onWebXRRenderStateChange(boolean aRendering) {
+         mWebXRRendering = aRendering;
+-        if (aRendering && mInterstitialDismissed) {
+-            stopAnimation();
+-        } else if (!aRendering) {
+-            // A crossing in VR: the next world is loading.
+-            watchWorld();
++        if (aRendering) {
++            removeCallbacks(mShowHint);
++            mCrossing = false;
++            mDoor.drawn();
++            if (mInterstitialDismissed) {
++                stopAnimation();
++            }
++        }
++    }
++
++    @Override
++    public void onWebXRCrossing(boolean aOldWorldLive) {
++        // The first word of a crossing covers the world; the next says the world left has gone.
++        if (mWebXRRendering || !mCrossing) {
++            mCrossing = true;
++            mWebXRRendering = false;
++            follow();
++            mDoor.cross();
+             startAnimation();
++            waitForHint();
+         }
++        mDoor.oldWorldLive(aOldWorldLive);
++        showDoor();
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 509e112..664866a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -34,6 +34,11 @@ public interface WidgetManagerDelegate {
+         void onExitWebXR();
+         void onDismissWebXRInterstitial();
+         void onWebXRRenderStateChange(boolean aRendering);
++        /**
++         * BitBrowser (wolvic 0123): the browser's loading door covers the world: the visitor is on
++         * the way to another. Again when the world left stops running behind it.
++         */
++        default void onWebXRCrossing(boolean aOldWorldLive) {}
+     }
+ 
+     interface EyeTrackingCallback {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorldDoor.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorldDoor.java
+new file mode 100644
+index 0000000..59e56dd
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorldDoor.java
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.ui.widgets;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser (wolvic 0123): what the loading door says while a world opens in VR, and where Go back
++ * leads meanwhile. Only the state; WebXRInterstitialWidget draws it.
++ *
++ * The address is the browser's own to say, so it is there at once and always. A name is the page's
++ * own words, so it comes only from the page that has arrived, and never stands without the address.
++ */
++final class WorldDoor {
++    enum Says { NOTHING, OPENING, LOADING, STARTING }
++    /** RETURN: stop the load, and the world left is still running. RELOAD: it ended its own VR
++     * before going, so it is loaded again. PREVIOUS: the page before this one. */
++    enum Back { RETURN, RELOAD, PREVIOUS, NONE }
++
++    private String mHere;
++    private String mGoing;
++    private String mTitle;
++    private int mProgress = 100;
++    private boolean mCrossing;
++    private boolean mArrived;
++    private boolean mOldWorldLive;
++
++    /** VR begins with the page that is open. */
++    void enter(@Nullable String uri, @Nullable String title) {
++        mHere = uri;
++        mTitle = title;
++        mGoing = null;
++        mProgress = 100;
++        mCrossing = false;
++        mArrived = true;
++        mOldWorldLive = false;
++    }
++
++    /** The world in view is covered: the visitor is on the way to another. */
++    void cross() {
++        mCrossing = true;
++        mArrived = false;
++    }
++
++    /** Whether the world left still runs behind the cover: nothing has replaced it yet. */
++    void oldWorldLive(boolean live) {
++        mOldWorldLive = live;
++    }
++
++    /** A world is drawn again: the next one, or the one left after all. */
++    void drawn() {
++        mCrossing = false;
++        mArrived = true;
++        mOldWorldLive = false;
++    }
++
++    void requested(@Nullable String uri) {
++        if (uri != null && !page(uri).equals(page(mHere))) {
++            mGoing = uri;
++        }
++    }
++
++    void committed(@Nullable String uri) {
++        if (mGoing != null || !page(uri).equals(page(mHere))) {
++            mTitle = null;
++            mProgress = 0;
++            mArrived = true;
++        }
++        mHere = uri;
++        mGoing = null;
++    }
++
++    void titled(@Nullable String title) {
++        mTitle = title;
++    }
++
++    void progress(int percent) {
++        if (mGoing != null || mOldWorldLive) {
++            return;  // The next server hasn't answered: nothing of the next page has loaded.
++        }
++        mProgress = percent;
++        mArrived = true;
++    }
++
++    /** Nothing loads any more: the page is whole, or the load was stopped. */
++    void stopped() {
++        mGoing = null;
++        mProgress = 100;
++    }
++
++    @NonNull String address() {
++        return host(mGoing != null ? mGoing : mHere);
++    }
++
++    @NonNull String name() {
++        String title = mGoing != null || mTitle == null ? "" : mTitle.trim();
++        // A page with no title is given its address as one.
++        return title.contains("://") || title.equals(address()) ? "" : title;
++    }
++
++    @NonNull Says says() {
++        if (mGoing != null || mOldWorldLive) {
++            return Says.OPENING;
++        }
++        if (mCrossing && !mArrived) {
++            return Says.NOTHING;  // The world ended its own VR and has gone nowhere yet.
++        }
++        return mProgress < 100 ? Says.LOADING : Says.STARTING;
++    }
++
++    int percent() {
++        return mProgress;
++    }
++
++    @NonNull Back back(boolean canGoBack) {
++        if (mOldWorldLive) {
++            return Back.RETURN;
++        }
++        if (mCrossing && mGoing != null) {
++            return Back.RELOAD;
++        }
++        return canGoBack ? Back.PREVIOUS : Back.NONE;
++    }
++
++    private static String page(@Nullable String uri) {
++        if (uri == null) {
++            return "";
++        }
++        int hash = uri.indexOf('#');
++        return hash < 0 ? uri : uri.substring(0, hash);
++    }
++
++    /** The site, with its port when it has one of its own; "" for anything but a web page. */
++    static @NonNull String host(@Nullable String uri) {
++        if (uri == null || !(uri.startsWith("https://") || uri.startsWith("http://"))) {
++            return "";
++        }
++        String site = android.net.Uri.parse(uri).getEncodedAuthority();
++        return site == null ? "" : site.substring(site.lastIndexOf('@') + 1);
++    }
++}
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index a784fbe..2de0e81 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -218,6 +218,9 @@ struct BrowserWorld::State {
+   WebXRInterstialState webXRInterstialState;
+   vrb::Matrix widgetsYaw;
+   bool wasWebXRRendering = false;
++  // BitBrowser: what the app was last told of the world left behind the cover:
++  // running (1), gone (0), or no crossing (-1).
++  int crossingSaid = -1;
+   CarryFrame carry;
+   DoorTimer door;
+   // BitBrowser (wolvic 0077): while BitLogin's pairing is up, no hand or controller models (the
+@@ -355,6 +358,8 @@ BrowserWorld::State::CheckExitImmersive() {
+     exitImmersiveRequested = false;
+     return true;
+   }
++  // BitBrowser: already out of VR. Kept, the request would end the next visit as it began.
++  exitImmersiveRequested = false;
+   return false;
+ }
+ 
+@@ -1411,6 +1416,8 @@ BrowserWorld::StartFrame() {
+   if (!m.externalVR->IsPresenting()) {
+     m.carry.reset();
+     m.door.reset();
++    m.crossingSaid = -1;
++    m.wasWebXRRendering = false;
+   } else if (BitBrowserPerf::Wanted()) {
+     // Read before anything hides the controllers from the page.
+     bool trigger = false;
+@@ -1917,6 +1924,15 @@ BrowserWorld::ExitImmersive() {
+   m.exitImmersiveRequested = true;
+ }
+ 
++// BitBrowser (wolvic 0123): the visitor chose to leave VR, in a world or on the way to one.
++// ExitImmersive alone ends a page's session, and on the way there may be none.
++void
++BrowserWorld::LeaveImmersive() {
++  ASSERT_ON_RENDER_THREAD();
++  m.externalVR->ReleaseHold();
++  m.exitImmersiveRequested = true;
++}
++
+ bool
+ isFrontFacingVRProjection(VRVideo::VRVideoProjection projection){
+   switch (projection) {
+@@ -2240,6 +2256,19 @@ BrowserWorld::TickImmersive() {
+   bool aDiscardFrame = !m.externalVR->WaitFrameResult(m.carry.owner() == CarryFrame::Owner::Cover);
+   observeCarry(); // a transition can start while waiting
+   const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
++  if (covering) {
++    // The loading door has the view: the next frame of a world is news again.
++    // Once the world left is gone, a live session is the next world's, starting.
++    const int live = m.crossingSaid != 0 && m.externalVR->IsPageSessionLive() &&
++                     m.externalVR->GetVRState() == ExternalVR::VRState::LinkTraversal ? 1 : 0;
++    if (m.crossingSaid != live) {
++      m.crossingSaid = live;
++      m.wasWebXRRendering = false;
++      VRBrowser::OnWebXRCrossing(live == 1);
++    }
++  } else {
++    m.crossingSaid = -1;
++  }
+   m.externalVR->GetFrameResult(surfaceHandle, textureWidth, textureHeight, leftEye, rightEye);
+   ExternalVR::VRState state = m.externalVR->GetVRState();
+   if (supportsFrameAhead) {
+@@ -2596,6 +2625,11 @@ JNI_METHOD(void, exitImmersiveNative)
+   crow::BrowserWorld::Instance().ExitImmersive();
+ }
+ 
++JNI_METHOD(void, leaveImmersiveNative)
++(JNIEnv*, jobject) {
++  crow::BrowserWorld::Instance().LeaveImmersive();
++}
++
+ JNI_METHOD(void, workaroundGeckoSigAction)
+ (JNIEnv*, jobject) {
+   if (putenv(strdup("MOZ_DISABLE_SIG_HANDLER=1")) == 0) {
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index d0e25c7..a8c52f2 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -68,6 +68,7 @@ public:
+   void LayoutWidget(int32_t aHandle);
+   void SetBrightness(const float aBrightness);
+   void ExitImmersive();
++  void LeaveImmersive();
+   void ShowVRVideo(const int aWindowHandle, const int aVideoProjection);
+   void HideVRVideo();
+   void SetControllersVisible(const bool aVisible);
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 58f3f60..8edd411 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "ExternalVR.h"
++#include "VrHold.h"
+ #include "VRBrowser.h"
+ 
+ #include "vrb/Matrix.h"
+@@ -138,6 +139,7 @@ struct ExternalVR::State {
+   bool firstPresentingFrame = false;
+   bool compositorEnabled = true;
+   bool waitingForExit = false;
++  VrHold hold;
+ 
+   State() {
+     pthread_mutex_init(&data.systemMutex, nullptr);
+@@ -187,6 +189,7 @@ struct ExternalVR::State {
+   void PullBrowserStateWhileLocked() {
+     const bool wasPresenting = IsPresenting();
+     memcpy(&browser, sourceBrowserState, sizeof(mozilla::gfx::VRBrowserState));
++    browser.navigationTransitionActive = hold.holds(browser.navigationTransitionActive);
+ 
+ 
+     if ((!wasPresenting && IsPresenting()) || browser.navigationTransitionActive) {
+@@ -484,6 +487,11 @@ ExternalVR::IsPresenting() const {
+   return m.IsPresenting();
+ }
+ 
++bool
++ExternalVR::IsPageSessionLive() const {
++  return m.browser.presentationActive;
++}
++
+ uint16_t
+ ExternalVR::GetControllerCapabilityFlags(device::CapabilityFlags aFlags) {
+   uint16_t result = 0;
+@@ -734,6 +742,11 @@ ExternalVR::OnResume() {
+   PushSystemState();
+ }
+ 
++void
++ExternalVR::ReleaseHold() {
++  m.hold.release();
++}
++
+ void
+ ExternalVR::StopPresenting() {
+   m.system.displayState.presentingGeneration++;
+diff --git a/app/src/main/cpp/ExternalVR.h b/app/src/main/cpp/ExternalVR.h
+index e489a98..19e7015 100644
+--- a/app/src/main/cpp/ExternalVR.h
++++ b/app/src/main/cpp/ExternalVR.h
+@@ -56,6 +56,8 @@ public:
+   void PullBrowserState();
+   void SetCompositorEnabled(bool aEnabled);
+   bool IsPresenting() const;
++  // BitBrowser: a page holds a session, whether or not a crossing covers it.
++  bool IsPageSessionLive() const;
+   VRState GetVRState() const;
+   void PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<Controller>& aControllers, const double aTimestamp);
+   bool WaitFrameResult(bool aCover = false);
+@@ -67,6 +69,8 @@ public:
+                       device::EyeRect& aRightEye) const;
+   void SetHapticState(ControllerContainerPtr aControllerContainer) const;
+   void StopPresenting();
++  // BitBrowser: the visitor leaves VR: the hold between two worlds ends here, now.
++  void ReleaseHold();
+   void SetSourceBrowser(VRBrowserType aBrowser);
+   void OnPause();
+   void OnResume();
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index 69b4d02..fc25b33 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -43,6 +43,8 @@ const char* const kOnRoomWindowMovedName = "onRoomWindowMoved";
+ const char* const kOnRoomWindowMovedSignature = "(FF)V";
+ const char* const kOnWebXRRenderStateChangeName = "onWebXRRenderStateChange";
+ const char* const kOnWebXRRenderStateChangeSignature = "(Z)V";
++const char* const kOnWebXRCrossingName = "onWebXRCrossing";
++const char* const kOnWebXRCrossingSignature = "(Z)V";
+ const char* const kRenderPointerLayerName = "renderPointerLayer";
+ const char* const kRenderPointerLayerSignature = "(Landroid/view/Surface;IJ)V";
+ const char* const kGetStorageAbsolutePathName = "getStorageAbsolutePath";
+@@ -102,6 +104,7 @@ jmethodID sOnExitWebXR = nullptr;
+ jmethodID sOnDismissWebXRInterstitial = nullptr;
+ jmethodID sHandleImmersivePanelDismiss = nullptr;
+ jmethodID sOnWebXRRenderStateChange = nullptr;
++jmethodID sOnWebXRCrossing = nullptr;
+ jmethodID sOnRoomWindowMoved = nullptr;
+ jmethodID sRenderPointerLayer = nullptr;
+ jmethodID sGetStorageAbsolutePath = nullptr;
+@@ -158,6 +161,7 @@ VRBrowser::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+   sOnDismissWebXRInterstitial = FindJNIMethodID(sEnv, sBrowserClass, kOnDismissWebXRInterstitialName, kOnDismissWebXRInterstitialSignature);
+   sHandleImmersivePanelDismiss = FindJNIMethodID(sEnv, sBrowserClass, kHandleImmersivePanelDismissName, kHandleImmersivePanelDismissSignature);
+   sOnWebXRRenderStateChange = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRRenderStateChangeName, kOnWebXRRenderStateChangeSignature);
++  sOnWebXRCrossing = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRCrossingName, kOnWebXRCrossingSignature);
+   sOnRoomWindowMoved = FindJNIMethodID(sEnv, sBrowserClass, kOnRoomWindowMovedName, kOnRoomWindowMovedSignature);
+   sRenderPointerLayer = FindJNIMethodID(sEnv, sBrowserClass, kRenderPointerLayerName, kRenderPointerLayerSignature);
+   sGetStorageAbsolutePath = FindJNIMethodID(sEnv, sBrowserClass, kGetStorageAbsolutePathName, kGetStorageAbsolutePathSignature);
+@@ -214,6 +218,7 @@ VRBrowser::ShutdownJava() {
+   sOnDismissWebXRInterstitial = nullptr;
+   sHandleImmersivePanelDismiss = nullptr;
+   sOnWebXRRenderStateChange = nullptr;
++  sOnWebXRCrossing = nullptr;
+   sOnRoomWindowMoved = nullptr;
+   sRenderPointerLayer = nullptr;
+   sGetStorageAbsolutePath = nullptr;
+@@ -350,6 +355,12 @@ void VRBrowser::OnWebXRRenderStateChange(const bool aRendering) {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::OnWebXRCrossing(const bool aOldWorldLive) {
++  if (!ValidateMethodID(sEnv, sActivity, sOnWebXRCrossing, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sOnWebXRCrossing, (jboolean) aOldWorldLive);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void
+ VRBrowser::RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback) {
+   if (!ValidateMethodID(sEnv, sActivity, sRenderPointerLayer, __FUNCTION__)) { return; }
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index 894e24d..a1c773a 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -34,6 +34,7 @@ void OnExitWebXR(const std::function<void()>& aCallback);
+ void OnDismissWebXRInterstitial();
+ void HandleImmersivePanelDismiss();
+ void OnWebXRRenderStateChange(const bool aRendering);
++void OnWebXRCrossing(const bool aOldWorldLive);
+ void OnRoomWindowMoved(const float aYaw, const float aPitch);
+ void RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback);
+ std::string GetStorageAbsolutePath(const std::string& aRelativePath);
+diff --git a/app/src/main/cpp/VrHold.h b/app/src/main/cpp/VrHold.h
+new file mode 100644
+index 0000000..03522ff
+--- /dev/null
++++ b/app/src/main/cpp/VrHold.h
+@@ -0,0 +1,24 @@
++// SPDX-License-Identifier: MIT
++#ifndef BITBROWSER_VR_HOLD_H
++#define BITBROWSER_VR_HOLD_H
++
++namespace crow {
++
++// BitBrowser (wolvic 0123): the engine's hold, which keeps the visitor in VR between two worlds.
++// Once the visitor has chosen to leave, it no longer counts here, whether or not the engine has
++// let go: leaving waits for nobody. The next hold counts again, after this one was seen to end.
++struct VrHold {
++  bool released = false;
++
++  void release() { released = true; }
++
++  // What the engine says now, and whether it keeps the visitor in VR.
++  bool holds(bool engineHolds) {
++    if (!engineHolds) released = false;
++    return engineHolds && !released;
++  }
++};
++
++}  // namespace crow
++
++#endif  // BITBROWSER_VR_HOLD_H
+diff --git a/app/src/main/res/layout/webxr_interstitial.xml b/app/src/main/res/layout/webxr_interstitial.xml
+index 769c43e..e358701 100644
+--- a/app/src/main/res/layout/webxr_interstitial.xml
++++ b/app/src/main/res/layout/webxr_interstitial.xml
+@@ -35,23 +35,50 @@
+             android:layout_width="220dp"
+             android:layout_height="wrap_content"
+             android:ellipsize="end"
+-            android:maxLines="2"
+-            android:minLines="2"
++            android:gravity="bottom|center_horizontal"
++            android:lines="2"
+             android:textAlignment="center"
+             android:textColor="#e8fdff"
+             android:textSize="14sp"
+             android:textStyle="bold" />
+ 
++        <!-- The browser's own words, whatever the page calls itself. Cut at the start, so the
++             part that says whose site it is stays. -->
++        <TextView
++            android:id="@+id/webxrAddress"
++            app:visibleGone="@{!showHowTo}"
++            android:layout_width="220dp"
++            android:layout_height="wrap_content"
++            android:ellipsize="start"
++            android:singleLine="true"
++            android:gravity="center_horizontal"
++            android:textAlignment="center"
++            android:textColor="@color/bb_settings_soft"
++            android:textSize="12sp" />
++
+         <TextView
+             android:id="@+id/webxrProgress"
+             app:visibleGone="@{!showHowTo}"
+             android:layout_width="220dp"
+             android:layout_height="wrap_content"
+             android:lines="1"
++            android:gravity="center_horizontal"
+             android:textAlignment="center"
+             android:textColor="#37e6ff"
+             android:textSize="12sp" />
+ 
++        <TextView
++            android:id="@+id/webxrHint"
++            app:visibleGone="@{!showHowTo}"
++            android:layout_width="220dp"
++            android:layout_height="wrap_content"
++            android:layout_marginTop="6dp"
++            android:lines="1"
++            android:gravity="center_horizontal"
++            android:textAlignment="center"
++            android:textColor="@color/bb_settings_soft"
++            android:textSize="12sp" />
++
+         <TextView
+             tools:visibility="visible"
+             app:visibleGone="@{showHowTo}"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 1cd0cd2..a4e2645 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2827,6 +2827,9 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_agents" translatable="false">Agents</string>
+     <string name="bitbrowser_world_loading" translatable="false">Loading %1$d%%</string>
+     <string name="bitbrowser_world_starting" translatable="false">Starting VR…</string>
++    <string name="bitbrowser_world_opening" translatable="false">Opening…</string>
++    <string name="bitbrowser_world_menu_back" translatable="false">Press Menu, then Go back</string>
++    <string name="bitbrowser_world_menu_leave" translatable="false">Press Menu, then Leave VR</string>
+     <string name="bitbrowser_base_layer" translatable="false">Faster drawing in VR worlds (needs a restart)</string>
+     <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
+     <string name="bitbrowser_code_cache" translatable="false">Keep compiled code between visits</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitBrowserWorldScreenTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitBrowserWorldScreenTest.java
+index 9687bf1..8defe69 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitBrowserWorldScreenTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitBrowserWorldScreenTest.java
+@@ -14,13 +14,105 @@ import org.robolectric.annotation.Config;
+ @Config(application = VRBrowserApplication.class)
+ public class BitBrowserWorldScreenTest {
+ 
++    private static WorldDoor inTheGrove() {
++        WorldDoor door = new WorldDoor();
++        door.enter("https://grove.example/", " The Grove ");
++        door.drawn();
++        return door;
++    }
++
++    private static void says(WorldDoor door, String name, String address, WorldDoor.Says says, WorldDoor.Back back) {
++        assertEquals(name, door.name());
++        assertEquals(address, door.address());
++        assertEquals(says, door.says());
++        assertEquals(back, door.back(true));
++    }
++
++    @Test
++    public void aSlowServerIsNamedByItsAddressAndGoBackReturns() {
++        WorldDoor door = inTheGrove();
++        door.requested("https://forge.example/world?x=1#nswp=abc");
++        door.cross();
++        door.oldWorldLive(true);
++        says(door, "", "forge.example", WorldDoor.Says.OPENING, WorldDoor.Back.RETURN);
++        // The browser reports a little progress before any answer: still not the next page's.
++        door.progress(10);
++        assertEquals(WorldDoor.Says.OPENING, door.says());
++        // Stopped: the world left is drawn again.
++        door.stopped();
++        door.drawn();
++        says(door, "The Grove", "grove.example", WorldDoor.Says.STARTING, WorldDoor.Back.PREVIOUS);
++    }
++
++    @Test
++    public void aSlowPageShowsItsOwnNameOnceItHasArrived() {
++        WorldDoor door = inTheGrove();
++        door.requested("https://forge.example/");
++        door.cross();
++        door.oldWorldLive(true);
++        door.committed("https://forge.example/");
++        door.oldWorldLive(false);
++        says(door, "", "forge.example", WorldDoor.Says.LOADING, WorldDoor.Back.PREVIOUS);
++        door.titled("Bank of Elsewhere");
++        door.progress(45);
++        says(door, "Bank of Elsewhere", "forge.example", WorldDoor.Says.LOADING, WorldDoor.Back.PREVIOUS);
++        assertEquals(45, door.percent());
++        door.stopped();
++        assertEquals(WorldDoor.Says.STARTING, door.says());
++        assertEquals(WorldDoor.Back.NONE, door.back(false));
++    }
++
++    @Test
++    public void aRedirectIsNamedByWhereItEnded() {
++        WorldDoor door = inTheGrove();
++        door.requested("https://short.example/a");
++        door.cross();
++        door.committed("https://forge.example/");
++        assertEquals("forge.example", door.address());
++    }
++
++    @Test
++    public void aWorldThatEndedItsOwnVrIsLoadedAgain() {
++        WorldDoor door = inTheGrove();
++        door.cross();
++        door.oldWorldLive(false);
++        assertEquals(WorldDoor.Says.NOTHING, door.says());
++        door.requested("https://forge.example/");
++        says(door, "", "forge.example", WorldDoor.Says.OPENING, WorldDoor.Back.RELOAD);
++    }
++
++    @Test
++    public void aWorldInAFrameReturnsToo() {
++        // BitPortal's shell: only the frame moves, so the page itself asks for nothing.
++        WorldDoor door = inTheGrove();
++        door.cross();
++        door.oldWorldLive(true);
++        assertEquals(WorldDoor.Says.OPENING, door.says());
++        assertEquals(WorldDoor.Back.RETURN, door.back(false));
++        door.oldWorldLive(false);
++        door.progress(30);
++        assertEquals(WorldDoor.Says.LOADING, door.says());
++    }
++
++    @Test
++    public void aMoveWithinThePageIsNoDoor() {
++        WorldDoor door = inTheGrove();
++        door.requested("https://grove.example/#clearing");
++        door.committed("https://grove.example/#clearing");
++        says(door, "The Grove", "grove.example", WorldDoor.Says.STARTING, WorldDoor.Back.PREVIOUS);
++    }
++
+     @Test
+-    public void theLoadingScreenNamesTheWorldOrItsHost() {
+-        assertEquals("The Grove", WebXRInterstitialWidget.worldName("  The Grove ", "https://grove.example/"));
+-        assertEquals("grove.example", WebXRInterstitialWidget.worldName("", "https://grove.example/a?b"));
+-        assertEquals("grove.example", WebXRInterstitialWidget.worldName(null, "https://grove.example/"));
+-        assertEquals("", WebXRInterstitialWidget.worldName(null, null));
+-        assertEquals("", WebXRInterstitialWidget.worldName(" ", "about:blank"));
++    public void anAddressIsTheSiteAlone() {
++        assertEquals("grove.example:8443", WorldDoor.host("https://good.example@grove.example:8443/a?b"));
++        assertEquals("", WorldDoor.host("about:blank"));
++        assertEquals("", WorldDoor.host(null));
++        // A page with no title is given its address as one: said once.
++        WorldDoor door = new WorldDoor();
++        door.enter("https://grove.example/a", "https://grove.example/a");
++        assertEquals("", door.name());
++        door.titled("grove.example");
++        assertEquals("", door.name());
+     }
+ 
+     @Test
+-- 
+2.43.0
+
