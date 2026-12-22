@@ -21,6 +21,8 @@ a payment, never learns what BitLogin is.
 - [ ] **A VR button on the address bar,** lit when the page offers VR (`navigator.xr.offerSession`, which this Chromium lacks). The owner's ask, 2026-12-21.
 - [ ] **A start that hangs can be tried again without restarting BitBrowser.** Wolvic 0124 says it didn't start; the engine still holds the first request.
 
+- [ ] **A voice message in Agents, on the headset.** 2026-12-21: BitBrowser "crashes" when the owner leaves one. From the code: the microphone question opened behind the Agents menu, which then took no presses. Wolvic 0125 puts it in front. Whether the engine also crashed isn't known; About & help > Last crash will say.
+
 ## 1. A trusted panel over the world
 
 - [x] **Milestone 1: a page-opened window as a panel over a running world.** Built 2026-11-25; hands drawn over it, input to the panel, closes on `window.close()` or Menu ([trusted-panel.md](trusted-panel.md)).
