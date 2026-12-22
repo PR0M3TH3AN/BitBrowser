@@ -24,8 +24,8 @@ and `nswp.can("load")` is `false`. The browser checks the address again. A
 sign-in, approval or checkout screen simply doesn't ask.
 
 One `load` call at a time, and one test at a time (`nswp.gpuTime` is separate, and may run during a test): a new `"start"` takes the place of
-the one before. A page that goes takes its test with it. `null` is the answer to
-`"end"` without a start, to `"now"` too soon, and to anything else.
+the one before, in any tab. A page that goes takes its own test with it, and no other's (chromium 0051). `null` is the answer to
+`"end"` without a start or after another page's, to `"now"` too soon, and to anything else.
 
 **A test with parts**, such as a load that rises every five seconds: call
 `"step"` as each part ends. It answers at once with `{frameParts}` for the frames
@@ -107,7 +107,7 @@ of a frame are timed only during a test. Nothing is kept, logged or sent: the pa
 answer.
 
 `sh tests/steps/test.sh <patched chromium/src>` checks the parts of a frame, and
-`sh tests/headset/test.sh` the headset's name.
+`sh tests/headset/test.sh` the headset's name, and `sh tests/load/test.sh` whose test it is.
 
 ## To check on a Quest
 
