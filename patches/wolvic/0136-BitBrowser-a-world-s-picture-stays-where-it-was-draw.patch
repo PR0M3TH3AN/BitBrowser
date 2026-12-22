@@ -1,0 +1,182 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 03:06:27 -0500
+Subject: [PATCH] BitBrowser: a world's picture stays where it was drawn for
+ when the page is late
+
+After a stall of more than 250 ms the shell showed the last picture again with a newer head position,
+so the held view jumped with the head; the first picture after it had the wrong place too.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp           |  1 +
+ app/src/main/cpp/DeviceDelegate.h           |  3 ++
+ app/src/main/cpp/PositionAge.h              |  3 ++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp | 40 ++++++++++++++++++++-
+ app/src/openxr/cpp/DeviceDelegateOpenXR.h   |  1 +
+ 5 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 1d7e41a..ecbb3e7 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -2403,6 +2403,7 @@ BrowserWorld::TickImmersive() {
+   }
+   if (state == ExternalVR::VRState::Rendering) {
+     if (!aDiscardFrame) {
++      m.device->PlaceForPagePicture();
+       if (textureWidth > 0 && textureHeight > 0) {
+         m.device->SetImmersiveSize((uint32_t) textureWidth/2, (uint32_t) textureHeight);
+         m.blitter->SetSourceSize(textureWidth, textureHeight);
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index 76ea7ea..5d8fed4 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -100,6 +100,9 @@ public:
+   virtual bool LocateOverlapped(uint64_t aNumber) { return false; }
+   virtual void StartOverlappedFrame() {}
+   virtual bool ShowOverlapped(uint64_t aNumber) { return false; }
++  // BitBrowser, today's way: this round draws the page's new picture. The cameras and the picture
++  // go where it was drawn for. After StartFrame, and after the newest position has gone out.
++  virtual void PlaceForPagePicture() {}
+   virtual void EndFrame(const FrameEndMode aMode = FrameEndMode::APPLY) = 0;
+   virtual bool IsInGazeMode() const { return false; };
+   virtual int32_t GazeModeIndex() const { return -1; };
+diff --git a/app/src/main/cpp/PositionAge.h b/app/src/main/cpp/PositionAge.h
+index 8142fd3..76b8601 100644
+--- a/app/src/main/cpp/PositionAge.h
++++ b/app/src/main/cpp/PositionAge.h
+@@ -44,6 +44,9 @@ class PositionAge {
+     if (mRound == Page::Skipped) mPageHas = 0;
+   }
+ 
++  // The page goes on with the newest position. A late one still holds an older.
++  bool PageGoesOn() const { return mRound != Page::Late; }
++
+   bool On() const { return mOn.load(std::memory_order_relaxed); }
+ 
+   // A new picture is handed over. One shown again isn't new.
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index a9424fc..3e6d564 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -112,6 +112,14 @@ struct DeviceDelegateOpenXR::State {
+   OverlapAge overlapAge;
+   Placed shown;
+   bool overlappedRound = false;
++
++  // BitBrowser, today's way: a picture is shown where it was drawn for, however late it comes.
++  Placed page;                 // the position the page holds, and draws its next picture for
++  bool pageTook = false;       // the newest position is the one the page goes on with
++  vrb::Matrix newestHead = vrb::Matrix::Identity();
++  bool pagePicture = false;    // this round draws the page's new picture
++  bool drew = false;           // this round draws a picture of any kind
++  std::vector<XrView> drawnFor;  // of the last picture drawn, which is shown again if none comes
+   XrTime roundTime = 0;
+   XrDuration roundPeriod = 0;
+   uint32_t discardedFrameIndex = 0;
+@@ -1107,6 +1115,9 @@ DeviceDelegateOpenXR::SetRenderMode(const device::RenderMode aMode) {
+     return;
+   }
+   m.renderMode = aMode;
++  m.page.views.clear();
++  m.pageTook = false;
++  m.drawnFor.clear();
+   vrb::RenderContextPtr render = m.context.lock();
+   for (OpenXRSwapChainPtr& eyeSwapchain: m.eyeSwapChains) {
+     XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo();
+@@ -1324,7 +1335,14 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+ 
+   XrFrameState frameState{XR_TYPE_FRAME_STATE};
+   WaitAndBegin(frameState);
++  if (m.pageTook) {
++    m.page.views = m.views;
++    m.page.head = m.newestHead;
++    m.pageTook = false;
++  }
+   m.overlappedRound = false;
++  m.pagePicture = false;
++  m.drew = false;
+   m.roundTime = frameState.predictedDisplayTime;
+   m.roundPeriod = frameState.predictedDisplayPeriod;
+ 
+@@ -1391,6 +1409,7 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+     head.TranslateInPlace(kAverageHeight);
+   }
+ 
++  m.newestHead = head;
+   m.cameras[0]->SetHeadTransform(head);
+   m.cameras[1]->SetHeadTransform(head);
+ 
+@@ -1520,6 +1539,8 @@ DeviceDelegateOpenXR::StartOverlappedFrame() {
+   XrFrameState frameState{XR_TYPE_FRAME_STATE};
+   WaitAndBegin(frameState);
+   m.overlappedRound = true;
++  m.pagePicture = false;
++  m.drew = false;
+   m.roundTime = frameState.predictedDisplayTime;
+   m.roundPeriod = frameState.predictedDisplayPeriod;
+   mShouldRender = frameState.shouldRender;
+@@ -1542,6 +1563,16 @@ DeviceDelegateOpenXR::ShowOverlapped(uint64_t aNumber) {
+   return true;
+ }
+ 
++// BitBrowser: what is drawn over the page's picture is drawn from the same place.
++void
++DeviceDelegateOpenXR::PlaceForPagePicture() {
++  if (m.framePrediction != FramePrediction::ONE_FRAME_AHEAD || m.page.views.empty())
++    return;
++  m.pagePicture = true;
++  m.cameras[0]->SetHeadTransform(m.page.head);
++  m.cameras[1]->SetHeadTransform(m.page.head);
++}
++
+ void
+ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
+   if (!m.vrReady) {
+@@ -1559,6 +1590,7 @@ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
+     m.boundSwapChain->ReleaseImage();
+   }
+ 
++  m.drew = true;
+   m.boundSwapChain = m.eyeSwapChains[index];
+   m.boundSwapChain->AcquireImage();
+   m.boundSwapChain->BindFBO();
+@@ -1596,8 +1628,13 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   // An overlapped frame has this round's time, and the place its picture was drawn for.
+   const XrTime displayTime = m.overlappedRound ? m.roundTime
+                                                : frameAhead ? m.prevPredictedDisplayTime : m.predictedDisplayTime;
++  // The page's new picture has the place it was drawn for; with no picture, the last one keeps its own.
++  const bool again = !m.overlappedRound && !m.drew && m.renderMode == device::RenderMode::Immersive;
+   auto& targetViews = m.overlappedRound && !m.shown.views.empty() ? m.shown.views
+-                                                                  : frameAhead ? m.prevViews : m.views;
++                      : m.pagePicture ? m.page.views
++                      : again && !m.drawnFor.empty() ? m.drawnFor
++                      : frameAhead ? m.prevViews : m.views;
++  if (m.drew) m.drawnFor = targetViews;
+ 
+   std::vector<const XrCompositionLayerBaseHeader*>& layers = m.frameEndLayers;
+   layers.clear();
+@@ -1640,6 +1677,7 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   }
+   if (m.overlappedRound) age.Round(PositionAge::Page::Skipped);
+   age.RoundDone(m.takenAt);
++  m.pageTook = age.PageGoesOn();
+ 
+   if (!mShouldRender) {
+       submitEndFrame();
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.h b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+index e4352fd..397bca1 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.h
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+@@ -52,6 +52,7 @@ public:
+   bool LocateOverlapped(uint64_t aNumber) override;
+   void StartOverlappedFrame() override;
+   bool ShowOverlapped(uint64_t aNumber) override;
++  void PlaceForPagePicture() override;
+   void BindEye(const device::Eye aWhich) override;
+   void EndFrame(const FrameEndMode aMode) override;
+   VRLayerQuadPtr CreateLayerQuad(int32_t aWidth, int32_t aHeight,
+-- 
+2.43.0
+
