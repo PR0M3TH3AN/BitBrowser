@@ -15,9 +15,9 @@ BitBrowser's landing page: static HTML with a same-site usage script. The public
 ## Test pages
 
 - `test/slow-door/` is for trying the loading door on a headset. It is linked
-  from nowhere and asks not to be indexed. In VR it has two doors: one to an
-  address nobody answers, one to a world that takes 20 seconds to load. A
-  deploy must copy `test/` too.
+  from nowhere and asks not to be indexed. In VR it has three doors: one to
+  an address nobody answers, one to a world that takes 20 seconds to load, one
+  to a world that never finishes loading. A deploy must copy `test/` too.
 
 ## The dev build and its update file
 

@@ -1,8 +1,9 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: MIT -->
-<!-- A test page for BitBrowser's loading door, linked from nowhere. Two doors:
+<!-- A test page for BitBrowser's loading door, linked from nowhere. Three doors:
      one to an address nobody answers (203.0.113.1, reserved for documentation),
-     one to this page again, which then takes 20 seconds to finish loading. -->
+     one to this page again, which then takes 20 seconds to finish loading, and
+     one to this page again, which then never finishes. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -16,26 +17,35 @@ button{font:inherit;padding:14px 28px;border:0;border-radius:12px;background:#65
 </head>
 <body>
 <h1>Slow door test</h1>
-<p id="say">Two doors in VR: one never answers, one takes 20 seconds to load.</p>
+<p id="say">Three doors in VR: one never answers, one takes 20 seconds to load, one never finishes.</p>
 <p><button id="go">Enter VR</button></p>
 <script>
 'use strict';
 const NOBODY = 'https://203.0.113.1/';
 const HOLD_MS = 20000;
-const slow = location.search === '?slow';
+const slow = location.search === '?slow', never = location.search === '?never';
+const name = slow ? 'The slow world' : never ? 'The endless world' : 'Slow door test';
 const say = t => { document.getElementById('say').textContent = t; };
 const born = performance.now();
-let session = null;
+let session = null, took = null;
 
+// A page isn't loaded until its frames are, and a frame whose document is
+// still being written isn't. It needs no network, so nothing can cut it short.
+function hold() {
+  const frame = document.createElement('iframe');
+  frame.hidden = true;
+  document.body.append(frame);
+  frame.contentDocument.open();
+  frame.contentDocument.write('<p>');
+  return () => frame.contentDocument.close();
+}
+document.title = name;
 if (slow) {
-  document.title = 'The slow world';
   say('Loading for 20 seconds…');
-  // An image nobody answers for keeps the page loading until it is let go.
-  const hold = new Image();
-  hold.src = NOBODY + 'hold.png';
-  hold.hidden = true;
-  document.body.append(hold);
-  setTimeout(() => { hold.src = 'data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA='; }, HOLD_MS);
+  setTimeout(hold(), HOLD_MS);
+} else if (never) {
+  say('This page never finishes loading.');
+  hold();
 }
 const loaded = new Promise(done => addEventListener('load', done, {once: true}));
 
@@ -52,15 +62,19 @@ async function enter() {
 }
 document.getElementById('go').onclick = enter;
 if (navigator.xr) {
-  // Arriving through a door in VR: no press is needed. The slow world asks
-  // only once it has loaded, as a heavy one does.
-  navigator.xr.addEventListener('sessiongranted', async () => { if (slow) await loaded; enter(); });
+  // Arriving through a door in VR: no press is needed. The slow worlds ask
+  // only once they have loaded, as a heavy one does.
+  navigator.xr.addEventListener('sessiongranted', async () => { if (slow || never) await loaded; enter(); });
 }
-loaded.then(() => say(slow ? 'Loaded after ' + Math.round((performance.now() - born) / 1000) + ' seconds.' : 'Two doors in VR: one never answers, one takes 20 seconds to load.'));
+loaded.then(() => {
+  took = (performance.now() - born) / 1000;
+  if (slow || never) say('Finished loading after ' + took.toFixed(1) + ' seconds.');
+});
 
 const DOORS = [
-  {x: -0.8, z: -2.4, title: 'Never answers', to: NOBODY},
-  {x: 0.8, z: -2.4, title: '20 seconds to load', to: '?slow'},
+  {x: -1.3, z: -2.4, title: 'Never answers', to: NOBODY},
+  {x: 0, z: -2.4, title: '20 seconds to load', to: '?slow'},
+  {x: 1.3, z: -2.4, title: 'Never finishes', to: '?never'},
 ];
 const W = 1.1, H = 2.1;
 
@@ -106,10 +120,11 @@ async function run(xr) {
   const board = picture(gl, (k, w, h) => {
     k.fillStyle = '#050d20'; k.fillRect(0, 0, w, h);
     k.fillStyle = '#f7faff'; k.textAlign = 'center'; k.font = '700 54px sans-serif';
-    k.fillText(slow ? 'The slow world' : 'Slow door test', w / 2, 80);
+    k.fillText(name, w / 2, 80);
     k.fillStyle = '#b2c7df'; k.font = '44px sans-serif';
     k.fillText('This page has been open for ' + seconds() + ' s', w / 2, 170);
-  }, 1024, 220);
+    if (slow && took !== null) k.fillText('It finished loading after ' + took.toFixed(1) + ' s', w / 2, 240);
+  }, 1024, 290);
   const floor = picture(gl, (k, w) => {
     k.fillStyle = '#081530'; k.fillRect(0, 0, w, w); k.strokeStyle = '#27508a'; k.lineWidth = 2;
     for (let i = 0; i <= 12; i++) { const a = i * w / 12; k.beginPath(); k.moveTo(a, 0); k.lineTo(a, w); k.moveTo(0, a); k.lineTo(w, a); k.stroke(); }
@@ -153,7 +168,7 @@ async function run(xr) {
       const view = mul(v.projectionMatrix, v.transform.inverse.matrix);
       quad(view, [12, 0, 0, 0, 0, 0, -12, 0, 0, 1, 0, 0, 0, 0, 0, 1], floor, 1);
       for (const d of DOORS) quad(view, upright(d.x, H / 2, d.z, W, H), d.pic, lit.has(d) ? 1.6 : 1);
-      quad(view, upright(0, 2.6, -2.4, 2.4, .52), board, 1);
+      quad(view, upright(0, 2.6, -2.4, 2.4, .68), board, 1);
       for (const ray of rays) {
         const m = ray.transform.matrix;
         // A strip 2.5 m long, lying along the ray.
