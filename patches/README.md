@@ -315,6 +315,9 @@ engine, with the time each step of a frame takes. See [docs/headset-load.md](../
 head. If the headset has no position that far ahead, a hand is placed as before, and stays so until 10 good frames in
 a row. Test: `tests/hands`.
 
+**Overlapped frames** (chromium 0049, wolvic 0135, [docs/overlap-frames.md](../docs/overlap-frames.md)): a world may
+start its next frame before the last one is shown. A switch in Developer settings, off by default.
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
