@@ -23,6 +23,7 @@ a payment, never learns what BitLogin is.
 - [x] **The message that VR didn't start goes with its page,** and Menu lists the last VR steps (wolvic 0132).
 - [ ] **A start that hangs can be tried again without restarting BitBrowser.** Wolvic 0124 says it didn't start; the engine still holds the first request.
 - [ ] **A voice message in Agents, on the headset.** 2026-12-21: BitBrowser froze and the screen went black when the owner left one. From the code, two boxes opened behind the Agents menu, dimmed the surroundings and took every press: the page's microphone question (wolvic 0125) and the keyboard's own listening box, which needs no question (wolvic 0128). It was the keyboard's (the owner, 2026-12-22); Last crash keeps the microphone's steps. The box also closes by itself now when nothing is heard (wolvic 0129).
+- [ ] **Send why BitBrowser last stopped** ([last-exit.md](last-exit.md)). Built 2026-12-22 (wolvic 0140), off; not tried on a headset.
 
 ## 1. A trusted panel over the world
 
