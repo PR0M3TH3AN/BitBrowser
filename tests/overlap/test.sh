@@ -57,6 +57,7 @@ ${CXX:-g++} $flags3 ${SHELL_DEFS--DOVERLAP_KNOWN} "$here/HeadsetTest.cpp" "$out"
 diff "$here/headset-today.txt" "$out/headset.txt" > "$out/diff.txt" || { head -20 "$out/diff.txt"; echo "FAIL switched off, what the headset is asked has changed"; exit 1; }
 echo "ok   switched off, the headset is asked what it is today ($(wc -l < "$out/headset.txt") lines)"
 "$out/headset" on
+"$out/headset" turn
 # 5. The engine's half with real threads, under a thread checker.
 ${CXX:-g++} -std=c++20 -O1 -g -fsanitize=thread $flags -I "$shell/app/src/main/cpp" "$here/ThreadsTest.cpp" \
   "$src/wolvic/browser/vr/wvr_api.cc" "$src/wolvic/browser/vr/wvr_overlap_waiter.cc" -o "$out/threads"

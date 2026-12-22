@@ -54,6 +54,14 @@ the head turns. Before, each such round gave it a newer position, and it jumped 
 after the wait has the position it was drawn for too, and so have the badge and notices over it. In
 `tests/overlap/headset-today.txt` only the place of such pictures changed.
 
+**Recentring over a held picture** (wolvic 0137), with it on or off. When the wearer holds the Meta button, the headset's
+software moves the origin at a moment it names, and a position read before then means another spot after it. A picture
+held across that moment would stand turned away until the page's next one: as long as the stall. It goes with the head
+instead until a picture from its own side comes. If tracking is lost just then, the last valid place stays, as it does
+for every position while tracking is lost. The stand-in headset recentres some 700 times to check it, and loses tracking
+in between. Known: with two recentres within one stall, the picture can still stand turned between the headset's telling
+of the second and its taking effect.
+
 ## How old the positions get
 
 `AgeTest.cpp` plays both halves' rules on a clock. The costs are guesses, so only the differences count. With 12 ms for
@@ -91,6 +99,9 @@ from this.
 6. Start VR again. The same test from the same place, Send, and the same minute by the fires.
 7. Off once more, if there is time: a third run shows how much two equal runs differ.
 
+Compare on and off only within one build. A report from this build isn't to be compared with one from 2026-12-22-hands
+or older for smoothness in stalls or skipped frames: with overlap off too, a picture shown again now keeps its place.
+
 What decides it: frame times, frames and refreshes from the reports, the average of `positionAgeMs` on against off, and by eye whether hands and controllers follow
 late, or anything shakes or jumps. Don't go by the open menu on the forearm: it eases after the arm on purpose. If later hands bother you, it stays off, whatever the figures say.
 
@@ -100,6 +111,7 @@ which.
 
 ## To check on a Quest
 
+- Hold the Meta button to recentre while a world loads or stalls: the held picture stays in front of you.
 - The same scene with it on and off, the same evening: frame times, hands, and quick head movements.
 - Menus, doors and leaving VR while it's on.
 - Every ten seconds the debug log says how old the positions were when their pictures were shown: `BitBrowser overlap:
