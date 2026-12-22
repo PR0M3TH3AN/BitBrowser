@@ -15,8 +15,9 @@ Not tried on a headset.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../com/igalia/wolvic/VRBrowserActivity.java  |   3 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +
  .../settings/DeveloperOptionsView.java        |  12 ++
+ .../igalia/wolvic/utils/BitBrowserLoad.java   |  22 +++-
  .../igalia/wolvic/utils/BitBrowserPerf.java   |  11 ++
  app/src/main/cpp/BrowserWorld.cpp             |  94 +++++++++++++++
  app/src/main/cpp/BrowserWorld.h               |   3 +
@@ -33,23 +34,34 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  app/src/main/res/values/strings.xml           |   2 +
  app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 107 +++++++++++++++---
  app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   7 ++
- 18 files changed, 407 insertions(+), 18 deletions(-)
+ .../wolvic/utils/BitBrowserLoadTest.java      |  11 +-
+ 20 files changed, 439 insertions(+), 22 deletions(-)
  create mode 100644 app/src/main/cpp/OverlapFrames.h
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-index 369c47a..fc6f0f3 100644
+index 369c47a..a34ad3c 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-@@ -1616,6 +1616,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -1616,6 +1616,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
              }
          });
          mImmersiveStartMs = SystemClock.elapsedRealtime();
 +        // On the render thread already, before the page's first frame.
-+        setOverlapFramesNative(com.igalia.wolvic.utils.BitBrowserPerf.overlapsFrames(this));
++        final boolean overlap = com.igalia.wolvic.utils.BitBrowserPerf.overlapsFrames(this);
++        setOverlapFramesNative(overlap);
++        com.igalia.wolvic.utils.BitBrowserLoad.inVr(overlap);
          com.igalia.wolvic.utils.BitBrowserCameraSpike.onEnterWorld(this);
          com.igalia.wolvic.utils.BitBrowserPerf.logRoute();
  
-@@ -3364,5 +3366,6 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -1678,6 +1682,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             }
+             mVrStart.ended(SystemClock.elapsedRealtime());
+         });
++        com.igalia.wolvic.utils.BitBrowserLoad.inVr(null);
+ 
+         // Show the window in front of you when you exit immersive mode.
+         recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
+@@ -3364,5 +3369,6 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
      private native void setIsServo(boolean aIsServo);
      private native void setPointerModeNative(@PointerMode int aMode);
      private native void setHandTrackingEnabledNative(boolean value);
@@ -86,6 +98,67 @@ index dc1baf2..f82ed2f 100644
      // BitBrowser (wolvic 0116): off gives worlds WebXR Layers back, to compare the two.
      private void setBaseLayer(boolean value, boolean doApply) {
          mBinding.baseLayerSwitch.setOnCheckedChangeListener(null);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
+index 66c5528..d85c9d4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
+@@ -58,6 +58,7 @@ public final class BitBrowserLoad {
+ 
+     /** A test under way: its readings, and the log being read for them. */
+     private static final class Test {
++        final @Nullable Boolean overlap = sOverlap;
+         final long start = System.currentTimeMillis();
+         final List<Second> seconds = Collections.synchronizedList(new ArrayList<>());
+         @Nullable Process log;
+@@ -143,7 +144,7 @@ public final class BitBrowserLoad {
+     }
+ 
+     /** What the VR software was asked for and gave: beside `load`, which takes no other fields. */
+-    static @Nullable String vr(@NonNull List<Second> all, long startMs, long endMs) {
++    static @Nullable String vr(@NonNull List<Second> all, long startMs, long endMs, @Nullable Boolean overlap) {
+         List<Second> in = inside(all, startMs, endMs);
+         Integer hz = middle(in, s -> s.hz);
+         if (hz == null) {
+@@ -152,7 +153,21 @@ public final class BitBrowserLoad {
+         return "{\"hz\":" + hz + ",\"foveationLevel\":" + middle(in, s -> s.foveation)
+                 + ",\"cpuLevel\":" + middle(in, s -> s.cpuLevel) + ",\"gpuLevel\":" + middle(in, s -> s.gpuLevel)
+                 + ",\"cpuMHz\":" + pair(in, s -> s.cpuMHz, true)
+-                + ",\"busiestCorePct\":" + pair(in, s -> s.corePct, false) + "}";
++                + ",\"busiestCorePct\":" + pair(in, s -> s.corePct, false)
++                + ",\"overlapFrames\":" + overlap + "}";
++    }
++
++    // "Overlap frames in VR worlds" as the VR session under way began with. Null outside VR.
++    private static volatile @Nullable Boolean sOverlap;
++
++    public static void inVr(@Nullable Boolean overlap) {
++        sOverlap = overlap;
++    }
++
++    /** A test may begin before VR does, or end after it. Two sessions that differ: unknown. */
++    static @Nullable Boolean overlap(@Nullable Boolean atStart, @Nullable Boolean atEnd) {
++        if (atStart == null) return atEnd;
++        return atEnd == null || atEnd.equals(atStart) ? atStart : null;
+     }
+ 
+     private static List<Second> inside(List<Second> all, long startMs, long endMs) {
+@@ -229,6 +244,7 @@ public final class BitBrowserLoad {
+                     return;
+                 }
+                 final long end = System.currentTimeMillis();
++                final Boolean overlap = overlap(test.overlap, sOverlap);
+                 later("BitBrowserLoad-end", LATE_MS, () -> {
+                     stop(test);
+                     List<Second> seconds;
+@@ -236,7 +252,7 @@ public final class BitBrowserLoad {
+                         seconds = new ArrayList<>(test.seconds);
+                     }
+                     answer.accept(answer(build(version), block(seconds, test.start, end, device(app)),
+-                            steps, vr(seconds, test.start, end)));
++                            steps, vr(seconds, test.start, end, overlap)));
+                 });
+                 return;
+             }
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
 index 0e0fbf6..2cff18b 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
@@ -797,6 +870,28 @@ index a9c1d2f..e4352fd 100644
    State& m;
    VRB_NO_DEFAULTS(DeviceDelegateOpenXR)
    void updateEyeGaze();
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
+index 28762ad..814cb66 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserLoadTest.java
+@@ -44,7 +44,16 @@ public class BitBrowserLoadTest {
+                 + "\"slowed\":null,\"battery\":70,\"charging\":false,\"stale\":27,\"dropped\":null}",
+                 BitBrowserLoad.block(all, 10_000, 14_000, device()));
+         assertEquals("{\"hz\":72,\"foveationLevel\":0,\"cpuLevel\":4,\"gpuLevel\":3,\"cpuMHz\":[1651,1651],"
+-                + "\"busiestCorePct\":[63,63]}", BitBrowserLoad.vr(all, 10_000, 14_000));
++                + "\"busiestCorePct\":[63,63],\"overlapFrames\":true}", BitBrowserLoad.vr(all, 10_000, 14_000, true));
++    }
++
++    @Test
++    public void saysTheOverlapSwitchOfTheSessionTested() {
++        assertEquals(true, BitBrowserLoad.overlap(true, true));
++        assertEquals(false, BitBrowserLoad.overlap(null, false));  // The test began before VR did.
++        assertEquals(true, BitBrowserLoad.overlap(true, null));  // It ended after VR.
++        assertNull(BitBrowserLoad.overlap(true, false));
++        assertNull(BitBrowserLoad.overlap(null, null));
+     }
+ 
+     @Test
 -- 
 2.43.0
 

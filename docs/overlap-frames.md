@@ -68,7 +68,8 @@ from this.
 What decides it: frame times, frames and refreshes from the reports, and by eye whether hands and controllers follow
 late, or anything shakes or jumps. If later hands bother you, it stays off, whatever the figures say.
 
-The reports need the field `overlapFrames` to tell the runs apart. Until BitPulse takes it, note which was which.
+BitBrowser says with each test whether the switch was on (`overlapFrames`, [headset-load.md](headset-load.md)). Until
+the page and BitPulse take that field, note which run was which.
 
 ## To check on a Quest
 
