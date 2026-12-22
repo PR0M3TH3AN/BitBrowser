@@ -318,6 +318,9 @@ a row. Test: `tests/hands`.
 **Overlapped frames** (chromium 0049, wolvic 0135, [docs/overlap-frames.md](../docs/overlap-frames.md)): a world may
 start its next frame before the last one is shown. A switch in Developer Options, off by default.
 
+**Why it last stopped** (wolvic 0140, [docs/last-exit.md](../docs/last-exit.md)): Last crash can send one report, only
+by a press and after showing every value. Off until BitBlocks takes them.
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
