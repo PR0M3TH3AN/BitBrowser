@@ -28,6 +28,9 @@ crossing.
 
 Not in frames, not in pages over plain http, not in fenced frames.
 
+**If the visitor goes back while the next site hasn't answered,** the promise
+settles `false`, as when they stay (wolvic 0123; [crossing.md](crossing.md)).
+
 **After `nswp.navigate`, the browser takes it from there:**
 
 1. **Only at the visitor's press.** A call is ignored unless the page is the

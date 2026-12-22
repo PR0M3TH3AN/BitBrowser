@@ -52,6 +52,20 @@ below:
   to go back to). Until the next page arrives, Go back stops the load and the
   world left is there again, still running. After that it goes to the page
   before.
+- **A world can hear that the visitor came back** (wolvic 0123). When Go back
+  stops the load, the page left is still running, in the same session, and
+  should put away whatever it drew for the trip (a tunnel, "Opening…"):
+  - a page that left by itself (`location.assign`, a link) gets
+    `navigateerror` on `window.navigation`, with an `AbortError`;
+  - a page that used `nswp.navigate` gets its promise settled `false`, as when
+    the visitor chooses to stay. It gets no `navigateerror`: the browser loads
+    that door itself.
+
+  Don't use the session's `visibilityState` for this: it also changes when a
+  browser panel opens and closes with the next world still loading. Don't use
+  a timer: a slow server looks the same. Stopping also ends the page's own
+  downloads still under way (`fetch`, `XMLHttpRequest`), as any browser's stop
+  button does, so ask for those again. A WebSocket stays open.
 - **Every navigation of the frame holding VR is carried,** whether the visitor
   pressed or the page went on its own (a redirect, a timed jump). The old
   press-only rule is kept as `--bitbrowser-xr-carry=gesture`.
