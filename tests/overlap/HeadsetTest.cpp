@@ -472,7 +472,12 @@ static void Menu() {
   worlds = 0;
 }
 // One round of a world, today's way. No picture: the page skipped, or doesn't answer.
+static bool skips = false;  // no picture because the page drew nothing, not because it is late
 static void World(bool aPicture) {
+#ifdef OVERLAP_KNOWN
+  using Page = PositionAge::Page;  // as TickImmersive says it, after its wait
+  PositionAge::Get().Round(aPicture ? Page::Handed : skips ? Page::Skipped : Page::Late);
+#endif
   device_->ProcessEvents();
   if (!device_->IsInVRMode()) return;
   device_->StartFrame(Mode::ONE_FRAME_AHEAD);
@@ -614,13 +619,17 @@ static void On() {
   device_->SetRenderMode(device::RenderMode::Immersive);
   World(true);
   PositionAge::Get().Start();
+  // Or of an older round, when it was slow and rounds went by without it.
   int64_t before = hs.now;
-  for (int i = 0; i < 200; ++i) {
-    const bool picture = i % 5 != 0;
+  for (int i = 0; i < 400; ++i) {
+    const bool picture = i % 5 > 1;
+    skips = i % 50 < 2;
     World(picture);
-    if (picture) ages.push_back(hs.now + 2 * kPeriod - before);
-    before = hs.now;
+    if (picture && before) ages.push_back(hs.now + 2 * kPeriod - before);
+    if (picture) before = hs.now;
+    if (skips) before = 0;
   }
+  skips = false;
   Ages("switched off");
   PositionAge::Get().Start();
   ages.clear();

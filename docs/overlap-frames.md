@@ -104,3 +104,9 @@ which.
 - That pictures come with their own mark (`eglPresentationTime`, read back with `getTimestamp`). Without one, the number
   the engine gave is used.
 - The debug log should have no `BitBrowser overlap: picture … came as number …`.
+
+## Next, if a Quest shows the gain is real
+
+Nobody should have to switch it on, and a world that keeps up must not pay a refresh for nothing. So BitBrowser would
+decide by itself: overlapped only where a world misses its refresh, with enough slack that it doesn't go back and forth,
+and changed only at a moment nobody sees, such as behind a loading door. Nothing of this is built.

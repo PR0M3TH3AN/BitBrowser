@@ -91,8 +91,11 @@ and `gpuLevel`, its levels too; `cpuMHz` as `[lowest, middle]`; and
 `positionAgeMs`, last: `[middle, 95th percentile]` in hundredths of a ms, from when BitBrowser read the head and hand
 position a picture was drawn for to when the headset's software said that picture would be shown. Predicted by the
 headset, not seen on its screen, and measured the same with overlapped frames on and off. One figure a new picture, over
-the whole test; `null` under 20 of them, or if a figure is outside 1 to 65535. Limits: `hz` 1 to 240, `foveationLevel` 0 to 9,
-the other levels 0 to 20, `cpuMHz` 1 to 10000; a figure outside them is `null`.
+the whole test. With the switch off, a world that takes more than 250 ms over a frame makes the shell go a round without
+it; the figure still counts from the position the page really had. The picture after a skipped frame isn't counted: the
+shell can't tell which position it had. `null` under 20 of them, or if a figure is outside 1 to 65535.
+Limits: `hz` 1 to 240, `foveationLevel` 0 to 9, the other levels 0 to 20,
+`cpuMHz` 1 to 10000; a figure outside them is `null`.
 
 ## Where the figures come from
 

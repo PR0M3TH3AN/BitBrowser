@@ -17,27 +17,27 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +
  .../settings/DeveloperOptionsView.java        |  12 ++
- .../igalia/wolvic/utils/BitBrowserLoad.java   |  38 +++++-
+ .../igalia/wolvic/utils/BitBrowserLoad.java   |  45 ++++++-
  .../igalia/wolvic/utils/BitBrowserPerf.java   |  11 ++
  app/src/main/cpp/BitBrowserPerf.cpp           |  15 +++
- app/src/main/cpp/BrowserWorld.cpp             | 102 ++++++++++++++
+ app/src/main/cpp/BrowserWorld.cpp             | 105 +++++++++++++++
  app/src/main/cpp/BrowserWorld.h               |   3 +
  app/src/main/cpp/DeviceDelegate.h             |   5 +
  app/src/main/cpp/EngineSurfaceTexture.cpp     |  13 ++
  app/src/main/cpp/EngineSurfaceTexture.h       |   2 +
  app/src/main/cpp/ExternalBlitter.cpp          |   5 +
  app/src/main/cpp/ExternalBlitter.h            |   1 +
- app/src/main/cpp/ExternalVR.cpp               |  67 +++++++++-
- app/src/main/cpp/ExternalVR.h                 |  12 ++
+ app/src/main/cpp/ExternalVR.cpp               |  72 +++++++++-
+ app/src/main/cpp/ExternalVR.h                 |  14 ++
  app/src/main/cpp/OverlapFrames.h              | 100 ++++++++++++++
- app/src/main/cpp/PositionAge.h                |  73 ++++++++++
+ app/src/main/cpp/PositionAge.h                |  88 ++++++++++++
  app/src/main/cpp/moz_external_vr.h            |   9 ++
  app/src/main/res/layout/options_developer.xml |  15 +++
  app/src/main/res/values/strings.xml           |   2 +
  app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 125 +++++++++++++++---
  app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   7 +
  .../wolvic/utils/BitBrowserLoadTest.java      |  15 ++-
- 22 files changed, 614 insertions(+), 24 deletions(-)
+ 22 files changed, 645 insertions(+), 25 deletions(-)
  create mode 100644 app/src/main/cpp/OverlapFrames.h
  create mode 100644 app/src/main/cpp/PositionAge.h
 
@@ -102,7 +102,7 @@ index dc1baf2..f82ed2f 100644
      private void setBaseLayer(boolean value, boolean doApply) {
          mBinding.baseLayerSwitch.setOnCheckedChangeListener(null);
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
-index 66c5528..4816697 100644
+index 66c5528..a16b323 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
 @@ -58,6 +58,7 @@ public final class BitBrowserLoad {
@@ -172,7 +172,7 @@ index 66c5528..4816697 100644
                  });
                  return;
              }
-@@ -268,12 +294,16 @@ public final class BitBrowserLoad {
+@@ -268,13 +294,22 @@ public final class BitBrowserLoad {
      /** The page that asked has gone. */
      public static void cancel() {
          Test test = take();
@@ -186,10 +186,17 @@ index 66c5528..4816697 100644
      private static synchronized boolean begin() {
          if (sTest != null) stop(sTest);
          sTest = new Test();
+-        return follow(sTest);
++        if (!follow(sTest)) {
++            sTest = null;
++            nativeStopPositionAge();  // Of the test before, if that was still open.
++            return false;
++        }
 +        nativeStartPositionAge();
-         return follow(sTest);
++        return true;
      }
  
+     private static synchronized @Nullable Test take() {
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
 index 0e0fbf6..2cff18b 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
@@ -244,10 +251,18 @@ index 08dc84e..fe93218 100644
 +
  } // extern "C"
 diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
-index 2de0e81..cf1ec97 100644
+index 2de0e81..1d7e41a 100644
 --- a/app/src/main/cpp/BrowserWorld.cpp
 +++ b/app/src/main/cpp/BrowserWorld.cpp
-@@ -214,6 +214,7 @@ struct BrowserWorld::State {
+@@ -12,6 +12,7 @@
+ #include "EngineSurfaceTexture.h"
+ #include "ExternalBlitter.h"
+ #include "BitBrowserPerf.h"
++#include "PositionAge.h"
+ #include "CarryFrame.h"
+ #include "DoorTimer.h"
+ #include "ExternalVR.h"
+@@ -214,6 +215,7 @@ struct BrowserWorld::State {
    std::unordered_map<vrb::Node*, std::pair<Widget*, float>> depthSorting;
    std::function<void(device::Eye)> drawHandler;
    std::function<void()> frameEndHandler;
@@ -255,7 +270,7 @@ index 2de0e81..cf1ec97 100644
    bool wasInGazeMode = false;
    WebXRInterstialState webXRInterstialState;
    vrb::Matrix widgetsYaw;
-@@ -2108,6 +2109,11 @@ BrowserWorld::SetPointerMode(crow::DeviceDelegate::PointerMode pointerMode) {
+@@ -2108,6 +2110,11 @@ BrowserWorld::SetPointerMode(crow::DeviceDelegate::PointerMode pointerMode) {
    m.device->SetPointerMode(pointerMode);
  }
  
@@ -267,7 +282,7 @@ index 2de0e81..cf1ec97 100644
  void
  BrowserWorld::SetHandTrackingEnabled(bool value) {
      m.device->SetHandTrackingEnabled(value);
-@@ -2221,6 +2227,91 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
+@@ -2221,6 +2228,91 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
    VRB_GL_CHECK(glDepthMask(GL_TRUE));
  }
  
@@ -359,7 +374,7 @@ index 2de0e81..cf1ec97 100644
  void
  BrowserWorld::TickImmersive() {
    m.externalVR->SetCompositorEnabled(false);
-@@ -2228,6 +2319,12 @@ BrowserWorld::TickImmersive() {
+@@ -2228,6 +2320,12 @@ BrowserWorld::TickImmersive() {
    m.device->SetImmersiveBlendMode(m.externalVR->GetImmersiveBlendMode());
    m.device->SetImmersiveXRSessionType(m.externalVR->GetImmersiveXRSessionType());
  
@@ -372,7 +387,16 @@ index 2de0e81..cf1ec97 100644
    const bool supportsFrameAhead = m.device->SupportsFramePrediction(DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD);
    auto framePrediction = DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD;
    if (!supportsFrameAhead || (m.externalVR->GetVRState() != ExternalVR::VRState::Rendering) || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
-@@ -2755,6 +2852,11 @@ JNI_METHOD(void, setPointerModeNative)
+@@ -2254,6 +2352,8 @@ BrowserWorld::TickImmersive() {
+   };
+   observeCarry();
+   bool aDiscardFrame = !m.externalVR->WaitFrameResult(m.carry.owner() == CarryFrame::Owner::Cover);
++  PositionAge::Get().Round(!aDiscardFrame ? PositionAge::Page::Handed
++                           : m.externalVR->SkippedFrame() ? PositionAge::Page::Skipped : PositionAge::Page::Late);
+   observeCarry(); // a transition can start while waiting
+   const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
+   if (covering) {
+@@ -2755,6 +2855,11 @@ JNI_METHOD(void, setPointerModeNative)
      crow::BrowserWorld::Instance().SetPointerMode(pointerMode);
  }
  
@@ -508,7 +532,7 @@ index 19a2115..6797872 100644
    void EndFrame();
    void StopPresenting();
 diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
-index 8edd411..c56e72c 100644
+index 8edd411..9928bba 100644
 --- a/app/src/main/cpp/ExternalVR.cpp
 +++ b/app/src/main/cpp/ExternalVR.cpp
 @@ -432,7 +432,8 @@ ExternalVR::PushSystemState() {
@@ -531,7 +555,7 @@ index 8edd411..c56e72c 100644
      // During carry there is already a complete background. Do not block
      // head tracking for the normal 250 ms while waiting for a producer.
      if (aCover || m.browser.navigationTransitionActive) return false;
-@@ -672,6 +676,67 @@ ExternalVR::WaitFrameResult(bool aCover) {
+@@ -672,6 +676,72 @@ ExternalVR::WaitFrameResult(bool aCover) {
    return true;
  }
  
@@ -573,6 +597,11 @@ index 8edd411..c56e72c 100644
 +  }
 +}
 +
++bool
++ExternalVR::SkippedFrame() const {
++  return m.browser.dropFrame;
++}
++
 +uint64_t
 +ExternalVR::WaitingWish() const {
 +  // Only looked at: the round goes on with the state it began with.
@@ -600,10 +629,10 @@ index 8edd411..c56e72c 100644
  // buffer. Recheck the live publication before choosing either eye. The
  // producer may already have acknowledged the handle and cleared it.
 diff --git a/app/src/main/cpp/ExternalVR.h b/app/src/main/cpp/ExternalVR.h
-index 19e7015..03d5e9b 100644
+index 19e7015..11e4b7e 100644
 --- a/app/src/main/cpp/ExternalVR.h
 +++ b/app/src/main/cpp/ExternalVR.h
-@@ -62,6 +62,18 @@ public:
+@@ -62,6 +62,20 @@ public:
    void PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<Controller>& aControllers, const double aTimestamp);
    bool WaitFrameResult(bool aCover = false);
    bool StillPresentingFrame() const;
@@ -614,6 +643,8 @@ index 19e7015..03d5e9b 100644
 +  bool IsOverlapped() const;
 +  // Waits as WaitFrameResult does. aNumber: the wish, or the picture's.
 +  OverlapNews WaitOverlapped(bool aCanAnswer, uint64_t& aNumber);
++  // The page drew nothing in its last frame. As of the last wait.
++  bool SkippedFrame() const;
 +  // A wish that came in the middle of a round, without waiting. 0: none.
 +  uint64_t WaitingWish() const;
 +  void AnswerWish(uint64_t aNumber, const vrb::Matrix& aHeadTransform,
@@ -730,10 +761,10 @@ index 0000000..1e98248
 +#endif  // BITBROWSER_OVERLAP_FRAMES_H
 diff --git a/app/src/main/cpp/PositionAge.h b/app/src/main/cpp/PositionAge.h
 new file mode 100644
-index 0000000..3a93678
+index 0000000..6d9ae4f
 --- /dev/null
 +++ b/app/src/main/cpp/PositionAge.h
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,88 @@
 +// SPDX-License-Identifier: MIT
 +#ifndef BITBROWSER_POSITION_AGE_H
 +#define BITBROWSER_POSITION_AGE_H
@@ -765,6 +796,19 @@ index 0000000..3a93678
 +    mAges.reserve(kMost);
 +    mUnknown = false;
 +    mOn = true;
++  }
++
++  // Today's way, on the frame's thread. The page gets a position when the shell takes its frame, and
++  // draws the next one for it, however many rounds go by before that comes.
++  enum class Page { Handed, Skipped, Late };
++  void Round(Page aPage) { mRound = aPage; }
++  // The position this round's new picture was drawn for. 0: not known.
++  int64_t DrawnFor() const { return mPageHas; }
++  // This round's newest position has gone out. After a skipped frame the shell doesn't wait, and
++  // can't tell in which round the page went on, so the next picture isn't counted.
++  void RoundDone(int64_t aTaken) {
++    if (mRound == Page::Handed) mPageHas = aTaken;
++    if (mRound == Page::Skipped) mPageHas = 0;
 +  }
 +
 +  bool On() const { return mOn.load(std::memory_order_relaxed); }
@@ -802,6 +846,8 @@ index 0000000..3a93678
 +  std::mutex mLock;
 +  std::vector<int64_t> mAges;
 +  bool mUnknown = false;
++  Page mRound = Page::Skipped;
++  int64_t mPageHas = 0;
 +};
 +
 +}  // namespace crow
@@ -874,7 +920,7 @@ index b43f39a..262c8c2 100644
      <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
      <string name="bitbrowser_code_cache" translatable="false">Keep compiled code between visits</string>
 diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
-index 30661f5..300d37d 100644
+index 30661f5..a9424fc 100644
 --- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 +++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 @@ -3,6 +3,8 @@
@@ -886,13 +932,11 @@ index 30661f5..300d37d 100644
  #include "DeviceDelegateOpenXR.h"
  #include "BitBrowserPerf.h"
  #include "DeviceUtils.h"
-@@ -96,6 +98,24 @@ struct DeviceDelegateOpenXR::State {
+@@ -96,6 +98,22 @@ struct DeviceDelegateOpenXR::State {
    XrTime predictedDisplayTime = 0;
    XrPosef predictedPose = {};
    XrPosef prevPredictedPose = {};
-+  // BitBrowser: when the newest position was read, and the one before it (PositionAge.h).
-+  int64_t takenAt = 0;
-+  int64_t prevTakenAt = 0;
++  int64_t takenAt = 0;  // BitBrowser: when the newest position was read (PositionAge.h)
 +
 +  // BitBrowser, overlapped frames: what a picture is shown with, kept by its number.
 +  struct Placed {
@@ -911,7 +955,7 @@ index 30661f5..300d37d 100644
    uint32_t discardedFrameIndex = 0;
    int discardCount = 0;
    vrb::Color clearColor;
-@@ -1304,10 +1324,36 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+@@ -1304,10 +1322,35 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
    CHECK(m.session != XR_NULL_HANDLE);
    CHECK(m.viewSpace != XR_NULL_HANDLE);
  
@@ -926,7 +970,6 @@ index 30661f5..300d37d 100644
 +    m.prevPredictedDisplayTime = m.predictedDisplayTime;
 +    m.prevPredictedPose = m.predictedPose;
 +    m.prevViews = m.views;
-+    m.prevTakenAt = m.takenAt;
 +    m.predictedDisplayTime = frameState.predictedDisplayTime + frameState.predictedDisplayPeriod;
 +  } else {
 +    m.predictedDisplayTime = frameState.predictedDisplayTime;
@@ -949,7 +992,7 @@ index 30661f5..300d37d 100644
    CHECK_XRCMD(xrWaitFrame(m.session, &frameWaitInfo, &frameState));
  
    // BitBrowser: the frame rate as the runtime sees it, for the debug log (BitBrowserPerf.h).
-@@ -1323,21 +1369,11 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+@@ -1323,21 +1366,11 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
    // Begin frame and select the predicted display time
    XrFrameBeginInfo frameBeginInfo{XR_TYPE_FRAME_BEGIN_INFO};
    CHECK_XRCMD(xrBeginFrame(m.session, &frameBeginInfo));
@@ -975,7 +1018,7 @@ index 30661f5..300d37d 100644
    // Query head location
    XrSpaceLocation location {XR_TYPE_SPACE_LOCATION};
    CHECK_XRCMD(xrLocateSpace(m.viewSpace, m.localSpace, m.predictedDisplayTime, &location));
-@@ -1463,6 +1499,52 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+@@ -1463,6 +1496,52 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
    }
  }
  
@@ -1028,7 +1071,7 @@ index 30661f5..300d37d 100644
  void
  DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
    if (!m.vrReady) {
-@@ -1514,8 +1596,11 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+@@ -1514,8 +1593,11 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
  
    const bool frameAhead = m.framePrediction == FramePrediction::ONE_FRAME_AHEAD;
    const XrPosef& predictedPose = frameAhead ? m.prevPredictedPose : m.predictedPose;
@@ -1042,19 +1085,22 @@ index 30661f5..300d37d 100644
  
    std::vector<const XrCompositionLayerBaseHeader*>& layers = m.frameEndLayers;
    layers.clear();
-@@ -1555,6 +1640,12 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
-       return;
-   }
+@@ -1550,6 +1632,15 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+       return layers.size() < std::max(1u, maxLayers);
+   };
  
 +  // BitBrowser: how old the position is that this new picture was drawn for.
-+  if (PositionAge::Get().On() && aEndMode == FrameEndMode::APPLY && m.renderMode == device::RenderMode::Immersive &&
++  auto& age = PositionAge::Get();
++  if (age.On() && mShouldRender && aEndMode == FrameEndMode::APPLY && m.renderMode == device::RenderMode::Immersive &&
 +      (m.overlappedRound || frameAhead)) {
-+    PositionAge::Get().Shown(m.overlappedRound ? m.shown.takenAt : m.prevTakenAt, m.roundTime, BitBrowserPerf::Now());
++    age.Shown(m.overlappedRound ? m.shown.takenAt : age.DrawnFor(), m.roundTime, BitBrowserPerf::Now());
 +  }
++  if (m.overlappedRound) age.Round(PositionAge::Page::Skipped);
++  age.RoundDone(m.takenAt);
 +
-   XrPosef reorientPose = MatrixToXrPose(GetReorientTransform());
- 
-   // Add skybox or passthrough layer
+   if (!mShouldRender) {
+       submitEndFrame();
+       return;
 diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.h b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
 index a9c1d2f..e4352fd 100644
 --- a/app/src/openxr/cpp/DeviceDelegateOpenXR.h
