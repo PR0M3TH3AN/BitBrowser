@@ -86,8 +86,12 @@ it is running for (the 72 in its line's `FPS=69/72`), not what BitBrowser asked 
 `foveationLevel`, the headset's own level, 0 for none, not a percentage; `cpuLevel`
 and `gpuLevel`, its levels too; `cpuMHz` as `[lowest, middle]`; and
 `busiestCorePct` as `[middle, highest]`, which shows one full thread when
-`cpuPct`, over all cores, looks easy. `overlapFrames`, last: whether this VR session began with
-"Overlap frames in VR worlds" on ([overlap-frames.md](overlap-frames.md)); `null` if not known. Limits: `hz` 1 to 240, `foveationLevel` 0 to 9,
+`cpuPct`, over all cores, looks easy. `overlapFrames`: whether this VR session began with
+"Overlap frames in VR worlds" on ([overlap-frames.md](overlap-frames.md)); `null` if not known.
+`positionAgeMs`, last: `[middle, 95th percentile]` in hundredths of a ms, from when BitBrowser read the head and hand
+position a picture was drawn for to when the headset's software said that picture would be shown. Predicted by the
+headset, not seen on its screen, and measured the same with overlapped frames on and off. One figure a new picture, over
+the whole test; `null` under 20 of them, or if a figure is outside 1 to 65535. Limits: `hz` 1 to 240, `foveationLevel` 0 to 9,
 the other levels 0 to 20, `cpuMHz` 1 to 10000; a figure outside them is `null`.
 
 ## Where the figures come from

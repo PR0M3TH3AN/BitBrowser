@@ -4,6 +4,7 @@
 //                  made before overlapped frames existed, and must stay the same with them off.
 //   headset on     random visits with overlapped frames: no frame begun twice, ended twice, left
 //                  open, or shown with another's position.
+#include <algorithm>
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <jni.h>
@@ -19,6 +20,9 @@
 #include <map>
 #include <random>
 
+#ifdef OVERLAP_KNOWN
+#include "PositionAge.h"
+#endif
 #include "BitBrowserPerf.h"
 #include "BrowserEGLContext.h"
 #include "ControllerDelegate.h"
@@ -367,6 +371,7 @@ void glEnable(GLenum) {}
 // ---- The rest of the app ----
 namespace crow {
 bool BitBrowserPerf::Wanted() { return false; }
+int64_t BitBrowserPerf::Now() { return hs.now; }
 void VRBrowser::OnAppFocusChanged(bool aFocused) { Say("the app hears: focus %d", aFocused); }
 void VRBrowser::OnControllersAvailable() {}
 void VRBrowser::SetHandTrackingSupported(bool) {}
@@ -546,15 +551,16 @@ static std::mt19937 random_(20261222);
 static bool Chance(int aPercent) { return static_cast<int>(random_() % 100) < aPercent; }
 
 static uint64_t wish = 0;
-struct Placed { uint64_t number; float x, head; };
+struct Placed { uint64_t number; float x, head; int64_t taken; };
 static std::deque<Placed> drawing;  // answered, and not shown yet
 static float HeadX() { return device_->GetHeadTransform().GetTranslation().x(); }
 static void Answer(int aPercent) {
   if (drawing.size() < 2 && Chance(aPercent) && device_->LocateOverlapped(wish + 1)) {
-    drawing.push_back({++wish, PoseAt(hs.locatedAt, 0).position.x, HeadX()});
+    drawing.push_back({++wish, PoseAt(hs.locatedAt, 0).position.x, HeadX(), hs.now});
   }
 }
 static int shown = 0;
+static std::vector<int64_t> ages;  // of every picture shown while it was on
 
 static bool Overlapped(bool aAnswers) {
   worlds = 0;
@@ -586,12 +592,38 @@ static bool Overlapped(bool aAnswers) {
   MUST(hs.endedPicture == device_->ShouldRender(), "a frame without its picture");
   if (show) {
     MUST(hs.endedX == which.x, "a picture shown with another's position");
+    ages.push_back(hs.now + 2 * kPeriod - which.taken);
     ++shown;
   }
   return true;
 }
 
+static void Ages(const char* aWhen) {
+  int32_t middle = 0, high = 0;
+  MUST(PositionAge::Get().Stop(middle, high), "no position age");
+  std::sort(ages.begin(), ages.end());
+  MUST(middle == ages[(ages.size() * 50 + 99) / 100 - 1] / 10000 && high == ages[(ages.size() * 95 + 99) / 100 - 1] / 10000,
+       "another position age than the pictures'");
+  std::printf("ok   %s, positions are %.1f ms old when shown, 95 in 100 under %.1f, by the stand-in's clock\n", aWhen,
+              middle / 100.0, high / 100.0);
+  ages.clear();
+}
+
 static void On() {
+  // Today's way: a picture is drawn for the position of the round before it.
+  device_->SetRenderMode(device::RenderMode::Immersive);
+  World(true);
+  PositionAge::Get().Start();
+  int64_t before = hs.now;
+  for (int i = 0; i < 200; ++i) {
+    const bool picture = i % 5 != 0;
+    World(picture);
+    if (picture) ages.push_back(hs.now + 2 * kPeriod - before);
+    before = hs.now;
+  }
+  Ages("switched off");
+  PositionAge::Get().Start();
+  ages.clear();
   int rounds = 0;
   for (int visit = 0; visit < 300; ++visit) {
     hs.hands = Chance(50);
@@ -623,6 +655,7 @@ static void On() {
     Menu();
     MUST(!hs.begun && !hs.waited, "a frame left open");
   }
+  Ages("switched on");
   MUST(shown > 5000, "hardly any picture was shown");
   std::printf("ok   switched on, %d rounds of a stand-in headset, %d pictures each with their own position\n", rounds, shown);
 }

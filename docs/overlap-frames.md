@@ -40,7 +40,7 @@ records made before the change, line for line:
   hands with no position a refresh ahead, focus lost and back, the headset taken off, being told not to draw, and a
   page that stops answering.
 
-The frame loop itself (`BrowserWorld`) isn't in it: the tests call its parts in its order.
+The frame loop itself (`BrowserWorld`) is run by no test: they call its parts in its order.
 
 With it on, the same test runs 10,000 random orders of events, six deliberate faults, and 300 visits with real
 threads under a thread checker.
@@ -55,9 +55,14 @@ the page and 12 for the drawing, then 25 and 25:
 
 | the next position is asked for | lies unused | age when shown | a frame takes |
 | --- | --- | --- | --- |
+| today's way, not overlapped | | 56 and 83 ms | 27.8 and 55.6 ms |
 | when the page starts a frame | 11.9 and 25.8 ms | 67 and 109 ms | 13.9 and 27.8 ms |
 | when it hands one in | 0 and 0 ms | 54 and 81 ms | 15.0 and 28.5 ms |
 | the same, and answered mid-round (built) | 0 and 0 ms | 56 and 83 ms | 13.9 and 27.8 ms |
+
+So on this clock two equal loads cost no age, and uneven ones up to a refresh: with 12 and 25 ms, 69 ms today and 83
+overlapped. A light world that already keeps up (4 and 8 ms) gains nothing and pays a refresh, 42 and 56 ms. The clock
+leaves out what the two sides cost each other when they run at once.
 
 ## Speed tests
 
@@ -75,16 +80,17 @@ from this.
 1. Charge the headset, and let it cool. Note the charge.
 2. Menu › Settings › Developer Options: **Overlap frames in VR worlds** off, **Faster drawing in VR worlds** on.
 3. Start VR in the Forge, run its speed test from the place it starts at, and press Send.
-4. Stay a minute: turn your head quickly, wave both hands, grab something.
+4. Go to the fires, where the delay is largest, and stay a minute: turn your head quickly, wave both hands, grab something.
 5. Leave VR, switch **Overlap frames in VR worlds** on, and charge back to about the same.
-6. Start VR again. The same test from the same place, Send, and the same minute.
+6. Start VR again. The same test from the same place, Send, and the same minute by the fires.
 7. Off once more, if there is time: a third run shows how much two equal runs differ.
 
 What decides it: frame times, frames and refreshes from the reports, and by eye whether hands and controllers follow
-late, or anything shakes or jumps. If later hands bother you, it stays off, whatever the figures say.
+late, or anything shakes or jumps. Don't go by the open menu on the forearm: it eases after the arm on purpose. If later hands bother you, it stays off, whatever the figures say.
 
-BitBrowser says with each test whether the switch was on (`overlapFrames`, [headset-load.md](headset-load.md)). Until
-the page and BitPulse take that field, note which run was which.
+BitBrowser says with each test whether the switch was on and how old the positions were (`overlapFrames` and
+`positionAgeMs`, [headset-load.md](headset-load.md)). Until the page and BitPulse take those fields, note which run was
+which.
 
 ## To check on a Quest
 
@@ -92,6 +98,9 @@ the page and BitPulse take that field, note which run was which.
 - Menus, doors and leaving VR while it's on.
 - Every ten seconds the debug log says how old the positions were when their pictures were shown: `BitBrowser overlap:
   positions were … ms old when shown, the oldest … (… pictures)`. Hands that lag show here, late frames in `frameMs`.
+  It is `positionAgeMs`'s measure, so compare it with that of the run with the switch off.
+- Likewise `BitBrowser overlap: the page waited … ms for its position, the longest … (… frames)`. If overlap turns out no
+  faster, this says whether that is why.
 - That pictures come with their own mark (`eglPresentationTime`, read back with `getTimestamp`). Without one, the number
   the engine gave is used.
 - The debug log should have no `BitBrowser overlap: picture … came as number …`.

@@ -180,7 +180,24 @@ int main() {
     ok = ok && said == 1 && age.middle == 2 && age.oldest == 90 && age.pictures == 721;
     for (int i = 0; i <= 700; ++i) said += age.shown(5000 * refresh + i * refresh, 5);
     ok = ok && said == 1;
-    std::printf("%s how far ahead, how old, and numbers that start afresh\n", ok ? "ok  " : "FAIL");
+    // The page's waits: only while the position is all that's missing, from the first time it is.
+    wolvic::WvrOverlap engine;
+    ok = ok && engine.LacksPosition(0) && !engine.LacksPosition(1);
+    engine.Start();
+    ok = ok && !engine.LacksPosition(1);  // it has a frame in hand
+    engine.Submitted();
+    ok = ok && engine.LacksPosition(1);
+    engine.Drawn(), engine.Copied(), engine.Start(), engine.Submitted();
+    ok = ok && !engine.LacksPosition(2);  // two frames are behind it: that's no wait for a position
+    wolvic::WvrOverlapWaits waits;
+    said = 0;
+    for (int i = 0; i <= 500; ++i) {
+      const int64_t now = 5000000 + i * 20000;
+      if (i % 2 || i == 300) waits.Lacks(now - (i == 300 ? 9000 : 4000)), waits.Lacks(now - 1000);
+      said += waits.Started(now);
+    }
+    ok = ok && said == 1 && waits.middle == 4000 && waits.longest == 9000 && waits.frames == 501;
+    std::printf("%s how far ahead, how old, how long waited, and numbers that start afresh\n", ok ? "ok  " : "FAIL");
     if (!ok) failed = 1;
   }
   for (int fault = NONE; fault < FAULTS; ++fault) {
