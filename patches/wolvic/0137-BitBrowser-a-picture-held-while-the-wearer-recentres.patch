@@ -6,11 +6,11 @@ Subject: [PATCH] BitBrowser: a picture held while the wearer recentres stays
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- app/src/openxr/cpp/DeviceDelegateOpenXR.cpp | 64 ++++++++++++++++++---
- 1 file changed, 56 insertions(+), 8 deletions(-)
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp | 75 ++++++++++++++++++---
+ 1 file changed, 67 insertions(+), 8 deletions(-)
 
 diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
-index 3e6d564..d447181 100644
+index 3e6d564..4d50516 100644
 --- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 +++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 @@ -100,12 +100,29 @@ struct DeviceDelegateOpenXR::State {
@@ -31,7 +31,7 @@ index 3e6d564..d447181 100644
 +    return (aPlace.recentres < recentres || aPlace.at < recentredAt) == (aShown < recentredAt);
 +  }
 +  When newestWhen, prevWhen;
-+  std::vector<XrView> nowViews;
++  std::vector<XrView> nowViews, lastViews;
 +
    // BitBrowser, overlapped frames: what a picture is shown with, kept by its number.
    struct Placed {
@@ -52,12 +52,13 @@ index 3e6d564..d447181 100644
    XrTime roundTime = 0;
    XrDuration roundPeriod = 0;
    uint32_t discardedFrameIndex = 0;
-@@ -755,6 +772,18 @@ struct DeviceDelegateOpenXR::State {
+@@ -755,6 +772,20 @@ struct DeviceDelegateOpenXR::State {
      }
    }
  
-+  // BitBrowser: where the head is at a time, as LocateEverything asks it, and nothing else.
-+  void LocateNow(XrTime aTime) {
++  // BitBrowser: where the head is at a time, as LocateEverything asks it, and nothing else. False:
++  // tracking is lost, and there is no such place.
++  bool LocateNow(XrTime aTime) {
 +    XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO};
 +    info.viewConfigurationType = viewConfigType;
 +    info.displayTime = aTime;
@@ -66,12 +67,13 @@ index 3e6d564..d447181 100644
 +    uint32_t count = 0;
 +    nowViews.assign(views.size(), {XR_TYPE_VIEW});
 +    CHECK_XRCMD(xrLocateViews(session, &info, &state, (uint32_t) nowViews.size(), &count, nowViews.data()));
++    return state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT;
 +  }
 +
    void AddUILayer(const OpenXRLayerPtr& aLayer, VRLayerSurface::SurfaceType aSurfaceType) {
      if (session != XR_NULL_HANDLE) {
        vrb::RenderContextPtr ctx = context.lock();
-@@ -1117,7 +1146,7 @@ DeviceDelegateOpenXR::SetRenderMode(const device::RenderMode aMode) {
+@@ -1117,7 +1148,7 @@ DeviceDelegateOpenXR::SetRenderMode(const device::RenderMode aMode) {
    m.renderMode = aMode;
    m.page.views.clear();
    m.pageTook = false;
@@ -80,7 +82,7 @@ index 3e6d564..d447181 100644
    vrb::RenderContextPtr render = m.context.lock();
    for (OpenXRSwapChainPtr& eyeSwapchain: m.eyeSwapChains) {
      XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo();
-@@ -1265,6 +1294,11 @@ DeviceDelegateOpenXR::ProcessEvents() {
+@@ -1265,6 +1296,11 @@ DeviceDelegateOpenXR::ProcessEvents() {
        case XR_TYPE_EVENT_DATA_REFERENCE_SPACE_CHANGE_PENDING:
          m.firstPose = std::nullopt;
          m.reorientRequested = true;
@@ -92,7 +94,7 @@ index 3e6d564..d447181 100644
          VRB_DEBUG("OpenXR: reference space changed. User recentered the view?");
          break;
        case XR_TYPE_EVENT_DATA_PASSTHROUGH_STATE_CHANGED_FB: {
-@@ -1338,6 +1372,7 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+@@ -1338,6 +1374,7 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
    if (m.pageTook) {
      m.page.views = m.views;
      m.page.head = m.newestHead;
@@ -100,7 +102,7 @@ index 3e6d564..d447181 100644
      m.pageTook = false;
    }
    m.overlappedRound = false;
-@@ -1351,6 +1386,7 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+@@ -1351,6 +1388,7 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
      m.prevPredictedDisplayTime = m.predictedDisplayTime;
      m.prevPredictedPose = m.predictedPose;
      m.prevViews = m.views;
@@ -108,15 +110,38 @@ index 3e6d564..d447181 100644
      m.predictedDisplayTime = frameState.predictedDisplayTime + frameState.predictedDisplayPeriod;
    } else {
      m.predictedDisplayTime = frameState.predictedDisplayTime;
-@@ -1410,6 +1446,7 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+@@ -1409,6 +1447,9 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+     head.TranslateInPlace(kAverageHeight);
    }
  
++  // BitBrowser: with tracking lost the headset gives no place, and what it wrote isn't one. The last
++  // it gave stays, here and for the views below: the headset refuses a frame without one.
++  if (!(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) head = m.newestHead;
    m.newestHead = head;
-+  m.newestWhen = {m.predictedDisplayTime, m.recentres};
    m.cameras[0]->SetHeadTransform(head);
    m.cameras[1]->SetHeadTransform(head);
+@@ -1448,6 +1489,8 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+     m.immersiveDisplay->SetCapabilityFlags(caps);
+   }
  
-@@ -1525,7 +1562,7 @@ DeviceDelegateOpenXR::LocateOverlapped(uint64_t aNumber) {
++  m.lastViews = m.views;
++
+   // Query eyeTransform and perspective for each view
+   XrViewState viewState{XR_TYPE_VIEW_STATE};
+   uint32_t viewCapacityInput = (uint32_t) m.views.size();
+@@ -1477,6 +1520,11 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+   viewLocateInfo.displayTime = m.predictedDisplayTime;
+   viewLocateInfo.space = m.localSpace;
+   CHECK_XRCMD(xrLocateViews(m.session, &viewLocateInfo, &viewState, viewCapacityInput, &viewCountOutput, m.views.data()));
++  if (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT) {
++    m.newestWhen = {m.predictedDisplayTime, m.recentres};
++  } else {
++    m.views = m.lastViews;
++  }
+ 
+   for (int i = 0; i < m.views.size(); ++i) {
+     const XrView& view = m.views[i];
+@@ -1525,7 +1573,7 @@ DeviceDelegateOpenXR::LocateOverlapped(uint64_t aNumber) {
    frameState.predictedDisplayPeriod = m.roundPeriod;
    m.predictedDisplayTime = m.roundTime + m.overlapAhead.ahead(m.roundPeriod);
    LocateEverything(frameState);
@@ -125,7 +150,7 @@ index 3e6d564..d447181 100644
    return true;
  }
  
-@@ -1630,11 +1667,22 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+@@ -1630,11 +1678,22 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
                                                 : frameAhead ? m.prevPredictedDisplayTime : m.predictedDisplayTime;
    // The page's new picture has the place it was drawn for; with no picture, the last one keeps its own.
    const bool again = !m.overlappedRound && !m.drew && m.renderMode == device::RenderMode::Immersive;
@@ -139,9 +164,9 @@ index 3e6d564..d447181 100644
 +  auto when = ownPlace ? m.shown.when : m.pagePicture ? m.page.when : heldPlace ? m.drawnFor.when
 +              : frameAhead ? m.prevWhen : m.newestWhen;
 +  // Across a recentre, a picture goes with the head until one from its own side comes.
-+  const bool turned = mShouldRender && m.renderMode == device::RenderMode::Immersive && !m.Fits(when, displayTime);
++  const bool turned = mShouldRender && m.renderMode == device::RenderMode::Immersive && !m.Fits(when, displayTime) &&
++                      m.LocateNow(displayTime);
 +  if (turned) {
-+    m.LocateNow(displayTime);
 +    when = {displayTime, m.recentres};
 +  }
 +  auto& targetViews = turned ? m.nowViews : ownPlace ? m.shown.views : m.pagePicture ? m.page.views

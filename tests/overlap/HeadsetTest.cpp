@@ -77,6 +77,7 @@ static struct Headset {
   XrTime endedAt = 0, locatedAt = 0;
   float endedX = 0;
   bool endedPicture = false;
+  bool lost = false;  // tracking: no position of the head, only zeroes
   std::deque<XrTime> turns, turnNews;  // when the wearer recentred, and what isn't told yet
 } hs;
 static uint64_t next = 100;
@@ -138,7 +139,9 @@ XrResult xrEndFrame(XrSession, const XrFrameEndInfo* aInfo) {
           view.subImage.imageRect.extent.height);
       hs.endedPicture = true;
       hs.endedX = view.pose.position.x;
-      MUST(SideOf(hs.endedX) == SideOf(aInfo->displayTime), "after a recentre, a picture left standing turned");
+      const auto& turn = view.pose.orientation;
+      MUST(turn.x * turn.x + turn.y * turn.y + turn.z * turn.z + turn.w * turn.w == 1, "a frame the headset refuses, with no valid place");
+      MUST(hs.lost || SideOf(hs.endedX) == SideOf(aInfo->displayTime), "after a recentre, a picture left standing turned");
     }
   }
   Say("  told the page's side %016" PRIx64, heard);
@@ -151,6 +154,7 @@ XrResult xrLocateSpace(XrSpace aSpace, XrSpace aBase, XrTime aTime, XrSpaceLocat
   aLocation->pose = PoseAt(aTime, Id(aSpace));
   aLocation->locationFlags = !known ? 0 : XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT |
                              XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+  if (hs.lost && Id(aSpace) < 200) *aLocation = {XR_TYPE_SPACE_LOCATION};
   Say("xrLocateSpace %" PRIu64 " in %" PRIu64 " at %" PRId64 " known %d", Id(aSpace), Id(aBase), aTime, known);
   return XR_SUCCESS;
 }
@@ -161,7 +165,12 @@ XrResult xrLocateViews(XrSession, const XrViewLocateInfo* aInfo, XrViewState* aS
     aViews[i].pose = PoseAt(aInfo->displayTime, i);
     aViews[i].fov = {-0.9f, 0.8f, 0.7f, -0.85f};
   }
-  hs.locatedAt = aInfo->displayTime;
+  if (hs.lost) {
+    aState->viewStateFlags = 0;
+    for (uint32_t i = 0; i < aCount; ++i) aViews[i].pose = {};
+  } else {
+    hs.locatedAt = aInfo->displayTime;
+  }
   Say("xrLocateViews in %" PRIu64 " at %" PRId64, Id(aInfo->space), aInfo->displayTime);
   return XR_SUCCESS;
 }
@@ -480,7 +489,7 @@ static void MustBeAt(const Spot& aSpot) {
   MUST(!hs.endedPicture || !aSpot.known || hs.endedX == aSpot.x, "today's way, a picture shown with another's position");
 }
 static void Located() {
-  if (device_->ShouldRender()) newest = {true, PoseAt(hs.locatedAt, 0).position.x, device_->GetHeadTransform().GetTranslation().x()};
+  if (device_->ShouldRender() && !hs.lost) newest = {true, PoseAt(hs.locatedAt, 0).position.x, device_->GetHeadTransform().GetTranslation().x()};
 }
 static void SetMode(device::RenderMode aMode) {
   device_->SetRenderMode(aMode);
@@ -613,8 +622,8 @@ static std::deque<Placed> drawing;  // answered, and not shown yet
 static float HeadX() { return device_->GetHeadTransform().GetTranslation().x(); }
 static void Answer(int aPercent) {
   if (drawing.size() < 2 && Chance(aPercent) && device_->LocateOverlapped(wish + 1)) {
-    drawing.push_back({++wish, PoseAt(hs.locatedAt, 0).position.x, HeadX(), hs.now});
-    newest = {true, drawing.back().x, drawing.back().head};
+    if (!hs.lost) newest = {true, PoseAt(hs.locatedAt, 0).position.x, HeadX()};
+    drawing.push_back({++wish, newest.x, newest.head, hs.now});
   }
 }
 static int shown = 0;
@@ -673,6 +682,7 @@ static void Ages(const char* aWhen) {
 
 static void On() {
   // Today's way: a picture is drawn for the position of the round before it.
+  Menu();
   SetMode(device::RenderMode::Immersive);
   World(true);
   PositionAge::Get().Start();
@@ -728,7 +738,7 @@ static void Turn() {
   hs.turnNews.push_back(hs.turns.back());
 }
 static void Turned() {
-  int turns = 0;
+  int turns = 0, losses = 0;
   for (int visit = 0; visit < 300; ++visit) {
     for (int i = random_() % 3; i > 0; --i) Menu();
     SetMode(device::RenderMode::Immersive);
@@ -738,18 +748,22 @@ static void Turned() {
       drawing.clear();
       for (int i = 0; i < 6; ++i) overlapped ? (void) Overlapped(true) : World(true);
       if (Chance(70)) Turn(), ++turns;
+      const int lost = Chance(40) ? static_cast<int>(random_() % 12) : 12;  // for three rounds, or not at all
       for (int i = 0; i < 12; ++i) {
+        hs.lost = i >= lost && i < lost + 3;
+        losses += i == lost;
         skips = !overlapped && Chance(20);
         overlapped ? (void) Overlapped(answers) : World(!skips && (answers || i % 5 == 4));
       }
-      skips = false;
+      skips = hs.lost = false;
       for (int i = 0; i < 4; ++i) overlapped ? (void) Overlapped(true) : World(true);
     }
     drawing.clear();
     SetMode(device::RenderMode::StandAlone);
     Menu();
   }
-  std::printf("ok   the wearer recentres %d times, overlapped or not, and no picture is left standing turned\n", turns);
+  std::printf("ok   the wearer recentres %d times and tracking is lost %d times, overlapped or not: no picture is left\n"
+              "     standing turned, and no frame goes out without a valid place\n", turns, losses);
 }
 #endif
 
