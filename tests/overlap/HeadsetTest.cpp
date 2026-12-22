@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 // The shell's own OpenXR files against a stand-in headset that writes down every call.
-//   headset today  what the shell asks of a headset in today's way; headset-today.txt is the record
-//                  made before overlapped frames existed, and must stay the same with them off.
+//   headset today  what the shell asks of a headset in today's way; headset-today.txt is the record.
+//                  It was the same before overlapped frames existed, but for the place of a picture that
+//                  is shown again or comes late (wolvic 0136): it keeps the one it was drawn for.
 //   headset on     random visits with overlapped frames: no frame begun twice, ended twice, left
 //                  open, or shown with another's position.
 #include <algorithm>
@@ -456,20 +457,29 @@ static void Draw() {
   device_->BindEye(device::Eye::Left);
   device_->BindEye(device::Eye::Right);
 }
-// The usual way shows a picture where that round, or for a world the round before, placed the head.
-static int worlds = 0;  // rounds of a world in a row
-static float placed = 0;
-static void MustBeAt(float aX) {
-  MUST(!hs.endedPicture || hs.endedX == aX, "back in today's way, a picture shown with another's position");
+// Today's way: a picture is shown where it was drawn for, and stays there when it is shown again.
+struct Spot { bool known = false; float x = 0, head = 0; };
+static Spot newest, held, drawn;  // told to the page last; what the page holds; of the last picture
+static void MustBeAt(const Spot& aSpot) {
+  MUST(!hs.endedPicture || !aSpot.known || hs.endedX == aSpot.x, "today's way, a picture shown with another's position");
+}
+static void Located() {
+  if (device_->ShouldRender()) newest = {true, PoseAt(hs.locatedAt, 0).position.x, device_->GetHeadTransform().GetTranslation().x()};
+}
+static void SetMode(device::RenderMode aMode) {
+  device_->SetRenderMode(aMode);
+  held = drawn = {};
 }
 static void Menu() {
   device_->ProcessEvents();
   if (!device_->IsInVRMode()) return;
   device_->StartFrame(Mode::NO_FRAME_AHEAD);
   if (device_->ShouldRender()) Draw();
+  Located();
   device_->EndFrame(End::APPLY);
-  MustBeAt(PoseAt(hs.locatedAt, 0).position.x);
-  worlds = 0;
+  MustBeAt(newest);
+  if (device_->ShouldRender()) drawn = newest;
+  held = newest;
 }
 // One round of a world, today's way. No picture: the page skipped, or doesn't answer.
 static bool skips = false;  // no picture because the page drew nothing, not because it is late
@@ -484,13 +494,22 @@ static void World(bool aPicture) {
   if (!device_->IsInVRMode()) return;
   device_->StartFrame(Mode::ONE_FRAME_AHEAD);
   const bool show = aPicture && device_->ShouldRender();
+  Located();
+#ifdef OVERLAP_KNOWN
+  if (show) device_->PlaceForPagePicture();
+  MUST(!show || !held.known || device_->GetHeadTransform().GetTranslation().x() == held.head,
+       "today's way, the badge drawn for another position than the picture's");
+#endif
   if (show) Draw();
   device_->EndFrame(show ? End::APPLY : End::DISCARD);
+#ifdef OVERLAP_KNOWN
+  MustBeAt(show ? held : drawn);
+#endif
+  if (show) drawn = {true, hs.endedX, 0};
+  if (aPicture || skips) held = newest;
   if (show && pageHas) ages.push_back(hs.now + 2 * kPeriod - pageHas);
   if (aPicture && device_->ShouldRender()) pageHas = hs.now;
   if (!aPicture && skips) pageHas = 0;
-  if (++worlds > 1) MustBeAt(placed);
-  placed = PoseAt(hs.locatedAt, 0).position.x;
 }
 // The loading screen, today's way.
 static void Loading() {
@@ -502,9 +521,11 @@ static void Loading() {
   pageHas = 0;
   device_->StartFrame(Mode::NO_FRAME_AHEAD);
   if (device_->ShouldRender()) Draw();
+  Located();
   device_->EndFrame(End::APPLY);
-  MustBeAt(PoseAt(hs.locatedAt, 0).position.x);
-  worlds = 0;
+  MustBeAt(newest);
+  if (device_->ShouldRender()) drawn = newest;
+  held = newest;
 }
 static void FocusLost() {
   hs.news.insert(hs.news.end(), {XR_SESSION_STATE_VISIBLE, XR_SESSION_STATE_SYNCHRONIZED});
@@ -525,11 +546,15 @@ static void Today() {
     hs.hands = visit == 1;
     for (int i = 0; i < 5; ++i) Menu();
     Say("== entering a world");
-    device_->SetRenderMode(device::RenderMode::Immersive);
+    SetMode(device::RenderMode::Immersive);
     for (int i = 0; i < 4; ++i) Loading();
     for (int i = 0; i < 20; ++i) World(true);
     Say("== frames the page skips");
-    for (int i = 0; i < 12; ++i) World(i % 3 != 0);
+    for (int i = 0; i < 12; ++i) {
+      skips = i % 3 == 0;
+      World(!skips);
+    }
+    skips = false;
     Say("== hands with no position a refresh ahead");
     hs.far = false;
     for (int i = 0; i < 4; ++i) World(true);
@@ -552,10 +577,12 @@ static void Today() {
     for (int i = 0; i < 4; ++i) World(true);
     Say("== the page stops answering");
     for (int i = 0; i < 10; ++i) World(false);
+    Say("== and answers again, twice late");
+    for (int i = 0; i < 12; ++i) World(i % 4 != 2);
     Say("== a loading door over it");
     for (int i = 0; i < 4; ++i) Loading();
     Say("== leaving the world");
-    device_->SetRenderMode(device::RenderMode::StandAlone);
+    SetMode(device::RenderMode::StandAlone);
   }
   for (int i = 0; i < 3; ++i) Menu();
 }
@@ -571,12 +598,12 @@ static float HeadX() { return device_->GetHeadTransform().GetTranslation().x(); 
 static void Answer(int aPercent) {
   if (drawing.size() < 2 && Chance(aPercent) && device_->LocateOverlapped(wish + 1)) {
     drawing.push_back({++wish, PoseAt(hs.locatedAt, 0).position.x, HeadX(), hs.now});
+    newest = {true, drawing.back().x, drawing.back().head};
   }
 }
 static int shown = 0;
 
 static bool Overlapped(bool aAnswers) {
-  worlds = 0;
   pageHas = 0;
   device_->ProcessEvents();
   if (!device_->IsInVRMode()) {
@@ -606,9 +633,11 @@ static bool Overlapped(bool aAnswers) {
   MUST(hs.endedPicture == device_->ShouldRender(), "a frame without its picture");
   if (show) {
     MUST(hs.endedX == which.x, "a picture shown with another's position");
+    drawn = {true, which.x, which.head};
     ages.push_back(hs.now + 2 * kPeriod - which.taken);
     ++shown;
   }
+  held = newest;
   return true;
 }
 
@@ -628,7 +657,7 @@ static void Ages(const char* aWhen) {
 
 static void On() {
   // Today's way: a picture is drawn for the position of the round before it.
-  device_->SetRenderMode(device::RenderMode::Immersive);
+  SetMode(device::RenderMode::Immersive);
   World(true);
   PositionAge::Get().Start();
   // Or of an older round, when it was slow and rounds went by without it.
@@ -645,7 +674,7 @@ static void On() {
   for (int visit = 0; visit < 300; ++visit) {
     hs.hands = Chance(50);
     for (int i = random_() % 4; i > 0; --i) Menu();
-    device_->SetRenderMode(device::RenderMode::Immersive);
+    SetMode(device::RenderMode::Immersive);
     for (int i = random_() % 3; i >= 0; --i) Loading();
     for (int part = random_() % 8; part >= 0; --part) {
       bool answers = true, off = false, away = false;
@@ -668,7 +697,7 @@ static void On() {
     drawing.clear();
     MUST(!hs.begun && !hs.waited, "a frame left open");
     if (Chance(50)) World(Chance(50));
-    device_->SetRenderMode(device::RenderMode::StandAlone);
+    SetMode(device::RenderMode::StandAlone);
     Menu();
     MUST(!hs.begun && !hs.waited, "a frame left open");
   }
