@@ -17,7 +17,7 @@ sent, and the page looks as it did.
   one and everyone is told again before anything goes.
 - **When it goes:** 20 seconds after a start, never while a world is in VR, one try each start. No answer, too many
   or closed: the next start tries again. A refusal is final.
-- BitBrowser has no Do Not Track or Global Privacy Control setting yet. While one is on (`BitBrowserReports.setDoNotTrack`)
+- While Do Not Track is on (Settings, Privacy; wolvic 0143)
   nothing goes and nothing waits, whatever the switch says, and the pages say why.
 
 ## What is in it
