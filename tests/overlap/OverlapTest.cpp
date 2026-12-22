@@ -24,7 +24,7 @@ struct Run {
   crow::OverlapFrames<uint64_t> shell;  // the stand-in position is its own number
   std::deque<uint64_t> queue;           // each picture's own stamp
   uint64_t published = 0, taken = 0, lastStarted = 0, before = 0, now = 0;
-  bool inHand = false, render = true, pageBusy = false;
+  bool inHand = false, render = true, pageBusy = false, drawing = false, sideBySide = false;
   int shown = 0, deepest = 0;
   std::string wrong;
 
@@ -48,12 +48,14 @@ struct Run {
         if (number <= lastStarted) wrong = "a number used twice";
         lastStarted = number;
         pageBusy = true;
+        sideBySide = sideBySide || drawing;
         return true;
       }
       case 2:
         if (!pageBusy) return false;
         engine.Submitted();
         pageBusy = false;
+        drawing = true;
         return true;
       case 3:  // the page draws nothing
         if (!pageBusy) return false;
@@ -63,6 +65,7 @@ struct Run {
         return true;
       case 4:
         engine.Drawn();
+        drawing = false;
         return true;
       case 5:  // the engine copies and publishes
         if (!engine.CanCopy()) return false;
@@ -128,11 +131,11 @@ static std::string playAll(Fault aFault, int aRuns, long* aShown, bool* aOverlap
     Run run(aFault);
     for (int step = 0; step < 1000; ++step) {
       run.play(events[random() % events.size()]);
-      if (run.pageBusy && (run.published != run.taken || run.inHand)) *aOverlapped = true;
       if (!run.wrong.empty()) return run.wrong;
     }
     if (!run.goesOn()) return run.wrong.empty() ? "it stops for good" : run.wrong;
     *aShown += run.shown;
+    *aOverlapped = *aOverlapped || run.sideBySide;
   }
   return "";
 }
