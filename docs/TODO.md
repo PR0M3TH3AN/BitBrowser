@@ -20,7 +20,7 @@ a payment, never learns what BitLogin is.
 - [ ] **VR from the flat page, on the headset.** 2026-12-21: pressing VR in a world left the owner on the flat page with the view following the controller. Seen on a laptop when the page is told the main pointer is a mouse; chromium 0046 says touch. Whether BitBrowser said mouse on the Quest was not measured.
 - [ ] **A VR button on the address bar,** lit when the page offers VR (`navigator.xr.offerSession`, which this Chromium lacks). The owner's ask, 2026-12-21.
 - [ ] **A start that hangs can be tried again without restarting BitBrowser.** Wolvic 0124 says it didn't start; the engine still holds the first request.
-- [ ] **A voice message in Agents, on the headset.** 2026-12-21: BitBrowser froze and the screen went black when the owner left one. From the code, two boxes opened behind the Agents menu, dimmed the surroundings and took every press: the page's microphone question (wolvic 0125) and the keyboard's own listening box, which needs no question (wolvic 0128). Which one the owner met isn't known; Last crash keeps the microphone's steps.
+- [ ] **A voice message in Agents, on the headset.** 2026-12-21: BitBrowser froze and the screen went black when the owner left one. From the code, two boxes opened behind the Agents menu, dimmed the surroundings and took every press: the page's microphone question (wolvic 0125) and the keyboard's own listening box, which needs no question (wolvic 0128). It was the keyboard's (the owner, 2026-12-22); Last crash keeps the microphone's steps. The box also closes by itself now when nothing is heard (wolvic 0129).
 
 ## 1. A trusted panel over the world
 
