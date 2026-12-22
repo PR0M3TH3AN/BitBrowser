@@ -25,8 +25,14 @@ ${CXX:-g++} -std=c++20 -O2 -Wall -I "$shell/app/src/main/cpp" -I "$src/wolvic/br
 # 3. The shell's half of today's way, with its own file.
 cpp="$shell/app/src/main/cpp"
 vrb=${VRB:-$cpp/vrb}
+# The headset's graphics headers: a computer may have none of its own.
+gles=${NDK_INCLUDE:-$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/ndk/*/toolchains/llvm/prebuilt/*/sysroot/usr/include 2>/dev/null | tail -1)}
+[ -f "$gles/GLES3/gl3.h" ] || { echo "FAIL no Android NDK: set ANDROID_HOME or NDK_INCLUDE"; exit 1; }
+mkdir -p "$out/ndk/vrb" "$out/xr"
+for d in EGL GLES2 GLES3 KHR jni.h; do ln -s "$gles/$d" "$out/ndk/$d"; done
+ln -s "$(cd "$vrb" && pwd)/include" "$out/ndk/vrb/include"
 jni=${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}/include
-flags2="-std=c++17 -O1 -w -D__ANDROID__ -DANDROID -DCHROMIUM=1 -DOPENXR -I $here/shellstubs -I $jni -I $jni/linux -I $cpp -I $vrb/include"
+flags2="-std=c++17 -O1 -w -D__ANDROID__ -DANDROID -DCHROMIUM=1 -DOPENXR -I $here/shellstubs -I $jni -I $jni/linux -I $cpp -I $vrb/include -idirafter $out/ndk"
 ${CXX:-g++} $flags2 -include "$here/shellseen.h" -c "$cpp/ExternalVR.cpp" -o "$out/shell.o"
 ${CXX:-g++} $flags2 ${SHELL_DEFS--DOVERLAP_KNOWN} -include cstring "$here/ShellTest.cpp" "$out/shell.o" "$cpp/Controller.cpp" \
   "$vrb/src/Quaternion.cpp" -o "$out/shelltest"
@@ -35,13 +41,8 @@ diff "$here/shell-today.txt" "$out/shell.txt" > "$out/diff.txt" || { head -20 "$
 echo "ok   switched off, the shell's hand-off is today's ($(wc -l < "$out/shell.txt") lines)"
 # 4. The shell's OpenXR files against a stand-in headset (HeadsetTest.cpp).
 xr="$shell/app/src/openxr/cpp"
-gles=${NDK_INCLUDE:-$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/ndk/*/toolchains/llvm/prebuilt/*/sysroot/usr/include 2>/dev/null | tail -1)}
 openxr=${OPENXR_INCLUDE:-$(find "${GRADLE_USER_HOME:-$HOME/.gradle}/caches" -path '*openxr_loader*/include/openxr/openxr.h' 2>/dev/null | head -1 | sed 's,/openxr/openxr.h$,,')}
-[ -f "$gles/GLES3/gl3.h" ] || { echo "FAIL no Android NDK: set ANDROID_HOME or NDK_INCLUDE"; exit 1; }
 [ -f "$openxr/openxr/openxr.h" ] || { echo "FAIL no OpenXR headers: build the app once, or set OPENXR_INCLUDE"; exit 1; }
-mkdir -p "$out/ndk/vrb" "$out/xr"
-for d in EGL GLES2 GLES3 KHR jni.h; do ln -s "$gles/$d" "$out/ndk/$d"; done
-ln -s "$(cd "$vrb" && pwd)/include" "$out/ndk/vrb/include"
 flags3="-std=c++17 -O1 -w -ffunction-sections -D__ANDROID__ -DANDROID -DCHROMIUM -DOCULUSVR -DOPENXR -DXR_USE_PLATFORM_ANDROID"
 flags3="$flags3 -DXR_USE_GRAPHICS_API_OPENGL_ES -include onlaptop.h -I $here/shellstubs -I $xr -I $cpp -I $vrb/include -I $openxr"
 flags3="$flags3 -idirafter $out/ndk"
