@@ -105,9 +105,9 @@ void TimesOverlappedFramesByTheirNumber() {
 }
 
 // The shell's stamps for the frame that Frame(at) offered at `at` + 5800 and saw taken 6000 later.
-void Stamps(int at, int woke, int paced, int sent) {
+void Stamps(int at, int woke, int asked, int paced, int sent) {
   auto ns = [at](int us) { return us ? (1000000LL + at + 5800 + us) * 1000 : 0; };
-  WvrFrameSteps::ShellStamps(ns(woke), ns(paced), ns(sent));
+  WvrFrameSteps::ShellStamps(ns(woke), ns(asked), ns(paced), ns(sent));
 }
 
 void SaysHowLongEachSideTookToWake() {
@@ -115,11 +115,11 @@ void SaysHowLongEachSideTookToWake() {
   // Two in three the shell was waiting for: it woke 0.7 ms late. The engine always wakes 0.5 late.
   for (int i = 0; i <= 90; ++i) {
     Frame(i * 13900);
-    Stamps(i * 13900, i % 3 ? 700 : 0, 5000, 5500);
+    Stamps(i * 13900, i % 3 ? 700 : 0, 1000, 5000, 5500);
   }
   CHECK_THAT(WvrFrameSteps::Stop());
   CHECK_THAT(g_logged == "BitBrowser wakes, ms (middle/95th): 91 frames, the shell waiting for 60; "
-                         "shell wakes 0.7/0.7; headset's wait 4.3/4.3; position sent 0.5/0.5; "
+                         "shell wakes 0.7/0.7; until the headset's wait 0.3/1; headset's wait 4/4; position sent 0.5/0.5; "
                          "engine wakes 0.5/0.5; both wakes 1.2/1.2");
 }
 
@@ -129,17 +129,18 @@ void LeavesOutStampsThatDoNotFit() {
   WvrFrameSteps::Start();
   for (int i = 0; i < 100; ++i) {
     Frame(i * 13900);
-    switch (i % 5) {
-      case 0: Stamps(i * 13900, -300, 5000, 5500); break;   // Woke before the offer.
-      case 1: Stamps(i * 13900, 700, 600, 5500); break;     // The headset let go before that.
-      case 2: Stamps(i * 13900, 700, 5000, 4900); break;    // Sent before that.
-      case 3: Stamps(i * 13900, 700, 5000, 6100); break;    // Sent after it was taken.
-      case 4: WvrFrameSteps::ShellStamps(0, 0, 0); break;
+    switch (i % 6) {
+      case 0: Stamps(i * 13900, -300, 1000, 5000, 5500); break;   // Woke before the offer.
+      case 1: Stamps(i * 13900, 700, 600, 5000, 5500); break;     // The headset was asked before that.
+      case 2: Stamps(i * 13900, 700, 1000, 5000, 4900); break;    // Sent before that.
+      case 3: Stamps(i * 13900, 700, 1000, 5000, 6100); break;    // Sent after it was taken.
+      case 4: WvrFrameSteps::ShellStamps(0, 0, 0, 0); break;
+      case 5: Stamps(i * 13900, 700, 1000, 900, 5500); break;  // Let go before it was asked.
     }
   }
   CHECK_THAT(WvrFrameSteps::Stop());
   CHECK_THAT(g_logged.empty());
-  for (int i = 0; i < 50; ++i) Stamps(i * 13900, 700, 5000, 5500);  // No test running.
+  for (int i = 0; i < 50; ++i) Stamps(i * 13900, 700, 1000, 5000, 5500);  // No test running.
   CHECK_THAT(!WvrFrameSteps::Stop() && g_logged.empty());
 }
 

@@ -94,11 +94,13 @@ wolvic 0139). It is in no report. Middle and 95th percentile in ms, today's way 
 
 - **shell wakes**: from the frame being offered to the headset side running again. Only frames it was already
   waiting for.
-- **headset's wait**: from there to `xrWaitFrame` letting it go on. The same frames.
+- **until the headset's wait**: from there, or from the offer if it wasn't waiting, to calling `xrWaitFrame`. Long, with
+  few frames waited for: the shell was still busy.
+- **headset's wait**: the time inside `xrWaitFrame`, every frame.
 - **position sent**: from there to the next position going out.
 - **engine wakes**: from there to the engine's thread having it.
-- **both wakes**: the first and the fourth together, frame by frame. A frame the shell wasn't waiting for counts its
-  fourth alone.
+- **both wakes**: the shell's and the engine's together, frame by frame. A frame the shell wasn't waiting for counts
+  the engine's alone.
 
 Late wake-ups are worth acting on from about 2 ms in both together, and not under 1 ms.
 

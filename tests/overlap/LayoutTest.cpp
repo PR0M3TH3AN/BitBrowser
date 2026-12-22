@@ -13,6 +13,7 @@ int main() {
   AT(VRSystemState, controllerState);
   AT(VRSystemState, overlapAnswered);
   AT(VRSystemState, frameWokeAt);
+  AT(VRSystemState, frameAskedAt);
   AT(VRSystemState, framePacedAt);
   AT(VRSystemState, frameSentAt);
   AT(VRBrowserState, dropFrame);
