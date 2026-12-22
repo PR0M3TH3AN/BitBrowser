@@ -309,7 +309,9 @@ an offer stands. The message about a slow start goes with its page, and Settings
 **How hard the headset is working** (chromium 0048, wolvic 0131): `nswp.load`, only on our own addresses listed in the
 engine, with the time each step of a frame takes. See [docs/headset-load.md](../docs/headset-load.md).
 
-**The VR shell at -O2 in test builds** (wolvic 0133): it was at -O0. Asserts stay.
+**No wolvic 0133.** It compiled the VR shell at -O2 in test builds. 2026-12-22-hands, the first build with it, crashed at
+the start on a Quest; the same build without it opened. See
+[docs/native-compile-settings.md](../docs/native-compile-settings.md).
 
 **Hands and controllers at the head's moment** (wolvic 0134): in a world they were placed one refresh earlier than the
 head. If the headset has no position that far ahead, a hand is placed as before, and stays so until 10 good frames in

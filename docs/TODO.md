@@ -120,7 +120,7 @@ a payment, never learns what BitLogin is.
   - chromium 0021 (WebXR hand-off measuring and the compositor surface trim): the top suspect. Backed out by chromium 0025.
   - chromium 0023 (WebGL stereo bounds with the frame; the right-eye viewport fix). Backed out by chromium 0024.
   - wolvic 0036 (the blitter samples the eye bounds; needs 0023). Backed out by wolvic 0043.
-  - ~~wolvic 0035's -O2 for Wolvic's native code in test builds.~~ Back with wolvic 0133 (2026-12-22); not tried on a headset.
+  - wolvic 0035's -O2 for Wolvic's native code in test builds. Tried again as wolvic 0133 in 2026-12-22-hands, together with other changes: crashed at the start on the owner's Quest, and opened without it. Out again. Comes back alone, once the cause is mended ([native-compile-settings.md](native-compile-settings.md)).
   - The frame-rate builds A–D and their measurements (the Cathedral `?meter`), and the immediate-copy toggle: after the above are back.
   - Also: the 8899 log server should close its socket when the log is turned off (it answers nothing, but stays bound until a restart).
   - ~~Also: when the app dies on an uncaught exception, push the debug log's pending lines first (a guard around the default handler).~~ Done in wolvic 0048. 2026-12-15 00:43: the app process ended half a second into an in-app update, and its last lines never reached the laptop (that time it was the owner installing 18 from the site, which replaces the running app; a real crash would hide the same way).
