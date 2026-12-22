@@ -58,9 +58,10 @@ after the wait has the position it was drawn for too, and so have the badge and 
 software moves the origin at a moment it names, and a position read before then means another spot after it. A picture
 held across that moment would stand turned away until the page's next one: as long as the stall. It goes with the head
 instead until a picture from its own side comes. If tracking is lost just then, the last valid place stays, as it does
-for every position while tracking is lost. The stand-in headset recentres some 700 times to check it, and loses tracking
-in between. Known: with two recentres within one stall, the picture can still stand turned between the headset's telling
-of the second and its taking effect.
+for every position while tracking is lost. Each position
+says which origin it was read in, so several recentres within one stall are told apart (wolvic 0138). Before the headset
+has given any position, a frame looks straight ahead. The stand-in headset recentres some 1,200 times to check it, a
+third of them soon after another, and loses tracking in between and before the first position.
 
 ## How old the positions get
 
