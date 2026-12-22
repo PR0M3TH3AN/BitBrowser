@@ -309,6 +309,8 @@ an offer stands. The message about a slow start goes with its page, and Settings
 **How hard the headset is working** (chromium 0048, wolvic 0131): `nswp.load`, only on our own addresses listed in the
 engine, with the time each step of a frame takes. See [docs/headset-load.md](../docs/headset-load.md).
 
+**The VR shell at -O2 in test builds** (wolvic 0133): it was at -O0. Asserts stay.
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
