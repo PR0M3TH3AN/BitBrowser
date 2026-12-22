@@ -296,7 +296,8 @@ It can't speak for a page that never asked.
 **A page's question over the Agents menu** (wolvic 0125, 0126): it opens in front of the menu, not behind it on the
 window; closed without a press, it is a no for this time; the menu or panel under it comes back. **Last crash**, in
 About & help, reads Android's own record of why BitBrowser, a page or the graphics part stopped, and when it was last
-closed by hand (wolvic 0127). Shown there only; nothing is sent.
+closed by hand (wolvic 0127). Shown there only; nothing is sent. The keyboard's listening box opens in
+front of Agents too, and Last crash keeps the microphone's latest steps (wolvic 0128).
 
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
