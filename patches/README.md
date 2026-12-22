@@ -282,6 +282,17 @@ before them):
 - "Cookies & Site Data", which did nothing, works after a warning; Menu › Browser clears the open site alone
   (chromium 0043, wolvic 0120).
 
+**Graphics time for our own speed tests** (chromium 0044, wolvic 0122): `nswp.gpuTime(seconds)`, only on the
+addresses listed in the engine. See [docs/gpu-time.md](../docs/gpu-time.md).
+
+**The loading door and staying in VR** (chromium 0045, wolvic 0123): the door says where you're going, Go back and
+Leave VR work there, and the 15 seconds start when the page has loaded. See [docs/crossing.md](../docs/crossing.md).
+
+**Starting VR** (chromium 0046, wolvic 0124): pages are told the main pointer is touch, because a controller's press
+arrives as one; told it was a mouse, a world laid itself out for a desk and turned the view with the hand. If a page
+is allowed to start VR and isn't in it six seconds later, or VR ends before anything was drawn, the browser says so.
+It can't speak for a page that never asked.
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer

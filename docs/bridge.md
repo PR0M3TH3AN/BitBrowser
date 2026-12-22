@@ -28,6 +28,9 @@ crossing.
 
 Not in frames, not in pages over plain http, not in fenced frames.
 
+**If the visitor goes back while the next site hasn't answered,** the promise
+settles `false`, as when they stay (wolvic 0123; [crossing.md](crossing.md)).
+
 **After `nswp.navigate`, the browser takes it from there:**
 
 1. **Only at the visitor's press.** A call is ignored unless the page is the
@@ -111,6 +114,10 @@ if (window.nswp?.can?.("showArrival")) {
 - **Checked three times:** in the renderer (the function is defined only there), in the browser process (the committed address, the page being shown, the press) and in the app before the camera opens.
 - **The camera** is asked about the first time a scan is asked for. A no is kept, and later scans answer `null` at once, until Settings, Privacy, Forget answers.
 - **The decoder** is ZXing's Java core, on the headset (wolvic 0061, [docs/qr-scan.md](qr-scan.md)). BitLogin's page should offer its typed code whenever the scan answers `null`.
+
+### `nswp.gpuTime(seconds)`: how hard the headset works, for our own speed tests (chromium 0044, wolvic 0122, 2026-12-21)
+
+Only on the addresses listed in the engine, in VR. It resolves with a few seconds' figures, or `null`. See [docs/gpu-time.md](gpu-time.md).
 
 ## Not in milestone 1
 

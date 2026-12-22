@@ -15,6 +15,12 @@ The line still holds ([meta-terms-checklist.md](meta-terms-checklist.md)):
 every item is generic browser work. The browser never holds a key, never draws
 a payment, never learns what BitLogin is.
 
+## 0. Starting VR
+
+- [ ] **VR from the flat page, on the headset.** 2026-12-21: pressing VR in a world left the owner on the flat page with the view following the controller. Seen on a laptop when the page is told the main pointer is a mouse; chromium 0046 says touch. Whether BitBrowser said mouse on the Quest was not measured.
+- [ ] **A VR button on the address bar,** lit when the page offers VR (`navigator.xr.offerSession`, which this Chromium lacks). The owner's ask, 2026-12-21.
+- [ ] **A start that hangs can be tried again without restarting BitBrowser.** Wolvic 0124 says it didn't start; the engine still holds the first request.
+
 ## 1. A trusted panel over the world
 
 - [x] **Milestone 1: a page-opened window as a panel over a running world.** Built 2026-11-25; hands drawn over it, input to the panel, closes on `window.close()` or Menu ([trusted-panel.md](trusted-panel.md)).
@@ -119,6 +125,7 @@ a payment, never learns what BitLogin is.
 - [ ] **Verify the native door cover on Quest 3S.** Run the [paired Chromium 0038 and Wolvic 0092 checks](carry-frames.md), including both eyes, redirects, panels, recovery and twenty hops.
 - [ ] **Twenty doors in a row.** Is the crossing stable over many doors, and does Wolvic's interface look right afterwards.
 - [ ] **Try bridge milestones 1 and 2.** `window.nswp`, the Airlock, the arrival tick box, with `tests/nswp/`.
+- [ ] **Leave VR when the world has frozen.** A world ends its session at its next frame, so if it has hung, Leave VR waits for it, in a world or at the loading door. The headset side should end VR without the page. Found reading the code, 2026-12-21; not seen on a headset ([crossing.md](crossing.md)).
 - [ ] **Tune the crossing's waits.** 45 s and 15 s are give-up limits; the log now times each crossing (chromium 0014): read them after the next test.
 - [x] **A build without the test log for anyone else.** 2026-12-09: the release build type, no test log, no collector address in it; signed with the debug key until the owner decides on BitBrowser's own ([debug-log.md](debug-log.md)).
 - [ ] **Try the release build on the headset once.** It's minified, which the test builds aren't; check a door, the panel and a failed door before giving it to anyone.

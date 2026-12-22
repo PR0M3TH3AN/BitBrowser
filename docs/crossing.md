@@ -20,8 +20,8 @@ BitBrowser:
    proposal describes and the NSWP kit already listens for. Its first
    `requestSession("immersive-vr")` goes through with no press;
 3. **gives up cleanly.** If the arriving page never asks (a flat page), the
-   shell's windows come back after 45 seconds. If it asks and its session
-   fails, after 15 more.
+   shell's windows come back 15 seconds after it has finished loading. If it
+   asks and its session fails, after 15 more.
 
 The session is not handed from one site to the other: each page has its own,
 as the browser spec says (NSWP `browser/spec.md`, section 5).
@@ -33,6 +33,49 @@ Thats the entire point of bitbrowser. Never drop VR until the user exits VR
 themselves." Since chromium patch 0006 this overrides the narrower rules
 below:
 
+- **A world still loading keeps the visitor in VR** (chromium 0045,
+  2026-12-21). The 15-second limit used to start when the next page arrived,
+  so a heavy world could drop the visitor to the flat window while it was
+  still loading. It now starts once the page has finished loading. The owner
+  was asked, "Should BitBrowser start the 15 seconds only once the world's
+  page has finished loading: yes, or keep it as it is?", and told that a world
+  that never finishes loading would keep them at the loading door until they
+  press Menu. The answer: **"Yes, stay in VR"**. The door says how to leave
+  after 2 seconds (wolvic 0123). If there is nothing left to wait for (the
+  load was stopped, the page's frame or tab is gone), the 15 seconds start
+  then. A page whose renderer stops is still handled as a world that crashed,
+  now also when it is in a frame.
+- **The door says where the visitor is going** (wolvic 0123). The next
+  world's address at once, drawn by the browser and always there; the page's
+  own name above it once the page has arrived; how far it has loaded; and
+  after 2 seconds "Press Menu, then Go back" (or "then Leave VR" with nothing
+  to go back to). Until the next page arrives, Go back stops the load and the
+  world left is there again, still running. After that it goes to the page
+  before.
+- **Leave VR works at the loading door, whatever the next world does** (wolvic 0123, chromium
+  0045). It used to end only a page's session, not the browser's own hold
+  between two worlds, so at the loading door it did nothing and the old
+  15-second limit covered for it. Now the headset side drops the hold at once,
+  whatever the engine is doing, and the engine forgets the trip: the next page
+  opens flat and can't bring the visitor back into VR without a press. Neither
+  uses the command that stops a load, so it works even if Go back doesn't.
+  **Known limit:** a world whose session is still running ends it at its next
+  frame, as with any Leave VR. If that world has frozen, leaving waits for it;
+  the headset's own Meta button is then the way out.
+- **A world can hear that the visitor came back** (wolvic 0123). When Go back
+  stops the load, the page left is still running, in the same session, and
+  should put away whatever it drew for the trip (a tunnel, "Opening…"):
+  - a page that left by itself (`location.assign`, a link) gets
+    `navigateerror` on `window.navigation`, with an `AbortError`;
+  - a page that used `nswp.navigate` gets its promise settled `false`, as when
+    the visitor chooses to stay. It gets no `navigateerror`: the browser loads
+    that door itself.
+
+  Don't use the session's `visibilityState` for this: it also changes when a
+  browser panel opens and closes with the next world still loading. Don't use
+  a timer: a slow server looks the same. Stopping also ends the page's own
+  downloads still under way (`fetch`, `XMLHttpRequest`), as any browser's stop
+  button does, so ask for those again. A WebSocket stays open.
 - **Every navigation of the frame holding VR is carried,** whether the visitor
   pressed or the page went on its own (a redirect, a timed jump). The old
   press-only rule is kept as `--bitbrowser-xr-carry=gesture`.
@@ -62,8 +105,9 @@ below:
   the browser's panel in the held VR view; the shell no longer drops to its
   flat windows. It keeps its grant and goes straight into VR when it asks. A
   page that needs the visitor can ask to be shown at once with
-  `nswp.showArrival()` ([bridge.md](bridge.md)). After **15 seconds** (was 45)
-  with no request for VR, the page is shown in the flat window, unless it
+  `nswp.showArrival()` ([bridge.md](bridge.md)). After **15 seconds** (was 45;
+  since chromium 0045 counted from the end of loading) with no request for VR,
+  the page is shown in the flat window, unless it
   asked to be shown (then the visitor decides; Menu leaves VR). Until a new
   page first paints, its background is dark, never white. The log says
   `BitBrowser crossing: <from> -> <to>, back in VR after N ms`, `page shown in

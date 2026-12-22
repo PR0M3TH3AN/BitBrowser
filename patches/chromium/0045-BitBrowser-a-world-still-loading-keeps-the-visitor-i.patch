@@ -1,0 +1,315 @@
+From 1378fefe4ca52902248291dc74cce80c2ce224f5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:49:52 -0500
+Subject: [PATCH] BitBrowser: a world still loading keeps the visitor in VR
+
+The 15-second limit on a page that doesn't ask for VR started when the page
+arrived, so a heavy world could drop the visitor to the flat window while it
+was still loading. It starts when the page has finished loading (the owner,
+2026-12-21: "Yes, stay in VR").
+
+It starts too when no load is left to wait for: it was stopped, or the page's
+frame or tab has gone. A world arriving in a frame whose renderer stops is now
+told as a crash, as the page's own already was.
+
+Leaving VR now forgets the crossing (Tab.leaveVr): the hold ends, unused grants
+are taken back, and a page still loading opens flat instead of bringing the
+visitor back into VR.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../browser/xr/service/xr_navigation_carry.cc | 67 +++++++++++++++++++
+ .../browser/xr/service/xr_navigation_carry.h  | 13 ++++
+ .../public/browser/xr_integration_client.h    |  9 +++
+ wolvic/browser/tab_jni.cc                     |  9 +++
+ .../vr/wolvic_xr_integration_client.cc        | 22 +++++-
+ .../browser/vr/wolvic_xr_integration_client.h |  3 +
+ wolvic/java/org/chromium/wolvic/Tab.java      |  9 +++
+ 7 files changed, 129 insertions(+), 3 deletions(-)
+
+diff --git a/content/browser/xr/service/xr_navigation_carry.cc b/content/browser/xr/service/xr_navigation_carry.cc
+index 5be7036191..d3afc768ad 100644
+--- a/content/browser/xr/service/xr_navigation_carry.cc
++++ b/content/browser/xr/service/xr_navigation_carry.cc
+@@ -130,6 +130,7 @@ void XrNavigationCarry::DidFinishNavigation(NavigationHandle* handle) {
+ 
+   XrSessionGrant::CreateForCurrentDocument(handle->GetRenderFrameHost());
+   granted_frame_ = handle->GetFrameTreeNodeId();
++  granted_host_ = handle->GetRenderFrameHost()->GetGlobalId();
+   DVLOG(1) << "BitBrowser: immersive session granted to the new document";
+   Notify(*web_contents(), ImmersiveNavigationCarryPhase::kCommitted);
+   if (auto* client = GetXrIntegrationClient()) {
+@@ -146,6 +147,25 @@ void XrNavigationCarry::DidFinishLoad(RenderFrameHost* rfh, const GURL& url) {
+       pending_navigation_id_) {
+     return;
+   }
++  Loaded();
++}
++
++void XrNavigationCarry::DidStopLoading() {
++  // A load that was stopped or failed after the page arrived ends here only.
++  if (granted_frame_.is_null() || pending_navigation_id_ ||
++      settle_timer_.IsRunning()) {
++    return;
++  }
++  if (HasGrant(web_contents()->UnsafeFindFrameByFrameTreeNodeId(
++          granted_frame_))) {
++    Loaded();
++  } else {
++    AwaitedPageGone();
++  }
++}
++
++void XrNavigationCarry::Loaded() {
++  Notify(*web_contents(), ImmersiveNavigationCarryPhase::kLoaded);
+   settle_timer_.Start(FROM_HERE, kSettle,
+                       base::BindOnce(&XrNavigationCarry::OnSettled,
+                                      base::Unretained(this)));
+@@ -194,6 +214,27 @@ bool ShowImmersiveArrivalNow(RenderFrameHost* rfh) {
+   return carry && carry->ShowNow(rfh);
+ }
+ 
++void XrNavigationCarry::Abandon() {
++  pending_navigation_id_ = 0;
++  pending_from_ = url::Origin();
++  grace_timer_.Stop();
++  grace_frame_ = FrameTreeNodeId();
++  settle_timer_.Stop();
++  granted_frame_ = FrameTreeNodeId();
++  // Told nothing: the embedder asked for this, and has ended its own hold.
++  web_contents()->GetPrimaryMainFrame()->ForEachRenderFrameHost(
++      [](RenderFrameHost* rfh) {
++        XrSessionGrant::DeleteForCurrentDocument(rfh);
++      });
++}
++
++void AbandonImmersiveCarry(WebContents* contents) {
++  if (auto* carry =
++          contents ? XrNavigationCarry::FromWebContents(contents) : nullptr) {
++    carry->Abandon();
++  }
++}
++
+ void XrNavigationCarry::PrimaryMainFrameRenderProcessGone(
+     base::TerminationStatus status) {
+   // BitBrowser: the page's renderer went away while the visitor was in VR,
+@@ -210,6 +251,32 @@ void XrNavigationCarry::PrimaryMainFrameRenderProcessGone(
+              /*crashed=*/true);
+ }
+ 
++void XrNavigationCarry::RenderFrameDeleted(RenderFrameHost* rfh) {
++  // The document the visitor waits for went before it took VR. It can't finish
++  // loading now, so nothing else might end the wait.
++  if (granted_frame_.is_null() || pending_navigation_id_ ||
++      rfh->GetGlobalId() != granted_host_) {
++    return;
++  }
++  if (!rfh->GetProcess()->IsInitializedAndNotDead()) {
++    // Its renderer stopped. The page's own is told apart by
++    // PrimaryMainFrameRenderProcessGone; a frame's is told here.
++    if (rfh->GetParent()) {
++      DoorFailed(rfh->GetLastCommittedURL(), /*crashed=*/true);
++    }
++    return;
++  }
++  // Its frame was removed, its tab closed, or another page took its place.
++  AwaitedPageGone();
++}
++
++void XrNavigationCarry::AwaitedPageGone() {
++  settle_timer_.Stop();
++  granted_frame_ = FrameTreeNodeId();
++  // No load is left to wait for, so the embedder's own limit runs from here.
++  Notify(*web_contents(), ImmersiveNavigationCarryPhase::kLoaded);
++}
++
+ void XrNavigationCarry::DoorFailed(const GURL& url, bool crashed) {
+   pending_navigation_id_ = 0;
+   pending_from_ = url::Origin();
+diff --git a/content/browser/xr/service/xr_navigation_carry.h b/content/browser/xr/service/xr_navigation_carry.h
+index 3dc0c75b17..4ff3b4a1d9 100644
+--- a/content/browser/xr/service/xr_navigation_carry.h
++++ b/content/browser/xr/service/xr_navigation_carry.h
+@@ -13,6 +13,7 @@
+ #include "content/public/browser/frame_tree_node_id.h"
+ 
+ #include "content/public/browser/document_user_data.h"
++#include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/web_contents_observer.h"
+ #include "content/public/browser/web_contents_user_data.h"
+ #include "url/gurl.h"
+@@ -82,6 +83,9 @@ class XrNavigationCarry : public WebContentsObserver,
+   // VR now rather than after kSettle. True if shown, or already shown.
+   bool ShowNow(RenderFrameHost* rfh);
+ 
++  // The visitor left VR: forgets the crossing and takes back every grant.
++  void Abandon();
++
+   // Whether `rfh`'s current document holds an unused grant.
+   static bool HasGrant(RenderFrameHost* rfh);
+ 
+@@ -101,9 +105,16 @@ class XrNavigationCarry : public WebContentsObserver,
+   void ReadyToCommitNavigation(NavigationHandle* handle) override;
+   void DidFinishNavigation(NavigationHandle* handle) override;
+   void DidFinishLoad(RenderFrameHost* rfh, const GURL& url) override;
++  void DidStopLoading() override;
++  void RenderFrameDeleted(RenderFrameHost* rfh) override;
+   void PrimaryMainFrameRenderProcessGone(
+       base::TerminationStatus status) override;
+ 
++  // The arriving document has done loading: the wait for it to ask begins.
++  void Loaded();
++  // The arriving document went before it had loaded or taken VR.
++  void AwaitedPageGone();
++
+   // Tells the embedder a door failed, and forgets any carry under way.
+   void DoorFailed(const GURL& url, bool crashed);
+ 
+@@ -121,6 +132,8 @@ class XrNavigationCarry : public WebContentsObserver,
+   base::TimeTicks last_carry_started_;
+   // The frame whose document was last granted, while it may still be shown.
+   FrameTreeNodeId granted_frame_;
++  // That document's own host, to tell its end from the end of the one before.
++  GlobalRenderFrameHostId granted_host_;
+   base::OneShotTimer settle_timer_;
+   // When an immersive session of this page last stopped.
+   base::TimeTicks last_session_stopped_;
+diff --git a/content/public/browser/xr_integration_client.h b/content/public/browser/xr_integration_client.h
+index 0282862861..42dcd4e5f8 100644
+--- a/content/public/browser/xr_integration_client.h
++++ b/content/public/browser/xr_integration_client.h
+@@ -33,6 +33,10 @@ enum class ImmersiveNavigationCarryPhase {
+   kStarted,
+   // The navigation committed; the new document holds the grant.
+   kCommitted,
++  // BitBrowser (chromium 0045): the new document has finished loading, or its
++  // load has ended some other way, or the document has gone: there is no load
++  // left to wait for.
++  kLoaded,
+   // The navigation did not commit, or committed to an error page. No grant.
+   kCancelled,
+   // The new document has used its grant to request a session.
+@@ -49,6 +53,11 @@ enum class ImmersiveNavigationCarryPhase {
+ // holds an unused grant and is now shown, or already was.
+ CONTENT_EXPORT bool ShowImmersiveArrivalNow(RenderFrameHost* rfh);
+ 
++// BitBrowser (chromium 0045): the visitor left VR. Any crossing under way in
++// `contents` is forgotten and unused grants are taken back: its page still
++// opens, but can't bring the visitor back into VR without a press.
++CONTENT_EXPORT void AbandonImmersiveCarry(WebContents* contents);
++
+ using XRProviderList = std::vector<std::unique_ptr<device::VRDeviceProvider>>;
+ 
+ // This class is intended to provide implementers a means of accessing the
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 907f3cfceb..4195227df6 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -66,6 +66,15 @@ void JNI_Tab_EndImmersiveHold(JNIEnv* env) {
+   WolvicXrIntegrationClient::EndFailureHold();
+ }
+ 
++// BitBrowser (chromium 0045): the visitor chose Leave VR from the menu, in a
++// world or on the way to one. The tab may be null.
++void JNI_Tab_LeaveVr(JNIEnv* env, const JavaRef<jobject>& jweb_contents) {
++  WolvicXrIntegrationClient::Leave(
++      jweb_contents.is_null()
++          ? nullptr
++          : WebContents::FromJavaWebContents(jweb_contents));
++}
++
+ // BitBrowser: the door this tab's page asked for won't open (the visitor
+ // stayed at the Airlock, or it was refused): its nswp.navigate settles false.
+ void JNI_Tab_NswpDoorDeclined(JNIEnv* env,
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.cc b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+index e03c689458..59e5dc8a90 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.cc
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+@@ -51,8 +51,11 @@ constexpr char kCarrySwitch[] = "bitbrowser-xr-carry";
+ 
+ // chromium 0026: 15 s (was 45), the owner's give-up: a page that hasn't asked
+ // for VR by then is shown in the flat window. One that asked to be shown
+-// (window.nswp.showArrival()) waits for the visitor instead.
+-constexpr base::TimeDelta kTransitionAfterCommit = base::Seconds(15);
++// (window.nswp.showArrival()) waits for the visitor instead. Since chromium
++// 0045 counted from when the page has finished loading, not from when it
++// arrives: a heavy world keeps the visitor in VR (the owner, 2026-12-21:
++// "Yes, stay in VR"). The shell's door says how to leave meanwhile.
++constexpr base::TimeDelta kTransitionAfterLoad = base::Seconds(15);
+ // Once the page has asked, how long its session may take to start before the
+ // shell gives up on it (the request may have failed).
+ constexpr base::TimeDelta kTransitionAfterRequest = base::Seconds(15);
+@@ -145,6 +148,14 @@ void WolvicXrIntegrationClient::EndFailureHold() {
+   }
+ }
+ 
++// static
++void WolvicXrIntegrationClient::Leave(content::WebContents* contents) {
++  // The crossing first, so that nothing it does can hold the visitor again.
++  content::AbandonImmersiveCarry(contents);
++  g_carry_next_at = base::TimeTicks();
++  EndFailureHold();
++}
++
+ // static
+ void WolvicXrIntegrationClient::CarryNextNavigation() {
+   g_carry_next_at = base::TimeTicks::Now();
+@@ -256,8 +267,13 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationCarry(
+       CrossingTo() = contents.GetLastCommittedURL().host();
+       LOG(WARNING) << "BitBrowser crossing: page arrived after "
+                    << (base::TimeTicks::Now() - g_crossing_at).InMilliseconds() << " ms";
++      transition_timer_.Stop();
++      break;
++    case content::ImmersiveNavigationCarryPhase::kLoaded:
++      LOG(WARNING) << "BitBrowser crossing: page loaded after "
++                   << (base::TimeTicks::Now() - g_crossing_at).InMilliseconds() << " ms";
+       transition_timer_.Start(
+-          FROM_HERE, kTransitionAfterCommit,
++          FROM_HERE, kTransitionAfterLoad,
+           base::BindOnce(&WolvicXrIntegrationClient::OnTransitionTimeout,
+                          base::Unretained(this)));
+       break;
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.h b/wolvic/browser/vr/wolvic_xr_integration_client.h
+index 0613aebfc7..725c57d083 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.h
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.h
+@@ -54,6 +54,9 @@ class WolvicXrIntegrationClient : public content::XrIntegrationClient {
+   static bool InFailureHold();
+   // The visitor chose to leave VR from the browser's own panel.
+   static void EndFailureHold();
++  // chromium 0045: the visitor chose to leave VR, wherever they were: in a
++  // world, or at the loading door. `contents` may be null.
++  static void Leave(content::WebContents* contents);
+   // The visitor chose, on the browser's own panel in VR, to go somewhere (Go
+   // back): the tab's next page load, starting within a few seconds, is
+   // carried into VR.
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index bdf84b2232..2eeb239ef9 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -206,6 +206,14 @@ public class Tab {
+         mNavigationController.loadUrl(params);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0045): the visitor chose Leave VR from the menu, in a world or on the way
++     * to one. A page still loading opens flat and can't bring them back into VR by itself.
++     */
++    public static void leaveVr(WebContents webContents) {
++        TabJni.get().leaveVr(webContents);
++    }
++
+     /** BitBrowser: the visitor chose Leave VR on the browser's panel after a failed door. */
+     public static void endImmersiveHold() {
+         TabJni.get().endImmersiveHold();
+@@ -334,6 +342,7 @@ public class Tab {
+         void nswpScanResult(WebContents webContents, String text);
+         void nswpGpuTimeResult(WebContents webContents, String figures);
+         void endImmersiveHold();
++        void leaveVr(WebContents webContents);
+         void carryNextNavigation();
+         void forgetMicrophone(String url);
+         void forgetAnswers();
+-- 
+2.43.0
+

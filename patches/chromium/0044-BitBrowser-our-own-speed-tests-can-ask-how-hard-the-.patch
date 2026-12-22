@@ -1,0 +1,727 @@
+From 8f010f34b2cb729d774b07a3cf792722517553c7 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:25:28 -0500
+Subject: [PATCH] BitBrowser: our own speed tests can ask how hard the headset
+ works
+
+window.nswp.gpuTime(seconds), only on the addresses in nswp_gpu_time.h: the
+app reads the headset's figures for a few seconds of VR (wolvic 0122), and
+the engine adds how the world was drawn: layer, one eye's size, samples and
+the graphics backend as one word. Null when there is nothing fair to say.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ third_party/blink/public/BUILD.gn             |   1 +
+ .../public/platform/bitbrowser_world_frame.h  |  37 ++++++
+ .../modules/xr/xr_composition_layer.cc        |  14 +++
+ .../renderer/modules/xr/xr_frame_provider.cc  |   5 +
+ .../renderer/modules/xr/xr_webgl_layer.cc     |  11 ++
+ third_party/blink/renderer/platform/BUILD.gn  |   1 +
+ .../exported/bitbrowser_world_frame.cc        |  44 ++++++++
+ wolvic/BUILD.gn                               |   1 +
+ wolvic/bitbrowser/nswp.mojom                  |   7 ++
+ wolvic/bitbrowser/nswp_gpu_time.h             |  64 +++++++++++
+ wolvic/bitbrowser/nswp_host.cc                |  40 +++++++
+ wolvic/bitbrowser/nswp_host.h                 |   8 ++
+ wolvic/browser/tab_jni.cc                     |  12 ++
+ .../browser/wolvic_web_contents_delegate.cc   |  18 +++
+ wolvic/browser/wolvic_web_contents_delegate.h |   5 +
+ wolvic/java/org/chromium/wolvic/Tab.java      |   9 ++
+ .../wolvic/WolvicWebContentsDelegate.java     |  23 ++++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     | 106 +++++++++++++++++-
+ 18 files changed, 405 insertions(+), 1 deletion(-)
+ create mode 100644 third_party/blink/public/platform/bitbrowser_world_frame.h
+ create mode 100644 third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+ create mode 100644 wolvic/bitbrowser/nswp_gpu_time.h
+
+diff --git a/third_party/blink/public/BUILD.gn b/third_party/blink/public/BUILD.gn
+index 8d0f0c5370..7593d913c4 100644
+--- a/third_party/blink/public/BUILD.gn
++++ b/third_party/blink/public/BUILD.gn
+@@ -248,6 +248,7 @@ source_set("blink_headers") {
+     "platform/web_time_range.h",
+     "platform/web_touch_action.h",
+     "platform/web_url.h",
++    "platform/bitbrowser_world_frame.h",
+     "platform/web_url_error.h",
+     "platform/web_url_request.h",
+     "platform/web_url_request_extra_data.h",
+diff --git a/third_party/blink/public/platform/bitbrowser_world_frame.h b/third_party/blink/public/platform/bitbrowser_world_frame.h
+new file mode 100644
+index 0000000000..c400c26376
+--- /dev/null
++++ b/third_party/blink/public/platform/bitbrowser_world_frame.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0044): how the world in VR was last drawn, for
++// window.nswp.gpuTime. Main thread of the page's renderer only. Nothing here
++// is logged or sent.
++
++#ifndef THIRD_PARTY_BLINK_PUBLIC_PLATFORM_BITBROWSER_WORLD_FRAME_H_
++#define THIRD_PARTY_BLINK_PUBLIC_PLATFORM_BITBROWSER_WORLD_FRAME_H_
++
++#include "third_party/blink/public/platform/web_common.h"
++
++namespace blink {
++
++struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
++  enum class Route { kUnknown, kBase, kProjection };
++
++  Route route = Route::kUnknown;
++  // One eye's drawn size; 0 when not known.
++  int width = 0;
++  int height = 0;
++  // Samples in use; 0 when the page chooses them itself.
++  int samples = 0;
++
++  // A layer handed over for the frame being made.
++  static void AddLayer(const BitBrowserWorldFrame& layer);
++  // The frame was sent, or dropped. One of several layers can't speak for the
++  // whole picture, so such a frame is unknown.
++  static void FrameDone(bool sent);
++  // The last frame sent, or unknown if none was in the last two seconds.
++  static BitBrowserWorldFrame Last();
++};
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_PUBLIC_PLATFORM_BITBROWSER_WORLD_FRAME_H_
+diff --git a/third_party/blink/renderer/modules/xr/xr_composition_layer.cc b/third_party/blink/renderer/modules/xr/xr_composition_layer.cc
+index d4b8e7db85..ab73d59c5b 100644
+--- a/third_party/blink/renderer/modules/xr/xr_composition_layer.cc
++++ b/third_party/blink/renderer/modules/xr/xr_composition_layer.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/modules/xr/xr_composition_layer.h"
+ 
+ #include "base/notimplemented.h"
++#include "third_party/blink/public/platform/bitbrowser_world_frame.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_xr_layer_layout.h"
+ #include "third_party/blink/renderer/modules/xr/xr_frame_provider.h"
+ #include "third_party/blink/renderer/modules/xr/xr_graphics_binding.h"
+@@ -99,6 +100,19 @@ void XRCompositionLayer::OnFrameEnd() {
+     SetModified(false);
+   }
+ 
++  if (drawing_context_->TextureWasQueried()) {
++    BitBrowserWorldFrame drawn;
++    if (LayerType() == XRLayerType::kProjectionLayer) {
++      drawn.route = BitBrowserWorldFrame::Route::kProjection;
++      // Side by side holds both eyes; every other layout is one eye a texture.
++      drawn.width = layout_ == V8XRLayerLayout::Enum::kStereoLeftRight
++                        ? textureWidth() / 2
++                        : textureWidth();
++      drawn.height = textureHeight();
++    }
++    BitBrowserWorldFrame::AddLayer(drawn);
++  }
++
+   XRFrameProvider* frame_provider = session()->xr()->frameProvider();
+   frame_provider->SubmitLayer(layer_id(), drawing_context_,
+                               drawing_context_->TextureWasQueried());
+diff --git a/third_party/blink/renderer/modules/xr/xr_frame_provider.cc b/third_party/blink/renderer/modules/xr/xr_frame_provider.cc
+index 8ff9258d5f..708b5431b3 100644
+--- a/third_party/blink/renderer/modules/xr/xr_frame_provider.cc
++++ b/third_party/blink/renderer/modules/xr/xr_frame_provider.cc
+@@ -7,6 +7,8 @@
+ #include <utility>
+ 
+ #include "build/build_config.h"
++#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
++#include "third_party/blink/public/platform/bitbrowser_world_frame.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ #include "third_party/blink/renderer/core/dom/document.h"
+@@ -827,6 +829,7 @@ void XRFrameProvider::SubmitFrame(XRFrameTransportDelegate* transport_delegate,
+   DVLOG(3) << __func__ << ": frame=" << frame_id_;
+ 
+   // Ensure temporary data is always reset.
++  absl::Cleanup world_frame = [] { BitBrowserWorldFrame::FrameDone(false); };
+   bool was_any_layer_changed = any_layer_changed_;
+   any_layer_changed_ = false;
+ 
+@@ -873,6 +876,8 @@ void XRFrameProvider::SubmitFrame(XRFrameTransportDelegate* transport_delegate,
+       immersive_presentation_provider_.get(), transport_delegate,
+       std::move(layers_), std::move(camera_sync_tokens), this_frame_id);
+ 
++  BitBrowserWorldFrame::FrameDone(succeeded);
++
+   succeeded ? num_frames_++ : dropped_frames_++;
+   if (succeeded) {
+     submit_frame_time_.StartTimer();
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+index 8f80538faf..eb7c01eac5 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+@@ -9,6 +9,7 @@
+ 
+ #include "base/numerics/safe_conversions.h"
+ #include "base/trace_event/trace_event.h"
++#include "third_party/blink/public/platform/bitbrowser_world_frame.h"
+ #include "third_party/blink/renderer/core/frame/web_feature.h"
+ #include "third_party/blink/renderer/core/imagebitmap/image_bitmap.h"
+ #include "third_party/blink/renderer/core/inspector/console_message.h"
+@@ -399,6 +400,16 @@ void XRWebGLLayer::OnFrameEnd() {
+         }
+       }
+ 
++      if (framebuffer_dirty && drawing_buffer_) {
++        XRViewport* eye = GetViewportForEye(device::mojom::blink::XREye::kLeft);
++        BitBrowserWorldFrame drawn;
++        drawn.route = BitBrowserWorldFrame::Route::kBase;
++        drawn.width = eye ? eye->width() : 0;
++        drawn.height = eye ? eye->height() : 0;
++        drawn.samples = std::max(1, drawing_buffer_->sample_count());
++        BitBrowserWorldFrame::AddLayer(drawn);
++      }
++
+       // Always call submit, but notify if the contents were changed or not.
+       session()->xr()->frameProvider()->SubmitLayer(
+           layer_id(), this, framebuffer_->HaveContentsChanged());
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index ac8478a059..5929d1ce81 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -612,6 +612,7 @@ component("platform") {
+     "exported/web_media_player_source.cc",
+     "exported/web_media_stream_audio_sink.cc",
+     "exported/web_network_state_notifier.cc",
++    "exported/bitbrowser_world_frame.cc",
+     "exported/web_runtime_features.cc",
+     "exported/web_security_origin.cc",
+     "exported/web_string.cc",
+diff --git a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+new file mode 100644
+index 0000000000..67e0f268ff
+--- /dev/null
++++ b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+@@ -0,0 +1,44 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/public/platform/bitbrowser_world_frame.h"
++
++#include "base/time/time.h"
++
++namespace blink {
++
++namespace {
++
++BitBrowserWorldFrame g_making;
++int g_layers = 0;
++BitBrowserWorldFrame g_last;
++base::TimeTicks g_last_at;
++
++}  // namespace
++
++// static
++void BitBrowserWorldFrame::AddLayer(const BitBrowserWorldFrame& layer) {
++  g_making = layer;
++  ++g_layers;
++}
++
++// static
++void BitBrowserWorldFrame::FrameDone(bool sent) {
++  if (sent) {
++    g_last = g_layers == 1 ? g_making : BitBrowserWorldFrame();
++    g_last_at = base::TimeTicks::Now();
++  }
++  g_layers = 0;
++}
++
++// static
++BitBrowserWorldFrame BitBrowserWorldFrame::Last() {
++  if (g_last_at.is_null() ||
++      base::TimeTicks::Now() - g_last_at > base::Seconds(2)) {
++    return BitBrowserWorldFrame();
++  }
++  return g_last;
++}
++
++}  // namespace blink
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 2108690f26..c53f53d4f9 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -115,6 +115,7 @@ shared_library("libcontent_native") {
+     "bitbrowser/nswp_carried.h",
+     "bitbrowser/nswp_destination.cc",
+     "bitbrowser/nswp_destination.h",
++    "bitbrowser/nswp_gpu_time.h",
+     "bitbrowser/nswp_host.cc",
+     "bitbrowser/nswp_host.h",
+     "bitbrowser/nswp_meter.cc",
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 8a8eea9265..271c1b9f39 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -49,6 +49,13 @@ interface NswpHost {
+   // none), or null for no one. Display only; nothing signs or grants with it.
+   // False if refused (another page, a private window, not an npub).
+   SignedIn(string? npub, string name, string picture) => (bool kept);
++
++  // chromium 0044: one of our own speed tests (nswp_gpu_time.h) asks how hard
++  // the headset works over the next 1 to 30 seconds in VR (docs/gpu-time.md).
++  // The figures as JSON, or null: not in VR, a panel of the browser's was up,
++  // too few readings, or a call already open. `backend` is "opengles",
++  // "vulkan", "other" or "" (not known). Read only while a call is open.
++  GpuTime(int32 seconds) => (string? figures_json, string backend);
+ };
+ 
+ // The kit meter's summary of a visit (NSWP @nswp/core, "nswp-meter-visit/1"),
+diff --git a/wolvic/bitbrowser/nswp_gpu_time.h b/wolvic/bitbrowser/nswp_gpu_time.h
+new file mode 100644
+index 0000000000..01aa6828da
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_gpu_time.h
+@@ -0,0 +1,64 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0044): which pages may ask how hard the headset worked
++// for a few seconds (window.nswp.gpuTime, docs/gpu-time.md): our own, for
++// their speed tests, by exact https address. Add an address here to allow it.
++// Checked in the renderer and again in the browser.
++
++#ifndef WOLVIC_BITBROWSER_NSWP_GPU_TIME_H_
++#define WOLVIC_BITBROWSER_NSWP_GPU_TIME_H_
++
++#include <string>
++#include <string_view>
++
++#include "url/gurl.h"
++#include "url/origin.h"
++#include "url/url_constants.h"
++
++namespace bitbrowser {
++
++inline constexpr std::string_view kGpuTimePages[] = {
++    "https://forge.bitblocks.network",
++};
++
++inline constexpr int kGpuTimeMaxSeconds = 30;
++
++inline bool IsGpuTimePage(const GURL& url) {
++  if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) ||
++      url.has_username() || url.has_password()) {
++    return false;
++  }
++  const std::string origin = url::Origin::Create(url).Serialize();
++  for (std::string_view page : kGpuTimePages) {
++    if (origin == page) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// The GPU's name as one of three words, so the page never gets the name
++// itself; "" when there is no name to go by.
++inline std::string GpuBackendWord(const std::string& renderer,
++                                  const std::string& version) {
++  if (renderer.empty()) {
++    return std::string();
++  }
++  if (renderer.find("Vulkan") != std::string::npos) {
++    return "vulkan";
++  }
++  // ANGLE names what it draws with in its renderer line. Without ANGLE that
++  // line is only the GPU's name, and the version says it is OpenGL ES.
++  if (renderer.find("OpenGL ES") != std::string::npos ||
++      (renderer.find("ANGLE") == std::string::npos &&
++       version.starts_with("OpenGL ES"))) {
++    return "opengles";
++  }
++  return "other";
++}
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_GPU_TIME_H_
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 6b7d74c553..940ae952c3 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -12,14 +12,17 @@
+ #include "base/values.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "content/public/browser/browser_context.h"
++#include "content/public/browser/gpu_data_manager.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
++#include "gpu/config/gpu_info.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ #include "url/url_constants.h"
+ #include "wolvic/bitbrowser/nswp_carried.h"
+ #include "wolvic/bitbrowser/nswp_destination.h"
++#include "wolvic/bitbrowser/nswp_gpu_time.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/wolvic_contents.h"
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+@@ -89,6 +92,11 @@ NswpHostImpl::~NswpHostImpl() {
+   if (scan_pending_) {
+     std::move(scan_pending_).Run(std::nullopt);
+   }
++  if (gpu_time_pending_) {
++    // The app stops reading now.
++    wolvic::WolvicWebContentsDelegate::OnNswpGpuTimeGone();
++    std::move(gpu_time_pending_).Run(std::nullopt, std::string());
++  }
+   // The document is gone (the visitor left, or the tab closed). Answered only
+   // so the reply isn't dropped; no script of that page runs any more.
+   if (pending_) {
+@@ -200,6 +208,38 @@ void NswpHostImpl::ScanCode(ScanCodeCallback callback) {
+       content::WebContents::FromRenderFrameHost(&render_frame_host()));
+ }
+ 
++void NswpHostImpl::GpuTime(int32_t seconds, GpuTimeCallback callback) {
++  wolvic::WolvicWebContentsDelegate* delegate = DelegateFor(render_frame_host());
++  if (gpu_time_pending_ || !delegate || seconds < 1 ||
++      seconds > kGpuTimeMaxSeconds ||
++      !IsGpuTimePage(render_frame_host().GetLastCommittedURL()) ||
++      !MayAsk("gpuTime", /*need_press=*/false)) {
++    std::move(callback).Run(std::nullopt, std::string());
++    return;
++  }
++  gpu_time_pending_ = std::move(callback);
++  delegate->OnNswpGpuTime(
++      content::WebContents::FromRenderFrameHost(&render_frame_host()), seconds);
++}
++
++// static
++void NswpHostImpl::GpuTimeResult(content::WebContents* web_contents,
++                                 std::optional<std::string> figures_json) {
++  if (!web_contents) {
++    return;
++  }
++  auto it = Hosts().find(web_contents->GetPrimaryMainFrame()->GetGlobalId());
++  if (it == Hosts().end() || !it->second->gpu_time_pending_) {
++    return;
++  }
++  std::string backend;
++  if (figures_json) {
++    const gpu::GPUInfo gpu = content::GpuDataManager::GetInstance()->GetGPUInfo();
++    backend = GpuBackendWord(gpu.gl_renderer, gpu.gl_version);
++  }
++  std::move(it->second->gpu_time_pending_).Run(std::move(figures_json), backend);
++}
++
+ void NswpHostImpl::CancelScan() {
+   if (g_scanning != this || !scan_pending_) {
+     return;
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index b29cf037cd..9a6dc22ab9 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -41,6 +41,7 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+                 const std::string& name,
+                 const std::string& picture,
+                 SignedInCallback callback) override;
++  void GpuTime(int32_t seconds, GpuTimeCallback callback) override;
+ 
+   // The browser says the door the shown page asked for won't open: the page's
+   // nswp.navigate settles false.
+@@ -51,6 +52,11 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   static void ScanResult(content::WebContents* web_contents,
+                          std::optional<std::string> text);
+ 
++  // chromium 0044: the app's figures for the call this tab's page has open, or
++  // nullopt. Ignored if that page has gone.
++  static void GpuTimeResult(content::WebContents* web_contents,
++                            std::optional<std::string> figures_json);
++
+  private:
+   NswpHostImpl(content::RenderFrameHost& render_frame_host,
+                mojo::PendingReceiver<mojom::NswpHost> receiver);
+@@ -63,6 +69,8 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   NavigateCallback pending_;
+   // The scan this page asked for, until the app answers or the page goes.
+   ScanCodeCallback scan_pending_;
++  // The gpuTime call this page has open.
++  GpuTimeCallback gpu_time_pending_;
+   content::GlobalRenderFrameHostId id_;
+ };
+ 
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index b81aaea754..907f3cfceb 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -87,6 +87,18 @@ void JNI_Tab_NswpScanResult(JNIEnv* env,
+       WebContents::FromJavaWebContents(jweb_contents), std::move(read));
+ }
+ 
++// BitBrowser (chromium 0044): the app's figures for the tab page's gpuTime().
++void JNI_Tab_NswpGpuTimeResult(JNIEnv* env,
++                               const JavaRef<jobject>& jweb_contents,
++                               const JavaRef<jstring>& figures) {
++  std::optional<std::string> json;
++  if (!figures.is_null()) {
++    json = base::android::ConvertJavaStringToUTF8(env, figures);
++  }
++  bitbrowser::NswpHostImpl::GpuTimeResult(
++      WebContents::FromJavaWebContents(jweb_contents), std::move(json));
++}
++
+ // BitBrowser: one of the browser's panels is up over a world in VR, or gone.
+ void JNI_Tab_SetBrowserPanelUp(JNIEnv* env, jboolean up) {
+   WvrDevice::SetBrowserPanelUp(up);
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 816faf1e59..50e2a379ac 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -131,6 +131,24 @@ void WolvicWebContentsDelegate::OnNswpScanCode(
+   Java_WolvicWebContentsDelegate_onNswpScanCode(env, java_delegate);
+ }
+ 
++void WolvicWebContentsDelegate::OnNswpGpuTime(
++    content::WebContents* web_contents,
++    int seconds) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    bitbrowser::NswpHostImpl::GpuTimeResult(web_contents, std::nullopt);
++    return;
++  }
++  Java_WolvicWebContentsDelegate_onNswpGpuTime(env, java_delegate, seconds);
++}
++
++// static
++void WolvicWebContentsDelegate::OnNswpGpuTimeGone() {
++  Java_WolvicWebContentsDelegate_onNswpGpuTimeGone(
++      base::android::AttachCurrentThread());
++}
++
+ // static
+ void WolvicWebContentsDelegate::OnNswpScanGone() {
+   Java_WolvicWebContentsDelegate_onNswpScanGone(
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index b8e38d36a1..4e2a7ab5f1 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -57,6 +57,11 @@ class WolvicWebContentsDelegate
+   void OnNswpScanCode(content::WebContents* web_contents);
+   // The page whose scan was running has gone: the app stops the camera.
+   static void OnNswpScanGone();
++  // chromium 0044: a speed test's page asked how hard the headset works; the
++  // app answers with Tab.nswpGpuTimeResult.
++  void OnNswpGpuTime(content::WebContents* web_contents, int seconds);
++  // The page whose call was open has gone: the app stops reading.
++  static void OnNswpGpuTimeGone();
+   // chromium 0034: BitLogin's page said who is signed in ("" for no one).
+   static void OnNswpSignedIn(const std::string& npub,
+                              const std::string& name,
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index d300ef1f46..bdf84b2232 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -305,6 +305,14 @@ public class Tab {
+         TabJni.get().nswpScanResult(webContents, text);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0044): the figures for the gpuTime call this tab's page has open
++     * (WolvicWebContentsDelegate.onNswpGpuTime), as JSON, or null. Ignored if the page has gone.
++     */
++    public static void nswpGpuTimeResult(WebContents webContents, String figures) {
++        TabJni.get().nswpGpuTimeResult(webContents, figures);
++    }
++
+     /**
+      * BitBrowser: one of the browser's own panels is up over a world in VR (or gone). The page's
+      * XR session is "visible-blurred" meanwhile.
+@@ -324,6 +332,7 @@ public class Tab {
+         void setScanTestOrigin(String origin);
+         void nswpDoorDeclined(WebContents webContents);
+         void nswpScanResult(WebContents webContents, String text);
++        void nswpGpuTimeResult(WebContents webContents, String figures);
+         void endImmersiveHold();
+         void carryNextNavigation();
+         void forgetMicrophone(String url);
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index ecd1a74d6c..b8e5bd1ac0 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -82,6 +82,29 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+     @CalledByNative
+     protected void onNswpScanCode() {}
+ 
++    /**
++     * BitBrowser (chromium 0044): one of our own speed tests asked how hard the headset works over
++     * the next {@code seconds} in VR (window.nswp.gpuTime). Answer once with
++     * {@link Tab#nswpGpuTimeResult(org.chromium.content_public.browser.WebContents, String)}: the
++     * figures as JSON, or null.
++     */
++    @CalledByNative
++    protected void onNswpGpuTime(int seconds) {}
++
++    private static Runnable sGpuTimeGone;
++
++    /** BitBrowser (chromium 0044): run when the page whose gpuTime call is open goes away. */
++    public static void setGpuTimeGoneListener(Runnable listener) {
++        sGpuTimeGone = listener;
++    }
++
++    @CalledByNative
++    private static void onNswpGpuTimeGone() {
++        if (sGpuTimeGone != null) {
++            sGpuTimeGone.run();
++        }
++    }
++
+     private static Runnable sScanGone;
+ 
+     /** BitBrowser (chromium 0029): run when the page whose scan is running goes away. */
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 0f514f1bc8..9faa91c6aa 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -12,6 +12,7 @@
+ 
+ #include "content/public/renderer/render_frame.h"
+ #include "mojo/public/cpp/bindings/remote.h"
++#include "third_party/blink/public/platform/bitbrowser_world_frame.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+ #include "third_party/blink/public/platform/web_security_origin.h"
+ #include "third_party/blink/public/web/web_local_frame.h"
+@@ -23,6 +24,7 @@
+ #include "v8/include/v8-object.h"
+ #include "v8/include/v8-primitive.h"
+ #include "wolvic/bitbrowser/nswp.mojom.h"
++#include "wolvic/bitbrowser/nswp_gpu_time.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "third_party/blink/public/web/web_document.h"
+@@ -74,7 +76,15 @@ void Can(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   bool offered = false;
+   if (info.Length() > 0 && info[0]->IsString()) {
+     v8::String::Utf8Value name(isolate, info[0]);
+-    offered = *name && Offers(std::string(*name, name.length()));
++    const std::string asked =
++        *name ? std::string(*name, name.length()) : std::string();
++    offered = Offers(asked);
++    if (asked == "gpuTime") {
++      content::RenderFrame* render_frame = FrameFor(info);
++      offered = render_frame &&
++                bitbrowser::IsGpuTimePage(
++                    GURL(render_frame->GetWebFrame()->GetDocument().Url()));
++    }
+   }
+   info.GetReturnValue().Set(offered);
+ }
+@@ -257,6 +267,96 @@ void SignedIn(const v8::FunctionCallbackInfo<v8::Value>& info) {
+           v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
++void SetField(v8::Isolate* isolate,
++              v8::Local<v8::Context> context,
++              v8::Local<v8::Object> object,
++              const char* name,
++              v8::Local<v8::Value> value) {
++  object
++      ->CreateDataProperty(
++          context, v8::String::NewFromUtf8(isolate, name).ToLocalChecked(),
++          value)
++      .FromMaybe(false);
++}
++
++// gpuTime(seconds) (chromium 0044): one of our own speed tests asks how hard
++// the headset worked over the next 1 to 30 seconds in VR. Resolves with the
++// figures, or null. Defined only on those pages (docs/gpu-time.md).
++void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Promise::Resolver> resolver;
++  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
++    return;
++  }
++  info.GetReturnValue().Set(resolver->GetPromise());
++  if (!FrameFor(info) || info.Length() < 1 || !info[0]->IsInt32()) {
++    resolver->Resolve(context, v8::Null(isolate)).FromMaybe(false);
++    return;
++  }
++  BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
++      info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
++  bridge->Host()->GpuTime(
++      info[0].As<v8::Int32>()->Value(),
++      base::BindOnce(
++          [](v8::Isolate* isolate, v8::Global<v8::Context> context_handle,
++             v8::Global<v8::Promise::Resolver> resolver_handle,
++             const std::optional<std::string>& figures,
++             const std::string& backend) {
++            if (context_handle.IsEmpty() || resolver_handle.IsEmpty()) {
++              return;
++            }
++            v8::HandleScope handle_scope(isolate);
++            v8::Local<v8::Context> context = context_handle.Get(isolate);
++            v8::Context::Scope context_scope(context);
++            v8::MicrotasksScope microtasks(
++                context, v8::MicrotasksScope::kRunMicrotasks);
++            v8::Local<v8::Value> value = v8::Null(isolate);
++            v8::Local<v8::String> json;
++            v8::Local<v8::Value> parsed;
++            if (figures &&
++                v8::String::NewFromUtf8(isolate, figures->data(),
++                                        v8::NewStringType::kNormal,
++                                        static_cast<int>(figures->size()))
++                    .ToLocal(&json) &&
++                v8::JSON::Parse(context, json).ToLocal(&parsed) &&
++                parsed->IsObject()) {
++              using Drawn = blink::BitBrowserWorldFrame;
++              const Drawn drawn = Drawn::Last();
++              v8::Local<v8::Value> null = v8::Null(isolate);
++              auto word = [&](const char* text) -> v8::Local<v8::Value> {
++                return v8::String::NewFromUtf8(isolate, text).ToLocalChecked();
++              };
++              auto number = [&](int n) -> v8::Local<v8::Value> {
++                return n > 0 ? v8::Integer::New(isolate, n).As<v8::Value>()
++                             : null;
++              };
++              v8::Local<v8::Object> object = parsed.As<v8::Object>();
++              SetField(isolate, context, object, "route",
++                       drawn.route == Drawn::Route::kBase ? word("base")
++                       : drawn.route == Drawn::Route::kProjection
++                           ? word("projection")
++                           : null);
++              SetField(isolate, context, object, "width", number(drawn.width));
++              SetField(isolate, context, object, "height",
++                       number(drawn.height));
++              SetField(isolate, context, object, "samples",
++                       number(drawn.samples == 1 || drawn.samples == 2 ||
++                                      drawn.samples == 4
++                                  ? drawn.samples
++                                  : 0));
++              SetField(isolate, context, object, "backend",
++                       backend.empty() ? null : word(backend.c_str()));
++              value = object;
++            }
++            resolver_handle.Get(isolate)
++                ->Resolve(context, value)
++                .FromMaybe(false);
++          },
++          isolate, v8::Global<v8::Context>(isolate, context),
++          v8::Global<v8::Promise::Resolver>(isolate, resolver)));
++}
++
+ // cancelScan() (chromium 0036): the same page stops its own scan; its
+ // scanCode() settles null. Returns undefined.
+ void CancelScan(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -418,6 +518,10 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+               v8::String::NewFromUtf8Literal(isolate, "granted-for-bitlogin"))
+         .Check();
+   }
++  // chromium 0044: only on our own speed tests' pages.
++  if (bitbrowser::IsGpuTimePage(GURL(frame->GetDocument().Url()))) {
++    AddMethod(context, nswp, "gpuTime", &GpuTime, this);
++  }
+   // chromium 0029: only on BitLogin's headset sign-in page.
+   if (bitbrowser::IsScanPage(GURL(frame->GetDocument().Url()))) {
+     AddMethod(context, nswp, "scanCode", &ScanCode, this);
+-- 
+2.43.0
+

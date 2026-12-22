@@ -1,0 +1,316 @@
+From c23eb9ba8ec1cbbbec35615aae03f8d8aec44f7d Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:12:32 -0500
+Subject: [PATCH] BitBrowser: say when VR doesn't start, and how to try again
+
+A page allowed to start VR that isn't in VR six seconds later, or whose
+session ends before anything was drawn, left the visitor on the flat page with
+nothing said. Leaving VR and taking the headset off are not faults.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 47 +++++++++++
+ .../wolvic/browser/PermissionDelegate.java    |  1 +
+ .../ui/widgets/WidgetManagerDelegate.java     |  2 +
+ .../com/igalia/wolvic/utils/VrStart.java      | 70 ++++++++++++++++
+ app/src/main/res/values/strings.xml           |  4 +
+ .../com/igalia/wolvic/utils/VrStartTest.java  | 80 +++++++++++++++++++
+ 6 files changed, 204 insertions(+)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index ec706e8..3339af9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -690,6 +690,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (agentsNow != null) {
+             com.igalia.wolvic.utils.BitBrowserAgents.keepAddress(this, agentsNow.getCurrentUri());
+         }
++        mVrStart.leaving();
+         if (mIsPresentingImmersive.getValue()) {
+             // This needs to be sync to ensure that WebVR is correctly paused.
+             // Also prevents a deadlock in onDestroy when the BrowserWidget is released.
+@@ -1289,10 +1290,52 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+     };
+ 
++    // BitBrowser (wolvic 0124): VR was allowed and didn't come, or went before anything was drawn.
++    private final com.igalia.wolvic.utils.VrStart mVrStart = new com.igalia.wolvic.utils.VrStart(
++            new com.igalia.wolvic.utils.VrStart.Later() {
++                @Override public void post(@NonNull Runnable what, long ms) { mHandler.postDelayed(what, ms); }
++                @Override public void cancel(@NonNull Runnable what) { mHandler.removeCallbacks(what); }
++            },
++            () -> showVrTrouble(R.string.bitbrowser_vr_slow_title, R.string.bitbrowser_vr_slow_body),
++            () -> showVrTrouble(R.string.bitbrowser_vr_lost_title, R.string.bitbrowser_vr_lost_body));
++    private @Nullable PromptDialogWidget mVrTrouble;
++
++    @Override
++    public void onVrAsked() {
++        runOnUiThread(mVrStart::asked);
++    }
++
++    private void showVrTrouble(int title, int body) {
++        if (isFinishing() || mWindows == null || mWindows.isPaused()) {
++            return;
++        }
++        hideVrTrouble();
++        PromptDialogWidget prompt = new PromptDialogWidget(this);
++        prompt.setTitle(title);
++        prompt.setBody(body);
++        prompt.setCheckboxVisible(false);
++        prompt.setDescriptionVisible(false);
++        prompt.setButtons(new int[] { R.string.ok_button });
++        prompt.setButtonsDelegate((index, checked) -> hideVrTrouble());
++        prompt.setDelegate(this::hideVrTrouble);
++        mVrTrouble = prompt;
++        prompt.show(UIWidget.REQUEST_FOCUS);
++    }
++
++    private void hideVrTrouble() {
++        PromptDialogWidget prompt = mVrTrouble;
++        mVrTrouble = null;
++        if (prompt != null) {
++            prompt.hide(REMOVE_WIDGET);
++            prompt.releaseWidget();
++        }
++    }
++
+     // BitBrowser (wolvic 0123): the visitor leaves VR, in a world or on the way to one. The engine
+     // forgets the trip, so the next page can't bring them back; the headset side ends VR without
+     // waiting for it. Neither uses the command that stops a load.
+     private void leaveVr() {
++        mVrStart.leaving();
+         Session session = mWindows != null && mWindows.getFocusedWindow() != null
+                 ? mWindows.getFocusedWindow().getSession() : null;
+         if (session != null) {
+@@ -1534,6 +1577,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+         mIsPresentingImmersive.postValue(true);
+         runOnUiThread(() -> {
++            mVrStart.entered(SystemClock.elapsedRealtime());
++            hideVrTrouble();
+             mWindows.enterImmersiveMode();
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onEnterWebXR();
+@@ -1600,6 +1645,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onExitWebXR();
+             }
++            mVrStart.ended(SystemClock.elapsedRealtime());
+         });
+ 
+         // Show the window in front of you when you exit immersive mode.
+@@ -1642,6 +1688,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mWorldDrawn = aRendering;
+         runOnUiThread(() -> {
+             if (aRendering) {
++                mVrStart.drew();
+                 sayWorldPermissions();
+             }
+             for (WebXRListener listener: mWebXRListeners) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+index 542ef4c..4d3daf8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PermissionDelegate.java
+@@ -150,6 +150,7 @@ public class PermissionDelegate implements WSession.PermissionDelegate, WidgetMa
+ 
+         if (site == null) {
+             session.setWebXRState(SessionState.WEBXR_ALLOWED);
++            mWidgetManager.onVrAsked();
+             return WResult.fromValue(ContentPermission.VALUE_ALLOW);
+         } else {
+             session.setWebXRState(SessionState.WEBXR_BLOCKED);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 664866a..544bfa3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -132,6 +132,8 @@ public interface WidgetManagerDelegate {
+     void setWebXRIntersitialState(@WebXRInterstitialState int aState);
+     boolean isWebXRIntersitialHidden();
+     boolean isWebXRPresenting();
++    /** BitBrowser (wolvic 0124): a page's request to start VR was allowed. */
++    default void onVrAsked() {}
+     /** BitBrowser: in VR with a page's world, and nothing of the browser's drawn over it. */
+     boolean isWorldInClearView();
+     // BitBrowser: a window opened by a page while it is in VR is shown as a
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java b/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+new file mode 100644
+index 0000000..d35b9f8
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+@@ -0,0 +1,70 @@
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++
++/**
++ * BitBrowser (wolvic 0124): a page was allowed to start VR; does it? A start that never finishes, or
++ * a session that ends before anything was drawn, is told to the visitor instead of leaving them on
++ * the flat page with nothing said. One thread only: the activity calls it on the UI thread.
++ */
++public final class VrStart {
++    /** A start slower than this is said. */
++    public static final long SLOW_MS = 6000;
++    /** A session ending within this, with nothing drawn, never really began. */
++    public static final long LOST_MS = 8000;
++
++    /** A handler's two calls, so this can be tested without one. */
++    public interface Later {
++        void post(@NonNull Runnable what, long ms);
++        void cancel(@NonNull Runnable what);
++    }
++
++    private final Later mLater;
++    private final Runnable mSlow;
++    private final Runnable mLost;
++    private boolean mIn;
++    private boolean mDrawn;
++    private boolean mLeaving;
++    private long mSince;
++
++    public VrStart(@NonNull Later later, @NonNull Runnable slow, @NonNull Runnable lost) {
++        mLater = later;
++        mSlow = slow;
++        mLost = lost;
++    }
++
++    /** A page's request for VR was allowed. */
++    public void asked() {
++        mLater.cancel(mSlow);
++        if (!mIn) {
++            mLater.post(mSlow, SLOW_MS);
++        }
++    }
++
++    public void entered(long now) {
++        mLater.cancel(mSlow);
++        mIn = true;
++        mDrawn = false;
++        mLeaving = false;
++        mSince = now;
++    }
++
++    /** The world's first frame is on show. */
++    public void drew() {
++        mDrawn = true;
++    }
++
++    /** The visitor leaves VR, or the headset puts BitBrowser away: neither is a fault. */
++    public void leaving() {
++        mLater.cancel(mSlow);
++        mLeaving = true;
++    }
++
++    public void ended(long now) {
++        boolean lost = mIn && !mDrawn && !mLeaving && now - mSince <= LOST_MS;
++        mIn = false;
++        if (lost) {
++            mLost.run();
++        }
++    }
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index a4e2645..b069611 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2814,6 +2814,10 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_airlock_cannot_title" translatable="false">This door can\'t be opened</string>
+     <string name="bitbrowser_airlock_stay" translatable="false">Stay here</string>
+     <string name="bitbrowser_airlock_continue_in" translatable="false">Continuing in %1$d</string>
++    <string name="bitbrowser_vr_slow_title" translatable="false">VR didn\'t start</string>
++    <string name="bitbrowser_vr_slow_body" translatable="false">Press VR in the page again. If it still doesn\'t start, close BitBrowser and open it again.</string>
++    <string name="bitbrowser_vr_lost_title" translatable="false">VR stopped as it started</string>
++    <string name="bitbrowser_vr_lost_body" translatable="false">Nothing was drawn before it ended. Press VR in the page again to retry.</string>
+     <string name="bitbrowser_door_failed_title" translatable="false">That door didn\'t open</string>
+     <string name="bitbrowser_door_failed_body" translatable="false">The place on the other side couldn\'t be reached. You\'re still in VR.</string>
+     <string name="bitbrowser_door_failed_crashed_title" translatable="false">This world stopped</string>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java b/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
+new file mode 100644
+index 0000000..20a5c25
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
+@@ -0,0 +1,80 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++
++import org.junit.Test;
++
++public class VrStartTest {
++    private Runnable mPending;
++    private long mWait;
++    private int mSlow;
++    private int mLost;
++
++    private final VrStart mStart = new VrStart(new VrStart.Later() {
++        @Override public void post(Runnable what, long ms) { mPending = what; mWait = ms; }
++        @Override public void cancel(Runnable what) { mPending = null; }
++    }, () -> mSlow++, () -> mLost++);
++
++    private void wait_() {
++        if (mPending != null) { Runnable r = mPending; mPending = null; r.run(); }
++    }
++
++    @Test public void aStartThatNeverFinishesIsSaid() {
++        mStart.asked();
++        assertEquals(VrStart.SLOW_MS, mWait);
++        wait_();
++        assertEquals(1, mSlow);
++        // Pressed again: it is watched again.
++        mStart.asked();
++        wait_();
++        assertEquals(2, mSlow);
++    }
++
++    @Test public void aStartThatFinishesSaysNothing() {
++        mStart.asked();
++        mStart.entered(1000);
++        wait_();
++        mStart.drew();
++        mStart.ended(2000);
++        assertEquals(0, mSlow + mLost);
++    }
++
++    @Test public void aSessionEndingBeforeAnythingIsDrawnIsSaidOnce() {
++        mStart.asked();
++        mStart.entered(1000);
++        mStart.ended(1100);
++        mStart.ended(1200);
++        assertEquals(1, mLost);
++    }
++
++    @Test public void leavingIsNotAFault() {
++        mStart.entered(1000);
++        mStart.leaving();
++        mStart.ended(1100);
++        assertEquals(0, mLost);
++        // The next session is watched afresh.
++        mStart.entered(2000);
++        mStart.ended(2100);
++        assertEquals(1, mLost);
++    }
++
++    @Test public void theHeadsetComingOffStopsTheWait() {
++        mStart.asked();
++        mStart.leaving();
++        wait_();
++        assertEquals(0, mSlow);
++    }
++
++    @Test public void aLongLoadEndedByThePageIsNotSaid() {
++        mStart.entered(1000);
++        mStart.ended(1001 + VrStart.LOST_MS);
++        assertEquals(0, mLost);
++    }
++
++    @Test public void aRequestInsideVrIsNotWatched() {
++        mStart.entered(1000);
++        mStart.asked();
++        wait_();
++        assertEquals(0, mSlow);
++    }
++}
+-- 
+2.43.0
+
