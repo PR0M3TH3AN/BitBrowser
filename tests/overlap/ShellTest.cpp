@@ -18,6 +18,7 @@ void vrb::Node::RemoveFromParents() {}  // No scene here.
 static mozilla::gfx::VRExternalShmem* shared;
 static std::mt19937 random_(20261222);
 static bool woke = false;
+static int writes = 0;
 static int asleep = 0;                // the engine says nothing for this many sleeps
 static std::function<void()> engine;  // what the engine does while the shell sleeps
 static std::function<void()> left;
@@ -46,6 +47,9 @@ int seen_wake(pthread_cond_t*) {
 int seen_unlock(pthread_mutex_t* aMutex) {
   if (!shared || aMutex != &shared->systemMutex) return 0;
   const auto& said = shared->state;
+  // No speed test runs here: every write must leave the stamps at 0 (WakeStamps.h).
+  ++writes;
+  if (said.frameWokeAt || said.framePacedAt || said.frameSentAt) std::puts("FAIL a stamp written without a test");
   std::printf("say%s taken %llu ok %d dropped %llu suppress %d connected %d generation %u display %llx position %llx hands %llx\n",
               woke ? " (wakes)" : "", (unsigned long long) said.displayState.lastSubmittedFrameId,
               said.displayState.lastSubmittedFrameSuccessful, (unsigned long long) said.displayState.droppedFrameCount,
@@ -177,6 +181,7 @@ int main(int argc, char**) {
       const bool got = vr->WaitFrameResult(cover);
       int32_t handle = 0, width = 0, height = 0;
       device::EyeRect one, two;
+      WakeStamps::Paced();  // As DeviceDelegateOpenXR does when xrWaitFrame returns.
       vr->GetFrameResult(handle, width, height, one, two);
       vr->PushFramePoses(vrb::Matrix::Translation(vrb::Vector(0, 1.6f, round * 0.1f)), Hands(round), round);
       std::printf("round %d: %d state %d frame %llu picture %d %dx%d, still %d live %d\n", round, got,
@@ -189,5 +194,6 @@ int main(int argc, char**) {
     vr->SetCompositorEnabled(true);
     if (left) left();
   }
+  std::fprintf(stderr, "ok   no speed test: the stamps are 0 in each of the shell's %d writes to the shared memory\n", writes);
   return 0;
 }

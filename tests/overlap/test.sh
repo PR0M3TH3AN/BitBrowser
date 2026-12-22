@@ -36,9 +36,10 @@ flags2="-std=c++17 -O1 -w -D__ANDROID__ -DANDROID -DCHROMIUM=1 -DOPENXR -I $here
 ${CXX:-g++} $flags2 -include "$here/shellseen.h" -c "$cpp/ExternalVR.cpp" -o "$out/shell.o"
 ${CXX:-g++} $flags2 ${SHELL_DEFS--DOVERLAP_KNOWN} -include cstring "$here/ShellTest.cpp" "$out/shell.o" "$cpp/Controller.cpp" \
   "$vrb/src/Quaternion.cpp" -o "$out/shelltest"
-"$out/shelltest" > "$out/shell.txt"
+"$out/shelltest" > "$out/shell.txt" 2> "$out/writes.txt"
 diff "$here/shell-today.txt" "$out/shell.txt" > "$out/diff.txt" || { head -20 "$out/diff.txt"; echo "FAIL switched off, the shell's hand-off has changed"; exit 1; }
 echo "ok   switched off, the shell's hand-off is today's ($(wc -l < "$out/shell.txt") lines)"
+cat "$out/writes.txt"
 "$out/shelltest" stamps | grep -v '^the app hears\|^wait' > "$out/stamps.txt" || true
 grep -q '^ok' "$out/stamps.txt" || { cat "$out/stamps.txt"; echo "FAIL the shell's stamps"; exit 1; }
 cat "$out/stamps.txt"
