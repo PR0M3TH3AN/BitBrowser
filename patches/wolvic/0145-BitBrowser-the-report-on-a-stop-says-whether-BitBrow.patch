@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 13:56:47 -0500
+Subject: [PATCH] BitBrowser: the report on a stop says whether BitBrowser had
+ opened
+
+Yes, no or not known, from the note Android keeps, and only for BitBrowser
+itself. No means its first window had not been open for 3 seconds.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/utils/LastCrash.java    | 16 +++++++----
+ .../com/igalia/wolvic/utils/LastExit.java     | 12 +++++++--
+ .../igalia/wolvic/utils/LastCrashTest.java    |  6 ++++-
+ .../com/igalia/wolvic/utils/LastExitTest.java | 27 ++++++++++++++-----
+ 4 files changed, 46 insertions(+), 15 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 00b9991..7f96607 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -115,13 +115,19 @@ public final class LastCrash {
+         return note.length <= MOST_NOTE ? note : java.util.Arrays.copyOf(note, MOST_NOTE);
+     }
+ 
++    /** False: it stopped before its first window had been open for 3 seconds. Null: no note of ours. */
++    static @Nullable Boolean opened(@Nullable byte[] aNote) {
++        String note = aNote == null ? "" : new String(aNote, StandardCharsets.UTF_8);
++        return note.startsWith(OPENED) ? Boolean.TRUE : note.startsWith(STARTING) ? Boolean.FALSE : null;
++    }
++
+     /** Whether it had opened, and which build it was; empty if there is no note of ours. */
+     static @NonNull String noted(@Nullable byte[] aNote) {
+-        String note = aNote == null ? "" : new String(aNote, StandardCharsets.UTF_8);
+-        String state = note.startsWith(STARTING) ? STARTING : note.startsWith(OPENED) ? OPENED : null;
+-        if (state == null) return "";
+-        String version = note.substring(state.length()).replaceAll("[^A-Za-z0-9._-]", "");
+-        return (state.equals(STARTING) ? ", before it had opened" : ", after it had opened")
++        Boolean opened = opened(aNote);
++        if (opened == null) return "";
++        String version = new String(aNote, StandardCharsets.UTF_8).substring((opened ? OPENED : STARTING).length())
++                .replaceAll("[^A-Za-z0-9._-]", "");
++        return (opened ? ", after it had opened" : ", before its first window had been open for 3 seconds")
+                 + (version.isEmpty() ? "" : "\nBuild " + version);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+index 6c6e900..e064880 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+@@ -70,6 +70,7 @@ public final class LastExit {
+         long at;
+         String nonce, day, part, reason, signal, version, build, device;
+         Integer androidReason, android, memoryMiB;
++        Boolean opened;
+         List<String> places = Collections.emptyList();
+         String state = WAITS;
+ 
+@@ -95,6 +96,7 @@ public final class LastExit {
+                     .append(",\"reason\":").append(text(reason))
+                     .append(",\"androidReason\":").append(androidReason)
+                     .append(",\"signal\":").append(text(signal))
++                    .append(",\"opened\":").append(opened)
+                     .append(",\"browserVersion\":").append(text(version))
+                     .append(",\"browserBuild\":").append(text(build))
+                     .append(",\"device\":").append(text(device))
+@@ -117,6 +119,9 @@ public final class LastExit {
+             rows.add(new String[] {"Why", why()});
+             rows.add(new String[] {"Android's code", known(androidReason)});
+             rows.add(new String[] {"Signal", signal == null ? "None" : signal});
++            rows.add(new String[] {"Had it opened", !part.equals("app") ? "Only noted for BitBrowser itself"
++                    : opened == null ? "Not known" : opened ? "Yes"
++                    : "No. Its first window had not been open for 3 seconds"});
+             rows.add(new String[] {"Day", day + " (UTC)"});
+             rows.add(new String[] {"BitBrowser", version == null ? "Not known"
+                     : version + (build == null ? "" : ", build " + build)});
+@@ -229,7 +234,7 @@ public final class LastExit {
+     /** Puts one stop into the closed list of values, or null if it isn't one to send. */
+     static @Nullable Report report(@NonNull String aPart, int aAndroidReason, int aStatus, @Nullable String aSignal,
+                                    long aTime, long aNow, @Nullable String[] aRan, @Nullable String aModel,
+-                                   long aMemoryKb, @NonNull List<String> aPlaces) {
++                                   long aMemoryKb, @NonNull List<String> aPlaces, @Nullable Boolean aOpened) {
+         String reason = reason(aAndroidReason);
+         SimpleDateFormat utc = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+         utc.setTimeZone(TimeZone.getTimeZone("UTC"));
+@@ -241,6 +246,8 @@ public final class LastExit {
+         r.at = aTime;
+         r.day = utc.format(new Date(aTime));
+         r.part = aPart;
++        // Only the app leaves a note; BitBlocks refuses a yes or no for any other part.
++        r.opened = aPart.equals("app") ? aOpened : null;
+         r.reason = reason;
+         r.androidReason = aAndroidReason >= 0 && aAndroidReason <= 99 ? aAndroidReason : null;
+         if (aAndroidReason == ApplicationExitInfo.REASON_SIGNALED) {
+@@ -333,7 +340,8 @@ public final class LastExit {
+                         ? LastCrash.placesOf(aContext, exit.getTimestamp()) : trace.places;
+                 Report report = report(app ? "app" : part.equals(LastCrash.GRAPHICS) ? "graphics" : "page",
+                         exit.getReason(), exit.getStatus(), trace.signal, exit.getTimestamp(),
+-                        System.currentTimeMillis(), ranAt(ran, exit.getTimestamp()), Build.MODEL, exit.getPss(), places);
++                        System.currentTimeMillis(), ranAt(ran, exit.getTimestamp()), Build.MODEL, exit.getPss(), places,
++                        LastCrash.opened(exit.getProcessStateSummary()));
+                 if (report != null && report.at < BitBrowserReports.since(aContext)) {
+                     return null;
+                 }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+index fb159c2..f5ce712 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+@@ -50,10 +50,14 @@ public class LastCrashTest {
+     }
+ 
+     @Test public void aStopBeforeItOpenedIsToldApart() {
+-        assertEquals(", before it had opened\nBuild 1.5-2026-12-22-hands",
++        assertEquals(", before its first window had been open for 3 seconds\nBuild 1.5-2026-12-22-hands",
+                 LastCrash.noted(LastCrash.note("starting ", "1.5-2026-12-22-hands")));
+         assertEquals(", after it had opened\nBuild 1.5", LastCrash.noted(LastCrash.note("opened ", "1.5")));
+         assertEquals("", LastCrash.noted(null));
++        assertEquals(false, LastCrash.opened(LastCrash.note("starting ", "1.5")));
++        assertEquals(true, LastCrash.opened(LastCrash.note("opened ", "1.5")));
++        assertNull(LastCrash.opened(null));
++        assertNull(LastCrash.opened(new byte[] {1}));
+         assertEquals("", LastCrash.noted("someone else's note".getBytes(StandardCharsets.UTF_8)));
+         assertEquals(128, LastCrash.note("starting ", new String(new char[300]).replace('\0', '1')).length);
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+index aac29f7..d842eea 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+@@ -31,7 +31,7 @@ public class LastExitTest {
+ 
+     private static LastExit.Report of(int reason, int status, String signal, String[] ran, String... places) {
+         LastExit.Report r = LastExit.report("graphics", reason, status, signal, STOPPED, STOPPED + DAY, ran,
+-                "Quest 3S", 1884160, Arrays.asList(places));
++                "Quest 3S", 1884160, Arrays.asList(places), true);
+         if (r != null) r.nonce = NONCE;
+         return r;
+     }
+@@ -39,7 +39,7 @@ public class LastExitTest {
+     @Test public void theWholeReportAndNoFieldMore() {
+         assertEquals("{\"v\":1,\"project\":\"bitbrowser\",\"kind\":\"lastExit\",\"synthetic\":false,\"nonce\":\"" + NONCE
+                 + "\",\"day\":\"2026-12-22\",\"part\":\"graphics\",\"reason\":\"engineCrash\",\"androidReason\":5,"
+-                + "\"signal\":\"SIGABRT\",\"browserVersion\":\"1.5\",\"browserBuild\":\"2026-12-21-voice\","
++                + "\"signal\":\"SIGABRT\",\"opened\":null,\"browserVersion\":\"1.5\",\"browserBuild\":\"2026-12-21-voice\","
+                 + "\"device\":\"quest_3s\",\"android\":14,\"memoryMiB\":1840,\"places\":[\"libcontent_native.so 4a1f20c\","
+                 + "\"other\"]}",
+                 of(5, 6, "SIGABRT", RAN, "libcontent_native.so 4a1f20c", "/data/secret 1").json(false));
+@@ -47,13 +47,26 @@ public class LastExitTest {
+ 
+     @Test public void whatIsNotKnownIsNullNotLeftOut() {
+         LastExit.Report r = LastExit.report("app", 4, 0, null, STOPPED, STOPPED, null, "A9210", 0,
+-                Collections.singletonList("libc.so 1"));
++                Collections.singletonList("libc.so 1"), null);
+         r.nonce = NONCE;
+-        assertTrue(r.json(true).endsWith("\"androidReason\":4,\"signal\":null,\"browserVersion\":null,"
++        assertTrue(r.json(true).endsWith("\"androidReason\":4,\"signal\":null,\"opened\":null,\"browserVersion\":null,"
+                 + "\"browserBuild\":null,\"device\":\"unspecified\",\"android\":null,\"memoryMiB\":null,\"places\":[]}"));
+         assertTrue(r.json(true).contains("\"synthetic\":true"));
+     }
+ 
++    @Test public void whetherItHadOpenedIsOnlyTheAppsOwn() {
++        for (Boolean opened : new Boolean[] {true, false, null}) {
++            LastExit.Report app = LastExit.report("app", 5, 11, "SIGSEGV", STOPPED, STOPPED, RAN, "Quest 3S", 0, new ArrayList<>(), opened);
++            assertTrue(app.json(false).contains(",\"opened\":" + opened + ","));
++            for (String part : new String[] {"graphics", "page"}) {
++                assertNull(LastExit.report(part, 5, 11, "SIGSEGV", STOPPED, STOPPED, RAN, "Quest 3S", 0, new ArrayList<>(), opened).opened);
++            }
++        }
++        LastExit.Report app = LastExit.report("app", 5, 11, null, STOPPED, STOPPED, RAN, null, 0, new ArrayList<>(), false);
++        app.nonce = NONCE;
++        assertTrue(app.rows().stream().anyMatch(row -> row[1].equals("No. Its first window had not been open for 3 seconds")));
++    }
++
+     @Test public void eachReasonAndItsSignal() {
+         String[] reasons = {"other", null, "stoppedBySystem", "lowMemory", "appCrash", "engineCrash", "notResponding",
+                 "other", null, "stoppedBySystem", null, null, "stoppedBySystem", "other", "stoppedBySystem", null, null, "other"};
+@@ -107,9 +120,9 @@ public class LastExitTest {
+     }
+ 
+     @Test public void onlyTheDayAndNotTooOld() {
+-        assertNotNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED + 90 * DAY, RAN, null, 0, new ArrayList<>()));
+-        assertNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED + 91 * DAY, RAN, null, 0, new ArrayList<>()));
+-        assertNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED - DAY, RAN, null, 0, new ArrayList<>()));
++        assertNotNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED + 90 * DAY, RAN, null, 0, new ArrayList<>(), null));
++        assertNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED + 91 * DAY, RAN, null, 0, new ArrayList<>(), null));
++        assertNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED - DAY, RAN, null, 0, new ArrayList<>(), null));
+     }
+ 
+     @Test public void aPartThatWentWithTheAppIsNotItsOwnStop() {
+-- 
+2.43.0
+
