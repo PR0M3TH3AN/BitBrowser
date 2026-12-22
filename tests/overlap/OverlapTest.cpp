@@ -139,6 +139,28 @@ static std::string playAll(Fault aFault, int aRuns, long* aShown, bool* aOverlap
 
 int main() {
   int failed = 0;
+  {
+    // How far ahead: two refreshes at first, then what the last pictures took, whatever one does.
+    const int64_t refresh = 13888889;
+    crow::OverlapAhead ahead;
+    bool ok = ahead.ahead(refresh) == 2 * refresh;
+    for (int i = 0; i < 5; ++i) ahead.took(3 * refresh);
+    ok = ok && ahead.ahead(refresh) == 3 * refresh;
+    ahead.took(40 * refresh);
+    ok = ok && ahead.ahead(refresh) == 3 * refresh;
+    for (int i = 0; i < 5; ++i) ahead.took(40 * refresh);
+    ok = ok && ahead.ahead(refresh) == 6 * refresh;
+    for (int i = 0; i < 5; ++i) ahead.took(0);
+    ok = ok && ahead.ahead(refresh) == refresh;
+    // An engine that starts its numbers afresh is answered, and finds nothing of the old session.
+    crow::OverlapFrames<int> kept;
+    for (int i = 1; i <= 7; ++i) kept.answer(i, i);
+    ok = ok && !kept.wanted(7) && !kept.wanted(0) && kept.wanted(1);
+    kept.answer(1, 100);
+    ok = ok && *kept.find(1) == 100 && !kept.find(5) && !kept.find(6);
+    std::printf("%s how far ahead, and numbers that start afresh\n", ok ? "ok  " : "FAIL");
+    if (!ok) failed = 1;
+  }
   for (int fault = NONE; fault < FAULTS; ++fault) {
     long shown = 0;
     bool overlapped = false;
