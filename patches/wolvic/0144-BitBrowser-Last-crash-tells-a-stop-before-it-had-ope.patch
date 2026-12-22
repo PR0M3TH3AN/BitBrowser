@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 13:45:46 -0500
+Subject: [PATCH] BitBrowser: Last crash tells a stop before it had opened from
+ a later one
+
+Android keeps a short note of ours beside its record of how the process ended:
+the build, and whether the first window had shown. On the headset only; the
+report to BitBlocks doesn't have it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/widgets/WindowWidget.java       |  1 +
+ .../com/igalia/wolvic/utils/LastCrash.java    | 48 ++++++++++++++++++-
+ .../igalia/wolvic/utils/LastCrashTest.java    |  9 ++++
+ 3 files changed, 57 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 0f9cec0..9d63daa 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -2227,6 +2227,7 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         if (mFirstDrawCallback != null) {
+             mUIThreadExecutor.execute(mFirstDrawCallback);
+             mFirstDrawCallback = null;
++            com.igalia.wolvic.utils.LastCrash.firstWindow(getContext());
+             mAfterFirstPaint = true;
+             // view queue calls need to be delayed to avoid a deadlock
+             // caused by ISession.syncResumeResizeCompositor()
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 3082b78..00b9991 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -9,6 +9,8 @@ import android.os.Build;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ 
++import com.igalia.wolvic.BuildConfig;
++
+ import java.io.ByteArrayOutputStream;
+ import java.io.File;
+ import java.io.InputStream;
+@@ -39,6 +41,11 @@ public final class LastCrash {
+     private static final java.util.concurrent.ExecutorService sWriter =
+             java.util.concurrent.Executors.newSingleThreadExecutor();
+ 
++    private static final String STARTING = "starting ", OPENED = "opened ";
++    private static final int MOST_NOTE = 128;  // Android refuses a longer one.
++    private static final long OPENED_AFTER_MS = 3000;
++    private static volatile boolean sOpened;
++
+     private LastCrash() {}
+ 
+     /** The microphone's latest steps, with times, so a freeze shows where it got to. Our words only. */
+@@ -65,6 +72,7 @@ public final class LastCrash {
+     public static void watch(@NonNull Context aContext) {
+         sSteps = new File(aContext.getFilesDir(), STEPS);
+         LastExit.started(aContext);
++        noteStart(aContext, STARTING);
+         final File file = new File(aContext.getFilesDir(), FILE);
+         final Thread.UncaughtExceptionHandler next = Thread.getDefaultUncaughtExceptionHandler();
+         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+@@ -80,6 +88,43 @@ public final class LastCrash {
+         });
+     }
+ 
++    /**
++     * The first window has something to show. It counts as opened if BitBrowser is still running a
++     * moment later, so a stop as that window is first drawn is told apart too.
++     */
++    public static void firstWindow(@NonNull Context aContext) {
++        if (sOpened) return;
++        sOpened = true;
++        final Context app = aContext.getApplicationContext();
++        new android.os.Handler(android.os.Looper.getMainLooper())
++                .postDelayed(() -> sWriter.execute(() -> noteStart(app, OPENED)), OPENED_AFTER_MS);
++    }
++
++    /** Android keeps the last note of a process beside its record of how that process ended. */
++    private static void noteStart(@NonNull Context aContext, @NonNull String aState) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return;
++        try {
++            aContext.getSystemService(ActivityManager.class).setProcessStateSummary(note(aState, BuildConfig.VERSION_NAME));
++        } catch (RuntimeException ignored) {
++            // Only a note.
++        }
++    }
++
++    static @NonNull byte[] note(@NonNull String aState, @NonNull String aVersion) {
++        byte[] note = (aState + aVersion).getBytes(StandardCharsets.UTF_8);
++        return note.length <= MOST_NOTE ? note : java.util.Arrays.copyOf(note, MOST_NOTE);
++    }
++
++    /** Whether it had opened, and which build it was; empty if there is no note of ours. */
++    static @NonNull String noted(@Nullable byte[] aNote) {
++        String note = aNote == null ? "" : new String(aNote, StandardCharsets.UTF_8);
++        String state = note.startsWith(STARTING) ? STARTING : note.startsWith(OPENED) ? OPENED : null;
++        if (state == null) return "";
++        String version = note.substring(state.length()).replaceAll("[^A-Za-z0-9._-]", "");
++        return (state.equals(STARTING) ? ", before it had opened" : ", after it had opened")
++                + (version.isEmpty() ? "" : "\nBuild " + version);
++    }
++
+     /** The latest stops that weren't the visitor's doing, newest first; empty for none. Reads files. */
+     public static @NonNull String read(@NonNull Context aContext) {
+         List<String> found = new ArrayList<>();
+@@ -108,7 +153,8 @@ public final class LastCrash {
+                     if (reason == null || shown == SHOWN) {
+                         continue;
+                     }
+-                    found.add(when(exit.getTimestamp()) + "\n" + part + " " + reason + trace(exit).text);
++                    found.add(when(exit.getTimestamp()) + "\n" + part + " " + reason
++                            + (part.equals(APP) ? noted(exit.getProcessStateSummary()) : "") + trace(exit).text);
+                     shown++;
+                 }
+             } catch (RuntimeException ignored) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+index aff3a1e..fb159c2 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+@@ -49,6 +49,15 @@ public class LastCrashTest {
+         assertEquals("", LastCrash.tombstone(new byte[0]));
+     }
+ 
++    @Test public void aStopBeforeItOpenedIsToldApart() {
++        assertEquals(", before it had opened\nBuild 1.5-2026-12-22-hands",
++                LastCrash.noted(LastCrash.note("starting ", "1.5-2026-12-22-hands")));
++        assertEquals(", after it had opened\nBuild 1.5", LastCrash.noted(LastCrash.note("opened ", "1.5")));
++        assertEquals("", LastCrash.noted(null));
++        assertEquals("", LastCrash.noted("someone else's note".getBytes(StandardCharsets.UTF_8)));
++        assertEquals(128, LastCrash.note("starting ", new String(new char[300]).replace('\0', '1')).length);
++    }
++
+     @Test public void addressesAndCodesStayOut() {
+         assertEquals("at (address) by (code) (code)", LastCrash.clean(
+                 "at wss://relay.example/x by npub1qqqsyq 0123456789abcdef0123456789abcdef"));
+-- 
+2.43.0
+

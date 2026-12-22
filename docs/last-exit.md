@@ -47,4 +47,13 @@ Android's record doesn't say which build was running. BitBrowser notes its versi
 they have changed, in a file of its own. A stop from before that note has no build, and then no places either: a place
 means nothing without its build.
 
+## Before or after it had opened
+
+Last crash also says whether BitBrowser itself stopped before or after it had opened, and which build it was (wolvic
+0144). BitBrowser leaves Android a note of at most 128 bytes at its start (`setProcessStateSummary`), and changes it once
+its first window has something to show and three more seconds have passed. Android keeps the last note beside its
+record of the stop. A stop of an older build has no note, and the page then says nothing about it.
+
+**This isn't in the report.** Adding it there waits for the owner's yes.
+
 Tests: `LastExitTest`, `LastCrashTest`. Android's own records have not been read on a Quest with this yet.
