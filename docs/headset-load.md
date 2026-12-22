@@ -79,6 +79,7 @@ page drew in VR; `null` under 20 of them.
 | `copyMs` | that | the frame is copied to the headset side's surface |
 | `askMs` | that | the page asks for its next frame, and this one is offered to the headset side |
 | `waitMs` | the headset side is told of the frame | it has taken it |
+| `wakesMs` | part of `waitMs`: how late the headset side and the engine woke, together | |
 
 These are times on the processor. `commandsMs` and `copyMs` are not how long the
 graphics chip draws: that is `gpuMs`. One frame's parts add
@@ -90,7 +91,8 @@ time, the graphics chip is behind; long with `gpuMs` well under it, it is the
 hand-off.
 
 What `waitMs` is made of goes to the log as each part of a test ends, as one line, "BitBrowser wakes" (chromium 0052,
-wolvic 0139). It is in no report. Middle and 95th percentile in ms, today's way only, not overlapped frames:
+wolvic 0139). Only the last of them is in a report, as `wakesMs`: `null` under 20 such frames, or with any
+overlapped frame in that part. Middle and 95th percentile in ms, today's way only, not overlapped frames:
 
 - **shell wakes**: from the frame being offered to the headset side running again. Only frames it was already
   waiting for.
@@ -98,7 +100,8 @@ wolvic 0139). It is in no report. Middle and 95th percentile in ms, today's way 
   few frames waited for: the shell was still busy.
 - **headset's wait**: the time inside `xrWaitFrame`, every frame.
 - **position sent**: from there to the next position going out.
-- **engine wakes**: from there to the engine's thread having it.
+- **engine wakes**: from there to the engine's thread having it. The shell stamps before it takes the lock on the
+  shared memory, so waiting for that lock counts here too.
 - **both wakes**: the shell's and the engine's together, frame by frame. A frame the shell wasn't waiting for counts
   the engine's alone.
 
