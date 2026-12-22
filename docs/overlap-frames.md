@@ -83,7 +83,8 @@ leaves out what the two sides cost each other when they run at once.
 
 `frameParts` ([headset-load.md](headset-load.md)) means something else with it on: one frame's parts still follow each
 other, but the next frame's `pageMs` runs during them, so together they can be more than `frameMs`. `pageMs` leaves
-out the wait for the last copy, `askMs` is close to 0, and `waitMs` ends when the picture has been fetched. The
+out the wait for the last copy, `askMs` is close to 0, and `waitMs` ends when the picture has been fetched. `copyMs`
+also holds the wait for the shell to fetch the picture before, so a long one doesn't show by itself that a buffer was short. The
 page's wait for its next position is in none of the parts, only in `frameMs`. Compare
 only frame times, frames and refreshes between on and off.
 
