@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 02:58:06 -0500
+Subject: [PATCH] BitBrowser: tell our own pages which headset a speed test ran
+ on (nswp.load("device"))
+
+One of five fixed answers: Quest 3S, Quest 3, Quest Pro, Quest 2, or not known.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                           |  1 +
+ wolvic/bitbrowser/nswp.mojom              |  1 +
+ wolvic/bitbrowser/nswp_headset.h          | 30 +++++++++++++++++++++++
+ wolvic/bitbrowser/nswp_host.cc            | 12 +++++++++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc |  3 ++-
+ 5 files changed, 46 insertions(+), 1 deletion(-)
+ create mode 100644 wolvic/bitbrowser/nswp_headset.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 6d535db22e..0d84fb6727 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -118,6 +118,7 @@ shared_library("libcontent_native") {
+     "bitbrowser/nswp_destination.cc",
+     "bitbrowser/nswp_destination.h",
+     "bitbrowser/nswp_gpu_time.h",
++    "bitbrowser/nswp_headset.h",
+     "bitbrowser/nswp_host.cc",
+     "bitbrowser/nswp_host.h",
+     "bitbrowser/nswp_meter.cc",
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 5625047ccf..3d620b1bba 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -62,6 +62,7 @@ interface NswpHost {
+   // whole test, "step" between them for the frames since the last, or "now" for
+   // one reading. The answer as JSON, or null. Read
+   // only between the two, or for the one; nothing is kept.
++  // chromium 0050: or "device", for the headset's name (nswp_headset.h).
+   Load(string what) => (string? answer_json);
+ };
+ 
+diff --git a/wolvic/bitbrowser/nswp_headset.h b/wolvic/bitbrowser/nswp_headset.h
+new file mode 100644
+index 0000000000..6080854877
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_headset.h
+@@ -0,0 +1,30 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0050): the headset's name for our own pages' speed
++// tests (window.nswp.load("device"), docs/headset-load.md).
++
++#ifndef WOLVIC_BITBROWSER_NSWP_HEADSET_H_
++#define WOLVIC_BITBROWSER_NSWP_HEADSET_H_
++
++#include <string>
++#include <string_view>
++
++namespace bitbrowser {
++
++// The answer as JSON, from Android's model name. Only a name on this list is
++// passed on; any other device is null, never its own name.
++inline std::string HeadsetAnswer(std::string_view model) {
++  for (std::string_view name :
++       {"Quest 3S", "Quest 3", "Quest Pro", "Quest 2"}) {
++    if (model == name) {
++      return "{\"device\":\"" + std::string(name) + "\"}";
++    }
++  }
++  return "{\"device\":null}";
++}
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_HEADSET_H_
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index b4c8ca23e0..c3f5c4112c 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -9,6 +9,7 @@
+ #include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/system/sys_info.h"
+ #include "base/values.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/gpu_data_manager.h"
+@@ -22,6 +23,7 @@
+ #include "wolvic/bitbrowser/nswp_carried.h"
+ #include "wolvic/bitbrowser/nswp_destination.h"
+ #include "wolvic/bitbrowser/nswp_gpu_time.h"
++#include "wolvic/bitbrowser/nswp_headset.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+ #include "wolvic/browser/vr/wvr_frame_steps.h"
+@@ -232,6 +234,16 @@ void NswpHostImpl::GpuTime(int32_t seconds, GpuTimeCallback callback) {
+ void NswpHostImpl::Load(const std::string& what, LoadCallback callback) {
+   wolvic::WolvicWebContentsDelegate* delegate =
+       DelegateFor(render_frame_host());
++  if (what == "device") {
++    // Answered at once, and apart from any test under way.
++    std::move(callback).Run(
++        IsLoadPage(render_frame_host().GetLastCommittedURL()) &&
++                MayAsk("load", /*need_press=*/false)
++            ? std::optional<std::string>(
++                  HeadsetAnswer(base::SysInfo::HardwareModelName()))
++            : std::nullopt);
++    return;
++  }
+   const bool start = what == "start";
+   const bool step = what == "step";
+   const bool end = what == "end";
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 50a21523ea..7a3ba10063 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -365,6 +365,7 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+ 
+ // load("start" | "step" | "end" | "now") (chromium 0048): one of our own pages
+ // asks how hard the headset is working, over a whole test or for one reading.
++// load("device") (chromium 0050): which headset it is.
+ // Resolves with the app's answer, or null. Defined only there
+ // (docs/headset-load.md).
+ void Load(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -376,7 +377,7 @@ void Load(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   }
+   info.GetReturnValue().Set(resolver->GetPromise());
+   if (!FrameFor(info) || info.Length() < 1 || !info[0]->IsString() ||
+-      info[0].As<v8::String>()->Length() > 5) {
++      info[0].As<v8::String>()->Length() > 6) {
+     resolver->Resolve(context, v8::Null(isolate)).FromMaybe(false);
+     return;
+   }
+-- 
+2.43.0
+

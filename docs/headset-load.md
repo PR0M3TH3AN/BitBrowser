@@ -13,6 +13,7 @@ if (window.nswp?.can("load")) {
   const { browserBuild, load, frameParts, vr } = (await nswp.load("end")) ?? {};
 }
 const now = await nswp.load("now");   // one reading, at most every ten seconds
+const { device } = (await nswp.load("device")) ?? {};   // "Quest 3S", at once
 ```
 
 ## Who may ask
@@ -32,6 +33,13 @@ since the last `"step"`, or the start, while `load` goes on for the whole test.
 `"end"` then gives `load` and `vr` for all of it, and `frameParts` for the last
 part. Wait for each answer before the next call. `"end"` takes about 0.4 seconds.
 `"step"` with no test open is answered `null`.
+
+**Which headset**: `"device"` answers `{device}` at once, during a test too, and
+changes nothing about it (chromium 0050). `device` is `"Quest 3S"`, `"Quest 3"`,
+`"Quest Pro"`, `"Quest 2"`, or `null` for any other. The whole answer is `null` in
+an older build, so `nswp.can("load")` doesn't say whether it is there. It is for the person to read
+beside their result; our pages don't send it to BitPulse. No other site can ask,
+and the user agent still names no headset.
 
 ## The answer
 
@@ -98,10 +106,12 @@ own process's lines with that tag, which a page's console can't write. The parts
 of a frame are timed only during a test. Nothing is kept, logged or sent: the page gets the
 answer.
 
-`sh tests/steps/test.sh <patched chromium/src>` checks the parts of a frame.
+`sh tests/steps/test.sh <patched chromium/src>` checks the parts of a frame, and
+`sh tests/headset/test.sh` the headset's name.
 
 ## To check on a Quest
 
+- That `"device"` gives the headset's own name: it comes from Android's model name.
 - That the headset writes the line on a build with the debug log off. It has only
   been seen with the log on. If not, `load` holds no more than what Android says.
 - That a test's own cost can't be seen: the same scene with and without one.
