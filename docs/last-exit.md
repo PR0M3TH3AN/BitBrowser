@@ -10,14 +10,15 @@ sent, and the page looks as it did.
 ## The switch, and being told
 
 - **"Share speed and crash reports"** in Settings › Privacy. On at first in Dev builds, by the owner's decision of
-  2026-12-22; what other builds start with is decided later, in one place (`ON_AT_FIRST`). There is no speed report yet.
+  2026-12-22; what other builds start with is decided later, in one place (`ON_AT_FIRST`). It covers the speed
+  reports too ([speed-reports.md](speed-reports.md)).
 - **Off** means nothing goes and nothing waits to go. Turned on again, only stops from then on are sent.
-- **Told first.** The first start shows what goes, that no page address, account or name is in it, and where the switch
-  is, for 20 seconds outside VR. Reports go from the start after that. When something new is added, `NOTICE` goes up by
+- **Told first.** The first start shows what goes, what is never in it, and where the switch is, for 20 seconds outside VR. Reports go from the start after that. When something new is added, `NOTICE` goes up by
   one and everyone is told again before anything goes.
 - **When it goes:** 20 seconds after a start, never while a world is in VR, one try each start. No answer, too many
   or closed: the next start tries again. A refusal is final.
-- BitBrowser has no Do Not Track or Global Privacy Control setting. If one is added, nothing may go while it is on.
+- BitBrowser has no Do Not Track or Global Privacy Control setting yet. While one is on (`BitBrowserReports.setDoNotTrack`)
+  nothing goes and nothing waits, whatever the switch says, and the pages say why.
 
 ## What is in it
 

@@ -397,6 +397,7 @@ void glEnable(GLenum) {}
 // ---- The rest of the app ----
 namespace crow {
 bool BitBrowserPerf::Wanted() { return false; }
+void BitBrowserPerf::SetPeriod(int64_t) {}
 int64_t BitBrowserPerf::Now() { return hs.now; }
 void VRBrowser::OnAppFocusChanged(bool aFocused) { Say("the app hears: focus %d", aFocused); }
 void VRBrowser::OnControllersAvailable() {}

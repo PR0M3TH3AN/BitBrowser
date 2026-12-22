@@ -330,6 +330,9 @@ the small pictures when Settings › Environment opens, a dictionary when its ke
 country set only which search engines are listed; the headset's language and region do that now, as they did when Mozilla
 gave no answer. Test: `BundledPropertiesTest`.
 
+**How worlds run and pages load** (chromium 0053, wolvic 0142, [docs/speed-reports.md](../docs/speed-reports.md)): a
+minute of a world in VR at most every ten, and each page's loading times, under the same switch. Off like the last stop.
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer

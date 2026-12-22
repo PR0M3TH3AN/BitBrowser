@@ -166,7 +166,91 @@ void SaysNoWakesWithOverlappedFramesInThePart() {
   CHECK_THAT(next && next->ends_with(",\"wakesMs\":[120,120],\"paceMs\":[400,400]}"));
 }
 
+std::string Stretch(double hz, int now) {
+  return WvrFrameSteps::StopStretch(hz, At(now)).value_or("nothing");
+}
+bool Has(const std::string& all, const char* part) { return all.find(part) != std::string::npos; }
+
+// 72 a second. On time, but for one frame in ten the page made two refreshes long, one in twenty
+// the copy did, and one that took a second. Late ones sit out the headset's pacing too: not to blame.
+void AStretchSaysWhichStepMadeFramesLate() {
+  WvrFrameSteps::StartStretch();
+  int at = 0;
+  for (int i = 0; i <= 100; ++i) {
+    const bool page = i % 10 == 9, stop = i == 50;
+    Frame(at, page ? 9000 : 4000);
+    // The pacing takes most of the wait: 5.5 of the 6 ms.
+    const int offered = at + (page ? 5000 : 0);
+    Stamps(offered, 100, 200, 5700, 5800);
+    at += stop ? 1000000 : page ? 27800 : 13900;
+  }
+  const std::string got = Stretch(72, at);
+  CHECK_THAT(got.starts_with("\"frames\":100,\"frameMs\":[1390,2780],\"pageMs\":[400,900],"));
+  CHECK_THAT(Has(got, "\"paceMs\":[550,550]"));
+  CHECK_THAT(Has(got, ",\"refreshes\":[89,10,0,1],\"slowest\":[11,0,0,0,0],\"worst\":1000"));
+}
+
+// Without the pacing taken out, the wait would be the longest of every late frame here.
+void AStretchBlamesTheWaitOnlyForItsOwnPart() {
+  WvrFrameSteps::StartStretch();
+  for (int i = 0; i <= 60; ++i) {
+    Frame(i * 27800);
+    // Half of them: no pacing to speak of, so the wait is its own.
+    i % 2 ? Stamps(i * 27800, 100, 200, 300, 5900) : Stamps(i * 27800, 100, 200, 5700, 5800);
+  }
+  CHECK_THAT(Has(Stretch(72, 61 * 27800), "\"refreshes\":[0,60,0,0],\"slowest\":[30,0,0,0,30],"));
+}
+
+void AStretchCountsLateFramesOnlyWhenItKnowsTheRateAndThePacing() {
+  WvrFrameSteps::StartStretch();
+  for (int i = 0; i <= 30; ++i) Frame(i * 27800);
+  CHECK_THAT(Has(Stretch(72, 31 * 27800), "\"refreshes\":[0,30,0,0],\"slowest\":[0,0,0,0,0],"));
+  WvrFrameSteps::StartStretch();
+  for (int i = 0; i <= 30; ++i) Frame(i * 27800);
+  CHECK_THAT(Has(Stretch(0, 31 * 27800), "\"refreshes\":null,\"slowest\":null,"));
+  WvrFrameSteps::StartStretch();
+  for (int i = 0; i < 20; ++i) Frame(i * 13900);
+  CHECK_THAT(Stretch(72, 0) == "nothing");
+}
+
+// The longest time without a frame: past what a kept time can hold, in frames the page didn't draw,
+// and in one that never ends.
+void AStretchSaysTheLongestStop() {
+  WvrFrameSteps::StartStretch();
+  for (int i = 0; i <= 30; ++i) Frame(i * 13900 + (i > 20 ? 3000000 : 0));
+  CHECK_THAT(Has(Stretch(72, 31 * 13900 + 3000000), "\"worst\":3013"));
+  WvrFrameSteps::StartStretch();
+  for (int i = 0; i <= 30; ++i) Frame(i * 13900);
+  WvrFrameSteps::PassedAt(Mark::kGiven, At(31 * 13900));  // Not drawn.
+  WvrFrameSteps::PassedAt(Mark::kGiven, At(31 * 13900 + 2000000));
+  CHECK_THAT(Has(Stretch(72, 31 * 13900 + 2010000), "\"worst\":2000"));
+  WvrFrameSteps::StartStretch();
+  for (int i = 0; i <= 30; ++i) Frame(i * 13900);
+  CHECK_THAT(Has(Stretch(72, 30 * 13900 + 90000000), "\"worst\":60000"));
+}
+
+void AStretchOfOverlappedFramesBlamesNoStep() {
+  WvrFrameSteps::StartStretch();
+  for (int i = 1; i <= 40; ++i) {
+    const int at = i * 27800;
+    WvrFrameSteps::OverlappedPassedAt(Mark::kGiven, i, At(at));
+    WvrFrameSteps::OverlappedPassedAt(Mark::kSubmitted, i, At(at + 9000));
+    WvrFrameSteps::OverlappedPassedAt(Mark::kSignaled, i, At(at + 10000));
+    WvrFrameSteps::OverlappedPassedAt(Mark::kCopied, i, At(at + 11000));
+    WvrFrameSteps::OverlappedPassedAt(Mark::kOffered, i, At(at + 11001));
+    WvrFrameSteps::OverlappedPassedAt(Mark::kTaken, i, At(at + 17000));
+  }
+  const std::string got = Stretch(72, 41 * 27800);
+  CHECK_THAT(Has(got, "\"wakesMs\":null,\"paceMs\":null,\"refreshes\":[0,39,0,0],\"slowest\":null,\"worst\":27"));
+}
+
 int main() {
+  AStretchSaysWhichStepMadeFramesLate();
+  AStretchBlamesTheWaitOnlyForItsOwnPart();
+  AStretchCountsLateFramesOnlyWhenItKnowsTheRateAndThePacing();
+  AStretchSaysTheLongestStop();
+  AStretchOfOverlappedFramesBlamesNoStep();
+  CHECK_THAT(g_logged.empty());  // Only a page's own test is logged.
   SaysNoWakesWithOverlappedFramesInThePart();
   SaysHowLongEachSideTookToWake();
   LeavesOutStampsThatDoNotFit();
@@ -175,5 +259,5 @@ int main() {
   SaysEachStep();
   SaysNothingFromTooFewOrOnceStopped();
   LeavesOutFramesThePageDidNotDraw();
-  std::puts("step times: 8 checks pass");
+  std::puts("step times: 13 checks pass");
 }

@@ -134,8 +134,8 @@ The headset's VR software writes one line a second to the app's own system log
 under the tag `VrApi`, and Android says the memory, heat and battery. BitBrowser
 reads that log only between a start and an end, or for one reading, and only its
 own process's lines with that tag, which a page's console can't write. The parts
-of a frame are timed only during a test. Nothing is kept, logged or sent: the page gets the
-answer.
+of a frame are timed only during a test. Nothing of a page's test is kept, logged or sent: the page gets the
+answer. BitBrowser's own reports use the same clocks ([speed-reports.md](speed-reports.md)).
 
 `sh tests/steps/test.sh <patched chromium/src>` checks the parts of a frame, and
 `sh tests/headset/test.sh` the headset's name, and `sh tests/load/test.sh` whose test it is.

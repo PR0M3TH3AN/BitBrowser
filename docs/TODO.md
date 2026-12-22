@@ -24,6 +24,8 @@ a payment, never learns what BitLogin is.
 - [ ] **A start that hangs can be tried again without restarting BitBrowser.** Wolvic 0124 says it didn't start; the engine still holds the first request.
 - [ ] **A voice message in Agents, on the headset.** 2026-12-21: BitBrowser froze and the screen went black when the owner left one. From the code, two boxes opened behind the Agents menu, dimmed the surroundings and took every press: the page's microphone question (wolvic 0125) and the keyboard's own listening box, which needs no question (wolvic 0128). It was the keyboard's (the owner, 2026-12-22); Last crash keeps the microphone's steps. The box also closes by itself now when nothing is heard (wolvic 0129).
 - [ ] **Send why BitBrowser last stopped** ([last-exit.md](last-exit.md)). Built 2026-12-22 (wolvic 0140), off; not tried on a headset.
+- [ ] **Tell BitBlocks how worlds run and pages load** ([speed-reports.md](speed-reports.md)). Built 2026-12-22 (chromium 0053, wolvic 0142), off; not tried on a headset.
+- [ ] **A Do Not Track switch in Settings, Privacy.** A PR of its own after the speed reports. One switch that tells sites (the `DNT` and `Sec-GPC` headers and what pages can read) and stops BitBrowser's own reports, through `BitBrowserReports.setDoNotTrack`, which is there already. It says plainly that sites may ignore it.
 
 ## 1. A trusted panel over the world
 
