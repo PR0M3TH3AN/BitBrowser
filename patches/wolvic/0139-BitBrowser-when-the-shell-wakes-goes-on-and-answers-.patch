@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 05:51:29 -0500
+Subject: [PATCH] BitBrowser: when the shell wakes, goes on and answers,
+ stamped during a speed test
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/ExternalVR.cpp             |  7 ++++
+ app/src/main/cpp/WakeStamps.h               | 37 +++++++++++++++++++++
+ app/src/main/cpp/moz_external_vr.h          |  8 +++++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp |  3 ++
+ 4 files changed, 55 insertions(+)
+ create mode 100644 app/src/main/cpp/WakeStamps.h
+
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 9928bba..b3fea64 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "ExternalVR.h"
+ #include "VrHold.h"
++#include "WakeStamps.h"
+ #include "VRBrowser.h"
+ 
+ #include "vrb/Matrix.h"
+@@ -625,6 +626,9 @@ ExternalVR::PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<
+   }
+ 
+   m.system.sensorState.timestamp = aTimestamp;
++  m.system.frameAskedAt = WakeStamps::AskedAt();
++  m.system.framePacedAt = WakeStamps::PacedAt();
++  m.system.frameSentAt = WakeStamps::Now();
+ 
+   PushSystemState();
+ }
+@@ -635,6 +639,7 @@ ExternalVR::WaitFrameResult(bool aCover) {
+   wait.Lock();
+   // browserMutex is locked in wait.lock().
+   m.PullBrowserStateWhileLocked();
++  m.system.frameWokeAt = 0;
+   while (true) {
+     if (!IsPresenting() || m.browser.layerState[0].layer_stereo_immersive.frameId != m.lastFrameId) {
+       m.firstPresentingFrame = false;
+@@ -665,8 +670,10 @@ ExternalVR::WaitFrameResult(bool aCover) {
+     // Wait causes the current thread to block until the condition variable is notified or the timeout happens.
+     // Waiting for the condition variable releases the mutex atomically. So GV can modify the browser data.
+     if (!wait.DoWait(kConditionTimeout)) {
++      m.system.frameWokeAt = 0;
+       return false;
+     }
++    m.system.frameWokeAt = WakeStamps::Now();
+     // VRB_LOG("RequestFrame DONE TO WAIT FOR FRAME");
+ 
+     // browserMutex lock is reacquired again after the condition variable wait exits.
+diff --git a/app/src/main/cpp/WakeStamps.h b/app/src/main/cpp/WakeStamps.h
+new file mode 100644
+index 0000000..7cd4547
+--- /dev/null
++++ b/app/src/main/cpp/WakeStamps.h
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: MIT
++#ifndef BITBROWSER_WAKE_STAMPS_H
++#define BITBROWSER_WAKE_STAMPS_H
++
++#include <cstdint>
++#include <ctime>
++
++#include "PositionAge.h"
++
++namespace crow {
++
++// BitBrowser: when the shell woke for a page's frame, when the headset's own wait began and ended,
++// and when the shell sent the next position, for the engine to say how long each side took to wake
++// (docs/headset-load.md). Only during one of our own speed tests; otherwise a stamp costs one read
++// of a flag, and is 0. Nanoseconds on the clock the engine uses too. Used on the frame's thread only.
++class WakeStamps {
++ public:
++  static int64_t Now() {
++    if (!PositionAge::Get().On()) return 0;
++    timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return static_cast<int64_t>(now.tv_sec) * 1000000000 + now.tv_nsec;
++  }
++  // Just before xrWaitFrame, and just after.
++  static void Asked() { sAskedAt = Now(); }
++  static void Paced() { sPacedAt = Now(); }
++  static int64_t AskedAt() { return sAskedAt; }
++  static int64_t PacedAt() { return sPacedAt; }
++
++ private:
++  static inline int64_t sAskedAt = 0;
++  static inline int64_t sPacedAt = 0;
++};
++
++}  // namespace crow
++
++#endif  // BITBROWSER_WAKE_STAMPS_H
+diff --git a/app/src/main/cpp/moz_external_vr.h b/app/src/main/cpp/moz_external_vr.h
+index 1225f40..6cfb6af 100644
+--- a/app/src/main/cpp/moz_external_vr.h
++++ b/app/src/main/cpp/moz_external_vr.h
+@@ -746,6 +746,14 @@ struct VRSystemState {
+   bool overlapAllowed;
+   uint64_t overlapAnswered;
+   uint64_t overlapFetched;
++  // BitBrowser, during one of our own speed tests: when the shell woke for the
++  // page's frame (0: it wasn't waiting for it), when it began the headset's own
++  // wait, when that let it go on, and when it sent this. Nanoseconds,
++  // CLOCK_MONOTONIC; else 0.
++  int64_t frameWokeAt;
++  int64_t frameAskedAt;
++  int64_t framePacedAt;
++  int64_t frameSentAt;
+ };
+ static_assert(std::is_pod<VRDisplayState>::value);
+ static_assert(std::is_pod<VRHMDSensorState>::value);
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 4d50516..1a8a698 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "OverlapFrames.h"
+ #include "PositionAge.h"
++#include "WakeStamps.h"
+ #include "DeviceDelegateOpenXR.h"
+ #include "BitBrowserPerf.h"
+ #include "DeviceUtils.h"
+@@ -1407,7 +1408,9 @@ DeviceDelegateOpenXR::WaitAndBegin(XrFrameState& frameState) {
+   // Throttle the application frame loop in order to synchronize
+   // application frame submissions with the display.
+   XrFrameWaitInfo frameWaitInfo{XR_TYPE_FRAME_WAIT_INFO};
++  WakeStamps::Asked();
+   CHECK_XRCMD(xrWaitFrame(m.session, &frameWaitInfo, &frameState));
++  WakeStamps::Paced();
+ 
+   // BitBrowser: the frame rate as the runtime sees it, for the debug log (BitBrowserPerf.h).
+   if (BitBrowserPerf::Wanted()) {
+-- 
+2.43.0
+

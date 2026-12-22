@@ -79,6 +79,8 @@ page drew in VR; `null` under 20 of them.
 | `copyMs` | that | the frame is copied to the headset side's surface |
 | `askMs` | that | the page asks for its next frame, and this one is offered to the headset side |
 | `waitMs` | the headset side is told of the frame | it has taken it |
+| `wakesMs` | part of `waitMs`: how late the headset side and the engine woke, together | |
+| `paceMs` | part of `waitMs`: inside the headset's own wait, `xrWaitFrame` | |
 
 These are times on the processor. `commandsMs` and `copyMs` are not how long the
 graphics chip draws: that is `gpuMs`. One frame's parts add
@@ -88,6 +90,24 @@ free buffer, since giving the order to copy costs almost nothing. `waitMs` takes
 the headset's own pacing: read it beside `gpuMs`. Long, with `gpuMs` near the frame's
 time, the graphics chip is behind; long with `gpuMs` well under it, it is the
 hand-off.
+
+What `waitMs` is made of goes to the log as each part of a test ends, as one line, "BitBrowser wakes" (chromium 0052,
+wolvic 0139). Two of them are in the report: "both wakes" as `wakesMs` and "headset's wait" as `paceMs`,
+both `null` under 20 such frames, or with any overlapped frame in that part. What is left of `waitMs` is roughly the
+shell's own work. Middle and 95th percentile in ms, today's way only, not overlapped frames:
+
+- **shell wakes**: from the frame being offered to the headset side running again. Only frames it was already
+  waiting for.
+- **until the headset's wait**: from there, or from the offer if it wasn't waiting, to calling `xrWaitFrame`. Long, with
+  few frames waited for: the shell was still busy.
+- **headset's wait**: the time inside `xrWaitFrame`, every frame.
+- **position sent**: from there to the next position going out.
+- **engine wakes**: from there to the engine's thread having it. The shell stamps before it takes the lock on the
+  shared memory, so waiting for that lock counts here too.
+- **both wakes**: the shell's and the engine's together, frame by frame. A frame the shell wasn't waiting for counts
+  the engine's alone.
+
+Late wake-ups are worth acting on from about 2 ms in both together, and not under 1 ms.
 
 **`vr`**, from `"end"` only, the middle reading: `hz`, the rate the headset itself says
 it is running for (the 72 in its line's `FPS=69/72`), not what BitBrowser asked for;
