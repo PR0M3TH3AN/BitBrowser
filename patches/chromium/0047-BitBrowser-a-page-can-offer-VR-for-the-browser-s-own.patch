@@ -1,0 +1,727 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:58:01 -0500
+Subject: [PATCH 47/48] BitBrowser: a page can offer VR for the browser's own
+ button (navigator.xr.offerSession)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ content/browser/xr/service/vr_service_impl.cc |  46 ++++++
+ content/browser/xr/service/vr_service_impl.h  |  19 +++
+ .../xr/service/xr_runtime_manager_impl.cc     |  38 +++++
+ .../xr/service/xr_runtime_manager_impl.h      |   7 +
+ .../public/browser/xr_integration_client.cc   |   3 +
+ .../public/browser/xr_integration_client.h    |  13 ++
+ device/vr/public/mojom/vr_service.mojom       |  11 ++
+ device/vr/test/fake_vr_service_client.h       |   1 +
+ .../blink/renderer/modules/xr/xr_system.cc    | 133 +++++++++++++++++-
+ .../blink/renderer/modules/xr/xr_system.h     |  28 ++++
+ .../blink/renderer/modules/xr/xr_system.idl   |   3 +
+ wolvic/browser/tab_jni.cc                     |   7 +
+ .../vr/wolvic_xr_integration_client.cc        |  10 ++
+ .../browser/vr/wolvic_xr_integration_client.h |   2 +
+ .../browser/wolvic_web_contents_delegate.cc   |  11 ++
+ wolvic/browser/wolvic_web_contents_delegate.h |   2 +
+ wolvic/java/org/chromium/wolvic/Tab.java      |  10 ++
+ .../wolvic/WolvicWebContentsDelegate.java     |   8 ++
+ 18 files changed, 349 insertions(+), 3 deletions(-)
+
+diff --git a/content/browser/xr/service/vr_service_impl.cc b/content/browser/xr/service/vr_service_impl.cc
+index 3f8f1c91b7..8680ccd267 100644
+--- a/content/browser/xr/service/vr_service_impl.cc
++++ b/content/browser/xr/service/vr_service_impl.cc
+@@ -249,6 +249,7 @@ VRServiceImpl::~VRServiceImpl() {
+ 
+   OnExitPresent();
+ 
++  SetSessionOffered(false);
+   runtime_manager_->RemoveService(this);
+ }
+ 
+@@ -297,6 +298,43 @@ void VRServiceImpl::OnGrantedByBrowser(RenderFrameHost* rfh) {
+   service_client_->OnSessionGranted();
+ }
+ 
++void VRServiceImpl::SetSessionOffered(bool offered) {
++  if (!offered && !offer_told_) {
++    return;
++  }
++  offer_told_ = offered;
++  offered_at_ = offered ? base::TimeTicks::Now() : base::TimeTicks();
++  if (web_contents()) {
++    runtime_manager_->NotifySessionOffer(web_contents());
++  }
++}
++
++base::TimeTicks VRServiceImpl::OfferedAt(WebContents* contents) const {
++  if (offered_at_.is_null() || !service_client_ || !render_frame_host_ ||
++      web_contents() != contents ||
++      !render_frame_host_->GetPage().IsPrimary()) {
++    return base::TimeTicks();
++  }
++  return offered_at_;
++}
++
++void VRServiceImpl::AcceptOffer() {
++  // The embedder isn't told: it asked. It is told when the offer stands again,
++  // or can't (SetSessionOffered), or the page goes; a session starting is the
++  // other way this ends.
++  offer_accepted_at_ = base::TimeTicks::Now();
++  offered_at_ = base::TimeTicks();
++  service_client_->OnSessionOfferAccepted();
++}
++
++bool VRServiceImpl::TakeAcceptedOffer() {
++  // As long as Chromium lets a press in a page last.
++  constexpr base::TimeDelta kPressLasts = base::Seconds(5);
++  const base::TimeTicks accepted =
++      std::exchange(offer_accepted_at_, base::TimeTicks());
++  return !accepted.is_null() && base::TimeTicks::Now() - accepted < kPressLasts;
++}
++
+ void VRServiceImpl::DidStartNavigation(content::NavigationHandle* handle) {
+   // BitBrowser: the document of the frame holding the immersive session being
+   // replaced (the page itself or a frame of the page in view), while it holds
+@@ -352,6 +390,8 @@ void VRServiceImpl::RenderFrameDeleted(content::RenderFrameHost* host) {
+     XrNavigationCarry::OnImmersiveSessionStopped(host);
+   }
+ 
++  SetSessionOffered(false);
++
+   // Clear out the render_frame_host_ before doing any closing activities.
+   render_frame_host_ = nullptr;
+ 
+@@ -605,6 +645,12 @@ void VRServiceImpl::RequestSession(
+       XrNavigationCarry::ConsumeGrant(render_frame_host_)) {
+     has_user_activation = true;
+   }
++  // BitBrowser: so may one whose offer the visitor took on the browser's own
++  // control (AcceptOffer).
++  if (options->mode == device::mojom::XRSessionMode::kImmersiveVr &&
++      TakeAcceptedOffer()) {
++    has_user_activation = true;
++  }
+   if (!has_user_activation) {
+     // User activation is verified blink-side, so this should never fail
+     // (everything that happens up to this point should not take enough time for
+diff --git a/content/browser/xr/service/vr_service_impl.h b/content/browser/xr/service/vr_service_impl.h
+index a016b09f25..2893949382 100644
+--- a/content/browser/xr/service/vr_service_impl.h
++++ b/content/browser/xr/service/vr_service_impl.h
+@@ -66,6 +66,13 @@ class CONTENT_EXPORT VRServiceImpl : public device::mojom::VRService,
+   // request; if it is this service's, the page is told (sessiongranted).
+   void OnGrantedByBrowser(RenderFrameHost* rfh);
+ 
++  // BitBrowser: when this service's document put a session on offer, if it
++  // still stands and the document is in the page shown in `contents`; null if
++  // not. The visitor sees one control, so the newest offer of a page counts.
++  base::TimeTicks OfferedAt(WebContents* contents) const;
++  // The visitor pressed the browser's own control for this document's offer.
++  void AcceptOffer();
++
+   // device::mojom::VRService implementation
+   void SetClient(mojo::PendingRemote<device::mojom::VRServiceClient>
+                      service_client) override;
+@@ -79,6 +86,7 @@ class CONTENT_EXPORT VRServiceImpl : public device::mojom::VRService,
+   void SetFramesThrottled(bool throttled) override;
+   void MakeXrCompatible(
+       device::mojom::VRService::MakeXrCompatibleCallback callback) override;
++  void SetSessionOffered(bool offered) override;
+ 
+   void InitializationComplete();
+ 
+@@ -143,6 +151,10 @@ class CONTENT_EXPORT VRServiceImpl : public device::mojom::VRService,
+ 
+   void ResolvePendingRequests();
+ 
++  // Whether a press on the browser's control was given for the immersive-vr
++  // request being made now. Uses it up.
++  bool TakeAcceptedOffer();
++
+   // Returns currently active instance of SessionMetricsHelper from WebContents.
+   // If the instance is not present on WebContents, it will be created with the
+   // assumption that we are not already in VR.
+@@ -218,6 +230,13 @@ class CONTENT_EXPORT VRServiceImpl : public device::mojom::VRService,
+   bool frames_throttled_ = false;
+   bool has_immersive_session_ = false;
+ 
++  // BitBrowser: when the standing offer was made (null: none), and when the
++  // visitor took one, until the request it stands for is made.
++  base::TimeTicks offered_at_;
++  base::TimeTicks offer_accepted_at_;
++  // Whether the embedder was last told that this document has an offer.
++  bool offer_told_ = false;
++
+   std::vector<XrCompatibleCallback> xr_compatible_callbacks_;
+ 
+   base::WeakPtrFactory<VRServiceImpl> weak_ptr_factory_{this};
+diff --git a/content/browser/xr/service/xr_runtime_manager_impl.cc b/content/browser/xr/service/xr_runtime_manager_impl.cc
+index d15bf50037..7899ca26a7 100644
+--- a/content/browser/xr/service/xr_runtime_manager_impl.cc
++++ b/content/browser/xr/service/xr_runtime_manager_impl.cc
+@@ -31,6 +31,8 @@
+ #include "content/public/browser/device_service.h"
+ #include "content/public/browser/global_routing_id.h"
+ #include "content/public/browser/gpu_utils.h"
++#include "content/public/browser/web_contents.h"
++#include "content/public/browser/xr_integration_client.h"
+ #include "content/public/browser/xr_runtime_manager.h"
+ #include "content/public/common/child_process_id_util.h"
+ #include "content/public/common/content_features.h"
+@@ -258,6 +260,42 @@ void XRRuntimeManagerImpl::NotifySessionGranted(RenderFrameHost* rfh) {
+   }
+ }
+ 
++VRServiceImpl* XRRuntimeManagerImpl::GetServiceWithOffer(
++    WebContents* contents) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  VRServiceImpl* newest = nullptr;
++  base::TimeTicks newest_at;
++  for (VRServiceImpl* service : services_) {
++    const base::TimeTicks at = service->OfferedAt(contents);
++    if (!at.is_null() && at > newest_at) {
++      newest = service;
++      newest_at = at;
++    }
++  }
++  return newest;
++}
++
++void XRRuntimeManagerImpl::NotifySessionOffer(WebContents* contents) {
++  auto* client = GetXrIntegrationClient();
++  if (client && contents && !contents->IsBeingDestroyed()) {
++    client->OnSessionOfferChanged(*contents,
++                                  GetServiceWithOffer(contents) != nullptr);
++  }
++}
++
++// BitBrowser: declared in content/public/browser/xr_integration_client.h.
++bool AcceptSessionOffer(WebContents* contents) {
++  auto* manager = static_cast<XRRuntimeManagerImpl*>(
++      XRRuntimeManager::GetInstanceIfCreated());
++  VRServiceImpl* service =
++      manager && contents ? manager->GetServiceWithOffer(contents) : nullptr;
++  if (!service) {
++    return false;
++  }
++  service->AcceptOffer();
++  return true;
++}
++
+ BrowserXRRuntimeImpl* XRRuntimeManagerImpl::GetRuntime(
+     device::mojom::XRDeviceId id) {
+   auto it = runtimes_.find(id);
+diff --git a/content/browser/xr/service/xr_runtime_manager_impl.h b/content/browser/xr/service/xr_runtime_manager_impl.h
+index 89138cb87d..c9b028c701 100644
+--- a/content/browser/xr/service/xr_runtime_manager_impl.h
++++ b/content/browser/xr/service/xr_runtime_manager_impl.h
+@@ -74,6 +74,13 @@ class CONTENT_EXPORT XRRuntimeManagerImpl
+   // make one immersive-vr request without a press.
+   void NotifySessionGranted(RenderFrameHost* rfh);
+ 
++  // BitBrowser: the service whose document has the newest standing offer of a
++  // session in the page `contents` shows; null if none.
++  VRServiceImpl* GetServiceWithOffer(WebContents* contents);
++  // Tells the embedder whether the page `contents` shows has a session on
++  // offer.
++  void NotifySessionOffer(WebContents* contents);
++
+   BrowserXRRuntimeImpl* GetRuntimeForOptions(
+       device::mojom::XRSessionOptions* options);
+ 
+diff --git a/content/public/browser/xr_integration_client.cc b/content/public/browser/xr_integration_client.cc
+index 7f7f3963ee..71ee1d8680 100644
+--- a/content/public/browser/xr_integration_client.cc
++++ b/content/public/browser/xr_integration_client.cc
+@@ -50,4 +50,7 @@ void XrIntegrationClient::OnImmersiveDoorFailed(WebContents& contents,
+                                                 const GURL& url,
+                                                 bool crashed) {}
+ 
++void XrIntegrationClient::OnSessionOfferChanged(WebContents& contents,
++                                                bool offered) {}
++
+ }  // namespace content
+diff --git a/content/public/browser/xr_integration_client.h b/content/public/browser/xr_integration_client.h
+index 42dcd4e5f8..04fc37c63f 100644
+--- a/content/public/browser/xr_integration_client.h
++++ b/content/public/browser/xr_integration_client.h
+@@ -136,8 +136,21 @@ class CONTENT_EXPORT XrIntegrationClient {
+   virtual void OnImmersiveDoorFailed(WebContents& contents,
+                                      const GURL& url,
+                                      bool crashed);
++
++  // BitBrowser (chromium 0047): whether the page shown in `contents` has a VR
++  // session on offer (navigator.xr.offerSession), for a control of the
++  // browser's own. Told again when that changes, and may repeat itself. After
++  // AcceptSessionOffer, told only if no session starts: true if the offer
++  // stands again, false if it can't or the page has gone.
++  virtual void OnSessionOfferChanged(WebContents& contents, bool offered);
+ };
+ 
++// BitBrowser (chromium 0047): the visitor pressed the browser's control for the
++// session on offer in `contents`: its page starts it, that press being the user
++// activation. If it fails in a way another press could mend, the offer stands
++// again. False if there is no offer.
++CONTENT_EXPORT bool AcceptSessionOffer(WebContents* contents);
++
+ // BitBrowser: carries the visitor into VR through `handle`, as if the page
+ // starting it held an immersive session: the embedder is asked
+ // (ShouldCarryImmersiveSessionAcrossNavigation) and told each step, and if the
+diff --git a/device/vr/public/mojom/vr_service.mojom b/device/vr/public/mojom/vr_service.mojom
+index ba51502af8..0fde344900 100644
+--- a/device/vr/public/mojom/vr_service.mojom
++++ b/device/vr/public/mojom/vr_service.mojom
+@@ -1050,6 +1050,12 @@ interface VRService {
+   // synchronous and must return a context that is already xr compatible.
+   [Sync]
+   MakeXrCompatible() => (XrCompatibleResult xr_compatible_result);
++
++  // BitBrowser: whether this document has an immersive-vr session on offer
++  // (navigator.xr.offerSession). The browser shows a control of its own while
++  // it does; a press there answers with OnSessionOfferAccepted. Said again
++  // after a press that started no session: true if the offer stands again.
++  SetSessionOffered(bool offered);
+ };
+ 
+ // Any metrics that must be recorded throughout the duration of an XR session
+@@ -1073,6 +1079,11 @@ interface VRServiceClient {
+   // the WebXR navigation proposal, immersive-web/navigation). Fires the
+   // `sessiongranted` event on navigator.xr.
+   OnSessionGranted();
++
++  // BitBrowser: the visitor pressed the browser's own control for the session
++  // this document offered. It is requested now, and that press is the user
++  // activation for it. The offer is no longer standing.
++  OnSessionOfferAccepted();
+ };
+ 
+ enum EntityTypeForHitTest {
+diff --git a/device/vr/test/fake_vr_service_client.h b/device/vr/test/fake_vr_service_client.h
+index df41648476..3701459379 100644
+--- a/device/vr/test/fake_vr_service_client.h
++++ b/device/vr/test/fake_vr_service_client.h
+@@ -25,6 +25,7 @@ class DEVICE_VR_EXPORT FakeVRServiceClient : public mojom::VRServiceClient {
+ 
+   void OnDeviceChanged() override {}
+   void OnSessionGranted() override {}
++  void OnSessionOfferAccepted() override {}
+   void SetLastDeviceId(mojom::XRDeviceId id);
+   bool CheckDeviceId(mojom::XRDeviceId id);
+ 
+diff --git a/third_party/blink/renderer/modules/xr/xr_system.cc b/third_party/blink/renderer/modules/xr/xr_system.cc
+index 9ac9efcb14..77e2e98424 100644
+--- a/third_party/blink/renderer/modules/xr/xr_system.cc
++++ b/third_party/blink/renderer/modules/xr/xr_system.cc
+@@ -79,6 +79,13 @@ const char kInvalidRequiredFeatures[] =
+     "The session request contains invalid requiredFeatures and could not be "
+     "fullfilled.";
+ 
++const char kOnlyImmersiveVrOffered[] =
++    "Only an immersive-vr session can be offered.";
++
++const char kOfferReplaced[] = "The page made a newer offer.";
++
++const char kOfferEnded[] = "The offer can no longer be taken.";
++
+ const char kNoDevicesMessage[] = "No XR hardware found.";
+ 
+ const char kImmersiveArModeNotValid[] =
+@@ -1065,10 +1072,14 @@ void XRSystem::RequestImmersiveSession(PendingRequestSessionQuery* query,
+   if (query->mode() == device::mojom::blink::XRSessionMode::kImmersiveVr) {
+     session_granted_ = false;
+   }
++  // BitBrowser: the visitor's press on the browser's own control stands for a
++  // press in the page. The browser holds its own record of it too.
++  const bool use_offer = query == accepted_query_;
+   auto* immersive_session_request_error =
+-      use_grant ? (DomWindow()->document()->IsPageVisible() ? nullptr
+-                                                           : kPageNotVisible)
+-                : CheckImmersiveSessionRequestAllowed(DomWindow());
++      use_grant || use_offer
++          ? (DomWindow()->document()->IsPageVisible() ? nullptr
++                                                      : kPageNotVisible)
++          : CheckImmersiveSessionRequestAllowed(DomWindow());
+   if (immersive_session_request_error) {
+     DVLOG(2) << __func__
+              << ": rejecting session - immersive session not allowed, reason: "
+@@ -1253,6 +1264,25 @@ ScriptPromise<XRSession> XRSystem::requestSession(
+     const V8XRSessionMode& mode,
+     XRSessionInit* session_init,
+     ExceptionState& exception_state) {
++  return RequestOrOfferSession(script_state, mode, session_init,
++                               /*offer=*/false, exception_state);
++}
++
++ScriptPromise<XRSession> XRSystem::offerSession(
++    ScriptState* script_state,
++    const V8XRSessionMode& mode,
++    XRSessionInit* session_init,
++    ExceptionState& exception_state) {
++  return RequestOrOfferSession(script_state, mode, session_init,
++                               /*offer=*/true, exception_state);
++}
++
++ScriptPromise<XRSession> XRSystem::RequestOrOfferSession(
++    ScriptState* script_state,
++    const V8XRSessionMode& mode,
++    XRSessionInit* session_init,
++    bool offer,
++    ExceptionState& exception_state) {
+   DVLOG(2) << __func__;
+   // TODO(https://crbug.com/968622): Make sure we don't forget to call
+   // metrics-related methods when the promise gets resolved/rejected.
+@@ -1273,6 +1303,13 @@ ScriptPromise<XRSession> XRSystem::requestSession(
+   device::mojom::blink::XRSessionMode session_mode =
+       V8EnumToSessionMode(mode.AsEnum());
+ 
++  if (offer &&
++      session_mode != device::mojom::blink::XRSessionMode::kImmersiveVr) {
++    exception_state.ThrowDOMException(DOMExceptionCode::kNotSupportedError,
++                                      kOnlyImmersiveVrOffered);
++    return EmptyPromise();
++  }
++
+   // If the request is for immersive-ar, ensure that feature is enabled.
+   if (session_mode == device::mojom::blink::XRSessionMode::kImmersiveAr &&
+       !IsImmersiveArAllowed()) {
+@@ -1419,6 +1456,23 @@ ScriptPromise<XRSession> XRSystem::requestSession(
+                                         type_request, match_depth_view);
+   }
+ 
++  if (offer) {
++    // Said now rather than at the press, which could only fail.
++    if (query->InvalidRequiredFeatures()) {
++      query->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
++                                    kInvalidRequiredFeatures, &exception_state);
++      return promise;
++    }
++    if (DomWindow()->document()->IsPrerendering()) {
++      DomWindow()->document()->AddPostPrerenderingActivationStep(
++          BindOnce(&XRSystem::OfferSession, WrapWeakPersistent(this),
++                   WrapPersistent(query)));
++      return promise;
++    }
++    OfferSession(query);
++    return promise;
++  }
++
+   // Defer to request the session until the prerendering page is activated.
+   if (DomWindow()->document()->IsPrerendering()) {
+     // Pass a nullptr instead of |exception_state| because we can't guarantee
+@@ -1490,6 +1544,57 @@ void XRSystem::OnSessionGranted() {
+   DispatchSessionGranted();
+ }
+ 
++void XRSystem::OfferSession(PendingRequestSessionQuery* query) {
++  WithdrawOffer(kOfferReplaced);
++  TryEnsureService();
++  if (!service_.is_bound()) {
++    query->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
++                                  kNoDevicesMessage, nullptr);
++    return;
++  }
++  // The browser answers a press through the client.
++  if (!receiver_.is_bound()) {
++    service_->SetClient(receiver_.BindNewPipeAndPassRemote(
++        GetExecutionContext()->GetTaskRunner(TaskType::kMiscPlatformAPI)));
++  }
++  offered_query_ = query;
++  service_->SetSessionOffered(true);
++}
++
++void XRSystem::WithdrawOffer(const String& reason) {
++  PendingRequestSessionQuery* query = offered_query_.Release();
++  if (query) {
++    query->RejectWithDOMException(DOMExceptionCode::kAbortError, reason,
++                                  nullptr);
++  }
++}
++
++bool XRSystem::MayOfferAgain(const PendingRequestSessionQuery* query,
++                             device::mojom::RequestSessionError error) const {
++  // A newer offer stands in its place, or the failure would only repeat.
++  return query == accepted_query_ && !offered_query_ && service_.is_bound() &&
++         !is_context_destroyed_ &&
++         error != device::mojom::RequestSessionError::NO_RUNTIME_FOUND &&
++         error != device::mojom::RequestSessionError::INVALID_CLIENT;
++}
++
++// BitBrowser: the visitor pressed the browser's own control for VR.
++void XRSystem::OnSessionOfferAccepted() {
++  if (!offered_query_) {
++    return;
++  }
++  if (has_outstanding_immersive_request_ ||
++      frameProvider()->immersive_session() ||
++      !DomWindow()->document()->IsPageVisible()) {
++    // Not now: the offer stands, and the browser is told that it does.
++    service_->SetSessionOffered(true);
++    return;
++  }
++  PendingRequestSessionQuery* query = offered_query_.Release();
++  accepted_query_ = query;
++  RequestSessionInternal(query->mode(), query, /*exception_state=*/nullptr);
++}
++
+ void XRSystem::DispatchSessionGranted() {
+   ExecutionContext* context = GetExecutionContext();
+   if (session_granted_ && context &&
+@@ -1603,11 +1708,28 @@ void XRSystem::FinishSessionCreation(
+         String::Format("Could not create a session because: %s",
+                        GetConsoleMessage(result->get_failure_reason())));
+     AddConsoleMessage(mojom::blink::ConsoleMessageLevel::kError, error_message);
++    // BitBrowser: an offer that didn't start stands, to be pressed again.
++    const bool offer_again = MayOfferAgain(query, result->get_failure_reason());
++    if (offer_again) {
++      accepted_query_ = nullptr;
++      OfferSession(query);
++      return;
++    }
++    if (query == accepted_query_) {
++      accepted_query_ = nullptr;
++      if (service_.is_bound() && !offered_query_) {
++        service_->SetSessionOffered(false);
++      }
++    }
+     query->RejectWithDOMException(DOMExceptionCode::kNotSupportedError,
+                                   kSessionNotSupported, nullptr);
+     return;
+   }
+ 
++  if (query == accepted_query_) {
++    accepted_query_ = nullptr;
++  }
++
+   auto session_ptr = std::move(result->get_success()->session);
+   auto metrics_recorder = std::move(result->get_success()->metrics_recorder);
+ 
+@@ -1769,6 +1891,9 @@ void XRSystem::Dispose(DisposeType dispose_type) {
+   service_.reset();
+   receiver_.reset();
+ 
++  // BitBrowser: nobody is left to take the offer.
++  WithdrawOffer(kOfferEnded);
++
+   // Shutdown frame provider, which manages the message pipes.
+   if (frame_provider_)
+     frame_provider_->Dispose();
+@@ -1862,6 +1987,8 @@ void XRSystem::Trace(Visitor* visitor) const {
+   visitor->Trace(webxr_internals_renderer_listener_);
+   visitor->Trace(outstanding_support_queries_);
+   visitor->Trace(outstanding_request_queries_);
++  visitor->Trace(offered_query_);
++  visitor->Trace(accepted_query_);
+   visitor->Trace(fullscreen_enter_observer_);
+   visitor->Trace(fullscreen_exit_observer_);
+   Supplement<Navigator>::Trace(visitor);
+diff --git a/third_party/blink/renderer/modules/xr/xr_system.h b/third_party/blink/renderer/modules/xr/xr_system.h
+index 65a7f276d8..ed35a0fafa 100644
+--- a/third_party/blink/renderer/modules/xr/xr_system.h
++++ b/third_party/blink/renderer/modules/xr/xr_system.h
+@@ -96,6 +96,10 @@ class XRSystem final : public EventTarget,
+                                           const V8XRSessionMode&,
+                                           XRSessionInit*,
+                                           ExceptionState& exception_state);
++  ScriptPromise<XRSession> offerSession(ScriptState*,
++                                        const V8XRSessionMode&,
++                                        XRSessionInit*,
++                                        ExceptionState& exception_state);
+ 
+   XRFrameProvider* frameProvider();
+ 
+@@ -107,6 +111,7 @@ class XRSystem final : public EventTarget,
+   // VRServiceClient overrides.
+   void OnDeviceChanged() override;
+   void OnSessionGranted() override;
++  void OnSessionOfferAccepted() override;
+ 
+   // EventTarget overrides.
+   ExecutionContext* GetExecutionContext() const override;
+@@ -390,6 +395,23 @@ class XRSystem final : public EventTarget,
+       XRSessionInit* session_init,
+       mojom::ConsoleMessageLevel error_level);
+ 
++  // BitBrowser: what requestSession and offerSession share: reads the options,
++  // then asks for the session (`offer` false) or keeps it on offer.
++  ScriptPromise<XRSession> RequestOrOfferSession(
++      ScriptState*,
++      const V8XRSessionMode&,
++      XRSessionInit*,
++      bool offer,
++      ExceptionState& exception_state);
++  // Puts `query` on offer, in place of any offer before it.
++  void OfferSession(PendingRequestSessionQuery* query);
++  // Ends the standing offer, if any: its promise is rejected.
++  void WithdrawOffer(const String& reason);
++  // Whether an accepted offer that failed for `error` may stand again, so that
++  // another press can try again.
++  bool MayOfferAgain(const PendingRequestSessionQuery* query,
++                     device::mojom::RequestSessionError error) const;
++
+   void RequestSessionInternal(device::mojom::blink::XRSessionMode session_mode,
+                               PendingRequestSessionQuery* query,
+                               ExceptionState* exception_state);
+@@ -503,6 +525,12 @@ class XRSystem final : public EventTarget,
+   bool session_granted_ = false;
+   void DispatchSessionGranted();
+ 
++  // BitBrowser: the session the page has on offer (offerSession), waiting for
++  // a press on the browser's own control; and the one last taken from there,
++  // while it is being started.
++  Member<PendingRequestSessionQuery> offered_query_;
++  Member<PendingRequestSessionQuery> accepted_query_;
++
+   HeapMojoRemote<device::mojom::blink::WebXrInternalsRendererListener>
+       webxr_internals_renderer_listener_;
+ };
+diff --git a/third_party/blink/renderer/modules/xr/xr_system.idl b/third_party/blink/renderer/modules/xr/xr_system.idl
+index 91e25957f2..256d0a963d 100644
+--- a/third_party/blink/renderer/modules/xr/xr_system.idl
++++ b/third_party/blink/renderer/modules/xr/xr_system.idl
+@@ -13,6 +13,9 @@
+   attribute EventHandler onsessiongranted;
+   [CallWith=ScriptState, MeasureAs=XRIsSessionSupported, RaisesException] Promise<boolean> isSessionSupported(XRSessionMode mode);
+   [CallWith=ScriptState, MeasureAs=XRRequestSession, RaisesException] Promise<XRSession> requestSession(XRSessionMode mode, optional XRSessionInit options = {});
++  // BitBrowser: the page offers an immersive session for the browser's own
++  // control to start. The promise settles when the visitor presses it.
++  [CallWith=ScriptState, RaisesException] Promise<XRSession> offerSession(XRSessionMode mode, optional XRSessionInit options = {});
+ };
+ 
+ // For backwards compatibility with previous interface name.
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 4195227df6..5cfe7c9647 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -121,6 +121,13 @@ jboolean JNI_Tab_GrantImmersiveSession(JNIEnv* env,
+       WebContents::FromJavaWebContents(jweb_contents));
+ }
+ 
++// BitBrowser (chromium 0047): the visitor pressed the browser's own VR button.
++jboolean JNI_Tab_AcceptImmersiveOffer(JNIEnv* env,
++                                      const JavaRef<jobject>& jweb_contents) {
++  return content::AcceptSessionOffer(
++      WebContents::FromJavaWebContents(jweb_contents));
++}
++
+ // BitBrowser (chromium 0027): pages are offered window.nswp.meter only while
+ // the app's test log is on.
+ void JNI_Tab_SetMeterOn(JNIEnv* env, jboolean on) {
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.cc b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+index 59e5dc8a90..33122858ad 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.cc
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.cc
+@@ -347,6 +347,16 @@ void WolvicXrIntegrationClient::OnImmersiveNavigationArrived(
+       ->CarryStorageAccess(from, to);
+ }
+ 
++void WolvicXrIntegrationClient::OnSessionOfferChanged(
++    content::WebContents& contents,
++    bool offered) {
++  if (!WolvicContents::FromWebContents(&contents) || !contents.GetDelegate()) {
++    return;
++  }
++  static_cast<WolvicWebContentsDelegate*>(contents.GetDelegate())
++      ->OnImmersiveOffer(&contents, offered);
++}
++
+ void WolvicXrIntegrationClient::EndNavigationTransition() {
+   if (ArrivalContents()) {
+     LOG(WARNING) << "BitBrowser crossing: " << CrossingFrom() << " -> "
+diff --git a/wolvic/browser/vr/wolvic_xr_integration_client.h b/wolvic/browser/vr/wolvic_xr_integration_client.h
+index 725c57d083..46dde0b8a6 100644
+--- a/wolvic/browser/vr/wolvic_xr_integration_client.h
++++ b/wolvic/browser/vr/wolvic_xr_integration_client.h
+@@ -44,6 +44,8 @@ class WolvicXrIntegrationClient : public content::XrIntegrationClient {
+   void OnImmersiveDoorFailed(content::WebContents& contents,
+                              const GURL& url,
+                              bool crashed) override;
++  void OnSessionOfferChanged(content::WebContents& contents,
++                             bool offered) override;
+ 
+   // BitBrowser's rule: VR is never dropped between worlds; only the visitor
+   // leaves it. After a door fails or a world crashes in VR, the visitor is
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 50e2a379ac..3271f1a1fd 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -191,6 +191,17 @@ void WolvicWebContentsDelegate::OnImmersiveArrival(
+   Java_WolvicWebContentsDelegate_onImmersiveArrival(env, java_delegate, shown);
+ }
+ 
++void WolvicWebContentsDelegate::OnImmersiveOffer(
++    content::WebContents* web_contents,
++    bool offered) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    return;
++  }
++  Java_WolvicWebContentsDelegate_onImmersiveOffer(env, java_delegate, offered);
++}
++
+ // Called by web_contents_impl.cc whenever a navigation requires the creation
+ // of a new window (for example a link with target=_blank and window.open)
+ content::WebContents* WolvicWebContentsDelegate::AddNewContents(
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 4e2a7ab5f1..63a2aef56d 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -71,6 +71,8 @@ class WolvicWebContentsDelegate
+   // BitBrowser (chromium 0026): the page that arrived through a crossing is
+   // shown in VR as the browser's panel (`shown`), or no longer needs to be.
+   void OnImmersiveArrival(content::WebContents* web_contents, bool shown);
++  // BitBrowser (chromium 0047): the page has a VR session on offer, or not.
++  void OnImmersiveOffer(content::WebContents* web_contents, bool offered);
+   void OnImmersiveDoorFailed(content::WebContents* web_contents,
+                              const std::string& url,
+                              bool crashed);
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 2eeb239ef9..1a5893f022 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -228,6 +228,15 @@ public class Tab {
+         return TabJni.get().grantImmersiveSession(webContents);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0047): the visitor pressed the browser's own VR button: the session the
++     * page has on offer starts. If it fails and could be tried again, the offer stands again
++     * ({@link WolvicWebContentsDelegate#onImmersiveOffer}). False if the page has none on offer.
++     */
++    public static boolean acceptImmersiveOffer(WebContents webContents) {
++        return TabJni.get().acceptImmersiveOffer(webContents);
++    }
++
+     /**
+      * BitBrowser: where the home page's door leads (the visitor's setting). A press on the door
+      * from the home page to that address goes straight into VR.
+@@ -333,6 +342,7 @@ public class Tab {
+     public interface Natives {
+         void setBrowserPanelUp(boolean up);
+         boolean grantImmersiveSession(WebContents webContents);
++        boolean acceptImmersiveOffer(WebContents webContents);
+         void setPlace(String[] origins);
+         void setSignInSites(String[] origins);
+         void setDoorAddress(String door);
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index b8e5bd1ac0..693b6b3d4e 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -157,6 +157,14 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+     @CalledByNative
+     protected void onImmersiveArrival(boolean shown) {}
+ 
++    /**
++     * BitBrowser (chromium 0047): the page shown has a VR session on offer
++     * (navigator.xr.offerSession), or no longer has: the browser's own VR button follows it. A
++     * press goes to {@link Tab#acceptImmersiveOffer}. Does nothing unless overridden.
++     */
++    @CalledByNative
++    protected void onImmersiveOffer(boolean offered) {}
++
+     // Find in page callback methods.
+     @CalledByNative
+     protected abstract void onFindResultAvailable(FindNotificationDetails result);
+-- 
+2.43.0
+

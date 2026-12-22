@@ -18,7 +18,9 @@ a payment, never learns what BitLogin is.
 ## 0. Starting VR
 
 - [ ] **VR from the flat page, on the headset.** 2026-12-21: pressing VR in a world left the owner on the flat page with the view following the controller. Seen on a laptop when the page is told the main pointer is a mouse; chromium 0046 says touch. Whether BitBrowser said mouse on the Quest was not measured.
-- [ ] **A VR button on the address bar,** lit when the page offers VR (`navigator.xr.offerSession`, which this Chromium lacks). The owner's ask, 2026-12-21.
+- [ ] **A VR button on the address bar,** there when the page offers VR ([vr-button.md](vr-button.md)). Built 2026-12-21 (chromium 0047, wolvic 0130); not tried on a headset.
+- [ ] **What the headset is doing, for our own speed tests** ([headset-load.md](headset-load.md)). Built 2026-12-21 (chromium 0048, wolvic 0131); not tried on a headset.
+- [x] **The message that VR didn't start goes with its page,** and Menu lists the last VR steps (wolvic 0132).
 - [ ] **A start that hangs can be tried again without restarting BitBrowser.** Wolvic 0124 says it didn't start; the engine still holds the first request.
 - [ ] **A voice message in Agents, on the headset.** 2026-12-21: BitBrowser froze and the screen went black when the owner left one. From the code, two boxes opened behind the Agents menu, dimmed the surroundings and took every press: the page's microphone question (wolvic 0125) and the keyboard's own listening box, which needs no question (wolvic 0128). It was the keyboard's (the owner, 2026-12-22); Last crash keeps the microphone's steps. The box also closes by itself now when nothing is heard (wolvic 0129).
 

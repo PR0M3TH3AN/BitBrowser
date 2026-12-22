@@ -1,0 +1,718 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:58:01 -0500
+Subject: [PATCH 48/48] BitBrowser: tell our own pages how hard the headset is
+ working, and time each step of a frame (nswp.load)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                               |   2 +
+ wolvic/bitbrowser/nswp.mojom                  |   7 +
+ wolvic/bitbrowser/nswp_gpu_time.h             |  23 ++-
+ wolvic/bitbrowser/nswp_host.cc                |  62 +++++++-
+ wolvic/bitbrowser/nswp_host.h                 |   8 ++
+ wolvic/browser/tab_jni.cc                     |  12 ++
+ wolvic/browser/vr/wvr_frame_steps.cc          | 132 ++++++++++++++++++
+ wolvic/browser/vr/wvr_frame_steps.h           |  46 ++++++
+ wolvic/browser/vr/wvr_manager.cc              |  16 ++-
+ .../browser/wolvic_web_contents_delegate.cc   |  20 +++
+ wolvic/browser/wolvic_web_contents_delegate.h |   6 +
+ wolvic/java/org/chromium/wolvic/Tab.java      |   9 ++
+ .../wolvic/WolvicWebContentsDelegate.java     |  23 +++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |  63 +++++++++
+ 14 files changed, 419 insertions(+), 10 deletions(-)
+ create mode 100644 wolvic/browser/vr/wvr_frame_steps.cc
+ create mode 100644 wolvic/browser/vr/wvr_frame_steps.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index c53f53d4f9..6d535db22e 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -93,6 +93,8 @@ shared_library("libcontent_native") {
+     "browser/vr/wvr_device.h",
+     "browser/vr/wvr_device_provider.cc",
+     "browser/vr/wvr_device_provider.h",
++    "browser/vr/wvr_frame_steps.cc",
++    "browser/vr/wvr_frame_steps.h",
+     "browser/vr/wvr_graphics_delegate.cc",
+     "browser/vr/wvr_graphics_delegate.h",
+     "browser/vr/wvr_manager.cc",
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 271c1b9f39..5625047ccf 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -56,6 +56,13 @@ interface NswpHost {
+   // too few readings, or a call already open. `backend` is "opengles",
+   // "vulkan", "other" or "" (not known). Read only while a call is open.
+   GpuTime(int32 seconds) => (string? figures_json, string backend);
++
++  // chromium 0048: one of our own pages (kLoadPages) asks how hard the headset
++  // is working (docs/headset-load.md). `what` is "start" and later "end" for a
++  // whole test, "step" between them for the frames since the last, or "now" for
++  // one reading. The answer as JSON, or null. Read
++  // only between the two, or for the one; nothing is kept.
++  Load(string what) => (string? answer_json);
+ };
+ 
+ // The kit meter's summary of a visit (NSWP @nswp/core, "nswp-meter-visit/1"),
+diff --git a/wolvic/bitbrowser/nswp_gpu_time.h b/wolvic/bitbrowser/nswp_gpu_time.h
+index 01aa6828da..e3ddddb086 100644
+--- a/wolvic/bitbrowser/nswp_gpu_time.h
++++ b/wolvic/bitbrowser/nswp_gpu_time.h
+@@ -13,6 +13,7 @@
+ #include <string>
+ #include <string_view>
+ 
++#include "base/containers/span.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+ #include "url/url_constants.h"
+@@ -25,13 +26,23 @@ inline constexpr std::string_view kGpuTimePages[] = {
+ 
+ inline constexpr int kGpuTimeMaxSeconds = 30;
+ 
+-inline bool IsGpuTimePage(const GURL& url) {
++// BitBrowser (chromium 0048): which pages may ask how hard the headset is
++// working (window.nswp.load, docs/headset-load.md): our own, for their speed
++// tests and debug logs. As above: by exact address, checked twice.
++inline constexpr std::string_view kLoadPages[] = {
++    "https://bitblocks.network",       "https://forge.bitblocks.network",
++    "https://grove.bitblocks.network", "https://portal.bitblocks.network",
++    "https://www.combatrig.net",
++};
++
++inline bool IsPageIn(const GURL& url,
++                     base::span<const std::string_view> pages) {
+   if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) ||
+       url.has_username() || url.has_password()) {
+     return false;
+   }
+   const std::string origin = url::Origin::Create(url).Serialize();
+-  for (std::string_view page : kGpuTimePages) {
++  for (std::string_view page : pages) {
+     if (origin == page) {
+       return true;
+     }
+@@ -39,6 +50,14 @@ inline bool IsGpuTimePage(const GURL& url) {
+   return false;
+ }
+ 
++inline bool IsGpuTimePage(const GURL& url) {
++  return IsPageIn(url, kGpuTimePages);
++}
++
++inline bool IsLoadPage(const GURL& url) {
++  return IsPageIn(url, kLoadPages);
++}
++
+ // The GPU's name as one of three words, so the page never gets the name
+ // itself; "" when there is no name to go by.
+ inline std::string GpuBackendWord(const std::string& renderer,
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 940ae952c3..b4c8ca23e0 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -3,14 +3,13 @@
+ #include <map>
+ #include <optional>
+ 
+-#include "base/no_destructor.h"
+-
+ #include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+ #include "base/logging.h"
++#include "base/no_destructor.h"
+ #include "base/strings/string_util.h"
+-#include "base/values.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/values.h"
+ #include "content/public/browser/browser_context.h"
+ #include "content/public/browser/gpu_data_manager.h"
+ #include "content/public/browser/render_frame_host.h"
+@@ -24,8 +23,9 @@
+ #include "wolvic/bitbrowser/nswp_destination.h"
+ #include "wolvic/bitbrowser/nswp_gpu_time.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+-#include "wolvic/browser/wolvic_contents.h"
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
++#include "wolvic/browser/vr/wvr_frame_steps.h"
++#include "wolvic/browser/wolvic_contents.h"
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+ 
+ namespace bitbrowser {
+@@ -97,6 +97,13 @@ NswpHostImpl::~NswpHostImpl() {
+     wolvic::WolvicWebContentsDelegate::OnNswpGpuTimeGone();
+     std::move(gpu_time_pending_).Run(std::nullopt, std::string());
+   }
++  if (load_pending_ || load_started_) {
++    wolvic::WvrFrameSteps::Stop();
++    wolvic::WolvicWebContentsDelegate::OnNswpLoadGone();
++  }
++  if (load_pending_) {
++    std::move(load_pending_).Run(std::nullopt);
++  }
+   // The document is gone (the visitor left, or the tab closed). Answered only
+   // so the reply isn't dropped; no script of that page runs any more.
+   if (pending_) {
+@@ -222,6 +229,53 @@ void NswpHostImpl::GpuTime(int32_t seconds, GpuTimeCallback callback) {
+       content::WebContents::FromRenderFrameHost(&render_frame_host()), seconds);
+ }
+ 
++void NswpHostImpl::Load(const std::string& what, LoadCallback callback) {
++  wolvic::WolvicWebContentsDelegate* delegate =
++      DelegateFor(render_frame_host());
++  const bool start = what == "start";
++  const bool step = what == "step";
++  const bool end = what == "end";
++  if (load_pending_ || !delegate ||
++      (!start && !step && !end && what != "now") ||
++      ((step || end) && !load_started_) ||
++      !IsLoadPage(render_frame_host().GetLastCommittedURL()) ||
++      !MayAsk("load", /*need_press=*/false)) {
++    std::move(callback).Run(std::nullopt);
++    return;
++  }
++  std::optional<std::string> steps;
++  if (step) {
++    // Ours alone: the app goes on reading the headset for the whole test.
++    steps = wolvic::WvrFrameSteps::Stop();
++    wolvic::WvrFrameSteps::Start();
++    std::move(callback).Run("{\"frameParts\":" + steps.value_or("null") + "}");
++    return;
++  }
++  if (start) {
++    wolvic::WvrFrameSteps::Start();
++    load_started_ = true;
++  } else if (end) {
++    steps = wolvic::WvrFrameSteps::Stop();
++    load_started_ = false;
++  }
++  load_pending_ = std::move(callback);
++  delegate->OnNswpLoad(
++      content::WebContents::FromRenderFrameHost(&render_frame_host()), what,
++      steps.value_or(std::string()));
++}
++
++// static
++void NswpHostImpl::LoadResult(content::WebContents* web_contents,
++                              std::optional<std::string> answer_json) {
++  if (!web_contents) {
++    return;
++  }
++  auto it = Hosts().find(web_contents->GetPrimaryMainFrame()->GetGlobalId());
++  if (it != Hosts().end() && it->second->load_pending_) {
++    std::move(it->second->load_pending_).Run(std::move(answer_json));
++  }
++}
++
+ // static
+ void NswpHostImpl::GpuTimeResult(content::WebContents* web_contents,
+                                  std::optional<std::string> figures_json) {
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 9a6dc22ab9..8c6513cfa3 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -42,6 +42,7 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+                 const std::string& picture,
+                 SignedInCallback callback) override;
+   void GpuTime(int32_t seconds, GpuTimeCallback callback) override;
++  void Load(const std::string& what, LoadCallback callback) override;
+ 
+   // The browser says the door the shown page asked for won't open: the page's
+   // nswp.navigate settles false.
+@@ -57,6 +58,10 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   static void GpuTimeResult(content::WebContents* web_contents,
+                             std::optional<std::string> figures_json);
+ 
++  // chromium 0048: the app's answer to the load call this tab's page has open.
++  static void LoadResult(content::WebContents* web_contents,
++                         std::optional<std::string> answer_json);
++
+  private:
+   NswpHostImpl(content::RenderFrameHost& render_frame_host,
+                mojo::PendingReceiver<mojom::NswpHost> receiver);
+@@ -71,6 +76,9 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   ScanCodeCallback scan_pending_;
+   // The gpuTime call this page has open.
+   GpuTimeCallback gpu_time_pending_;
++  // The load call this page has open, and whether it began a test.
++  LoadCallback load_pending_;
++  bool load_started_ = false;
+   content::GlobalRenderFrameHostId id_;
+ };
+ 
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 5cfe7c9647..d9c65296f0 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -108,6 +108,18 @@ void JNI_Tab_NswpGpuTimeResult(JNIEnv* env,
+       WebContents::FromJavaWebContents(jweb_contents), std::move(json));
+ }
+ 
++// BitBrowser (chromium 0048): the app's answer to the tab page's load().
++void JNI_Tab_NswpLoadResult(JNIEnv* env,
++                            const JavaRef<jobject>& jweb_contents,
++                            const JavaRef<jstring>& answer) {
++  std::optional<std::string> json;
++  if (!answer.is_null()) {
++    json = base::android::ConvertJavaStringToUTF8(env, answer);
++  }
++  bitbrowser::NswpHostImpl::LoadResult(
++      WebContents::FromJavaWebContents(jweb_contents), std::move(json));
++}
++
+ // BitBrowser: one of the browser's panels is up over a world in VR, or gone.
+ void JNI_Tab_SetBrowserPanelUp(JNIEnv* env, jboolean up) {
+   WvrDevice::SetBrowserPanelUp(up);
+diff --git a/wolvic/browser/vr/wvr_frame_steps.cc b/wolvic/browser/vr/wvr_frame_steps.cc
+new file mode 100644
+index 0000000000..5f5816d08c
+--- /dev/null
++++ b/wolvic/browser/vr/wvr_frame_steps.cc
+@@ -0,0 +1,132 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "wolvic/browser/vr/wvr_frame_steps.h"
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <cstdint>
++#include <utility>
++#include <vector>
++
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/synchronization/lock.h"
++
++namespace wolvic {
++
++namespace {
++
++constexpr size_t kMarks = 6;
++constexpr size_t kSteps = 6;
++constexpr std::array<const char*, kSteps> kNames = {
++    "frameMs", "pageMs", "commandsMs", "copyMs", "askMs", "waitMs"};
++// Fewer frames than this say nothing.
++constexpr size_t kMinFrames = 20;
++// Ten minutes at 100 a second.
++constexpr size_t kMaxFrames = 60000;
++
++std::atomic<bool> g_on{false};
++
++struct Record {
++  base::Lock lock;
++  // Hundredths of a millisecond, one list for each step.
++  std::array<std::vector<uint16_t>, kSteps> steps;
++  // The marks of the frame under way, and the next one due.
++  std::array<base::TimeTicks, kMarks> at;
++  size_t due = 0;
++};
++
++Record& Kept() {
++  static base::NoDestructor<Record> record;
++  return *record;
++}
++
++uint16_t Hundredths(base::TimeDelta d) {
++  return static_cast<uint16_t>(
++      std::clamp<int64_t>(d.InMicroseconds() / 10, 0, UINT16_MAX));
++}
++
++// By nearest rank, as the page's own report takes its percentiles.
++uint16_t Rank(const std::vector<uint16_t>& sorted, size_t percent) {
++  return sorted[(sorted.size() * percent + 99) / 100 - 1];
++}
++
++}  // namespace
++
++// static
++void WvrFrameSteps::Start() {
++  Record& r = Kept();
++  base::AutoLock lock(r.lock);
++  for (auto& step : r.steps) {
++    step.clear();
++  }
++  r.due = 0;
++  g_on.store(true, std::memory_order_relaxed);
++}
++
++// static
++std::optional<std::string> WvrFrameSteps::Stop() {
++  Record& r = Kept();
++  std::array<std::vector<uint16_t>, kSteps> steps;
++  {
++    base::AutoLock lock(r.lock);
++    g_on.store(false, std::memory_order_relaxed);
++    steps = std::exchange(r.steps, {});
++  }
++  const size_t frames = steps[0].size();
++  if (frames < kMinFrames) {
++    return std::nullopt;
++  }
++  std::string json =
++      base::StrCat({"{\"frames\":", base::NumberToString(frames)});
++  for (size_t i = 0; i < kSteps; ++i) {
++    std::sort(steps[i].begin(), steps[i].end());
++    base::StrAppend(&json, {",\"", kNames[i], "\":[",
++                            base::NumberToString(Rank(steps[i], 50)), ",",
++                            base::NumberToString(Rank(steps[i], 95)), "]"});
++  }
++  json += "}";
++  return json;
++}
++
++// static
++void WvrFrameSteps::Passed(Mark mark) {
++  if (g_on.load(std::memory_order_relaxed)) {
++    PassedAt(mark, base::TimeTicks::Now());
++  }
++}
++
++// static
++void WvrFrameSteps::PassedAt(Mark mark, base::TimeTicks now) {
++  Record& r = Kept();
++  base::AutoLock lock(r.lock);
++  if (!g_on.load(std::memory_order_relaxed)) {
++    return;
++  }
++  const size_t m = static_cast<size_t>(mark);
++  if (mark == Mark::kGiven && r.due == kMarks &&
++      r.steps[0].size() < kMaxFrames) {
++    const auto& at = r.at;
++    r.steps[0].push_back(Hundredths(now - at[0]));
++    r.steps[1].push_back(Hundredths(at[1] - at[0]));
++    r.steps[2].push_back(Hundredths(at[2] - at[1]));
++    r.steps[3].push_back(Hundredths(at[3] - at[2]));
++    r.steps[4].push_back(Hundredths(at[4] - at[3]));
++    r.steps[5].push_back(Hundredths(at[5] - at[4]));
++  }
++  if (mark == Mark::kGiven) {
++    r.due = 0;
++  } else if (r.due == 0 || m != r.due) {
++    // A frame the page didn't draw, or one begun before the test: not counted.
++    r.due = 0;
++    return;
++  }
++  r.at[m] = now;
++  r.due = m + 1;
++}
++
++}  // namespace wolvic
+diff --git a/wolvic/browser/vr/wvr_frame_steps.h b/wolvic/browser/vr/wvr_frame_steps.h
+new file mode 100644
+index 0000000000..65e0b7ed23
+--- /dev/null
++++ b/wolvic/browser/vr/wvr_frame_steps.h
+@@ -0,0 +1,46 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef WOLVIC_BROWSER_VR_WVR_FRAME_STEPS_H_
++#define WOLVIC_BROWSER_VR_WVR_FRAME_STEPS_H_
++
++#include <optional>
++#include <string>
++
++#include "base/time/time.h"
++
++namespace wolvic {
++
++// BitBrowser (chromium 0048): how long each step of handing a world's frame to
++// the headset takes, while one of our own speed tests has asked
++// (window.nswp.load, docs/headset-load.md). Off, a mark costs one read.
++//
++// The steps run one after another, so a frame is their sum and what lies
++// between: the page's own work, the GPU process running its commands, our copy
++// and swap, the page asking for its next frame (only then is this one offered
++// to the shell), and the wait for the shell to take it.
++class WvrFrameSteps {
++ public:
++  enum class Mark {
++    kGiven,      // The page has its frame data. Ends the frame before.
++    kSubmitted,  // The page's frame came back.
++    kSignaled,   // The GPU process has run its commands (not drawn them).
++    kCopied,     // Copied to the shell's surface, and swapped.
++    kOffered,    // The shell is told, and the wait for it begins.
++    kTaken,      // The shell took it.
++  };
++
++  // Forgets what was there and begins.
++  static void Start();
++  // Stops. The figures as JSON, or nullopt with too few frames to say.
++  static std::optional<std::string> Stop();
++
++  // On the VR thread.
++  static void Passed(Mark mark);
++  static void PassedAt(Mark mark, base::TimeTicks at);
++};
++
++}  // namespace wolvic
++
++#endif  // WOLVIC_BROWSER_VR_WVR_FRAME_STEPS_H_
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index 3ccc55549e..a1ece12c4f 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -14,7 +14,7 @@
+ #include "ui/gfx/geometry/transform.h"
+ #include "ui/gfx/gpu_fence.h"
+ #include "wolvic/browser/vr/wvr_api.h"
+-
++#include "wolvic/browser/vr/wvr_frame_steps.h"
+ 
+ namespace wolvic {
+ 
+@@ -716,6 +716,7 @@ void WvrManager::WebXrTryStartAnimatingFrame() {
+   frame_data->stage_parameters->mojo_from_stage = gfx::Transform();
+   frame_data->stage_parameters->mojo_from_stage.Translate3d(0, -floor_height_, 0);
+ 
++  WvrFrameSteps::Passed(WvrFrameSteps::Mark::kGiven);
+   std::move(get_frame_data_callback_).Run(std::move(frame_data));
+ }
+ 
+@@ -744,9 +745,12 @@ bool WvrManager::SubmitFrameInternal(int16_t frame_index) {
+     return false;
+   }
+ 
+-  if (!wvr_api_->SyncState(
+-          is_frame_submmitted_, graphics_->webxr_texture_handle(),
+-          graphics_->webxr_surface_size(), blend_mode_, session_type_)) {
++  WvrFrameSteps::Passed(WvrFrameSteps::Mark::kOffered);
++  const bool synced = wvr_api_->SyncState(
++      is_frame_submmitted_, graphics_->webxr_texture_handle(),
++      graphics_->webxr_surface_size(), blend_mode_, session_type_);
++  WvrFrameSteps::Passed(WvrFrameSteps::Mark::kTaken);
++  if (!synced) {
+     DLOG(WARNING) << __func__
+                   << "SyncState failed. Don't submit frame";
+     return false;
+@@ -830,6 +834,7 @@ void WvrManager::SubmitFrameDrawnIntoTexture(
+   if (!IsSubmitFrameExpected(frame_index))
+     return;
+ 
++  WvrFrameSteps::Passed(WvrFrameSteps::Mark::kSubmitted);
+   webxr_.ProcessOrDefer(
+       base::BindOnce(&WvrManager::ProcessFrameDrawnIntoTexture,
+                      weak_ptr_factory_.GetWeakPtr(), frame_index,
+@@ -867,6 +872,8 @@ void WvrManager::OnWebXrTokenSignaled(int16_t frame_index,
+   DCHECK(IsOnWvrThread());
+   DCHECK(webxr_.HaveProcessingFrame());
+ 
++  WvrFrameSteps::Passed(WvrFrameSteps::Mark::kSignaled);
++
+   // Block the WVR GL context until the renderer has finished writing.
+   graphics_->ServerWaitForGpuFence(std::move(gpu_fence));
+ 
+@@ -879,6 +886,7 @@ void WvrManager::OnWebXrTokenSignaled(int16_t frame_index,
+   // does not block waiting for Wolvic to acknowledge a frame that never arrived.
+   is_frame_submmitted_ = graphics_->BlitSharedBufferToSurfaceTexture(
+       processing_frame->shared_buffer.get());
++  WvrFrameSteps::Passed(WvrFrameSteps::Mark::kCopied);
+ 
+   // Drive the rendering loop directly instead of waiting for the async
+   // OnWebXrFrameAvailable callback, which only fires if the blit succeeded.
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 3271f1a1fd..dae4dbd5d2 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -143,6 +143,26 @@ void WolvicWebContentsDelegate::OnNswpGpuTime(
+   Java_WolvicWebContentsDelegate_onNswpGpuTime(env, java_delegate, seconds);
+ }
+ 
++void WolvicWebContentsDelegate::OnNswpLoad(content::WebContents* web_contents,
++                                           const std::string& what,
++                                           const std::string& steps) {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
++  if (java_delegate.is_null()) {
++    bitbrowser::NswpHostImpl::LoadResult(web_contents, std::nullopt);
++    return;
++  }
++  Java_WolvicWebContentsDelegate_onNswpLoad(
++      env, java_delegate, base::android::ConvertUTF8ToJavaString(env, what),
++      base::android::ConvertUTF8ToJavaString(env, steps));
++}
++
++// static
++void WolvicWebContentsDelegate::OnNswpLoadGone() {
++  Java_WolvicWebContentsDelegate_onNswpLoadGone(
++      base::android::AttachCurrentThread());
++}
++
+ // static
+ void WolvicWebContentsDelegate::OnNswpGpuTimeGone() {
+   Java_WolvicWebContentsDelegate_onNswpGpuTimeGone(
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 63a2aef56d..e11d06aab6 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -62,6 +62,12 @@ class WolvicWebContentsDelegate
+   void OnNswpGpuTime(content::WebContents* web_contents, int seconds);
+   // The page whose call was open has gone: the app stops reading.
+   static void OnNswpGpuTimeGone();
++  // BitBrowser (chromium 0048): window.nswp.load. `steps` is the hand-off's
++  // step times as JSON, or "". The app answers with Tab.nswpLoadResult.
++  void OnNswpLoad(content::WebContents* web_contents,
++                  const std::string& what,
++                  const std::string& steps);
++  static void OnNswpLoadGone();
+   // chromium 0034: BitLogin's page said who is signed in ("" for no one).
+   static void OnNswpSignedIn(const std::string& npub,
+                              const std::string& name,
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 1a5893f022..6afbcb9172 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -330,6 +330,14 @@ public class Tab {
+         TabJni.get().nswpGpuTimeResult(webContents, figures);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0048): the answer to the load call this tab's page has open
++     * (WolvicWebContentsDelegate.onNswpLoad), as JSON, or null. Ignored if the page has gone.
++     */
++    public static void nswpLoadResult(WebContents webContents, String answer) {
++        TabJni.get().nswpLoadResult(webContents, answer);
++    }
++
+     /**
+      * BitBrowser: one of the browser's own panels is up over a world in VR (or gone). The page's
+      * XR session is "visible-blurred" meanwhile.
+@@ -351,6 +359,7 @@ public class Tab {
+         void nswpDoorDeclined(WebContents webContents);
+         void nswpScanResult(WebContents webContents, String text);
+         void nswpGpuTimeResult(WebContents webContents, String figures);
++        void nswpLoadResult(WebContents webContents, String answer);
+         void endImmersiveHold();
+         void leaveVr(WebContents webContents);
+         void carryNextNavigation();
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index 693b6b3d4e..75e139c42b 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -105,6 +105,29 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+         }
+     }
+ 
++    /**
++     * BitBrowser (chromium 0048): one of our own pages asked how hard the headset is working
++     * (window.nswp.load): {@code what} is "start", "end" or "now", and {@code steps} the frame
++     * hand-off's step times as JSON, or "". Answer once with
++     * {@link Tab#nswpLoadResult(org.chromium.content_public.browser.WebContents, String)}.
++     */
++    @CalledByNative
++    protected void onNswpLoad(String what, String steps) {}
++
++    private static Runnable sLoadGone;
++
++    /** BitBrowser (chromium 0048): run when the page that asked for the load goes away. */
++    public static void setLoadGoneListener(Runnable listener) {
++        sLoadGone = listener;
++    }
++
++    @CalledByNative
++    private static void onNswpLoadGone() {
++        if (sLoadGone != null) {
++            sLoadGone.run();
++        }
++    }
++
+     private static Runnable sScanGone;
+ 
+     /** BitBrowser (chromium 0029): run when the page whose scan is running goes away. */
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 9faa91c6aa..50a21523ea 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -79,6 +79,12 @@ void Can(const v8::FunctionCallbackInfo<v8::Value>& info) {
+     const std::string asked =
+         *name ? std::string(*name, name.length()) : std::string();
+     offered = Offers(asked);
++    if (asked == "load") {
++      content::RenderFrame* render_frame = FrameFor(info);
++      offered = render_frame &&
++                bitbrowser::IsLoadPage(
++                    GURL(render_frame->GetWebFrame()->GetDocument().Url()));
++    }
+     if (asked == "gpuTime") {
+       content::RenderFrame* render_frame = FrameFor(info);
+       offered = render_frame &&
+@@ -357,6 +363,60 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+           v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
++// load("start" | "step" | "end" | "now") (chromium 0048): one of our own pages
++// asks how hard the headset is working, over a whole test or for one reading.
++// Resolves with the app's answer, or null. Defined only there
++// (docs/headset-load.md).
++void Load(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Promise::Resolver> resolver;
++  if (!v8::Promise::Resolver::New(context).ToLocal(&resolver)) {
++    return;
++  }
++  info.GetReturnValue().Set(resolver->GetPromise());
++  if (!FrameFor(info) || info.Length() < 1 || !info[0]->IsString() ||
++      info[0].As<v8::String>()->Length() > 5) {
++    resolver->Resolve(context, v8::Null(isolate)).FromMaybe(false);
++    return;
++  }
++  v8::String::Utf8Value what(isolate, info[0]);
++  BitBrowserNswpBridge* bridge =
++      static_cast<BitBrowserNswpBridge*>(info.Data().As<v8::External>()->Value(
++          v8::kExternalPointerTypeTagDefault));
++  bridge->Host()->Load(
++      *what ? std::string(*what, what.length()) : std::string(),
++      base::BindOnce(
++          [](v8::Isolate* isolate, v8::Global<v8::Context> context_handle,
++             v8::Global<v8::Promise::Resolver> resolver_handle,
++             const std::optional<std::string>& answer) {
++            if (context_handle.IsEmpty() || resolver_handle.IsEmpty()) {
++              return;
++            }
++            v8::HandleScope handle_scope(isolate);
++            v8::Local<v8::Context> context = context_handle.Get(isolate);
++            v8::Context::Scope context_scope(context);
++            v8::MicrotasksScope microtasks(context,
++                                           v8::MicrotasksScope::kRunMicrotasks);
++            v8::Local<v8::Value> value = v8::Null(isolate);
++            v8::Local<v8::String> json;
++            v8::Local<v8::Value> parsed;
++            if (answer &&
++                v8::String::NewFromUtf8(isolate, answer->data(),
++                                        v8::NewStringType::kNormal,
++                                        static_cast<int>(answer->size()))
++                    .ToLocal(&json) &&
++                v8::JSON::Parse(context, json).ToLocal(&parsed)) {
++              value = parsed;
++            }
++            resolver_handle.Get(isolate)
++                ->Resolve(context, value)
++                .FromMaybe(false);
++          },
++          isolate, v8::Global<v8::Context>(isolate, context),
++          v8::Global<v8::Promise::Resolver>(isolate, resolver)));
++}
++
+ // cancelScan() (chromium 0036): the same page stops its own scan; its
+ // scanCode() settles null. Returns undefined.
+ void CancelScan(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -522,6 +582,9 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   if (bitbrowser::IsGpuTimePage(GURL(frame->GetDocument().Url()))) {
+     AddMethod(context, nswp, "gpuTime", &GpuTime, this);
+   }
++  if (bitbrowser::IsLoadPage(GURL(frame->GetDocument().Url()))) {
++    AddMethod(context, nswp, "load", &Load, this);
++  }
+   // chromium 0029: only on BitLogin's headset sign-in page.
+   if (bitbrowser::IsScanPage(GURL(frame->GetDocument().Url()))) {
+     AddMethod(context, nswp, "scanCode", &ScanCode, this);
+-- 
+2.43.0
+
