@@ -1,0 +1,1218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 10:42:52 -0500
+Subject: [PATCH] BitBrowser: why it last stopped goes to BitBlocks by itself,
+ with one switch
+
+One report for the latest stop, at the next start. The visitor is told
+first, and it goes from the start after that. "Share speed and crash
+reports" in Settings, Privacy turns it off; then nothing goes or waits.
+Last crash shows every value, and the receipt once it has gone.
+
+Fields are a closed list and places in code come from an allow-list; the
+time of day, messages and addresses are never in it. Nothing goes for a
+stop the visitor made, an update, or a part that ended because the app did.
+
+Off (BitBrowserReports.OPEN) until BitBlocks takes these reports: no
+switch, no notice, nothing sent. BitBrowser notes which build ran from
+when, on the headset, because Android's record of a stop doesn't say.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   2 +
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 104 +++-
+ .../wolvic/utils/BitBrowserReports.java       | 148 ++++++
+ .../com/igalia/wolvic/utils/LastCrash.java    |  75 ++-
+ .../com/igalia/wolvic/utils/LastExit.java     | 447 ++++++++++++++++++
+ app/src/main/res/drawable/bb_notice.xml       |   5 +
+ app/src/main/res/layout/bb_notice.xml         |  24 +
+ .../igalia/wolvic/utils/LastCrashTest.java    |   5 +
+ .../com/igalia/wolvic/utils/LastExitTest.java | 195 ++++++++
+ 9 files changed, 964 insertions(+), 41 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+ create mode 100644 app/src/main/res/drawable/bb_notice.xml
+ create mode 100644 app/src/main/res/layout/bb_notice.xml
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index a34ad3c..9eb3696 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -753,6 +753,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+         // BitBrowser, test builds: a newer build on the laptop's drop page is offered (once a launch).
+         com.igalia.wolvic.utils.BitBrowserDevUpdate.checkSoon(this);
++        // BitBrowser (wolvic 0140): what goes to BitBlocks is told first, and goes from the next start.
++        com.igalia.wolvic.utils.BitBrowserReports.atStart(this);
+         // BitBrowser (wolvic 0070): someone new signed in with BitLogin: say who, with their picture.
+         com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(this::confirmSignedIn);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 636900a..8d96c31 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -30,6 +30,8 @@ import com.igalia.wolvic.utils.BitBrowserAgents;
+ import com.igalia.wolvic.utils.BitBrowserBitLogin;
+ import com.igalia.wolvic.utils.BitBrowserDevUpdate;
+ import com.igalia.wolvic.utils.BitBrowserProfilePicture;
++import com.igalia.wolvic.utils.BitBrowserReports;
++import com.igalia.wolvic.utils.LastExit;
+ 
+ import java.util.List;
+ import java.util.concurrent.CompletableFuture;
+@@ -1536,6 +1538,14 @@ final class BitMenuView extends LinearLayout {
+                 setting(bb_shield,"Privacy settings","Review permissions and clear browsing data",SettingViewType.PRIVACY);
+                 setting(bb_tabs,"Pop-ups","Site exceptions",SettingViewType.POPUP_EXCEPTIONS);
+                 setting(bb_headset,"WebXR","Site exceptions",SettingViewType.WEBXR_EXCEPTIONS);
++                if(BitBrowserReports.OPEN) {
++                    boolean share=BitBrowserReports.isOn(activity);
++                    item(bb_info,"Share speed and crash reports",(share?"On":"Off")
++                            +". No page address, account or name",()->{
++                        BitBrowserReports.setOn(activity,!share);
++                        select(Page.SETTINGS,1);
++                    });
++                }
+                 if(state.allows(Page.PROFILE)) setting(bb_lock,"Logins & passwords","Manage saved website logins",SettingViewType.LOGINS_AND_PASSWORDS);
+                 break;
+             case 2:
+@@ -1609,38 +1619,82 @@ final class BitMenuView extends LinearLayout {
+         }
+     }
+ 
+-    // BitBrowser: read on the headset, or copied by the visitor. Nothing is sent.
++    // BitBrowser: read on the headset, or copied by the visitor. One report goes by itself.
+     private void lastCrash() {
+         title("Last crash");
+-        TextView all=label("Looking…",18,TEXT,false);
++        TextView looking=label("Looking…",18,TEXT,false);
++        add(body,looking,MATCH_PARENT,WRAP_CONTENT);
++        gap(body,14);
++        add(body,button(bb_back,"About BitBrowser",false,()->select(Page.SETTINGS,6)),MATCH_PARENT,55);
++        Context app=activity.getApplicationContext();
++        int ticket=state.revision();
++        LastExit.Report[] report={null};
++        CompletableFuture.supplyAsync(()->{
++            report[0]=LastExit.latest(app);
++            return com.igalia.wolvic.utils.LastCrash.read(app);
++        }).whenComplete((text,error)->activity.runOnUiThread(()->{
++            if(!state.current(ticket) || !looking.isAttachedToWindow()) return;
++            body.removeAllViews();
++            crashPage(text==null?"":text,report[0]);
++        }));
++    }
++
++    private void crashPage(String found, LastExit.Report report) {
++        title("Last crash");
++        if(report!=null) {
++            crashReport(report);
++            add(body,label("Kept on this headset",21,TEXT,true),MATCH_PARENT,WRAP_CONTENT);
++            gap(body,8);
++        }
++        TextView all=label(found.isEmpty() ? "No crash on record."
++                : "The latest first. No page addresses are kept, and "
++                        +(report==null?"nothing is sent.":"only the report above is sent.")+"\n\n"+found,18,TEXT,false);
+         all.setMaxLines(Integer.MAX_VALUE);
+         all.setLineSpacing(dp(6),1);
+         add(body,all,MATCH_PARENT,WRAP_CONTENT);
+         gap(body,14);
+-        TextView feedback=label("",17,SOFT,false);
+-        String[] found={""};
+-        View copy=button(bb_copy,"Copy",true,()->{
+-            android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
+-            if(clipboard==null) { feedback.setText("Clipboard unavailable"); return; }
+-            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Last crash",
+-                    "BitBrowser "+BuildConfig.VERSION_NAME+"\n"+found[0]));
+-            feedback.setText("Copied");
+-        });
+-        copy.setVisibility(GONE);
+-        add(body,copy,MATCH_PARENT,55);
+-        gap(body,8);
+-        add(body,feedback,MATCH_PARENT,WRAP_CONTENT);
+-        gap(body,8);
++        if(!found.isEmpty()) {
++            TextView feedback=label("",17,SOFT,false);
++            add(body,button(bb_copy,"Copy",true,()->{
++                android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
++                if(clipboard==null) { feedback.setText("Clipboard unavailable"); return; }
++                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("Last crash",
++                        "BitBrowser "+BuildConfig.VERSION_NAME+"\n"+found));
++                feedback.setText("Copied");
++            }),MATCH_PARENT,55);
++            gap(body,8);
++            add(body,feedback,MATCH_PARENT,WRAP_CONTENT);
++            gap(body,8);
++        }
+         add(body,button(bb_back,"About BitBrowser",false,()->select(Page.SETTINGS,6)),MATCH_PARENT,55);
+-        Context app=activity.getApplicationContext();
+-        CompletableFuture.supplyAsync(()->com.igalia.wolvic.utils.LastCrash.read(app)).whenComplete((text,error)->
+-                activity.runOnUiThread(()->{
+-                    if(!all.isAttachedToWindow()) return;
+-                    found[0]=text==null?"":text;
+-                    all.setText(found[0].isEmpty() ? "No crash on record."
+-                            : "The latest first. No page addresses are kept, and nothing is sent.\n\n"+found[0]);
+-                    copy.setVisibility(found[0].isEmpty()?GONE:VISIBLE);
+-                }));
++    }
++
++    /** What went or will go, every value in plain words. */
++    private void crashReport(LastExit.Report report) {
++        TextView status=label(report.status(),19,TEXT,report.isSent());
++        status.setMaxLines(3);
++        add(body,status,MATCH_PARENT,WRAP_CONTENT);
++        gap(body,12);
++        LinearLayout card=group(true);
++        card.setBackground(box(CARD,17,LINE));
++        pad(card,20,16,20,8);
++        for(String[] row:report.rows()) {
++            LinearLayout line=group(false);
++            line.setGravity(Gravity.TOP);
++            add(line,label(row[0],17,SOFT,false),150,WRAP_CONTENT);
++            gap(line,12);
++            TextView value=label(row[1],17,TEXT,false);
++            value.setMaxLines(Integer.MAX_VALUE);
++            fill(line,value);
++            add(card,line,MATCH_PARENT,WRAP_CONTENT);
++            gap(card,10);
++        }
++        add(body,card,MATCH_PARENT,WRAP_CONTENT);
++        gap(body,12);
++        note("It says the day, never the time. BitBlocks keeps it for 90 days, and up to 30 more in backups. "
++                +"Cloudflare handles the connection, including your IP.");
++        item(bb_shield,"Share speed and crash reports","On. Change it in Privacy",()->select(Page.SETTINGS,1));
++        gap(body,16);
+     }
+ 
+     // BitBrowser (wolvic 0132): read on the headset, or copied by the visitor. Nothing is sent.
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+new file mode 100644
+index 0000000..87e72eb
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -0,0 +1,148 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import android.app.Activity;
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Handler;
++import android.os.Looper;
++import android.preference.PreferenceManager;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.VisibleForTesting;
++
++import com.igalia.wolvic.BuildConfig;
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.VRBrowserActivity;
++import com.igalia.wolvic.ui.widgets.NotificationManager;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
++
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++
++/**
++ * BitBrowser: the one switch for the reports that go to BitBlocks by themselves, "Share speed and
++ * crash reports" in Settings, Privacy. Nothing goes before the visitor has been told what goes and
++ * where the switch is, and then only from the next start on, so there is time to turn it off.
++ *
++ * BitBrowser has no Do Not Track or Global Privacy Control setting. If one is added, {@link #may}
++ * has to be false while it is on.
++ */
++public final class BitBrowserReports {
++    /** Off until BitBlocks takes the reports: no switch, no notice, and nothing goes. */
++    public static final boolean OPEN = false;
++    /** What a new install starts with. Dev builds: on (the owner, 2026-12-22). Others: decided later. */
++    static final boolean ON_AT_FIRST = BuildConfig.DEBUG;
++
++    /** One more than before whenever something new goes: everyone is then told again first. */
++    static final int NOTICE = 1;
++    public static final String NOTICE_TEXT = "This Dev build tells BitBlocks by itself why BitBrowser last stopped. "
++            + "No page address, account or name is in it. To turn it off: Menu, Settings, Privacy.";
++    private static final String PREF_ON = "bitbrowser_share_reports";
++    private static final String PREF_TOLD = "bitbrowser_share_reports_told";
++    private static final String PREF_SINCE = "bitbrowser_share_reports_since";
++    private static final int NOTICE_ID = 9140, NOTICE_MS = 20_000;
++    private static final long TELL_AFTER_MS = 8_000, SEND_AFTER_MS = 20_000, AGAIN_MS = 60_000;
++
++    private static final ExecutorService sWork = Executors.newSingleThreadExecutor();
++    private static boolean sStarted;
++
++    private BitBrowserReports() {}
++
++    private static SharedPreferences prefs(Context aContext) {
++        return PreferenceManager.getDefaultSharedPreferences(aContext);
++    }
++
++    public static boolean isOn(@NonNull Context aContext) {
++        return prefs(aContext).getBoolean(PREF_ON, ON_AT_FIRST);
++    }
++
++    /** Off: nothing goes and nothing waits to go. On again: only what happens from now on. */
++    public static void setOn(@NonNull Context aContext, boolean aOn) {
++        SharedPreferences.Editor to = prefs(aContext).edit().putBoolean(PREF_ON, aOn);
++        if (aOn) {
++            // They have just read what it is, beside the switch.
++            to.putLong(PREF_SINCE, System.currentTimeMillis());
++        }
++        to.apply();
++        if (!aOn) {
++            Context app = aContext.getApplicationContext();
++            sWork.execute(() -> LastExit.forgetWaiting(app));
++        }
++    }
++
++    /** A stop from before this isn't sent: the switch was off then. */
++    static long since(@NonNull Context aContext) {
++        return prefs(aContext).getLong(PREF_SINCE, 0);
++    }
++
++    /** Whether a report may go now. */
++    static boolean may(@NonNull Context aContext) {
++        return OPEN && may(isOn(aContext), prefs(aContext).getInt(PREF_TOLD, 0));
++    }
++
++    @VisibleForTesting
++    static boolean may(boolean aOn, int aTold) {
++        return aOn && aTold >= NOTICE;
++    }
++
++    /** Once a start: tells the visitor, or sends what this start has to send. */
++    public static void atStart(@NonNull VRBrowserActivity aActivity) {
++        if (!OPEN || sStarted || BitBrowserLaptop.underUnitTest()) {
++            return;
++        }
++        sStarted = true;
++        if (may(aActivity)) {
++            later(() -> send(aActivity), SEND_AFTER_MS);
++        } else if (isOn(aActivity)) {
++            later(() -> tell(aActivity), TELL_AFTER_MS);
++        }
++    }
++
++    private static void tell(VRBrowserActivity aActivity) {
++        if (gone(aActivity) || !isOn(aActivity)) {
++            return;
++        }
++        WindowWidget window = aActivity.getFocusedWindow();
++        if (window == null || aActivity.isWebXRPresenting()) {
++            later(() -> tell(aActivity), AGAIN_MS);
++            return;
++        }
++        NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
++                .withString(NOTICE_TEXT)
++                .withLayout(R.layout.bb_notice)
++                .withPosition(NotificationManager.Notification.MIDDLE)
++                .withZTranslation(25.0f)
++                .withDuration(NOTICE_MS)
++                .build());
++        // Told once it has been up for all its time, still flat.
++        later(() -> {
++            if (gone(aActivity) || aActivity.isWebXRPresenting()) {
++                later(() -> tell(aActivity), AGAIN_MS);
++            } else {
++                prefs(aActivity).edit().putInt(PREF_TOLD, NOTICE).apply();
++            }
++        }, NOTICE_MS);
++    }
++
++    private static void send(VRBrowserActivity aActivity) {
++        if (gone(aActivity)) {
++            return;
++        }
++        if (aActivity.isWebXRPresenting()) {
++            // Never while a world runs.
++            later(() -> send(aActivity), AGAIN_MS);
++            return;
++        }
++        Context app = aActivity.getApplicationContext();
++        sWork.execute(() -> LastExit.send(app));
++    }
++
++    private static void later(Runnable aWhat, long aMs) {
++        new Handler(Looper.getMainLooper()).postDelayed(aWhat, aMs);
++    }
++
++    private static boolean gone(Activity aActivity) {
++        return aActivity.isFinishing() || aActivity.isDestroyed();
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index e218a13..3082b78 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -23,14 +23,15 @@ import java.util.Locale;
+ /**
+  * BitBrowser: why it last stopped, to read in the menu (About &amp; help). Android keeps the reasons
+  * an app's processes ended, and an app may read its own. Code places only: page addresses are
+- * taken out of the engine's message, and an exception's own message is never kept. Nothing is sent.
++ * taken out of the engine's message, and an exception's own message is never kept. Nothing is sent
++ * from here: {@link LastExit} holds the one report that goes to BitBlocks.
+  */
+ public final class LastCrash {
+     private static final String FILE = "last-crash.txt";
+     private static final int MOST_BYTES = 4 * 1024 * 1024;
+     private static final int FRAMES = 10;
+     private static final int SHOWN = 4;
+-    private static final String APP = "BitBrowser", GRAPHICS = "The graphics part", PAGE = "A page";
++    static final String APP = "BitBrowser", GRAPHICS = "The graphics part", PAGE = "A page";
+ 
+     private static final String STEPS = "last-microphone.txt";
+     private static final int MOST_STEPS = 12;
+@@ -63,6 +64,7 @@ public final class LastCrash {
+     /** Keeps where an uncaught exception came from: Android's own record leaves that out. */
+     public static void watch(@NonNull Context aContext) {
+         sSteps = new File(aContext.getFilesDir(), STEPS);
++        LastExit.started(aContext);
+         final File file = new File(aContext.getFilesDir(), FILE);
+         final Thread.UncaughtExceptionHandler next = Thread.getDefaultUncaughtExceptionHandler();
+         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+@@ -106,7 +108,7 @@ public final class LastCrash {
+                     if (reason == null || shown == SHOWN) {
+                         continue;
+                     }
+-                    found.add(when(exit.getTimestamp()) + "\n" + part + " " + reason + trace(exit));
++                    found.add(when(exit.getTimestamp()) + "\n" + part + " " + reason + trace(exit).text);
+                     shown++;
+                 }
+             } catch (RuntimeException ignored) {
+@@ -175,28 +177,61 @@ public final class LastCrash {
+         return text.toString();
+     }
+ 
+-    private static String trace(ApplicationExitInfo aExit) {
++    /** What Android's record of a stop says: for the page, and the bare parts a report may use. */
++    static final class Trace {
++        String text = "", signal = "";
++        final List<String> places = new ArrayList<>();
++    }
++
++    /** Where the uncaught exception of that moment came from, one place each; empty if it's another's. */
++    static @NonNull List<String> placesOf(@NonNull Context aContext, long aStopped) {
++        File file = new File(aContext.getFilesDir(), FILE);
++        try {
++            long before = aStopped - file.lastModified();
++            return before < -1000 || before > 10_000 ? new ArrayList<>()
++                    : placeLines(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
++        } catch (Exception e) {
++            return new ArrayList<>();
++        }
++    }
++
++    static @NonNull List<String> placeLines(@NonNull String aText) {
++        List<String> places = new ArrayList<>();
++        for (String line : aText.split("\n")) {
++            if (line.startsWith("  ")) {
++                places.add(line.trim());
++            }
++        }
++        return places;
++    }
++
++    static @NonNull Trace trace(@NonNull ApplicationExitInfo aExit) {
++        Trace nothing = new Trace();
+         // Android 11 gives the text for a freeze; an engine crash's record came with 12.
+         boolean freeze = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                 && aExit.getReason() == ApplicationExitInfo.REASON_ANR;
+         if (!freeze && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S
+                 || aExit.getReason() != ApplicationExitInfo.REASON_CRASH_NATIVE)) {
+-            return "";
++            return nothing;
+         }
+         try (InputStream in = aExit.getTraceInputStream()) {
+             if (in == null) {
+-                return "";
++                return nothing;
+             }
+             ByteArrayOutputStream all = new ByteArrayOutputStream();
+             byte[] part = new byte[16384];
+             for (int n; (n = in.read(part)) > 0 && all.size() < MOST_BYTES; ) {
+                 all.write(part, 0, n);
+             }
+-            return freeze
+-                    ? mainThread(new String(all.toByteArray(), StandardCharsets.UTF_8))
+-                    : tombstone(all.toByteArray());
++            if (!freeze) {
++                return stone(all.toByteArray());
++            }
++            Trace found = new Trace();
++            found.text = mainThread(new String(all.toByteArray(), StandardCharsets.UTF_8));
++            found.places.addAll(placeLines(found.text));
++            return found;
+         } catch (Exception e) {
+-            return "";
++            return nothing;
+         }
+     }
+ 
+@@ -238,7 +273,12 @@ public final class LastCrash {
+      * tombstone (debuggerd's tombstone.proto). Empty for anything that isn't one.
+      */
+     static @NonNull String tombstone(@NonNull byte[] aBytes) {
++        return stone(aBytes).text;
++    }
++
++    static @NonNull Trace stone(@NonNull byte[] aBytes) {
+         try {
++            Trace found = new Trace();
+             long tid = 0;
+             String signal = "";
+             String message = "";
+@@ -287,17 +327,19 @@ public final class LastCrash {
+                     if (t.field == 2 && t.bytes != null) {
+                         text.append("\nthread ").append(t.text());
+                     } else if (t.field == 4 && t.bytes != null && frames++ < FRAMES) {
+-                        text.append("\n  ").append(frame(t.bytes));
++                        text.append("\n  ").append(frame(t.bytes, found.places));
+                     }
+                 }
+             }
+-            return text.toString();
++            found.text = text.toString();
++            found.signal = signal;
++            return found;
+         } catch (RuntimeException e) {
+-            return "";
++            return new Trace();
+         }
+     }
+ 
+-    private static String frame(byte[] aBytes) {
++    private static String frame(byte[] aBytes, List<String> aPlaces) {
+         long at = 0;
+         String function = "";
+         String file = "";
+@@ -311,8 +353,9 @@ public final class LastCrash {
+                 file = f.text();
+             }
+         }
+-        return file.substring(file.lastIndexOf('/') + 1) + " " + Long.toHexString(at)
+-                + (function.isEmpty() ? "" : " " + function);
++        String place = file.substring(file.lastIndexOf('/') + 1) + " " + Long.toHexString(at);
++        aPlaces.add(place);
++        return place + (function.isEmpty() ? "" : " " + function);
+     }
+ 
+     /** Addresses and long codes out, and short. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+new file mode 100644
+index 0000000..7032bf9
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+@@ -0,0 +1,447 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import android.app.ActivityManager;
++import android.app.ApplicationExitInfo;
++import android.content.Context;
++import android.os.Build;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.BuildConfig;
++
++import java.io.File;
++import java.io.IOException;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.text.SimpleDateFormat;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.Date;
++import java.util.List;
++import java.util.Locale;
++import java.util.TimeZone;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * BitBrowser: one report on why it last stopped. It goes to BitBlocks by itself at the next start,
++ * if {@link BitBrowserReports} says it may, and Last crash (Menu, Settings, About &amp; help) shows
++ * every value in it. The fields are a closed list: no page address, no message, no name, no time of
++ * day, nothing that stays the same from one report to the next except the build and the headset.
++ */
++public final class LastExit {
++    static final String ADDRESS = "https://collect.relay.bitblocks.network/v1/last-exit";
++    private static final String STARTS = "last-starts.txt", SENT = "last-exit-sent.txt";
++    private static final String WAITS = "new", SENT_STATE = "sent", REFUSED = "refused";
++    private static final int MOST_STARTS = 12, MOST_PLACES = 10, MOST_PLACE = 160, TIMEOUT_MS = 15_000;
++    private static final long DAY_MS = 86_400_000L, MOST_DAYS = 90, SAME_END_MS = 10_000;
++
++    private static final List<String> LIBRARIES = Arrays.asList(
++            "libcontent_native.so", "libnative-lib.so", "libopenxr_loader.so", "libovrplatformloader.so",
++            "libvosk.so", "libjnidispatch.so", "libmegazord.so", "libxul.so", "libktx.so", "libktx_read.so",
++            "libwnndict.so", "libwnnjpndic.so", "libandroidx.graphics.path.so", "libc++_shared.so",
++            "libc.so", "libm.so", "libdl.so", "libart.so", "libutils.so", "libbinder.so", "libbinder_ndk.so",
++            "libhwui.so", "libgui.so", "libui.so", "libandroid_runtime.so", "libnativewindow.so", "libEGL.so",
++            "libGLESv2.so", "libvulkan.so", "libaudioclient.so", "libaaudio.so", "libmediandk.so");
++    private static final String[] CLASSES = {
++            "com.igalia.wolvic.", "org.chromium.", "org.vosk.", "org.mozilla.", "mozilla.", "android.", "androidx.",
++            "com.android.", "java.", "javax.", "kotlin.", "kotlinx.", "dalvik.", "libcore."};
++    private static final List<String> SIGNALS = Arrays.asList(
++            "SIGSEGV", "SIGABRT", "SIGBUS", "SIGILL", "SIGFPE", "SIGTRAP", "SIGSYS");
++    private static final Pattern ENGINE_PLACE = Pattern.compile("(\\S+\\.so) 0*([0-9a-f]{1,9})");
++    // BitBlocks refuses a whole report over one place outside this: never wider than its own check.
++    private static final Pattern CODE_PLACE = Pattern.compile(
++            "([A-Za-z0-9_.$]+\\.(?:[A-Za-z0-9_$]+|<init>|<clinit>)) ?(\\([A-Za-z0-9_$]+\\.(?:java|kt):[1-9]\\d{0,5}\\))");
++    private static final Pattern VERSION = Pattern.compile(
++            "(\\d{1,5}(?:\\.\\d{1,5}){0,3})(?:-(\\d{4}-\\d{2}-\\d{2}(?:[a-z]{1,2}|-[a-z]{1,12})?))?");
++
++    private LastExit() {}
++
++    /** What would be sent, and nothing else. A value that isn't known is null. */
++    public static final class Report {
++        long at;
++        String nonce, day, part, reason, signal, version, build, device;
++        Integer androidReason, android, memoryMiB;
++        List<String> places = Collections.emptyList();
++        String state = WAITS;
++
++        public boolean isSent() { return state.equals(SENT_STATE); }
++        boolean waits() { return state.equals(WAITS); }
++
++        /** What has happened to it, above the values. */
++        public @NonNull String status() {
++            return isSent() ? "BitBlocks has this report. Receipt: " + receipt()
++                    : waits() ? "This goes to BitBlocks by itself the next time BitBrowser starts. It is the whole report:"
++                    : "BitBlocks didn't accept this report. It won't be sent again.";
++        }
++
++        @NonNull String receipt() { return nonce.substring(0, 10); }
++
++        /** Every value comes from a closed list or a fixed pattern, so none needs escaping. */
++        @NonNull String json(boolean aSynthetic) {
++            StringBuilder all = new StringBuilder("{\"v\":1,\"project\":\"bitbrowser\",\"kind\":\"lastExit\"")
++                    .append(",\"synthetic\":").append(aSynthetic)
++                    .append(",\"nonce\":").append(text(nonce))
++                    .append(",\"day\":").append(text(day))
++                    .append(",\"part\":").append(text(part))
++                    .append(",\"reason\":").append(text(reason))
++                    .append(",\"androidReason\":").append(androidReason)
++                    .append(",\"signal\":").append(text(signal))
++                    .append(",\"browserVersion\":").append(text(version))
++                    .append(",\"browserBuild\":").append(text(build))
++                    .append(",\"device\":").append(text(device))
++                    .append(",\"android\":").append(android)
++                    .append(",\"memoryMiB\":").append(memoryMiB)
++                    .append(",\"places\":[");
++            for (int i = 0; i < places.size(); i++) {
++                all.append(i == 0 ? "" : ",").append(text(places.get(i)));
++            }
++            return all.append("]}").toString();
++        }
++
++        private static String text(String aValue) { return aValue == null ? "null" : "\"" + aValue + "\""; }
++
++        /** The same values in plain words, for the page: a name and what it says. */
++        public @NonNull List<String[]> rows() {
++            List<String[]> rows = new ArrayList<>();
++            rows.add(new String[] {"What stopped", part.equals("app") ? "BitBrowser itself"
++                    : part.equals("graphics") ? "The graphics part" : "A page"});
++            rows.add(new String[] {"Why", why()});
++            rows.add(new String[] {"Android's code", known(androidReason)});
++            rows.add(new String[] {"Signal", signal == null ? "None" : signal});
++            rows.add(new String[] {"Day", day + " (UTC)"});
++            rows.add(new String[] {"BitBrowser", version == null ? "Not known"
++                    : version + (build == null ? "" : ", build " + build)});
++            rows.add(new String[] {"Headset", name(device)});
++            rows.add(new String[] {"Android", known(android)});
++            rows.add(new String[] {"Memory it used", memoryMiB == null ? "Not known" : "About " + memoryMiB + " MiB"});
++            rows.add(new String[] {"Places in the code", places.isEmpty() ? "None" : String.join("\n", places)});
++            rows.add(new String[] {"Report number", nonce + "\nRandom, new for each report"});
++            rows.add(new String[] {"Kind", "BitBrowser's last stop, format 1, not a test"});
++            return rows;
++        }
++
++        private String why() {
++            switch (reason) {
++                case "appCrash": return "A crash in the app's code";
++                case "engineCrash": return "A crash in the engine";
++                case "notResponding": return "It stopped responding";
++                case "lowMemory": return "The headset ran out of memory";
++                case "stoppedBySystem": return "SIGKILL".equals(signal)
++                        ? "The headset stopped it. It may have run out of memory" : "The headset stopped it";
++                default: return "Another reason";
++            }
++        }
++
++        private static String known(Integer aValue) { return aValue == null ? "Not known" : aValue.toString(); }
++    }
++
++    /** Which build and Android ran from when: Android's own record of a stop doesn't say. */
++    static void started(@NonNull Context aContext) {
++        File file = new File(aContext.getFilesDir(), STARTS);
++        try {
++            String kept = file.exists() ? read(file) : "";
++            String next = withStart(kept, System.currentTimeMillis(), BuildConfig.VERSION_NAME, Build.VERSION.RELEASE);
++            if (!next.equals(kept)) {
++                Files.write(file.toPath(), next.getBytes(StandardCharsets.UTF_8));
++            }
++        } catch (Exception ignored) {
++            // The build is then "not known".
++        }
++    }
++
++    static @NonNull String withStart(@NonNull String aKept, long aNow, @NonNull String aVersion, @NonNull String aAndroid) {
++        String what = " " + aVersion.replaceAll("\\s", "_") + " " + aAndroid.replaceAll("\\s", "_");
++        if (aKept.endsWith(what)) {
++            return aKept;
++        }
++        List<String> lines = new ArrayList<>(aKept.isEmpty() ? Collections.emptyList() : Arrays.asList(aKept.split("\n")));
++        lines.add(aNow + what);
++        return String.join("\n", lines.subList(Math.max(0, lines.size() - MOST_STARTS), lines.size()));
++    }
++
++    /** The version and Android that ran at that time, or null from before they were noted. */
++    static @Nullable String[] ranAt(@NonNull String aStarts, long aTime) {
++        String[] found = null;
++        for (String line : aStarts.split("\n")) {
++            String[] parts = line.split(" ");
++            try {
++                if (parts.length == 3 && Long.parseLong(parts[0]) <= aTime) {
++                    found = new String[] {parts[1], parts[2]};
++                }
++            } catch (NumberFormatException ignored) {
++                // Not a line of ours.
++            }
++        }
++        return found;
++    }
++
++    /** Null for an ordinary ending, which is never offered: closed by the visitor, an update, a changed permission. */
++    static @Nullable String reason(int aAndroidReason) {
++        switch (aAndroidReason) {
++            case ApplicationExitInfo.REASON_EXIT_SELF:
++            case ApplicationExitInfo.REASON_PERMISSION_CHANGE:
++            case ApplicationExitInfo.REASON_USER_REQUESTED:
++            case ApplicationExitInfo.REASON_USER_STOPPED:
++            case 15: // REASON_PACKAGE_STATE_CHANGE
++            case 16: // REASON_PACKAGE_UPDATED
++                return null;
++            case ApplicationExitInfo.REASON_CRASH:
++                return "appCrash";
++            case ApplicationExitInfo.REASON_CRASH_NATIVE:
++                return "engineCrash";
++            case ApplicationExitInfo.REASON_ANR:
++                return "notResponding";
++            case ApplicationExitInfo.REASON_LOW_MEMORY:
++                return "lowMemory";
++            case ApplicationExitInfo.REASON_SIGNALED:
++            case ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE:
++            case ApplicationExitInfo.REASON_DEPENDENCY_DIED:
++            case 14: // REASON_FREEZER
++                return "stoppedBySystem";
++            default:
++                return "other";
++        }
++    }
++
++    /** A part that went because the app went: the app's own end is the one that says why. */
++    static boolean followsTheApp(int aAndroidReason, long aTime, @NonNull List<Long> aAppEnds) {
++        String reason = reason(aAndroidReason);
++        if (!"stoppedBySystem".equals(reason) && !"other".equals(reason)) {
++            return false;
++        }
++        for (long end : aAppEnds) {
++            if (Math.abs(end - aTime) <= SAME_END_MS) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /** Puts one stop into the closed list of values, or null if it isn't one to send. */
++    static @Nullable Report report(@NonNull String aPart, int aAndroidReason, int aStatus, @Nullable String aSignal,
++                                   long aTime, long aNow, @Nullable String[] aRan, @Nullable String aModel,
++                                   long aMemoryKb, @NonNull List<String> aPlaces) {
++        String reason = reason(aAndroidReason);
++        SimpleDateFormat utc = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
++        utc.setTimeZone(TimeZone.getTimeZone("UTC"));
++        long days = Math.floorDiv(aNow, DAY_MS) - Math.floorDiv(aTime, DAY_MS);
++        if (reason == null || days < 0 || days > MOST_DAYS) {
++            return null;
++        }
++        Report r = new Report();
++        r.at = aTime;
++        r.day = utc.format(new Date(aTime));
++        r.part = aPart;
++        r.reason = reason;
++        r.androidReason = aAndroidReason >= 0 && aAndroidReason <= 99 ? aAndroidReason : null;
++        if (aAndroidReason == ApplicationExitInfo.REASON_SIGNALED) {
++            r.signal = aStatus == 9 ? "SIGKILL" : aStatus == 15 ? "SIGTERM" : null;
++        } else if (aAndroidReason == ApplicationExitInfo.REASON_CRASH_NATIVE && SIGNALS.contains(aSignal)) {
++            r.signal = aSignal;
++        }
++        if (aRan != null) {
++            Matcher version = VERSION.matcher(aRan[0]);
++            if (version.matches()) {
++                r.version = version.group(1);
++                r.build = version.group(2);
++            }
++            Matcher android = Pattern.compile("([1-9]\\d?)(?:\\..*)?").matcher(aRan[1]);
++            r.android = android.matches() ? Integer.valueOf(android.group(1)) : null;
++        }
++        r.device = device(aModel);
++        r.memoryMiB = aMemoryKb <= 0 ? null : (int) Math.min(65530, Math.round(aMemoryKb / 10240.0) * 10);
++        if (r.build != null) {
++            // A place means nothing without the build it is in.
++            r.places = new ArrayList<>();
++            for (String place : aPlaces.subList(0, Math.min(MOST_PLACES, aPlaces.size()))) {
++                r.places.add(place(place));
++            }
++        }
++        return r;
++    }
++
++    /** Only a place in code on our two lists. Anything else is "other": an allow-list, not a filter. */
++    static @NonNull String place(@NonNull String aRaw) {
++        String raw = aRaw.trim();
++        Matcher engine = ENGINE_PLACE.matcher(raw);
++        if (engine.matches() && LIBRARIES.contains(engine.group(1))) {
++            return engine.group(1) + " " + engine.group(2);
++        }
++        Matcher code = CODE_PLACE.matcher(raw);
++        if (code.matches()) {
++            for (String start : CLASSES) {
++                String place = code.group(1) + " " + code.group(2);
++                if (place.startsWith(start) && place.length() <= MOST_PLACE) {
++                    return place;
++                }
++            }
++        }
++        return "other";
++    }
++
++    static @NonNull String device(@Nullable String aModel) {
++        return Arrays.asList("Quest 3S", "Quest 3", "Quest Pro", "Quest 2").contains(aModel)
++                ? aModel.toLowerCase(Locale.ROOT).replace(' ', '_') : "unspecified";
++    }
++
++    private static String name(String aDevice) {
++        switch (aDevice) {
++            case "quest_3s": return "Quest 3S";
++            case "quest_3": return "Quest 3";
++            case "quest_pro": return "Quest Pro";
++            case "quest_2": return "Quest 2";
++            default: return "Not one of the four we name";
++        }
++    }
++
++    /** The latest stop that is sent or will be, or null; null while the switch is off. Reads files. */
++    public static @Nullable Report latest(@NonNull Context aContext) {
++        if (!BitBrowserReports.OPEN || !BitBrowserReports.isOn(aContext)
++                || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
++            return null;
++        }
++        try {
++            List<ApplicationExitInfo> exits = aContext.getSystemService(ActivityManager.class)
++                    .getHistoricalProcessExitReasons(null, 0, 0);
++            List<Long> appEnds = new ArrayList<>();
++            for (ApplicationExitInfo exit : exits) {
++                if (LastCrash.part(aContext.getPackageName(), exit.getProcessName()).equals(LastCrash.APP)) {
++                    appEnds.add(exit.getTimestamp());
++                }
++            }
++            File starts = new File(aContext.getFilesDir(), STARTS);
++            String ran = starts.exists() ? read(starts) : "";
++            for (ApplicationExitInfo exit : exits) {
++                String part = LastCrash.part(aContext.getPackageName(), exit.getProcessName());
++                boolean app = part.equals(LastCrash.APP);
++                // The page lists the same stops: a page's process Android no longer needs isn't one.
++                if (LastCrash.reason(exit.getReason(), part) == null
++                        || !app && followsTheApp(exit.getReason(), exit.getTimestamp(), appEnds)) {
++                    continue;
++                }
++                LastCrash.Trace trace = LastCrash.trace(exit);
++                List<String> places = exit.getReason() == ApplicationExitInfo.REASON_CRASH && app
++                        ? LastCrash.placesOf(aContext, exit.getTimestamp()) : trace.places;
++                Report report = report(app ? "app" : part.equals(LastCrash.GRAPHICS) ? "graphics" : "page",
++                        exit.getReason(), exit.getStatus(), trace.signal, exit.getTimestamp(),
++                        System.currentTimeMillis(), ranAt(ran, exit.getTimestamp()), Build.MODEL, exit.getPss(), places);
++                if (report != null && report.at < BitBrowserReports.since(aContext)) {
++                    return null;
++                }
++                if (report != null) {
++                    number(aContext, report);
++                    return report;
++                }
++            }
++        } catch (IOException | RuntimeException ignored) {
++            // No record to send.
++        }
++        return null;
++    }
++
++    /** The same stop keeps its number, so trying again can't count it twice. */
++    private static void number(Context aContext, Report aReport) throws IOException {
++        File file = new File(aContext.getFilesDir(), SENT);
++        String[] kept = file.exists() ? read(file).split(" ") : new String[0];
++        if (!numbered(aReport, kept)) {
++            byte[] random = new byte[16];
++            new java.security.SecureRandom().nextBytes(random);
++            StringBuilder hex = new StringBuilder();
++            for (byte b : random) {
++                hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
++            }
++            aReport.nonce = hex.toString();
++            keep(aContext, aReport);
++        }
++    }
++
++    static boolean numbered(@NonNull Report aReport, @NonNull String[] aKept) {
++        if (aKept.length != 4 || !aKept[0].equals(Long.toString(aReport.at)) || !aKept[1].equals(aReport.part)
++                || !aKept[2].matches("[0-9a-f]{32}")) {
++            return false;
++        }
++        aReport.nonce = aKept[2];
++        aReport.state = aKept[3].equals(SENT_STATE) || aKept[3].equals(REFUSED) ? aKept[3] : WAITS;
++        return true;
++    }
++
++    private static void keep(Context aContext, Report aReport) throws IOException {
++        Files.write(new File(aContext.getFilesDir(), SENT).toPath(), (aReport.at + " " + aReport.part + " "
++                + aReport.nonce + " " + aReport.state).getBytes(StandardCharsets.UTF_8));
++    }
++
++    private static String read(File aFile) throws IOException {
++        return new String(Files.readAllBytes(aFile.toPath()), StandardCharsets.UTF_8);
++    }
++
++    /** This start's one try for the latest stop. Not for the main thread. */
++    static void send(@NonNull Context aContext) {
++        Report report = BitBrowserReports.may(aContext) ? latest(aContext) : null;
++        if (report == null || !report.waits()) {
++            return;
++        }
++        int answer;
++        try {
++            answer = post((HttpURLConnection) new URL(ADDRESS).openConnection(), report.json(false));
++        } catch (IOException | RuntimeException e) {
++            answer = 0;
++        }
++        report.state = after(answer);
++        try {
++            // Turned off meanwhile: what didn't go no longer waits.
++            if (report.waits() && !BitBrowserReports.isOn(aContext)) {
++                forgetWaiting(aContext);
++            } else {
++                keep(aContext, report);
++            }
++        } catch (IOException ignored) {
++            // The next start tries again with the same number, so it can't count twice.
++        }
++    }
++
++    /** No answer, too many or closed: the next start tries again. A refusal is final. */
++    static @NonNull String after(int aAnswer) {
++        return aAnswer == 204 ? SENT_STATE : aAnswer == 400 || aAnswer == 403 || aAnswer == 413 ? REFUSED : WAITS;
++    }
++
++    /** The switch went off: a report that hasn't gone is forgotten. A sent one keeps its receipt. */
++    static void forgetWaiting(@NonNull Context aContext) {
++        File file = new File(aContext.getFilesDir(), SENT);
++        try {
++            if (file.exists() && read(file).endsWith(" " + WAITS)) {
++                Files.delete(file.toPath());
++            }
++        } catch (IOException ignored) {
++            // may() is false, so it doesn't go either way.
++        }
++    }
++
++    /** No cookies, no sign-in, no page behind it, and not the headset's own name for itself. */
++    static int post(@NonNull HttpURLConnection aConnection, @NonNull String aBody) throws IOException {
++        byte[] body = aBody.getBytes(StandardCharsets.UTF_8);
++        try {
++            aConnection.setInstanceFollowRedirects(false);
++            aConnection.setUseCaches(false);
++            aConnection.setConnectTimeout(TIMEOUT_MS);
++            aConnection.setReadTimeout(TIMEOUT_MS);
++            aConnection.setRequestMethod("POST");
++            aConnection.setRequestProperty("Content-Type", "application/json");
++            aConnection.setRequestProperty("User-Agent", "BitBrowser");
++            aConnection.setDoOutput(true);
++            aConnection.setFixedLengthStreamingMode(body.length);
++            try (OutputStream out = aConnection.getOutputStream()) {
++                out.write(body);
++            }
++            return aConnection.getResponseCode();
++        } finally {
++            aConnection.disconnect();
++        }
++    }
++}
+diff --git a/app/src/main/res/drawable/bb_notice.xml b/app/src/main/res/drawable/bb_notice.xml
+new file mode 100644
+index 0000000..a61ba39
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_notice.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shape xmlns:android="http://schemas.android.com/apk/res/android">
++    <solid android:color="#FF102F48" />
++    <corners android:radius="17dp" />
++</shape>
+diff --git a/app/src/main/res/layout/bb_notice.xml b/app/src/main/res/layout/bb_notice.xml
+new file mode 100644
+index 0000000..38bca46
+--- /dev/null
++++ b/app/src/main/res/layout/bb_notice.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<merge xmlns:android="http://schemas.android.com/apk/res/android">
++
++    <FrameLayout
++        android:id="@+id/layout"
++        android:layout_width="wrap_content"
++        android:layout_height="wrap_content"
++        android:background="@drawable/bb_notice"
++        android:paddingStart="20dp"
++        android:paddingTop="16dp"
++        android:paddingEnd="20dp"
++        android:paddingBottom="16dp">
++
++        <TextView
++            android:id="@+id/tooltipText"
++            android:layout_width="520dp"
++            android:layout_height="wrap_content"
++            android:fontFamily="@font/bb_ubuntu"
++            android:includeFontPadding="false"
++            android:lineSpacingExtra="4dp"
++            android:textColor="#FFD1E3F7"
++            android:textSize="19dp" />
++    </FrameLayout>
++</merge>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+index b101595..aff3a1e 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+@@ -38,6 +38,9 @@ public class LastCrashTest {
+                 str(14, "Check failed: x. https://example.com/a?b=c"), thread(6, "other", "Idle"), thread(7, "main", "Boom"));
+         assertEquals("\nSIGTRAP\nCheck failed: x. (address)\nthread main\n  libcontent_native.so 12ab34 Boom",
+                 LastCrash.tombstone(stone));
++        LastCrash.Trace found = LastCrash.stone(stone);
++        assertEquals("SIGTRAP", found.signal);
++        assertEquals("[libcontent_native.so 12ab34]", found.places.toString());
+     }
+ 
+     @Test public void brokenRecordsAreNoCrashOfTheirOwn() {
+@@ -87,6 +90,8 @@ public class LastCrashTest {
+         assertTrue(found.startsWith("\n  libc.so 0004f1\n  a.B$C.wait (Native method)\n  a.B.f0 (B.java:0)"));
+         assertEquals(10, found.split("\n  ").length - 1);
+         assertFalse(found.contains("secret") || found.contains("no") || found.contains("f8"));
++        assertEquals("libc.so 0004f1", LastCrash.placeLines(found).get(0));
++        assertEquals(10, LastCrash.placeLines(found).size());
+         assertEquals("", LastCrash.mainThread("nothing here"));
+     }
+ 
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+new file mode 100644
+index 0000000..f137a99
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+@@ -0,0 +1,195 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertArrayEquals;
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++import java.io.ByteArrayOutputStream;
++import java.io.IOException;
++import java.io.OutputStream;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.nio.charset.StandardCharsets;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++import java.util.Map;
++import java.util.TreeMap;
++
++public class LastExitTest {
++    private static final long STOPPED = 1797905640000L; // 2026-12-22, 02:14 UTC
++    private static final long DAY = 86_400_000L;
++    private static final String[] RAN = {"1.5-2026-12-21-voice", "14"};
++    private static final String NONCE = "0123456789abcdef0123456789abcdef";
++
++    private static LastExit.Report of(int reason, int status, String signal, String[] ran, String... places) {
++        LastExit.Report r = LastExit.report("graphics", reason, status, signal, STOPPED, STOPPED + DAY, ran,
++                "Quest 3S", 1884160, Arrays.asList(places));
++        if (r != null) r.nonce = NONCE;
++        return r;
++    }
++
++    @Test public void theWholeReportAndNoFieldMore() {
++        assertEquals("{\"v\":1,\"project\":\"bitbrowser\",\"kind\":\"lastExit\",\"synthetic\":false,\"nonce\":\"" + NONCE
++                + "\",\"day\":\"2026-12-22\",\"part\":\"graphics\",\"reason\":\"engineCrash\",\"androidReason\":5,"
++                + "\"signal\":\"SIGABRT\",\"browserVersion\":\"1.5\",\"browserBuild\":\"2026-12-21-voice\","
++                + "\"device\":\"quest_3s\",\"android\":14,\"memoryMiB\":1840,\"places\":[\"libcontent_native.so 4a1f20c\","
++                + "\"other\"]}",
++                of(5, 6, "SIGABRT", RAN, "libcontent_native.so 4a1f20c", "/data/secret 1").json(false));
++    }
++
++    @Test public void whatIsNotKnownIsNullNotLeftOut() {
++        LastExit.Report r = LastExit.report("app", 4, 0, null, STOPPED, STOPPED, null, "A9210", 0,
++                Collections.singletonList("libc.so 1"));
++        r.nonce = NONCE;
++        assertTrue(r.json(true).endsWith("\"androidReason\":4,\"signal\":null,\"browserVersion\":null,"
++                + "\"browserBuild\":null,\"device\":\"unspecified\",\"android\":null,\"memoryMiB\":null,\"places\":[]}"));
++        assertTrue(r.json(true).contains("\"synthetic\":true"));
++    }
++
++    @Test public void eachReasonAndItsSignal() {
++        String[] reasons = {"other", null, "stoppedBySystem", "lowMemory", "appCrash", "engineCrash", "notResponding",
++                "other", null, "stoppedBySystem", null, null, "stoppedBySystem", "other", "stoppedBySystem", null, null, "other"};
++        for (int i = 0; i < reasons.length; i++) {
++            assertEquals("" + i, reasons[i], LastExit.reason(i));
++            LastExit.Report r = of(i, 9, "SIGSEGV", RAN);
++            if (reasons[i] == null) assertNull(r);
++            else assertEquals("" + i, i == 2 ? "SIGKILL" : i == 5 ? "SIGSEGV" : null, r.signal);
++        }
++        assertEquals("SIGTERM", of(2, 15, null, RAN).signal);
++        assertNull(of(2, 11, "SIGSEGV", RAN).signal);
++        assertNull(of(5, 9, "SIGKILL", RAN).signal);
++        assertNull(of(120, 0, null, RAN).androidReason);
++    }
++
++    @Test public void onlyPlacesInKnownCode() {
++        assertEquals("libc.so 4f1", LastExit.place("libc.so 00000000000004f1"));
++        assertEquals("libc.so 0", LastExit.place("libc.so 0000"));
++        assertEquals("a line of ours", "com.igalia.wolvic.A$B.lambda$go$0 (A.java:12)",
++                LastExit.place("com.igalia.wolvic.A$B.lambda$go$0(A.java:12)"));
++        assertEquals("java.X.<clinit> (X.java:120)", LastExit.place("java.X.<clinit>(X.java:120)"));
++        assertEquals("kotlin.X.<init> (X.kt:3)", LastExit.place("kotlin.X.<init> (X.kt:3)"));
++        for (String no : new String[] {"libc.so 7fff12345678", "libc.so 4F1", "libvulkan.adreno.so 12", "libc.so 12 write",
++                "com.secret.App.go(App.java:1)", "java.lang.Object.wait (Native method)", "javax", "",
++                "java.lang.X.go(https://a.example/b.java:1)", "java.lang.X.go(X.java:1) secret",
++                "java.lang.X.go(X.java:0)", "java.lang.X.go(X.java:012)", "java.lang.X.<go>(X.java:1)", "java.lang.X.a<init>(X.java:1)",
++                "java." + String.join("", Collections.nCopies(160, "a")) + ".go(X.java:1)", "java.x\",\"y.go(X.java:1)"}) {
++            assertEquals(no, "other", LastExit.place(no));
++        }
++        String[] many = new String[14];
++        Arrays.fill(many, "libc.so 1");
++        assertEquals(10, of(5, 0, null, RAN, many).places.size());
++        assertTrue(of(5, 0, null, new String[] {"1.5", "14"}, many).places.isEmpty());
++    }
++
++    @Test public void theBuildThatRanThen() {
++        String starts = LastExit.withStart("", 100, "1.5-2026-12-21m", "14");
++        assertEquals(starts, LastExit.withStart(starts, 150, "1.5-2026-12-21m", "14"));
++        starts = LastExit.withStart(starts, 200, "1.5-2026-12-22-hands", "14");
++        assertNull(LastExit.ranAt(starts, 99));
++        assertArrayEquals(new String[] {"1.5-2026-12-21m", "14"}, LastExit.ranAt(starts, 199));
++        assertArrayEquals(new String[] {"1.5-2026-12-22-hands", "14"}, LastExit.ranAt(starts, 200));
++        assertNull(LastExit.ranAt("broken\nx y z", 5));
++        for (int i = 0; i < 40; i++) starts = LastExit.withStart(starts, 300 + i, "1." + i, "14");
++        assertEquals(12, starts.split("\n").length);
++        assertEquals("2026-12-21m", of(5, 0, null, new String[] {"1.5-2026-12-21m", "14.1"}).build);
++        LastExit.Report odd = of(5, 0, null, new String[] {"1.5-somebody's build", "x"});
++        assertNull(odd.version);
++        assertNull(odd.build);
++        assertNull(odd.android);
++    }
++
++    @Test public void onlyTheDayAndNotTooOld() {
++        assertNotNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED + 90 * DAY, RAN, null, 0, new ArrayList<>()));
++        assertNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED + 91 * DAY, RAN, null, 0, new ArrayList<>()));
++        assertNull(LastExit.report("app", 5, 0, null, STOPPED, STOPPED - DAY, RAN, null, 0, new ArrayList<>()));
++    }
++
++    @Test public void aPartThatWentWithTheAppIsNotItsOwnStop() {
++        List<Long> ends = Collections.singletonList(1_000_000L);
++        assertTrue(LastExit.followsTheApp(2, 1_004_000, ends));
++        assertTrue(LastExit.followsTheApp(12, 996_000, ends));
++        assertFalse(LastExit.followsTheApp(2, 1_020_000, ends));
++        assertFalse(LastExit.followsTheApp(5, 1_000_000, ends));
++        assertFalse(LastExit.followsTheApp(3, 1_000_000, ends));
++    }
++
++    @Test public void theSameStopKeepsItsNumber() {
++        LastExit.Report r = of(5, 0, null, RAN);
++        assertTrue(LastExit.numbered(r, (STOPPED + " graphics " + NONCE + " sent").split(" ")));
++        assertTrue(r.isSent());
++        assertEquals("0123456789", r.receipt());
++        assertFalse(LastExit.numbered(r, (STOPPED + " app " + NONCE + " sent").split(" ")));
++        assertFalse(LastExit.numbered(r, (STOPPED + 1 + " graphics " + NONCE + " new").split(" ")));
++        assertFalse(LastExit.numbered(r, new String[0]));
++        assertTrue(LastExit.numbered(r, (STOPPED + " graphics " + NONCE + " refused").split(" ")));
++        assertFalse(r.isSent() || r.waits());
++        assertTrue(LastExit.numbered(r, (STOPPED + " graphics " + NONCE + " new").split(" ")));
++        assertTrue(r.waits());
++    }
++
++    @Test public void onlyARefusalIsFinal() {
++        assertEquals("sent", LastExit.after(204));
++        for (int no : new int[] {400, 403, 413}) assertEquals("refused", LastExit.after(no));
++        for (int later : new int[] {0, 200, 302, 429, 500, 503}) assertEquals("new", LastExit.after(later));
++    }
++
++    @Test public void nothingGoesBeforeTheVisitorIsTold() {
++        assertFalse(BitBrowserReports.may(true, 0));
++        assertFalse(BitBrowserReports.may(false, BitBrowserReports.NOTICE));
++        assertTrue(BitBrowserReports.may(true, BitBrowserReports.NOTICE));
++        assertTrue(BitBrowserReports.NOTICE_TEXT.contains("No page address, account or name")
++                && BitBrowserReports.NOTICE_TEXT.contains("turn it off"));
++    }
++
++    /** The page has to show every value that goes. */
++    @Test public void everyValueIsOnThePage() {
++        StringBuilder page = new StringBuilder();
++        LastExit.Report r = of(2, 9, null, RAN, "libc.so 4f1");
++        for (String[] row : r.rows()) page.append(row[0]).append(": ").append(row[1]).append('\n');
++        for (String value : new String[] {NONCE, "2026-12-22", "graphics", "may have run out of memory", "code: 2",
++                "SIGKILL", "1.5", "2026-12-21-voice", "Quest 3S", "Android: 14", "1840 MiB", "libc.so 4f1", "format 1", "not a test"}) {
++            assertTrue(value, page.toString().contains(value));
++        }
++        assertFalse(page.toString().contains("02:14"));
++    }
++
++    private static final class Fake extends HttpURLConnection {
++        final Map<String, String> sent = new TreeMap<>();
++        final ByteArrayOutputStream body = new ByteArrayOutputStream();
++        Fake() throws IOException { super(new URL("https://collect.example/")); }
++        @Override public void setRequestProperty(String key, String value) { sent.put(key, value); }
++        @Override public OutputStream getOutputStream() { return body; }
++        @Override public int getResponseCode() { return 204; }
++        @Override public void connect() {}
++        @Override public void disconnect() { sent.put("closed", "yes"); }
++        @Override public boolean usingProxy() { return false; }
++        int length() { return fixedContentLength; }
++    }
++
++    @Test public void whatGoesWithTheRequest() throws IOException {
++        Fake to = new Fake();
++        assertEquals(204, LastExit.post(to, "{}"));
++        assertEquals("{Content-Type=application/json, User-Agent=BitBrowser, closed=yes}", to.sent.toString());
++        assertEquals("POST", to.getRequestMethod());
++        assertFalse(to.getInstanceFollowRedirects());
++        assertEquals(2, to.length());
++        assertEquals("{}", new String(to.body.toByteArray(), StandardCharsets.UTF_8));
++        assertEquals("https", new URL(LastExit.ADDRESS).getProtocol());
++    }
++
++    @Test public void theLargestReportFits() {
++        String[] places = new String[10];
++        Arrays.fill(places, "java." + String.join("", Collections.nCopies(141, "a")) + ".go (X.java:1)");
++        LastExit.Report r = of(5, 0, "SIGSEGV", new String[] {"1.5-2026-12-21-abcdefghijkl", "14"}, places);
++        assertEquals(160, r.places.get(0).length());
++        assertTrue(r.json(false).getBytes(StandardCharsets.UTF_8).length <= 2048);
++    }
++}
+-- 
+2.43.0
+
