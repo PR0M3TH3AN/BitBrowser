@@ -1,0 +1,226 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 05:51:28 -0500
+Subject: [PATCH] BitBrowser: how long the headset side and this thread take to
+ wake for a frame, in the log of a speed test
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/browser/vr/moz_external_vr.h  |  8 +++
+ wolvic/browser/vr/wvr_frame_steps.cc | 91 ++++++++++++++++++++++++++++
+ wolvic/browser/vr/wvr_frame_steps.h  |  9 +++
+ wolvic/browser/vr/wvr_manager.cc     |  3 +
+ 4 files changed, 111 insertions(+)
+
+diff --git a/wolvic/browser/vr/moz_external_vr.h b/wolvic/browser/vr/moz_external_vr.h
+index 92c73869c9..a9c5e6e22d 100644
+--- a/wolvic/browser/vr/moz_external_vr.h
++++ b/wolvic/browser/vr/moz_external_vr.h
+@@ -743,6 +743,14 @@ struct VRSystemState {
+   bool overlapAllowed;
+   uint64_t overlapAnswered;
+   uint64_t overlapFetched;
++  // BitBrowser, during one of our own speed tests: when the shell woke for the
++  // page's frame (0: it wasn't waiting for it), when it began the headset's own
++  // wait, when that let it go on, and when it sent this. Nanoseconds,
++  // CLOCK_MONOTONIC; else 0.
++  int64_t frameWokeAt;
++  int64_t frameAskedAt;
++  int64_t framePacedAt;
++  int64_t frameSentAt;
+ };
+ static_assert(std::is_pod<VRDisplayState>::value);
+ static_assert(std::is_pod<VRHMDSensorState>::value);
+diff --git a/wolvic/browser/vr/wvr_frame_steps.cc b/wolvic/browser/vr/wvr_frame_steps.cc
+index 7525af2916..3c4aa90912 100644
+--- a/wolvic/browser/vr/wvr_frame_steps.cc
++++ b/wolvic/browser/vr/wvr_frame_steps.cc
+@@ -11,6 +11,7 @@
+ #include <utility>
+ #include <vector>
+ 
++#include "base/logging.h"
+ #include "base/no_destructor.h"
+ #include "base/strings/strcat.h"
+ #include "base/strings/string_number_conversions.h"
+@@ -24,6 +25,13 @@ constexpr size_t kMarks = 6;
+ constexpr size_t kSteps = 6;
+ constexpr std::array<const char*, kSteps> kNames = {
+     "frameMs", "pageMs", "commandsMs", "copyMs", "askMs", "waitMs"};
++constexpr size_t kWakes = 6;
++// "shell wakes" comes only from frames the shell was already waiting for. The
++// others have none: their "until the headset's wait" runs from the offer, and
++// their "both wakes" is the engine's alone.
++constexpr std::array<const char*, kWakes> kWakeNames = {
++    "shell wakes",   "until the headset's wait", "headset's wait",
++    "position sent", "engine wakes",             "both wakes"};
+ // Fewer frames than this say nothing.
+ constexpr size_t kMinFrames = 20;
+ // Ten minutes at 100 a second.
+@@ -35,6 +43,7 @@ struct Record {
+   base::Lock lock;
+   // Hundredths of a millisecond, one list for each step.
+   std::array<std::vector<uint16_t>, kSteps> steps;
++  std::array<std::vector<uint16_t>, kWakes> wakes;
+   // The marks of the frame under way, and the next one due.
+   std::array<base::TimeTicks, kMarks> at;
+   size_t due = 0;
+@@ -66,6 +75,30 @@ uint16_t Rank(const std::vector<uint16_t>& sorted, size_t percent) {
+   return sorted[(sorted.size() * percent + 99) / 100 - 1];
+ }
+ 
++// All of them, in the log, and sorted for the report, which has a place for
++// "both wakes" and "headset's wait" only.
++void SayWakes(std::array<std::vector<uint16_t>, kWakes>& wakes) {
++  const size_t frames = wakes[5].size();
++  if (frames < kMinFrames) {
++    return;
++  }
++  std::string line = base::StrCat(
++      {"BitBrowser wakes, ms (middle/95th): ", base::NumberToString(frames),
++       " frames, the shell waiting for ",
++       base::NumberToString(wakes[0].size())});
++  for (size_t i = 0; i < kWakes; ++i) {
++    if (wakes[i].size() < kMinFrames) {
++      continue;
++    }
++    std::sort(wakes[i].begin(), wakes[i].end());
++    base::StrAppend(
++        &line, {"; ", kWakeNames[i], " ",
++                base::NumberToString(Rank(wakes[i], 50) / 100.0), "/",
++                base::NumberToString(Rank(wakes[i], 95) / 100.0)});
++  }
++  LOG(WARNING) << line;
++}
++
+ }  // namespace
+ 
+ // static
+@@ -75,6 +108,9 @@ void WvrFrameSteps::Start() {
+   for (auto& step : r.steps) {
+     step.clear();
+   }
++  for (auto& wake : r.wakes) {
++    wake.clear();
++  }
+   r.due = 0;
+   r.overlapped = {};
+   r.given = 0;
+@@ -85,11 +121,16 @@ void WvrFrameSteps::Start() {
+ std::optional<std::string> WvrFrameSteps::Stop() {
+   Record& r = Kept();
+   std::array<std::vector<uint16_t>, kSteps> steps;
++  std::array<std::vector<uint16_t>, kWakes> wakes;
++  bool overlapped;
+   {
+     base::AutoLock lock(r.lock);
+     g_on.store(false, std::memory_order_relaxed);
+     steps = std::exchange(r.steps, {});
++    wakes = std::exchange(r.wakes, {});
++    overlapped = r.given != 0;
+   }
++  SayWakes(wakes);
+   const size_t frames = steps[0].size();
+   if (frames < kMinFrames) {
+     return std::nullopt;
+@@ -102,6 +143,18 @@ std::optional<std::string> WvrFrameSteps::Stop() {
+                             base::NumberToString(Rank(steps[i], 50)), ",",
+                             base::NumberToString(Rank(steps[i], 95)), "]"});
+   }
++  // Overlapped frames have no such stamps: a part with any of them can't say.
++  auto say = [&](const char* name, const std::vector<uint16_t>& sorted) {
++    if (overlapped || sorted.size() < kMinFrames) {
++      base::StrAppend(&json, {",\"", name, "\":null"});
++      return;
++    }
++    base::StrAppend(&json, {",\"", name, "\":[",
++                            base::NumberToString(Rank(sorted, 50)), ",",
++                            base::NumberToString(Rank(sorted, 95)), "]"});
++  };
++  say("wakesMs", wakes[5]);
++  say("paceMs", wakes[2]);
+   json += "}";
+   return json;
+ }
+@@ -142,6 +195,44 @@ void WvrFrameSteps::PassedAt(Mark mark, base::TimeTicks now) {
+   r.due = m + 1;
+ }
+ 
++// static
++void WvrFrameSteps::ShellStamps(int64_t woke,
++                                int64_t asked,
++                                int64_t paced,
++                                int64_t sent) {
++  if (!g_on.load(std::memory_order_relaxed) || sent == 0) {
++    return;
++  }
++  Record& r = Kept();
++  base::AutoLock lock(r.lock);
++  if (r.due != kMarks || r.wakes[5].size() >= kMaxFrames) {
++    return;
++  }
++  auto from_shell = [](int64_t ns) {
++    return base::TimeTicks() + base::Microseconds(ns / 1000);
++  };
++  const base::TimeTicks offered = r.at[4];
++  const base::TimeTicks taken = r.at[5];
++  const base::TimeTicks asked_at = from_shell(asked);
++  const base::TimeTicks went_on = from_shell(paced);
++  const base::TimeTicks sent_at = from_shell(sent);
++  const base::TimeTicks woke_at = woke ? from_shell(woke) : offered;
++  // Out of order, they belong to another frame.
++  if (woke_at < offered || asked_at < woke_at || went_on < asked_at ||
++      sent_at < went_on || taken < sent_at) {
++    return;
++  }
++  if (woke) {
++    r.wakes[0].push_back(Hundredths(woke_at - offered));
++  }
++  r.wakes[1].push_back(Hundredths(asked_at - woke_at));
++  r.wakes[2].push_back(Hundredths(went_on - asked_at));
++  r.wakes[3].push_back(Hundredths(sent_at - went_on));
++  r.wakes[4].push_back(Hundredths(taken - sent_at));
++  r.wakes[5].push_back(
++      Hundredths((woke_at - offered) + (taken - sent_at)));
++}
++
+ // static
+ void WvrFrameSteps::OverlappedPassed(Mark mark,
+                                      uint64_t number,
+diff --git a/wolvic/browser/vr/wvr_frame_steps.h b/wolvic/browser/vr/wvr_frame_steps.h
+index b0bba6c490..e30f0a5986 100644
+--- a/wolvic/browser/vr/wvr_frame_steps.h
++++ b/wolvic/browser/vr/wvr_frame_steps.h
+@@ -41,6 +41,15 @@ class WvrFrameSteps {
+   static void Passed(Mark mark);
+   static void PassedAt(Mark mark, base::TimeTicks at);
+ 
++  // Right after kTaken, today's way only: the shell's own stamps for that frame
++  // (moz_external_vr.h), in nanoseconds. Said in the log when the test stops:
++  // how long after the offer the shell woke, how long after the shell's answer
++  // this thread did, and what lay between.
++  static void ShellStamps(int64_t woke,
++                          int64_t asked,
++                          int64_t paced,
++                          int64_t sent);
++
+   // Overlapped frames, each by its own number (wvr_overlap.h). One frame's
+   // steps still follow each other, but the next frame's page works during
+   // them. `waited` is what the page spent waiting for the copy of the frame
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index 11248e5d2a..6cab143b7e 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -777,6 +777,9 @@ bool WvrManager::SubmitFrameInternal(int16_t frame_index) {
+       is_frame_submmitted_, graphics_->webxr_texture_handle(),
+       graphics_->webxr_surface_size(), blend_mode_, session_type_);
+   WvrFrameSteps::Passed(WvrFrameSteps::Mark::kTaken);
++  const auto& shell = wvr_api_->get_system_state();
++  WvrFrameSteps::ShellStamps(shell.frameWokeAt, shell.frameAskedAt,
++                             shell.framePacedAt, shell.frameSentAt);
+   if (!synced) {
+     DLOG(WARNING) << __func__
+                   << "SyncState failed. Don't submit frame";
+-- 
+2.43.0
+
