@@ -13,9 +13,10 @@
 
 static_assert(crow::OverlapFrames<int>::kKept == wolvic::WvrOverlap::kKept, "both halves keep the same number");
 
-enum Fault { NONE, TAKEN_IS_FETCHED, NO_CANCEL, ONE_BEFORE, SKIP_CLEARS_ALL, FAULTS };
+enum Fault { NONE, TAKEN_IS_FETCHED, NO_CANCEL, ONE_BEFORE, SKIP_CLEARS_ALL, OLD_POSITION, FAULTS };
 static const char* kNames[] = {"none", "\"taken\" said before the picture is fetched", "a round that doesn't fetch",
-                               "the position before, not by number", "a skipped frame clears the one behind it"};
+                               "the position before, not by number", "a skipped frame clears the one behind it",
+                               "an old position under a new number, while not drawing"};
 
 struct Run {
   Fault fault;
@@ -35,7 +36,9 @@ struct Run {
     switch (aEvent) {
       case 0:  // the shell answers a wish
         if (inHand || !shell.wanted(engine.Wish())) return false;
-        shell.answer(engine.Wish(), engine.Wish());
+        // Told not to draw, the headset gives no position: the wish stays set until it does.
+        if (!render && fault != OLD_POSITION) return false;
+        shell.answer(engine.Wish(), render ? engine.Wish() : now);
         before = now;
         now = shell.answered();
         return true;
