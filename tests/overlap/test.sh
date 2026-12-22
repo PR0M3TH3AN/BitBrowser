@@ -30,7 +30,31 @@ ${CXX:-g++} $flags2 ${SHELL_DEFS--DOVERLAP_KNOWN} -include cstring "$here/ShellT
 "$out/shelltest" > "$out/shell.txt"
 diff "$here/shell-today.txt" "$out/shell.txt" > "$out/diff.txt" || { head -20 "$out/diff.txt"; echo "FAIL switched off, the shell's hand-off has changed"; exit 1; }
 echo "ok   switched off, the shell's hand-off is today's ($(wc -l < "$out/shell.txt") lines)"
-# 4. The engine's half with real threads, under a thread checker.
+# 4. The shell's OpenXR files against a stand-in headset (HeadsetTest.cpp).
+xr="$shell/app/src/openxr/cpp"
+gles=${NDK_INCLUDE:-$(ls -d "${ANDROID_HOME:-$HOME/Android/Sdk}"/ndk/*/toolchains/llvm/prebuilt/*/sysroot/usr/include 2>/dev/null | tail -1)}
+openxr=${OPENXR_INCLUDE:-$(find "${GRADLE_USER_HOME:-$HOME/.gradle}/caches" -path '*openxr_loader*/include/openxr/openxr.h' 2>/dev/null | head -1 | sed 's,/openxr/openxr.h$,,')}
+[ -f "$gles/GLES3/gl3.h" ] || { echo "FAIL no Android NDK: set ANDROID_HOME or NDK_INCLUDE"; exit 1; }
+[ -f "$openxr/openxr/openxr.h" ] || { echo "FAIL no OpenXR headers: build the app once, or set OPENXR_INCLUDE"; exit 1; }
+mkdir -p "$out/ndk/vrb" "$out/xr"
+for d in EGL GLES2 GLES3 KHR jni.h; do ln -s "$gles/$d" "$out/ndk/$d"; done
+ln -s "$(cd "$vrb" && pwd)/include" "$out/ndk/vrb/include"
+flags3="-std=c++17 -O1 -w -ffunction-sections -D__ANDROID__ -DANDROID -DCHROMIUM -DOCULUSVR -DOPENXR -DXR_USE_PLATFORM_ANDROID"
+flags3="$flags3 -DXR_USE_GRAPHICS_API_OPENGL_ES -include onlaptop.h -I $here/shellstubs -I $xr -I $cpp -I $vrb/include -I $openxr"
+flags3="$flags3 -idirafter $out/ndk"
+{ ls "$xr"/*.cpp "$cpp/DeviceUtils.cpp" "$cpp/ElbowModel.cpp" "$cpp/OneEuroFilter.cpp"
+  ls "$vrb"/src/*.cpp | grep -v 'Android\|SharedEGL\|EGLError\|FileReaderBasic'; } > "$out/files"
+while read -r file; do
+  ${CXX:-g++} -fpermissive $flags3 -c "$file" -o "$out/xr/$(basename "$file").o"
+done < "$out/files"
+# Parts never reached here (panels, the skybox) stay unlinked; reaching one stops the test.
+${CXX:-g++} $flags3 ${SHELL_DEFS--DOVERLAP_KNOWN} "$here/HeadsetTest.cpp" "$out"/xr/*.o -Wl,--gc-sections \
+  -Wl,--unresolved-symbols=ignore-all -no-pie -ldl -lpthread -o "$out/headset"
+"$out/headset" today > "$out/headset.txt" || { tail -3 "$out/headset.txt"; echo "FAIL the stand-in headset stopped the shell"; exit 1; }
+diff "$here/headset-today.txt" "$out/headset.txt" > "$out/diff.txt" || { head -20 "$out/diff.txt"; echo "FAIL switched off, what the headset is asked has changed"; exit 1; }
+echo "ok   switched off, the headset is asked what it is today ($(wc -l < "$out/headset.txt") lines)"
+"$out/headset" on
+# 5. The engine's half with real threads, under a thread checker.
 ${CXX:-g++} -std=c++20 -O1 -g -fsanitize=thread $flags -I "$shell/app/src/main/cpp" "$here/ThreadsTest.cpp" \
   "$src/wolvic/browser/vr/wvr_api.cc" "$src/wolvic/browser/vr/wvr_overlap_waiter.cc" -o "$out/threads"
 # The checker can't run with a randomised memory layout on newer Linux; this affects only this program.

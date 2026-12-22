@@ -2,7 +2,8 @@
 
 Chromium 0049 and wolvic 0135, 2026-12-22. Off by default. Not tried on a Quest.
 
-**Overlap frames in VR worlds**, in Developer settings, read as each VR session starts.
+**Overlap frames in VR worlds**, in Developer Options, read as each VR session starts. Under it: "Heavy worlds may run
+smoother. Hands and controllers may follow a little later."
 
 ## What it does
 
@@ -26,12 +27,23 @@ as it always does, but hands and nearby things can trail more.
 
 ## With it off
 
-Each frame goes the way it did. `sh tests/overlap/test.sh <patched chromium/src> <patched wolvic>` compares what the
-engine and the shell say to each other with a record made before the change: `today.txt` and `shell-today.txt`. The
-OpenXR part (`DeviceDelegateOpenXR`) has no such record. Its `StartFrame` was split in two with its lines unchanged.
+Each frame goes the way it did. `sh tests/overlap/test.sh <patched chromium/src> <patched wolvic>` compares three
+records made before the change, line for line:
+
+- what the engine says to the shell (`today.txt`);
+- what the shell says to the engine (`shell-today.txt`);
+- what the shell's own OpenXR files ask of a headset (`headset-today.txt`): every wait, begin, position, sync, picture
+  and end, with their arguments. A stand-in headset goes through entering and leaving a world, frames the page skips,
+  hands with no position a refresh ahead, focus lost and back, the headset taken off, being told not to draw, and a
+  page that stops answering.
+
+The frame loop itself (`BrowserWorld`) isn't in it: the tests call its parts in its order.
 
 With it on, the same test runs 10,000 random orders of events, five deliberate faults, and 300 visits with real
 threads under a thread checker.
+
+The stand-in headset also goes through 300 random visits with it on: no frame is begun twice, ended twice or left open,
+and each picture is shown with its own position.
 
 ## Speed tests
 
@@ -39,6 +51,24 @@ threads under a thread checker.
 other, but the next frame's `pageMs` runs during them, so together they can be more than `frameMs`. `pageMs` leaves
 out the wait for the last copy, `askMs` is close to 0, and `waitMs` ends when the picture has been fetched. Compare
 only frame times, frames and refreshes between on and off.
+
+## One evening, off then on
+
+Both runs on the same build. It must have the hands fix (wolvic 0134) too, or a change in the hands can't be told
+from this.
+
+1. Charge the headset, and let it cool. Note the charge.
+2. Menu › Settings › Developer Options: **Overlap frames in VR worlds** off, **Faster drawing in VR worlds** on.
+3. Start VR in the Forge, run its speed test from the place it starts at, and press Send.
+4. Stay a minute: turn your head quickly, wave both hands, grab something.
+5. Leave VR, switch **Overlap frames in VR worlds** on, and charge back to about the same.
+6. Start VR again. The same test from the same place, Send, and the same minute.
+7. Off once more, if there is time: a third run shows how much two equal runs differ.
+
+What decides it: frame times, frames and refreshes from the reports, and by eye whether hands and controllers follow
+late, or anything shakes or jumps. If later hands bother you, it stays off, whatever the figures say.
+
+The reports need the field `overlapFrames` to tell the runs apart. Until BitPulse takes it, note which was which.
 
 ## To check on a Quest
 
