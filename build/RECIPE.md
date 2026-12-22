@@ -158,8 +158,9 @@ sha256sum "$B"
 unzip -p "$B" lib/arm64-v8a/libcontent_native.so | strings | grep -c "BitBrowser window: opened by"   # 1 or more: the new engine is in it
 ```
 
-Since wolvic 0133, test builds compile Wolvic's native code at -O2 (it was -O0,
-on the frame path; 0035 had it before 0044 took it out). Two more options:
+Test builds compile Wolvic's native code at -O0. wolvic 0133 made it -O2 and was
+taken out again: that build crashed at the start on a Quest
+([docs/native-compile-settings.md](../docs/native-compile-settings.md)). Two more options:
 
 - `-PbitbrowserNoLog` leaves the test log out: nothing kept or sent, no engine
   logging to stderr. Use it to measure a world as a visitor would run it.
