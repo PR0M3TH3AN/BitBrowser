@@ -1,0 +1,481 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:27:31 -0500
+Subject: [PATCH] BitBrowser: nothing is fetched from Igalia, heyVR or Mozilla
+ at a start
+
+The list of surroundings and keyboard dictionaries is in the app now; one is
+fetched when it is wanted, as before. The announcements, experiences and heyVR
+lists only filled the old new-tab page. Mozilla's country lookup set the
+region for the list of search engines; the headset's own language does.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/build.gradle                              | 16 +---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  3 -
+ .../igalia/wolvic/browser/SettingsStore.java  | 80 ++++---------------
+ .../wolvic/geolocation/GeolocationWrapper.kt  | 49 ------------
+ .../igalia/wolvic/ui/views/NewTabView.java    |  3 +
+ app/src/main/res/layout/new_tab.xml           | 24 +++++-
+ app/src/main/res/raw/remote_props.json        | 65 +++++++++++++++
+ app/src/main/res/values/non_L10n.xml          |  1 +
+ .../wolvic/utils/BundledPropertiesTest.java   | 46 +++++++++++
+ 9 files changed, 154 insertions(+), 133 deletions(-)
+ delete mode 100644 app/src/common/shared/com/igalia/wolvic/geolocation/GeolocationWrapper.kt
+ create mode 100644 app/src/main/res/raw/remote_props.json
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BundledPropertiesTest.java
+
+diff --git a/app/build.gradle b/app/build.gradle
+index c9f85cf..be62cba 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -146,9 +146,6 @@ android {
+         buildConfigField "Float", "DEFAULT_DENSITY", "1.25f"
+         buildConfigField "Float", "DEFAULT_WINDOW_DISTANCE", "0.0f"
+         buildConfigField "Boolean", "USE_SOUNDPOOL", "true"
+-        buildConfigField 'String', 'ANNOUNCEMENTS_ENDPOINT', '"https://igalia.github.io/wolvic/announcements.json"'
+-        buildConfigField 'String', 'EXPERIENCES_ENDPOINT', '"https://igalia.github.io/wolvic/experiences.json"'
+-        buildConfigField 'String', 'HEYVR_ENDPOINT', '"https://api.heyvr.io/v1/public/global/feed/featured?limit=50"'
+         buildConfigField 'String', 'OTEL_ENDPOINT', '""'
+ 
+         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+@@ -441,7 +438,6 @@ android {
+                     arguments "-DGECKO=ON"
+                 }
+             }
+-            buildConfigField 'String', 'PROPS_ENDPOINT', '"https://igalia.github.io/wolvic/props.json"'
+         }
+ 
+         chromium {
+@@ -453,7 +449,6 @@ android {
+                     arguments "-DCHROMIUM=ON"
+                 }
+             }
+-            buildConfigField 'String', 'PROPS_ENDPOINT', '"https://igalia.github.io/wolvic/props-chromium.json"'
+         }
+ 
+         webkit {
+@@ -716,7 +711,6 @@ dependencies {
+     implementation libs.androidcomponents.feature.top.sites
+     implementation libs.androidcomponents.service.accounts
+     implementation libs.androidcomponents.service.sync.logins
+-    implementation libs.androidcomponents.mozilla.service.location
+     implementation libs.androidcomponents.ui.autocomplete
+     implementation libs.androidcomponents.concept.engine
+     implementation libs.androidcomponents.concept.fetch
+@@ -875,18 +869,10 @@ if (gradle.hasProperty('localProperties.dependencySubstitutions.geckoviewTopsrcd
+ }
+ 
+ // -------------------------------------------------------------------------------------------------
+-// MLS: Read token from local file if it exists
++// Values that differ by platform and store
+ // -------------------------------------------------------------------------------------------------
+ 
+ android.applicationVariants.configureEach { variant ->
+-    try {
+-        def token = new File("${rootDir}/.mls_token").text.trim()
+-        buildConfigField 'String', 'MLS_TOKEN', '"' + token + '"'
+-        println "MLS_TOKEN added from .mls_token file"
+-    } catch (FileNotFoundException ignored) {
+-        buildConfigField 'String', 'MLS_TOKEN', '""'
+-    }
+-
+     def platform = variant.productFlavors.get(0).name
+     def store = variant.productFlavors.get(3).name
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 9eb3696..33a5371 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -69,7 +69,6 @@ import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
+ import com.igalia.wolvic.downloads.BlobDestination;
+ import com.igalia.wolvic.downloads.BlobSave;
+-import com.igalia.wolvic.geolocation.GeolocationWrapper;
+ import com.igalia.wolvic.input.MotionEventGenerator;
+ import com.igalia.wolvic.search.SearchEngineWrapper;
+ import com.igalia.wolvic.speech.SpeechRecognizer;
+@@ -380,8 +379,6 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         getServicesProvider().getConnectivityReceiver().addListener(mConnectivityDelegate);
+ 
+-        GeolocationWrapper.INSTANCE.update(this);
+-
+         initializeSpeechRecognizer();
+ 
+         mPoorPerformanceAllowList = new HashSet<>();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index ee6f5e7..249b511 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -23,7 +23,6 @@ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.VRBrowserApplication;
+ import com.igalia.wolvic.browser.api.WContentBlocking;
+ import com.igalia.wolvic.browser.api.WSessionSettings;
+-import com.igalia.wolvic.browser.engine.EngineProvider;
+ import com.igalia.wolvic.search.CustomSearchEngine;
+ import com.igalia.wolvic.speech.SpeechServices;
+ import com.igalia.wolvic.telemetry.TelemetryService;
+@@ -38,9 +37,7 @@ import com.igalia.wolvic.utils.SystemUtils;
+ import org.json.JSONArray;
+ import org.json.JSONObject;
+ 
+-import java.io.IOException;
+ import java.lang.reflect.Type;
+-import java.nio.charset.StandardCharsets;
+ import java.util.ArrayList;
+ import java.util.HashSet;
+ import java.util.Iterator;
+@@ -48,10 +45,6 @@ import java.util.List;
+ import java.util.Locale;
+ import java.util.Map;
+ import java.util.Set;
+-import java.util.function.Consumer;
+-
+-import mozilla.components.concept.fetch.Request;
+-import mozilla.components.concept.fetch.Response;
+ 
+ public class SettingsStore {
+ 
+@@ -227,69 +220,26 @@ public class SettingsStore {
+                 ViewModelProvider.AndroidViewModelFactory.getInstance(((VRBrowserActivity) context).getApplication()))
+                 .get(SettingsViewModel.class);
+ 
+-        // Setup the stored properties until we get updated ones
+-        String json = mPrefs.getString(mContext.getString(R.string.settings_key_remote_props), null);
++        // BitBrowser (wolvic 0141): nothing is fetched at a start. The surroundings and keyboard
++        // dictionaries to choose from are listed in the app; one is fetched when it is wanted.
++        String json = readBundledProperties();
++        if (json != null && !json.equals(mPrefs.getString(mContext.getString(R.string.settings_key_remote_props), null))) {
++            setRemoteProperties(json);
++        }
+         mSettingsViewModel.setProps(json);
+-
+-        String announcementsJson = mPrefs.getString(mContext.getString(R.string.settings_key_remote_announcements), null);
+-        mSettingsViewModel.setAnnouncements(announcementsJson);
+-
+-        String experiencesJson = mPrefs.getString(mContext.getString(R.string.settings_key_remote_experiences), null);
+-        mSettingsViewModel.setExperiences(experiencesJson);
+-
+-        String heyVRJson = mPrefs.getString(mContext.getString(R.string.settings_key_heyvr_experiences), null);
+-        mSettingsViewModel.setHeyVRExperiences(heyVRJson);
++        // What earlier builds had fetched for the old new-tab page.
++        mPrefs.edit().remove(mContext.getString(R.string.settings_key_remote_announcements))
++                .remove(mContext.getString(R.string.settings_key_remote_experiences))
++                .remove(mContext.getString(R.string.settings_key_heyvr_experiences)).apply();
+ 
+         mSettingsViewModel.refresh();
+-
+-        updateRemoteContent(BuildConfig.PROPS_ENDPOINT,
+-                R.string.settings_key_remote_props,
+-                mSettingsViewModel::setProps);
+-        updateRemoteContent(BuildConfig.ANNOUNCEMENTS_ENDPOINT,
+-                R.string.settings_key_remote_announcements,
+-                mSettingsViewModel::setAnnouncements);
+-        updateRemoteContent(BuildConfig.EXPERIENCES_ENDPOINT,
+-                R.string.settings_key_remote_experiences,
+-                mSettingsViewModel::setExperiences);
+-        updateRemoteContent(BuildConfig.HEYVR_ENDPOINT,
+-                R.string.settings_key_heyvr_experiences,
+-                mSettingsViewModel::setHeyVRExperiences);
+     }
+ 
+-    /**
+-     * Synchronizes the remote properties with the settings storage and notifies the model.
+-     * Any consumer listening to the SettingsViewModel will get notified of the properties updates.
+-     */
+-    private void updateRemoteContent(String endpoint, int prefsKey, Consumer<String> onContentAvailable) {
+-        ((VRBrowserApplication) mContext.getApplicationContext()).getExecutors().backgroundThread().post(() -> {
+-            Request request = new Request(
+-                    endpoint,
+-                    Request.Method.GET,
+-                    null,
+-                    null,
+-                    null,
+-                    null,
+-                    Request.Redirect.FOLLOW,
+-                    Request.CookiePolicy.INCLUDE,
+-                    false,
+-                    false,
+-                    false
+-            );
+-
+-            try {
+-                Response response = EngineProvider.INSTANCE.getDefaultClient(mContext).fetch(request);
+-                if (response.getStatus() == 200) {
+-                    String json = response.getBody().string(StandardCharsets.UTF_8);
+-                    SharedPreferences.Editor editor = mPrefs.edit();
+-                    editor.putString(mContext.getString(prefsKey), json);
+-                    editor.apply();
+-                    // Once the JSON content has been received, execute the callback.
+-                    onContentAvailable.accept(json);
+-                }
+-            } catch (IOException e) {
+-                Log.d(LOGTAG, "Remote data fetch error for " + endpoint + ": " + e.getLocalizedMessage());
+-            }
+-        });
++    private @Nullable String readBundledProperties() {
++        try (java.util.Scanner in = new java.util.Scanner(
++                mContext.getResources().openRawResource(R.raw.remote_props), "UTF-8").useDelimiter("\\A")) {
++            return in.hasNext() ? in.next() : null;
++        }
+     }
+ 
+     public Set<String> getDismissedAnnouncementIds() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/geolocation/GeolocationWrapper.kt b/app/src/common/shared/com/igalia/wolvic/geolocation/GeolocationWrapper.kt
+deleted file mode 100644
+index fc27ecc..0000000
+--- a/app/src/common/shared/com/igalia/wolvic/geolocation/GeolocationWrapper.kt
++++ /dev/null
+@@ -1,49 +0,0 @@
+-package com.igalia.wolvic.geolocation
+-
+-import android.content.Context
+-import android.util.Log
+-import com.igalia.wolvic.browser.SettingsStore
+-import com.igalia.wolvic.browser.engine.EngineProvider
+-import com.igalia.wolvic.utils.SystemUtils
+-import kotlinx.coroutines.CoroutineScope
+-import kotlinx.coroutines.Dispatchers
+-import kotlinx.coroutines.GlobalScope
+-import kotlinx.coroutines.future.future
+-import kotlinx.coroutines.launch
+-import mozilla.components.service.location.LocationService
+-import mozilla.components.service.location.MozillaLocationService
+-import java.net.SocketTimeoutException
+-import java.util.concurrent.CompletableFuture
+-
+-object GeolocationWrapper {
+-    private val LOGTAG = SystemUtils.createLogtag(GeolocationWrapper::class.java)
+-
+-    fun update(context: Context) {
+-        val locationService = MozillaLocationService(
+-                context,
+-                EngineProvider.getDefaultClient(context),
+-                com.igalia.wolvic.BuildConfig.MLS_TOKEN
+-        )
+-        CoroutineScope(Dispatchers.IO).launch {
+-            try {
+-                locationService.fetchRegion(true)?.run {
+-                    val data: GeolocationData = GeolocationData.create(countryCode, countryName)
+-                    SettingsStore.getInstance(context).geolocationData = data.toString()
+-                }
+-            } catch (e: SocketTimeoutException) {
+-                Log.w(LOGTAG, "The Mozilla Location Service (MLS) is not available.")
+-            }
+-        }
+-    }
+-
+-    fun get(context: Context): CompletableFuture<LocationService.Region?> =
+-        GlobalScope.future {
+-            val locationService = MozillaLocationService(
+-                    context,
+-                    EngineProvider.getDefaultClient(context),
+-                    com.igalia.wolvic.BuildConfig.MLS_TOKEN
+-            )
+-            locationService.fetchRegion(false)
+-        }
+-
+-}
+\ No newline at end of file
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
+index 432bd99..011e465 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/NewTabView.java
+@@ -21,6 +21,7 @@ import com.igalia.wolvic.databinding.NewTabBinding;
+ import com.igalia.wolvic.ui.adapters.AnnouncementsAdapter;
+ import com.igalia.wolvic.ui.adapters.ExperiencesAdapter;
+ import com.igalia.wolvic.ui.adapters.TopSitesAdapterImpl;
++import com.igalia.wolvic.search.SearchEngineWrapperKt;
+ import com.igalia.wolvic.ui.viewmodel.SettingsViewModel;
+ import com.igalia.wolvic.utils.Announcement;
+ import com.igalia.wolvic.utils.SystemUtils;
+@@ -73,6 +74,8 @@ public class NewTabView extends FrameLayout {
+             mAnnouncementsAdapter.updateAnnouncements(remoteAnnouncements);
+         });
+ 
++        mBinding.cyberspace.setOnClickListener(v -> openUrl(SearchEngineWrapperKt.BITBROWSER_CYBERSPACE_HOME));
++
+         // Top sites
+         mTopSitesAdapter = new TopSitesAdapterImpl();
+         mTopSitesAdapter.setClickListener(mTopSitesClickListener);
+diff --git a/app/src/main/res/layout/new_tab.xml b/app/src/main/res/layout/new_tab.xml
+index 607aa60..f1c426a 100644
+--- a/app/src/main/res/layout/new_tab.xml
++++ b/app/src/main/res/layout/new_tab.xml
+@@ -74,6 +74,28 @@
+                 tools:itemCount="2"
+                 tools:listitem="@layout/announcement_item" />
+ 
++            <!-- BitBrowser: where Wolvic had its own news -->
++
++            <TextView
++                android:id="@+id/cyberspace"
++                android:layout_width="@dimen/announcement_item_header_width"
++                android:layout_height="64dp"
++                android:layout_marginTop="32dp"
++                android:background="@drawable/bb_settings_button"
++                android:clickable="true"
++                android:drawablePadding="16dp"
++                android:focusable="true"
++                android:gravity="center_vertical"
++                android:paddingStart="24dp"
++                android:paddingEnd="24dp"
++                android:text="@string/bitbrowser_cyberspace"
++                android:textColor="@color/fog"
++                android:textSize="18sp"
++                android:drawableStart="@drawable/bb_globe"
++                app:layout_constraintEnd_toEndOf="parent"
++                app:layout_constraintStart_toStartOf="parent"
++                app:layout_constraintTop_toBottomOf="@id/announcements_list" />
++
+             <!-- Top sites -->
+ 
+             <com.igalia.wolvic.ui.views.ExpandedRecyclerView
+@@ -92,7 +114,7 @@
+                 app:layoutManager="com.igalia.wolvic.ui.views.NonScrollingGridLayoutManager"
+                 app:layout_constraintEnd_toEndOf="parent"
+                 app:layout_constraintStart_toStartOf="parent"
+-                app:layout_constraintTop_toBottomOf="@id/announcements_list"
++                app:layout_constraintTop_toBottomOf="@id/cyberspace"
+                 app:spanCount="6"
+                 tools:itemCount="12"
+                 tools:listitem="@layout/top_sites_item" />
+diff --git a/app/src/main/res/raw/remote_props.json b/app/src/main/res/raw/remote_props.json
+new file mode 100644
+index 0000000..e2dafd4
+--- /dev/null
++++ b/app/src/main/res/raw/remote_props.json
+@@ -0,0 +1,65 @@
++{
++  "1.5": {
++    "whatsNewUrl": "https://browser.bitblocks.network/",
++    "environments": [
++      {"value": "spring", "title": "Spring", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/spring/spring.png", "payload": "https://igalia.github.io/wolvic-3D-environments/spring/spring.zip"},
++      {"value": "aarfontein", "title": "Aarfontein Dawn by Jarod Guest, Greg Zaal (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/aarfontein/aarfontein.png", "payload": "https://igalia.github.io/wolvic-3D-environments/aarfontein/aarfontein.zip", "source": "https://polyhaven.com/a/aarfontein_dawn"},
++      {"value": "glasshouse", "title": "Glasshouse Sunset by Jarod Guest, Greg Zaal (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/glasshouse/glasshouse.png", "payload": "https://igalia.github.io/wolvic-3D-environments/glasshouse/glasshouse.zip", "source": "https://polyhaven.com/a/glasshouse_sunset"},
++      {"value": "animesky", "title": "Anime Sky by Paul (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/animesky/animesky.png", "payload": "https://igalia.github.io/wolvic-3D-environments/animesky/animesky.zip"},
++      {"value": "futuristiccity", "title": "Futuristic City by Paul (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/futuristiccity/futuristiccity.png", "payload": "https://igalia.github.io/wolvic-3D-environments/futuristiccity/futuristiccity.zip"},
++      {"value": "desolation", "title": "Valley of Desolation by Dario Barresi (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/desolation/desolation.png", "payload": "https://igalia.github.io/wolvic-3D-environments/desolation/desolation.zip", "source": "https://polyhaven.com/a/valley_of_desolation"},
++      {"value": "venicesunset", "title": "Venice Sunset by Greg Zaal (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/venicesunset/venicesunset.png", "payload": "https://igalia.github.io/wolvic-3D-environments/venicesunset/venicesunset.zip", "source": "https://polyhaven.com/a/venice_sunset"},
++      {"value": "hillyterrain", "title": "Hilly Terrain by Sergej Majboroda (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/hillyterrain/hillyterrain.png", "payload": "https://igalia.github.io/wolvic-3D-environments/hillyterrain/hillyterrain.zip", "source": "https://polyhaven.com/a/hilly_terrain_01"},
++      {"value": "goegap", "title": "Goegap by Greg Zaal (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/goegap/goegap.png", "payload": "https://igalia.github.io/wolvic-3D-environments/goegap/goegap.zip", "source": "https://polyhaven.com/a/goegap"},
++      {"value": "cannon", "title": "Cannon by Greg Zaal (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/cannon/cannon.png", "payload": "https://igalia.github.io/wolvic-3D-environments/cannon/cannon.zip", "source": "https://polyhaven.com/a/cannon"},
++      {"value": "dikhololonight", "title": "Dikhololo Night by Greg Zaal (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/dikhololonight/dikhololonight.png", "payload": "https://igalia.github.io/wolvic-3D-environments/dikhololonight/dikhololonight.zip", "source": "https://polyhaven.com/a/dikhololo_night"},
++      {"value": "eveningroad", "title": "Rural Evening Road by Alexander Scholten (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/eveningroad/eveningroad.png", "payload": "https://igalia.github.io/wolvic-3D-environments/eveningroad/eveningroad.zip", "source": "https://polyhaven.com/a/rural_evening_road"},
++      {"value": "malibuoverlook", "title": "Malibu Overlook by MozillaHubs (CC BY-NC-SA)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/malibuoverlook/malibuoverlook.png", "payload": "https://igalia.github.io/wolvic-3D-environments/malibuoverlook/malibuoverlook.zip", "source": "https://sketchfab.com/3d-models/sky-pano-malibu-overlook-8ef3cf8d717d4598a661e41fc2a7097f"},
++      {"value": "snowycabin", "title": "Snowy Cabin by Paul (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/snowycabin/snowycabin.png", "payload": "https://igalia.github.io/wolvic-3D-environments/snowycabin/snowycabin.zip", "source": "https://sketchfab.com/3d-models/free-skybox-snowy-cabin-c672c14f6aa64af89b1f52d6d1ac8b24"},
++      {"value": "nebula", "title": "Nebula by Jungle Jim (CC-BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/nebula/nebula.png", "payload": "https://igalia.github.io/wolvic-3D-environments/nebula/nebula.zip", "source": "https://sketchfab.com/3d-models/nebula-skybox-16k-0d1e380993a842e6a0111f09c5cb6bdc"},
++      {"value": "lilienstein", "title": "Lilienstein by Andreas Mischok (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/lilienstein/lilienstein.png", "payload": "https://igalia.github.io/wolvic-3D-environments/lilienstein/lilienstein.zip", "source": "https://polyhaven.com/a/lilienstein"},
++      {"value": "goldengatehills", "title": "Golden Gate Hills by Dimitrios Savva, Jarod Guest (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/goldengatehills/goldengatehills.png", "payload": "https://igalia.github.io/wolvic-3D-environments/goldengatehills/goldengatehills.zip", "source": "https://polyhaven.com/a/golden_gate_hills"},
++      {"value": "navagio", "title": "Navagio by H. Raab (CC BY-NC-ND)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/navagio/navagio.png", "payload": "https://igalia.github.io/wolvic-3D-environments/navagio/navagio.zip", "source": "https://www.flickr.com/photos/herbraab/53760633242/"},
++      {"value": "lakeside", "title": "Lakeside Night by Greg Zaal, Jarod Guest (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/lakeside/lakeside.png", "payload": "https://igalia.github.io/wolvic-3D-environments/lakeside/lakeside.zip", "source": "https://polyhaven.com/a/lakeside_night"},
++      {"value": "myzithres", "title": "Myzithres Rocks by H. Raab (CC BY-NC-ND)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/myzithres/myzithres.png", "payload": "https://igalia.github.io/wolvic-3D-environments/myzithres/myzithres.zip", "source": "https://www.flickr.com/photos/herbraab/53768758722/"},
++      {"value": "arkongel", "title": "Kleiner Ankogel by H. Raab (CC BY-NC-ND)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/arkongel/arkongel.png", "payload": "https://igalia.github.io/wolvic-3D-environments/arkongel/arkongel.zip", "source": "https://www.flickr.com/photos/herbraab/53864577512/"},
++      {"value": "kaiwi", "title": "Ka'iwi Coast by Kaleomokuokanalu Chock (CC BY-NC-SA)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/kaiwi/kaiwi.png", "payload": "https://igalia.github.io/wolvic-3D-environments/kaiwi/kaiwi.zip", "source": "https://www.flickr.com/photos/kanalu/31192933158/"},
++      {"value": "valleyoffire", "title": "Valley of Fire State Park by Bob Cass (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/valleyoffire/valleyoffire.png", "payload": "https://igalia.github.io/wolvic-3D-environments/valleyoffire/valleyoffire.zip", "source": "https://www.flickr.com/photos/54144402@N03/31271410664"},
++      {"value": "lobos", "title": "Lobos, Fuerteventura by Simon Waldherr (CC BY-NC-SA)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/lobos/lobos.png", "payload": "https://igalia.github.io/wolvic-3D-environments/lobos/lobos.zip", "source": "https://www.flickr.com/photos/simonwaldherr/51638698181/"},
++      {"value": "nostalgiablue", "title": "Colors of Nostalgia (Blue) by Duncan Rawlinson (CC BY-NC)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/nostalgiablue/nostalgiablue.png", "payload": "https://igalia.github.io/wolvic-3D-environments/nostalgiablue/nostalgiablue.zip", "source": "https://www.flickr.com/photos/thelastminute/52426821655/"},
++      {"value": "nostalgiaorange", "title": "Colors of Nostalgia (Orange) by Duncan Rawlinson (CC BY-NC)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/nostalgiaorange/nostalgiaorange.png", "payload": "https://igalia.github.io/wolvic-3D-environments/nostalgiaorange/nostalgiaorange.zip", "source": "https://www.flickr.com/photos/thelastminute/52425863182"},
++      {"value": "fantasylandscape3", "title": "Fantasy Landscape 3 by Giimann (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/fantasylandscape3/fantasylandscape3.png", "payload": "https://igalia.github.io/wolvic-3D-environments/fantasylandscape3/fantasylandscape3.zip", "source": "https://sketchfab.com/3d-models/fantasy-landscape-3-ded6e2bb0cfd4ef785b81fed2178c2fd"},
++      {"value": "goatrock", "title": "Goat Rock State Beach by Bob Dass (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/goatrock/goatrock.png", "payload": "https://igalia.github.io/wolvic-3D-environments/goatrock/goatrock.zip", "source": "https://www.flickr.com/photos/54144402@N03/49263489461/"},
++      {"value": "kinderdijk", "title": "Kinderdijk by Aldo Hoeben (CC BY-NC)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/kinderdijk/kinderdijk.png", "payload": "https://igalia.github.io/wolvic-3D-environments/kinderdijk/kinderdijk.zip", "source": "https://flickr.com/photos/aldo/4584265973/"},
++      {"value": "wadakura", "title": "Wadakura fountain park by heiwa4126 (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/wadakura/wadakura.png", "payload": "https://igalia.github.io/wolvic-3D-environments/wadakura/wadakura.zip", "source": "https://www.flickr.com/photos/heiwa4126/4231022562/"},
++      {"value": "notredameparis", "title": "Notre-Dame de Paris by Alexandre Duret-Lutz (CC BY-SA)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/notredameparis/notredameparis.png", "payload": "https://igalia.github.io/wolvic-3D-environments/notredameparis/notredameparis.zip", "source": "https://www.flickr.com/photos/gadl/403173357/"},
++      {"value": "japanesegarden", "title": "Japanese Garden by Masakazu Matsumoto (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/japanesegarden/japanesegarden.png", "payload": "https://igalia.github.io/wolvic-3D-environments/japanesegarden/japanesegarden.zip", "source": "https://www.flickr.com/photos/vitroids/48868845128/"},
++      {"value": "doublearch", "title": "Double Arch by Masakazu Matsumoto (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/doublearch/doublearch.png", "payload": "https://igalia.github.io/wolvic-3D-environments/doublearch/doublearch.zip", "source": "https://www.flickr.com/photos/vitroids/48822338172/"},
++      {"value": "ploumanach", "title": "Ploumanac'h by Alexandre Duret-Lutz (CC BY-NC-SA)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/ploumanach/ploumanach.png", "payload": "https://igalia.github.io/wolvic-3D-environments/ploumanach/ploumanach.zip", "source": "https://www.flickr.com/photos/gadl/22026335904/"},
++      {"value": "tullinge", "title": "Tullinge by Simon Inns (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/tullinge/tullinge.png", "payload": "https://igalia.github.io/wolvic-3D-environments/tullinge/tullinge.zip", "source": "https://www.flickr.com/photos/simoninns/24120710880/"},
++      {"value": "meadow", "title": "Meadow by Sergej Majboroda (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/meadow/meadow.png", "payload": "https://igalia.github.io/wolvic-3D-environments/meadow/meadow.zip"},
++      {"value": "abovetheclouds", "title": "Above The Clouds by Paul (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/abovetheclouds/abovetheclouds.png", "payload": "https://igalia.github.io/wolvic-3D-environments/abovetheclouds/abovetheclouds.zip"},
++      {"value": "milkyway2020", "title": "Milky Way (2020) by NASA", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/milkyway2020/milkyway2020.png", "payload": "https://igalia.github.io/wolvic-3D-environments/milkyway2020/milkyway2020.zip"},
++      {"value": "autumnforest", "title": "Autumn Forest by Paul (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/autumnforest/autumnforest.png", "payload": "https://igalia.github.io/wolvic-3D-environments/autumnforest/autumnforest.zip"},
++      {"value": "basicsky", "title": "Basic Sky by Paul (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/basicsky/basicsky.png", "payload": "https://igalia.github.io/wolvic-3D-environments/basicsky/basicsky.zip"},
++      {"value": "bcnrooftop", "title": "Barcelona Rooftops by MozillaHubs (CC BY-NC-SA)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/bcnrooftop/bcnrooftop.png", "payload": "https://igalia.github.io/wolvic-3D-environments/bcnrooftop/bcnrooftop.zip"},
++      {"value": "nightforest", "title": "Night Forest With Aurora Sky by Architecture_Interior (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/nightforest/nightforest.png", "payload": "https://igalia.github.io/wolvic-3D-environments/nightforest/nightforest.zip"},
++      {"value": "pretville_cinema", "title": "Pretville Cinema by D. Savva and J. Guest (CC0)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/pretvillecinema/pretvillecinema.png", "payload": "https://igalia.github.io/wolvic-3D-environments/pretvillecinema/pretvillecinema.zip"},
++      {"value": "winternight", "title": "Winter Night by Paul (CC BY)", "thumbnail": "https://igalia.github.io/wolvic-3D-environments/winternight/winternight.png", "payload": "https://igalia.github.io/wolvic-3D-environments/winternight/winternight.zip"}
++    ],
++    "dictionaries": [
++      {"lang": "da_DK", "payload": "https://igalia.github.io/wolvic/dics/da_wordlist.db"},
++      {"lang": "es", "payload": "https://igalia.github.io/wolvic/dics/es_wordlist.db"},
++      {"lang": "it", "payload": "https://igalia.github.io/wolvic/dics/it_wordlist.db"},
++      {"lang": "pl_PL", "payload": "https://igalia.github.io/wolvic/dics/pl_wordlist.db"},
++      {"lang": "de", "payload": "https://igalia.github.io/wolvic/dics/de_wordlist.db"},
++      {"lang": "fi_FI", "payload": "https://igalia.github.io/wolvic/dics/fi_wordlist.db"},
++      {"lang": "nb_NO", "payload": "https://igalia.github.io/wolvic/dics/nb_wordlist.db"},
++      {"lang": "ru_RU", "payload": "https://igalia.github.io/wolvic/dics/ru_wordlist.db"},
++      {"lang": "fr", "payload": "https://igalia.github.io/wolvic/dics/fr_wordlist.db"},
++      {"lang": "nl_NL", "payload": "https://igalia.github.io/wolvic/dics/nl_wordlist.db"},
++      {"lang": "en", "payload": "https://igalia.github.io/wolvic/dics/en_wordlist.db"},
++      {"lang": "sv_SE", "payload": "https://igalia.github.io/wolvic/dics/sv_wordlist.db"}
++    ]
++  }
++}
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index a303835..74dd4a3 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -240,6 +240,7 @@
+     <string name="keyboard_nl_NL_popup_i" translatable="false">ìíiïîįī</string>
+ 
+     <!-- Homepage link -->
++    <string name="bitbrowser_cyberspace" translatable="false">Cyberspace</string>
+     <string name="home_page_url" translatable="false">https://wolvic.com/</string>
+ 
+     <!-- Settings Survey link -->
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BundledPropertiesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BundledPropertiesTest.java
+new file mode 100644
+index 0000000..f1779f4
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BundledPropertiesTest.java
+@@ -0,0 +1,46 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertTrue;
++
++import com.google.gson.Gson;
++import com.google.gson.reflect.TypeToken;
++
++import org.junit.Test;
++
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++import java.util.Arrays;
++import java.util.HashSet;
++import java.util.Map;
++import java.util.Set;
++
++/** The surroundings and dictionaries that BitBrowser used to fetch the list of at every start. */
++public class BundledPropertiesTest {
++    @Test public void everySurroundingAndDictionaryIsListedInTheApp() throws Exception {
++        Path file = Paths.get("src/main/res/raw/remote_props.json");
++        String json = new String(Files.readAllBytes(Files.exists(file) ? file : Paths.get("app").resolve(file)));
++        Map<String, RemoteProperties> all = new Gson().fromJson(json, new TypeToken<Map<String, RemoteProperties>>() {}.getType());
++        assertEquals(1, all.size());
++        RemoteProperties list = all.get("1.5");
++        assertNotNull(list.getWhatsNewUrl());
++        assertEquals(44, list.getEnvironments().length);
++        Set<String> names = new HashSet<>();
++        for (Environment one : list.getEnvironments()) {
++            assertTrue(one.getValue(), names.add(one.getValue()));
++            assertTrue(one.getTitle(), !one.getTitle().trim().isEmpty());
++            assertTrue(one.getThumbnail(), one.getThumbnail().startsWith("https://"));
++            assertTrue(one.getPayload(), one.getPayload().startsWith("https://") && one.getPayload().endsWith(".zip"));
++        }
++        Set<String> languages = new HashSet<>();
++        for (Dictionary one : list.getDictionaries()) {
++            languages.add(one.getLang());
++            assertTrue(one.getPayload(), one.getPayload().startsWith("https://"));
++        }
++        assertEquals(new HashSet<>(Arrays.asList("da_DK", "es", "it", "pl_PL", "de", "fi_FI", "nb_NO", "ru_RU", "fr", "nl_NL",
++                "en", "sv_SE")), languages);
++    }
++}
+-- 
+2.43.0
+
