@@ -39,6 +39,15 @@ ${CXX:-g++} $flags2 ${SHELL_DEFS--DOVERLAP_KNOWN} -include cstring "$here/ShellT
 "$out/shelltest" > "$out/shell.txt"
 diff "$here/shell-today.txt" "$out/shell.txt" > "$out/diff.txt" || { head -20 "$out/diff.txt"; echo "FAIL switched off, the shell's hand-off has changed"; exit 1; }
 echo "ok   switched off, the shell's hand-off is today's ($(wc -l < "$out/shell.txt") lines)"
+"$out/shelltest" stamps | grep -v '^the app hears\|^wait' > "$out/stamps.txt" || true
+grep -q '^ok' "$out/stamps.txt" || { cat "$out/stamps.txt"; echo "FAIL the shell's stamps"; exit 1; }
+cat "$out/stamps.txt"
+for side in "$src/wolvic/browser/vr" "$cpp"; do
+  ${CXX:-g++} -std=c++17 -w -D__ANDROID__ -DCHROMIUM=1 -I "$side" "$here/LayoutTest.cpp" -o "$out/layout"
+  "$out/layout" > "$out/layout-$(echo "$side" | cksum | cut -d' ' -f1).txt"
+done
+[ "$(cat "$out"/layout-*.txt | sort | uniq -u | wc -l)" = 0 ] || { echo "FAIL the engine and the shell lay the shared memory out differently"; exit 1; }
+echo "ok   both sides lay the shared memory out the same"
 # 4. The shell's OpenXR files against a stand-in headset (HeadsetTest.cpp).
 xr="$shell/app/src/openxr/cpp"
 openxr=${OPENXR_INCLUDE:-$(find "${GRADLE_USER_HOME:-$HOME/.gradle}/caches" -path '*openxr_loader*/include/openxr/openxr.h' 2>/dev/null | head -1 | sed 's,/openxr/openxr.h$,,')}

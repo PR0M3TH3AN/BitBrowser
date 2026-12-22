@@ -89,6 +89,19 @@ the headset's own pacing: read it beside `gpuMs`. Long, with `gpuMs` near the fr
 time, the graphics chip is behind; long with `gpuMs` well under it, it is the
 hand-off.
 
+What `waitMs` is made of goes to the log as each part of a test ends, as one line, "BitBrowser wakes" (chromium 0052,
+wolvic 0139). It is in no report. Middle and 95th percentile in ms, today's way only, not overlapped frames:
+
+- **shell wakes**: from the frame being offered to the headset side running again. Only frames it was already
+  waiting for.
+- **headset's wait**: from there to `xrWaitFrame` letting it go on. The same frames.
+- **position sent**: from there to the next position going out.
+- **engine wakes**: from there to the engine's thread having it.
+- **both wakes**: the first and the fourth together, frame by frame. A frame the shell wasn't waiting for counts its
+  fourth alone.
+
+Late wake-ups are worth acting on from about 2 ms in both together, and not under 1 ms.
+
 **`vr`**, from `"end"` only, the middle reading: `hz`, the rate the headset itself says
 it is running for (the 72 in its line's `FPS=69/72`), not what BitBrowser asked for;
 `foveationLevel`, the headset's own level, 0 for none, not a percentage; `cpuLevel`

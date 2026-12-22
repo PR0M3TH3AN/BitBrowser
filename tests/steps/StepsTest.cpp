@@ -1,4 +1,5 @@
 #include "wolvic/browser/vr/wvr_frame_steps.h"
+#include "base/logging.h"
 #include <algorithm>
 #include <vector>
 #include <cstdio>
@@ -103,11 +104,52 @@ void TimesOverlappedFramesByTheirNumber() {
                     "\"commandsMs\":[200,200],\"copyMs\":[100,100],\"askMs\":[0,0],\"waitMs\":[600,600]}");
 }
 
+// The shell's stamps for the frame that Frame(at) offered at `at` + 5800 and saw taken 6000 later.
+void Stamps(int at, int woke, int paced, int sent) {
+  auto ns = [at](int us) { return us ? (1000000LL + at + 5800 + us) * 1000 : 0; };
+  WvrFrameSteps::ShellStamps(ns(woke), ns(paced), ns(sent));
+}
+
+void SaysHowLongEachSideTookToWake() {
+  WvrFrameSteps::Start();
+  // Two in three the shell was waiting for: it woke 0.7 ms late. The engine always wakes 0.5 late.
+  for (int i = 0; i <= 90; ++i) {
+    Frame(i * 13900);
+    Stamps(i * 13900, i % 3 ? 700 : 0, 5000, 5500);
+  }
+  CHECK_THAT(WvrFrameSteps::Stop());
+  CHECK_THAT(g_logged == "BitBrowser wakes, ms (middle/95th): 91 frames, the shell waiting for 60; "
+                         "shell wakes 0.7/0.7; headset's wait 4.3/4.3; position sent 0.5/0.5; "
+                         "engine wakes 0.5/0.5; both wakes 1.2/1.2");
+}
+
+// Another frame's stamps, none at all, or a test the shell doesn't know of: nothing is said.
+void LeavesOutStampsThatDoNotFit() {
+  g_logged.clear();
+  WvrFrameSteps::Start();
+  for (int i = 0; i < 100; ++i) {
+    Frame(i * 13900);
+    switch (i % 5) {
+      case 0: Stamps(i * 13900, -300, 5000, 5500); break;   // Woke before the offer.
+      case 1: Stamps(i * 13900, 700, 600, 5500); break;     // The headset let go before that.
+      case 2: Stamps(i * 13900, 700, 5000, 4900); break;    // Sent before that.
+      case 3: Stamps(i * 13900, 700, 5000, 6100); break;    // Sent after it was taken.
+      case 4: WvrFrameSteps::ShellStamps(0, 0, 0); break;
+    }
+  }
+  CHECK_THAT(WvrFrameSteps::Stop());
+  CHECK_THAT(g_logged.empty());
+  for (int i = 0; i < 50; ++i) Stamps(i * 13900, 700, 5000, 5500);  // No test running.
+  CHECK_THAT(!WvrFrameSteps::Stop() && g_logged.empty());
+}
+
 int main() {
+  SaysHowLongEachSideTookToWake();
+  LeavesOutStampsThatDoNotFit();
   TimesOverlappedFramesByTheirNumber();
   APartTooShortStillEnds();
   SaysEachStep();
   SaysNothingFromTooFewOrOnceStopped();
   LeavesOutFramesThePageDidNotDraw();
-  std::puts("step times: 5 checks pass");
+  std::puts("step times: 7 checks pass");
 }

@@ -6,6 +6,7 @@
 #include <random>
 
 #include "ExternalVR.h"
+#include "WakeStamps.h"
 #include "VRBrowser.h"
 #include "moz_external_vr.h"
 #include "vrb/Node.h"
@@ -89,7 +90,52 @@ static std::vector<Controller> Hands(int aRound) {
   return all;
 }
 
-int main() {
+// The stamps the engine works the wake-ups out from (WakeStamps.h).
+static int Stamps() {
+  ExternalVRPtr vr = ExternalVR::Create();
+  shared = nullptr;  // Nothing written down.
+  auto* memory = vr->GetSharedData();
+  auto& said = memory->geckoState;
+  auto& layer = said.layerState[0].layer_stereo_immersive;
+  engine = [&] { layer.frameId++; };
+  said.presentationActive = true;
+  vr->PullBrowserState();
+  vr->SetCompositorEnabled(false);
+  // One round; `early`: the page's frame is there before the shell looks.
+  auto round = [&](bool early) {
+    if (early) engine();
+    const bool got = vr->WaitFrameResult(false);
+    WakeStamps::Paced();
+    vr->PushFramePoses(vrb::Matrix::Identity(), {}, 0);
+    return got;
+  };
+  const auto& state = memory->state;
+  auto wrong = [](const char* aWhat) {
+    std::printf("FAIL stamps: %s\n", aWhat);
+    return 1;
+  };
+  round(true);
+  if (!round(false)) return wrong("no frame");
+  if (state.frameWokeAt || state.framePacedAt || state.frameSentAt) return wrong("some without a test");
+  PositionAge::Get().Start();
+  const int64_t before = WakeStamps::Now();
+  if (!round(false)) return wrong("no frame");
+  if (state.frameWokeAt < before || state.framePacedAt < state.frameWokeAt || state.frameSentAt < state.framePacedAt ||
+      WakeStamps::Now() < state.frameSentAt) return wrong("out of order");
+  if (!round(true) || state.frameWokeAt || !state.framePacedAt || !state.frameSentAt) return wrong("a wake without a wait");
+  round(false);
+  asleep = 1;
+  if (round(false) || state.frameWokeAt) return wrong("a wake after waiting in vain");
+  int32_t a, b, c;
+  PositionAge::Get().Stop(a, b, c);
+  round(false);
+  if (state.frameWokeAt || state.framePacedAt || state.frameSentAt) return wrong("some after the test");
+  std::puts("ok   the shell's stamps: in order, no wake without a wait, none outside a test");
+  return 0;
+}
+
+int main(int argc, char**) {
+  if (argc > 1) return Stamps();
   ExternalVRPtr vr = ExternalVR::Create();
   shared = vr->GetSharedData();
   auto& said = shared->geckoState;
