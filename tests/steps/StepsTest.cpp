@@ -39,7 +39,7 @@ void SaysEachStep() {
   }
   const auto got = WvrFrameSteps::Stop();
   CHECK_THAT(got == "{\"frames\":100,\"frameMs\":[1390,1890],\"pageMs\":[400,900],"
-                    "\"commandsMs\":[100,100],\"copyMs\":[50,50],\"askMs\":[30,30],\"waitMs\":[600,600],\"wakesMs\":null}");
+                    "\"commandsMs\":[100,100],\"copyMs\":[50,50],\"askMs\":[30,30],\"waitMs\":[600,600],\"wakesMs\":null,\"paceMs\":null}");
 }
 
 void SaysNothingFromTooFewOrOnceStopped() {
@@ -101,7 +101,7 @@ void TimesOverlappedFramesByTheirNumber() {
   }
   const auto got = WvrFrameSteps::Stop();
   CHECK_THAT(got == "{\"frames\":80,\"frameMs\":[1500,1500],\"pageMs\":[1200,1200],"
-                    "\"commandsMs\":[200,200],\"copyMs\":[100,100],\"askMs\":[0,0],\"waitMs\":[600,600],\"wakesMs\":null}");
+                    "\"commandsMs\":[200,200],\"copyMs\":[100,100],\"askMs\":[0,0],\"waitMs\":[600,600],\"wakesMs\":null,\"paceMs\":null}");
 }
 
 // The shell's stamps for the frame that Frame(at) offered at `at` + 5800 and saw taken 6000 later.
@@ -118,7 +118,7 @@ void SaysHowLongEachSideTookToWake() {
     Stamps(i * 13900, i % 3 ? 700 : 0, 1000, 5000, 5500);
   }
   const auto got = WvrFrameSteps::Stop();
-  CHECK_THAT(got && got->ends_with(",\"wakesMs\":[120,120]}"));
+  CHECK_THAT(got && got->ends_with(",\"wakesMs\":[120,120],\"paceMs\":[400,400]}"));
   CHECK_THAT(g_logged == "BitBrowser wakes, ms (middle/95th): 91 frames, the shell waiting for 60; "
                          "shell wakes 0.7/0.7; until the headset's wait 0.3/1; headset's wait 4/4; position sent 0.5/0.5; "
                          "engine wakes 0.5/0.5; both wakes 1.2/1.2");
@@ -140,7 +140,7 @@ void LeavesOutStampsThatDoNotFit() {
     }
   }
   const auto got = WvrFrameSteps::Stop();
-  CHECK_THAT(got && got->ends_with(",\"wakesMs\":null}"));
+  CHECK_THAT(got && got->ends_with(",\"wakesMs\":null,\"paceMs\":null}"));
   CHECK_THAT(g_logged.empty());
   for (int i = 0; i < 50; ++i) Stamps(i * 13900, 700, 1000, 5000, 5500);  // No test running.
   CHECK_THAT(!WvrFrameSteps::Stop() && g_logged.empty());
@@ -155,7 +155,7 @@ void SaysNoWakesWithOverlappedFramesInThePart() {
   }
   WvrFrameSteps::OverlappedPassedAt(Mark::kGiven, 1, At(41 * 13900));
   const auto got = WvrFrameSteps::Stop();
-  CHECK_THAT(got && got->ends_with(",\"wakesMs\":null}"));
+  CHECK_THAT(got && got->ends_with(",\"wakesMs\":null,\"paceMs\":null}"));
   // The next part starts afresh.
   WvrFrameSteps::Start();
   for (int i = 0; i <= 40; ++i) {
@@ -163,7 +163,7 @@ void SaysNoWakesWithOverlappedFramesInThePart() {
     Stamps(i * 13900, 700, 1000, 5000, 5500);
   }
   const auto next = WvrFrameSteps::Stop();
-  CHECK_THAT(next && next->ends_with(",\"wakesMs\":[120,120]}"));
+  CHECK_THAT(next && next->ends_with(",\"wakesMs\":[120,120],\"paceMs\":[400,400]}"));
 }
 
 int main() {

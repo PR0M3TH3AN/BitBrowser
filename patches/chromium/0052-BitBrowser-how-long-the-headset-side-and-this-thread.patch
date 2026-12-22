@@ -7,10 +7,10 @@ Subject: [PATCH] BitBrowser: how long the headset side and this thread take to
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  wolvic/browser/vr/moz_external_vr.h  |  8 +++
- wolvic/browser/vr/wvr_frame_steps.cc | 88 +++++++++++++++++++++++++++-
+ wolvic/browser/vr/wvr_frame_steps.cc | 91 ++++++++++++++++++++++++++++
  wolvic/browser/vr/wvr_frame_steps.h  |  9 +++
  wolvic/browser/vr/wvr_manager.cc     |  3 +
- 4 files changed, 107 insertions(+), 1 deletion(-)
+ 4 files changed, 111 insertions(+)
 
 diff --git a/wolvic/browser/vr/moz_external_vr.h b/wolvic/browser/vr/moz_external_vr.h
 index 92c73869c9..a9c5e6e22d 100644
@@ -32,7 +32,7 @@ index 92c73869c9..a9c5e6e22d 100644
  static_assert(std::is_pod<VRDisplayState>::value);
  static_assert(std::is_pod<VRHMDSensorState>::value);
 diff --git a/wolvic/browser/vr/wvr_frame_steps.cc b/wolvic/browser/vr/wvr_frame_steps.cc
-index 7525af2916..6918ecd71a 100644
+index 7525af2916..3c4aa90912 100644
 --- a/wolvic/browser/vr/wvr_frame_steps.cc
 +++ b/wolvic/browser/vr/wvr_frame_steps.cc
 @@ -11,6 +11,7 @@
@@ -65,11 +65,12 @@ index 7525af2916..6918ecd71a 100644
    // The marks of the frame under way, and the next one due.
    std::array<base::TimeTicks, kMarks> at;
    size_t due = 0;
-@@ -66,6 +75,29 @@ uint16_t Rank(const std::vector<uint16_t>& sorted, size_t percent) {
+@@ -66,6 +75,30 @@ uint16_t Rank(const std::vector<uint16_t>& sorted, size_t percent) {
    return sorted[(sorted.size() * percent + 99) / 100 - 1];
  }
  
-+// All of them, in the log. The report has a place for "both wakes" only.
++// All of them, in the log, and sorted for the report, which has a place for
++// "both wakes" and "headset's wait" only.
 +void SayWakes(std::array<std::vector<uint16_t>, kWakes>& wakes) {
 +  const size_t frames = wakes[5].size();
 +  if (frames < kMinFrames) {
@@ -95,7 +96,7 @@ index 7525af2916..6918ecd71a 100644
  }  // namespace
  
  // static
-@@ -75,6 +107,9 @@ void WvrFrameSteps::Start() {
+@@ -75,6 +108,9 @@ void WvrFrameSteps::Start() {
    for (auto& step : r.steps) {
      step.clear();
    }
@@ -105,7 +106,7 @@ index 7525af2916..6918ecd71a 100644
    r.due = 0;
    r.overlapped = {};
    r.given = 0;
-@@ -85,11 +120,16 @@ void WvrFrameSteps::Start() {
+@@ -85,11 +121,16 @@ void WvrFrameSteps::Start() {
  std::optional<std::string> WvrFrameSteps::Stop() {
    Record& r = Kept();
    std::array<std::vector<uint16_t>, kSteps> steps;
@@ -122,24 +123,26 @@ index 7525af2916..6918ecd71a 100644
    const size_t frames = steps[0].size();
    if (frames < kMinFrames) {
      return std::nullopt;
-@@ -102,7 +142,15 @@ std::optional<std::string> WvrFrameSteps::Stop() {
+@@ -102,6 +143,18 @@ std::optional<std::string> WvrFrameSteps::Stop() {
                              base::NumberToString(Rank(steps[i], 50)), ",",
                              base::NumberToString(Rank(steps[i], 95)), "]"});
    }
--  json += "}";
-+  // Overlapped frames have no such wakes: a part with any of them can't say.
-+  const auto& both = wakes[5];  // Sorted above, if there are enough.
-+  if (overlapped || both.size() < kMinFrames) {
-+    json += ",\"wakesMs\":null}";
-+  } else {
-+    base::StrAppend(&json,
-+                    {",\"wakesMs\":[", base::NumberToString(Rank(both, 50)),
-+                     ",", base::NumberToString(Rank(both, 95)), "]}"});
-+  }
++  // Overlapped frames have no such stamps: a part with any of them can't say.
++  auto say = [&](const char* name, const std::vector<uint16_t>& sorted) {
++    if (overlapped || sorted.size() < kMinFrames) {
++      base::StrAppend(&json, {",\"", name, "\":null"});
++      return;
++    }
++    base::StrAppend(&json, {",\"", name, "\":[",
++                            base::NumberToString(Rank(sorted, 50)), ",",
++                            base::NumberToString(Rank(sorted, 95)), "]"});
++  };
++  say("wakesMs", wakes[5]);
++  say("paceMs", wakes[2]);
+   json += "}";
    return json;
  }
- 
-@@ -142,6 +190,44 @@ void WvrFrameSteps::PassedAt(Mark mark, base::TimeTicks now) {
+@@ -142,6 +195,44 @@ void WvrFrameSteps::PassedAt(Mark mark, base::TimeTicks now) {
    r.due = m + 1;
  }
  
