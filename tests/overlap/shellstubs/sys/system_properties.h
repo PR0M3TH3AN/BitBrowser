@@ -1,0 +1,4 @@
+// Stand-in for tests/overlap only.
+#pragma once
+#define PROP_VALUE_MAX 92
+inline int __system_property_get(const char*, char* v) { *v = 0; return 0; }
