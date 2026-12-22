@@ -18,3 +18,8 @@ echo "ok   switched off, the hand-off is today's ($(wc -l < "$out/now.txt") line
 ${CXX:-g++} -std=c++17 -O1 -Wall -Wextra -Werror -I "$shell/app/src/main/cpp" -I "$src/wolvic/browser/vr" \
   "$here/OverlapTest.cpp" -o "$out/overlap"
 "$out/overlap"
+# 3. The engine's half with real threads, under a thread checker.
+${CXX:-g++} -std=c++20 -O1 -g -fsanitize=thread $flags -I "$shell/app/src/main/cpp" "$here/ThreadsTest.cpp" \
+  "$src/wolvic/browser/vr/wvr_api.cc" "$src/wolvic/browser/vr/wvr_overlap_waiter.cc" -o "$out/threads"
+# The checker can't run with a randomised memory layout on newer Linux; this affects only this program.
+setarch "$(uname -m)" -R "$out/threads"
