@@ -48,6 +48,12 @@ threads under a thread checker.
 The stand-in headset also goes through 300 random visits with it on: no frame is begun twice, ended twice or left open,
 and each picture is shown with its own position.
 
+**A late page** (wolvic 0136). With it off, a world that takes more than 250 ms over a frame makes the shell go a round
+without it, and the last picture is shown again. It keeps the position it was drawn for, so the held world stays put as
+the head turns. Before, each such round gave it a newer position, and it jumped along with the head. The first picture
+after the wait has the position it was drawn for too, and so have the badge and notices over it. In
+`tests/overlap/headset-today.txt` only the place of such pictures changed.
+
 ## How old the positions get
 
 `AgeTest.cpp` plays both halves' rules on a clock. The costs are guesses, so only the differences count. With 12 ms for
