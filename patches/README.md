@@ -293,7 +293,7 @@ arrives as one; told it was a mouse, a world laid itself out for a desk and turn
 is allowed to start VR and isn't in it six seconds later, or VR ends before anything was drawn, the browser says so.
 It can't speak for a page that never asked.
 
-**A page's question over the Agents menu** (wolvic 0125): it opens in front of the menu, not behind it on the
+**A page's question over the Agents menu** (wolvic 0125, 0126): it opens in front of the menu, not behind it on the
 window; closed without a press, it is a no for this time; the menu or panel under it comes back. **Last crash**, in
 About & help, reads Android's own record of why BitBrowser stopped. Shown there only; nothing is sent.
 
