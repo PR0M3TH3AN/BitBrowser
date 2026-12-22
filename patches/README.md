@@ -298,8 +298,9 @@ window; closed without a press, it is a no for this time; the menu or panel unde
 About & help, reads Android's own record of why BitBrowser, a page or the graphics part stopped, and when it was last
 closed by hand (wolvic 0127). Shown there only; nothing is sent. The keyboard's listening box opens in
 front of Agents too, and Last crash keeps the microphone's latest steps (wolvic 0128).
-The box says how much of the speech model it has fetched, and when it's getting ready. It stops 8 seconds after
-hearing no words, with "Try again", or 3 seconds after the last word; what's said is added to the message (wolvic 0129).
+The box says how much of the speech model it has fetched, and when it's getting ready. In a message it types each
+piece as it's said and stays open through pauses, until 3 seconds after the last word; a search or an address ends at
+the first pause. With no words for 8 seconds it says so, with "Try again", then closes (wolvic 0129).
 
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether

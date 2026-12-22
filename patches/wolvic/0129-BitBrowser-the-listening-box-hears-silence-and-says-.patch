@@ -10,6 +10,10 @@ now stops after 8 seconds with no words, says so, offers Try again and closes 8
 seconds later; after words it stops 3 seconds after the last one. The words
 show as they're heard, and closing the box types nothing.
 
+The speech model ends a piece at a pause of half a second to a second, and the box
+closed on it. In a message each piece is now typed as it comes and the box stays
+open; a search or an address still ends at the first pause.
+
 A second go is added to the message with a space, and Shift no longer turns
 what was said into capitals.
 
@@ -19,18 +23,18 @@ unpacks or loads no longer starts listening unseen.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../com/igalia/wolvic/speech/Listening.java   | 27 +++++++
- .../wolvic/speech/SpeechRecognizer.java       |  2 +
+ .../com/igalia/wolvic/speech/Listening.java   | 41 +++++++++
+ .../wolvic/speech/SpeechRecognizer.java       |  6 ++
  .../wolvic/speech/VoskModelManager.java       |  6 +-
- .../wolvic/speech/VoskSpeechRecognizer.java   | 80 ++++++++-----------
- .../igalia/wolvic/ui/widgets/Dictated.java    | 23 ++++++
- .../wolvic/ui/widgets/KeyboardWidget.java     | 11 ++-
- .../ui/widgets/dialogs/VoiceSearchWidget.java | 43 +++++++++-
+ .../wolvic/speech/VoskSpeechRecognizer.java   | 92 +++++++++----------
+ .../igalia/wolvic/ui/widgets/Dictated.java    | 33 +++++++
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 22 ++++-
+ .../ui/widgets/dialogs/VoiceSearchWidget.java | 67 +++++++++++++-
  .../main/res/layout/voice_search_dialog.xml   | 21 ++++-
  app/src/main/res/values/strings.xml           |  4 +
- .../igalia/wolvic/speech/ListeningTest.java   | 37 +++++++++
- .../wolvic/ui/widgets/DictatedTest.java       | 22 +++++
- 11 files changed, 219 insertions(+), 57 deletions(-)
+ .../igalia/wolvic/speech/ListeningTest.java   | 52 +++++++++++
+ .../wolvic/ui/widgets/DictatedTest.java       | 33 +++++++
+ 11 files changed, 319 insertions(+), 58 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/speech/Listening.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/Dictated.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/speech/ListeningTest.java
@@ -38,10 +42,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/speech/Listening.java b/app/src/common/shared/com/igalia/wolvic/speech/Listening.java
 new file mode 100644
-index 0000000..6b23a1e
+index 0000000..cbdf7c8
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/speech/Listening.java
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,41 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
 +package com.igalia.wolvic.speech;
 +
@@ -56,6 +60,20 @@ index 0000000..6b23a1e
 +
 +    private String mWords = "";
 +    private int mQuietMs;
++    private boolean mHeard;
++
++    /**
++     * The recogniser finished a piece of what is said, as it does at any short pause. The quiet that
++     * ended it counts, and the words so far start over.
++     */
++    void piece() {
++        mHeard = true;
++        mWords = "";
++    }
++
++    boolean heard() {
++        return mHeard;
++    }
 +
 +    /** Takes the words so far after another aMs of sound; true when it's time to stop. */
 +    boolean over(String aWords, int aMs) {
@@ -66,14 +84,32 @@ index 0000000..6b23a1e
 +            return false;
 +        }
 +        mQuietMs += aMs;
-+        return mQuietMs >= (mWords.isEmpty() ? NOTHING_MS : DONE_MS);
++        return mQuietMs >= (mWords.isEmpty() && !mHeard ? NOTHING_MS : DONE_MS);
 +    }
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/speech/SpeechRecognizer.java b/app/src/common/shared/com/igalia/wolvic/speech/SpeechRecognizer.java
-index 9343ef0..87fcf53 100644
+index 9343ef0..f442f25 100644
 --- a/app/src/common/shared/com/igalia/wolvic/speech/SpeechRecognizer.java
 +++ b/app/src/common/shared/com/igalia/wolvic/speech/SpeechRecognizer.java
-@@ -44,6 +44,8 @@ public interface SpeechRecognizer {
+@@ -11,6 +11,8 @@ import java.util.List;
+ public interface SpeechRecognizer {
+     class Settings {
+         public String locale;
++        /** BitBrowser: a message, not a search. Goes on through pauses: onPiece for each, then onFinished. */
++        public boolean message;
+     }
+ 
+     interface Callback {
+@@ -31,6 +33,8 @@ public interface SpeechRecognizer {
+         void onMicActivity(int level);
+         default void onPartialResult(String transcription) {};
+         void onResult(String transcription, float confidence);
++        default void onPiece(String transcription) {}
++        default void onFinished() {}
+         void onNoVoice();
+         void onCanceled();
+         void onError(@ErrorType int errorType, @Nullable String error);
+@@ -44,6 +48,8 @@ public interface SpeechRecognizer {
  
      interface DownloadCallback {
          void onProgress(int progress);
@@ -108,7 +144,7 @@ index 6cb852e..78199f4 100644
                      try (java.io.InputStream input = connection.getInputStream();
                           java.io.FileOutputStream output = new java.io.FileOutputStream(zipFile)) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java b/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
-index 674a85e..4afe34b 100644
+index 674a85e..5b3cc0c 100644
 --- a/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
 +++ b/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
 @@ -36,8 +36,6 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
@@ -138,12 +174,11 @@ index 674a85e..4afe34b 100644
          mStopRecognition.set(false);
  
          mExecutor.execute(() -> {
-@@ -179,45 +173,32 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+@@ -179,45 +173,38 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
              // Closing a panel can cancel while the model is still loading.
              if (mStopRecognition.get()) return;
              mAudioRecord.startRecording();
 +            final Listening listening = new Listening();
-+            boolean heard = false;
              while (!mStopRecognition.get() && mAudioRecord.getRecordingState() == AudioRecord.RECORDSTATE_RECORDING) {
                  int nbytes = mAudioRecord.read(buffer, 0, buffer.length);
 -
@@ -186,7 +221,7 @@ index 674a85e..4afe34b 100644
 +                dispatchMicActivity(calculateAmplitude(buffer, nbytes));
 +                String words = "";
 +                if (mRecognizer.acceptWaveForm(buffer, nbytes)) {
-+                    heard |= dispatchResult(mRecognizer.getResult());
++                    if (dispatchResult(mRecognizer.getResult())) listening.piece();
 +                } else {
 +                    words = parseText(mRecognizer.getPartialResult(), "partial");
 +                    dispatchPartialResult(words);
@@ -200,12 +235,19 @@ index 674a85e..4afe34b 100644
 -            if (finalResult != null && !finalResult.isEmpty()) {
 -                dispatchResult(finalResult);
 +            // Closed by the visitor: what was half said isn't typed.
-+            if (!mStopRecognition.get() && !dispatchResult(mRecognizer.getFinalResult()) && !heard) {
-+                dispatchNoVoice();
++            if (!mStopRecognition.get()) {
++                if (dispatchResult(mRecognizer.getFinalResult())) listening.piece();
++                if (!listening.heard()) {
++                    dispatchNoVoice();
++                } else if (mSettings.message) {
++                    mMainHandler.post(() -> {
++                        if (mCallback != null) mCallback.onFinished();
++                    });
++                }
              }
  
          } catch (Exception e) {
-@@ -245,10 +226,10 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+@@ -245,21 +232,25 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
          });
      }
  
@@ -219,8 +261,13 @@ index 674a85e..4afe34b 100644
          }
  
          mMainHandler.post(() -> {
-@@ -256,10 +237,10 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
-                 mCallback.onResult(text, 1.0f);
+             if (mCallback != null) {
+-                mCallback.onResult(text, 1.0f);
++                if (mSettings.message) {
++                    mCallback.onPiece(text);
++                } else {
++                    mCallback.onResult(text, 1.0f);
++                }
              }
          });
 +        return true;
@@ -232,7 +279,7 @@ index 674a85e..4afe34b 100644
          if (text == null || text.isEmpty()) {
              return;
          }
-@@ -272,13 +253,13 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+@@ -272,13 +263,13 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
      }
  
      @Nullable
@@ -248,7 +295,7 @@ index 674a85e..4afe34b 100644
              return text != null && !text.trim().isEmpty() ? text.trim() : null;
          } catch (JSONException e) {
              Log.w(TAG, "Failed to parse Vosk result", e);
-@@ -404,6 +385,11 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+@@ -404,6 +395,11 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
                  callback.onProgress(progress);
              }
  
@@ -262,16 +309,26 @@ index 674a85e..4afe34b 100644
                  callback.onSuccess();
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Dictated.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Dictated.java
 new file mode 100644
-index 0000000..4904be0
+index 0000000..a1952d2
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Dictated.java
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,33 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
 +package com.igalia.wolvic.ui.widgets;
++
++import android.text.InputType;
++import android.view.inputmethod.EditorInfo;
 +
 +/** BitBrowser: spoken words, set apart from the ones already in the box. */
 +final class Dictated {
 +    private Dictated() {}
++
++    /** Whether a field takes a message, where a pause isn't the end: not a search or an address. */
++    static boolean message(int aInputType, int aImeOptions) {
++        boolean address = (aInputType & InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_TEXT
++                && (aInputType & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_URI;
++        return !address && (aImeOptions & EditorInfo.IME_MASK_ACTION) != EditorInfo.IME_ACTION_SEARCH;
++    }
 +
 +    static String after(String aBefore, String aWords) {
 +        if (aBefore == null || aBefore.isEmpty() || aWords.isEmpty()) return aWords;
@@ -290,7 +347,7 @@ index 0000000..4904be0
 +    }
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
-index e40a5e2..8f7950b 100644
+index e40a5e2..ce6d704 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
 @@ -1231,7 +1231,13 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
@@ -308,7 +365,15 @@ index e40a5e2..8f7950b 100644
              postInputCommand(() -> {
                  String beforeText = getTextBeforeCursor(connection);
                  String newBeforeText = mCurrentKeyboard.overrideAddText(beforeText, text);
-@@ -1670,7 +1676,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+@@ -1345,6 +1351,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             mVoiceSearchWidget.setVoiceSearchDelegate(this); // VoiceSearchDelegate
+             mVoiceSearchWidget.setDelegate(() -> exitVoiceInputMode()); // DismissDelegate
+         }
++        mVoiceSearchWidget.setMessage(Dictated.message(mEditorInfo.inputType, mEditorInfo.imeOptions));
+         mIsInVoiceInput = true;
+         TelemetryService.voiceInputEvent();
+         mVoiceSearchWidget.setPlacement(this.getHandle());
+@@ -1670,11 +1677,22 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
      @Override
      public void OnVoiceSearchResult(String aTranscription, float confidence) {
          if (aTranscription != null && !aTranscription.isEmpty()) {
@@ -318,8 +383,22 @@ index e40a5e2..8f7950b 100644
          }
          exitVoiceInputMode();
      }
+ 
++    @Override
++    public void OnVoicePiece(String aTranscription) {
++        if (mIsInVoiceInput) handleText(aTranscription, true);
++    }
++
++    @Override
++    public void OnVoiceFinished() {
++        exitVoiceInputMode();
++    }
++
+     @Override
+     public void OnVoiceSearchError(@SpeechRecognizer.Callback.ErrorType int errorType) {
+         exitVoiceInputMode();
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
-index 59cd781..4475aea 100644
+index 59cd781..48c289f 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
 @@ -41,12 +41,14 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
@@ -338,7 +417,17 @@ index 59cd781..4475aea 100644
          DOWNLOADING_MODEL(R.string.voice_download_model);
  
          private final int mStringResId;
-@@ -122,6 +124,11 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -63,6 +65,9 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+     public interface VoiceSearchDelegate {
+         default void OnVoiceSearchResult(String transcription, float confidence) {};
+         default void OnPartialVoiceSearchResult(String transcription) {};
++        /** BitBrowser: part of a message, to type while the box stays open; then the end of it. */
++        default void OnVoicePiece(String transcription) {};
++        default void OnVoiceFinished() {};
+         default void OnVoiceSearchError(@SpeechRecognizer.Callback.ErrorType int errorType) {};
+     }
+ 
+@@ -122,6 +127,18 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
          mVoiceInputClipDrawable.setLevel(0);
  
          mBinding.closeButton.setOnClickListener(view -> onDismiss());
@@ -347,10 +436,34 @@ index 59cd781..4475aea 100644
 +            stopVoiceSearch();
 +            ensurePermissionsAndStartVoiceSearch();
 +        });
++    }
++
++    private boolean mMessage;
++
++    /** BitBrowser: goes on through pauses, for a text that isn't a search or an address. */
++    public void setMessage(boolean aMessage) {
++        mMessage = aMessage;
      }
  
      public enum InputMode {SEARCH_INPUT, TEXT_INPUT}
-@@ -220,7 +227,11 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -216,11 +233,28 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+             hide(KEEP_WIDGET);
+         }
+ 
++        @Override
++        public void onPiece(String transcription) {
++            // Closed meanwhile: nothing more is typed.
++            if (mDelegate == null || !isVisible()) return;
++            mBinding.voiceSearchStart.setText(transcription);
++            mDelegate.OnVoicePiece(transcription);
++        }
++
++        @Override
++        public void onFinished() {
++            if (mDelegate != null && isVisible()) mDelegate.OnVoiceFinished();
++        }
++
+         @Override
          public void onNoVoice() {
              // Handle when the api didn't detect any voice
              Log.d(LOGTAG, "===> NO_VOICE");
@@ -362,7 +475,7 @@ index 59cd781..4475aea 100644
          }
  
          @Override
-@@ -240,6 +251,11 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -240,6 +274,11 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
          }
      };
  
@@ -374,7 +487,7 @@ index 59cd781..4475aea 100644
      private void ensurePermissionsAndStartVoiceSearch() {
          if (!mWidgetManager.isPermissionGranted(Manifest.permission.RECORD_AUDIO)) {
              setState(State.ERROR_PERMISSIONS);
-@@ -278,7 +294,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -278,7 +317,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
              return;
          }
  
@@ -383,7 +496,7 @@ index 59cd781..4475aea 100644
  
          String locale = LocaleUtils.getVoiceSearchLanguageId(getContext());
          SpeechRecognizer recognizer = mApplication.getSpeechRecognizer();
-@@ -287,6 +303,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -287,6 +326,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
              mExecutor.execute(() -> {
                  boolean downloaded = recognizer.isModelDownloaded(resolvedLocale);
                  new Handler(Looper.getMainLooper()).post(() -> {
@@ -391,7 +504,7 @@ index 59cd781..4475aea 100644
                      if (downloaded) {
                          startRecognition(resolvedLocale);
                      } else {
-@@ -318,6 +335,13 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -318,6 +358,13 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
          setState(State.DOWNLOADING_MODEL);
  
          recognizer.downloadModel(locale, new SpeechRecognizer.DownloadCallback() {
@@ -405,7 +518,7 @@ index 59cd781..4475aea 100644
              @Override
              public void onProgress(int progress) {
                  Log.d(LOGTAG, "Model download progress: " + progress + "%");
-@@ -325,8 +349,12 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -325,8 +372,12 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
                      if (mBinding != null && mBinding.voiceSearchStart != null) {
                          String langName = LocaleUtils.getVoiceLanguageName(getContext(), locale);
                          mBinding.voiceSearchStart.setText(
@@ -419,7 +532,7 @@ index 59cd781..4475aea 100644
                      }
                  });
              }
-@@ -335,7 +363,10 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -335,7 +386,10 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
              public void onSuccess() {
                  Log.d(LOGTAG, "Model downloaded successfully");
                  mIsDownloadingModel = false;
@@ -431,7 +544,7 @@ index 59cd781..4475aea 100644
              }
  
              @Override
-@@ -360,6 +391,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -360,9 +414,11 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
          }
  
          mIsSpeechRecognitionRunning = true;
@@ -439,7 +552,11 @@ index 59cd781..4475aea 100644
  
          SpeechRecognizer.Settings settings = new SpeechRecognizer.Settings();
          settings.locale = locale;
-@@ -419,6 +451,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
++        settings.message = mMessage;
+ 
+         mCurrentSpeechRecognizer.start(settings, mResultCallback);
+     }
+@@ -419,6 +475,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
  
      @Override
      public void hide(@HideFlags int aHideFlags) {
@@ -447,7 +564,7 @@ index 59cd781..4475aea 100644
          super.hide(aHideFlags);
          stopVoiceSearch();
          setState(mInitialState);
-@@ -429,6 +462,8 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+@@ -429,6 +486,8 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
              return;
  
          mBinding.setState(state);
@@ -516,10 +633,10 @@ index 5935f5a..3554cbb 100644
  </resources>
 diff --git a/app/src/test/java/com/igalia/wolvic/speech/ListeningTest.java b/app/src/test/java/com/igalia/wolvic/speech/ListeningTest.java
 new file mode 100644
-index 0000000..8913e97
+index 0000000..0ff186d
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/speech/ListeningTest.java
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,52 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
 +package com.igalia.wolvic.speech;
 +
@@ -548,6 +665,21 @@ index 0000000..8913e97
 +        assertEquals(Listening.DONE_MS + 100, stopsAfter(listening, "hello"));
 +    }
 +
++    @Test public void aFinishedPieceIsNotTheEnd() {
++        Listening listening = new Listening();
++        assertEquals(false, listening.heard());
++        for (String piece : new String[] {"I will leave", "a note"}) {
++            listening.over(piece, 100);
++            // The model ends a piece after half a second of quiet, and the visitor thinks for two more.
++            for (int i = 0; i < 5; i++) assertEquals(false, listening.over(piece, 100));
++            listening.piece();
++            for (int i = 0; i < 20; i++) assertEquals(false, listening.over("", 100));
++        }
++        assertEquals(true, listening.heard());
++        // 2.5 seconds have gone by: 3 after the last word, not 8 more.
++        assertEquals(500, stopsAfter(listening, ""));
++    }
++
 +    @Test public void newWordsKeepItOpen() {
 +        Listening listening = new Listening();
 +        String words = "";
@@ -559,14 +691,17 @@ index 0000000..8913e97
 +}
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/DictatedTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/DictatedTest.java
 new file mode 100644
-index 0000000..cff0dad
+index 0000000..9d9fbb9
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/DictatedTest.java
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,33 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
 +package com.igalia.wolvic.ui.widgets;
 +
 +import static org.junit.Assert.assertEquals;
++
++import android.text.InputType;
++import android.view.inputmethod.EditorInfo;
 +
 +import org.junit.Test;
 +
@@ -576,6 +711,14 @@ index 0000000..cff0dad
 +        assertEquals("hello", Dictated.after(null, "hello"));
 +        assertEquals(" and more", Dictated.after("hello", "and more"));
 +        assertEquals(" and more", Dictated.after("hello.", "and more"));
++    }
++
++    @Test public void aSearchOrAnAddressEndsAtAPause() {
++        int text = InputType.TYPE_CLASS_TEXT;
++        assertEquals(true, Dictated.message(text | InputType.TYPE_TEXT_FLAG_MULTI_LINE, EditorInfo.IME_ACTION_NONE));
++        assertEquals(true, Dictated.message(text, EditorInfo.IME_ACTION_GO));
++        assertEquals(false, Dictated.message(text, EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_FULLSCREEN));
++        assertEquals(false, Dictated.message(text | InputType.TYPE_TEXT_VARIATION_URI, EditorInfo.IME_ACTION_GO));
 +    }
 +
 +    @Test public void noSpaceWhereNoneBelongs() {
