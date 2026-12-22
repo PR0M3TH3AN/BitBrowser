@@ -48,6 +48,17 @@ threads under a thread checker.
 The stand-in headset also goes through 300 random visits with it on: no frame is begun twice, ended twice or left open,
 and each picture is shown with its own position.
 
+## How old the positions get
+
+`AgeTest.cpp` plays both halves' rules on a clock. The costs are guesses, so only the differences count. With 12 ms for
+the page and 12 for the drawing, then 25 and 25:
+
+| the next position is asked for | lies unused | age when shown | a frame takes |
+| --- | --- | --- | --- |
+| when the page starts a frame | 11.9 and 25.8 ms | 67 and 109 ms | 13.9 and 27.8 ms |
+| when it hands one in | 0 and 0 ms | 54 and 81 ms | 15.0 and 28.5 ms |
+| the same, and answered mid-round (built) | 0 and 0 ms | 56 and 83 ms | 13.9 and 27.8 ms |
+
 ## Speed tests
 
 `frameParts` ([headset-load.md](headset-load.md)) means something else with it on: one frame's parts still follow each
@@ -79,6 +90,8 @@ the page and BitPulse take that field, note which run was which.
 
 - The same scene with it on and off, the same evening: frame times, hands, and quick head movements.
 - Menus, doors and leaving VR while it's on.
-- Every ten seconds the debug log says how old the positions are when their pictures are shown: `BitBrowser overlap: a
-  picture is shown … ms after its position was asked for`. Lower is better for hands.
+- Every ten seconds the debug log says how old the positions were when their pictures were shown: `BitBrowser overlap:
+  positions were … ms old when shown, the oldest … (… pictures)`. Hands that lag show here, late frames in `frameMs`.
+- That pictures come with their own mark (`eglPresentationTime`, read back with `getTimestamp`). Without one, the number
+  the engine gave is used.
 - The debug log should have no `BitBrowser overlap: picture … came as number …`.

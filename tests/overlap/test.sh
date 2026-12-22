@@ -19,6 +19,9 @@ echo "ok   switched off, the hand-off is today's ($(wc -l < "$out/now.txt") line
 ${CXX:-g++} -std=c++17 -O1 -Wall -Wextra -Werror -I "$shell/app/src/main/cpp" -I "$src/wolvic/browser/vr" \
   "$here/OverlapTest.cpp" -o "$out/overlap"
 "$out/overlap"
+# How long positions lie unused and how old they get, on a clock. "all" prints every way tried.
+${CXX:-g++} -std=c++20 -O2 -Wall -I "$shell/app/src/main/cpp" -I "$src/wolvic/browser/vr" "$here/AgeTest.cpp" -o "$out/age"
+"$out/age"
 # 3. The shell's half of today's way, with its own file.
 cpp="$shell/app/src/main/cpp"
 vrb=${VRB:-$cpp/vrb}

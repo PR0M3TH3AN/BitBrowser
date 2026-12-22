@@ -26,16 +26,16 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  app/src/main/cpp/EngineSurfaceTexture.h       |   2 +
  app/src/main/cpp/ExternalBlitter.cpp          |   5 +
  app/src/main/cpp/ExternalBlitter.h            |   1 +
- app/src/main/cpp/ExternalVR.cpp               |  67 +++++++++-
+ app/src/main/cpp/ExternalVR.cpp               |  67 ++++++++++-
  app/src/main/cpp/ExternalVR.h                 |  12 ++
- app/src/main/cpp/OverlapFrames.h              |  74 ++++++++++++
+ app/src/main/cpp/OverlapFrames.h              | 100 ++++++++++++++++
  app/src/main/cpp/moz_external_vr.h            |   9 ++
  app/src/main/res/layout/options_developer.xml |  15 +++
  app/src/main/res/values/strings.xml           |   2 +
- app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 114 +++++++++++++++---
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 112 +++++++++++++++---
  app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   7 ++
  .../wolvic/utils/BitBrowserLoadTest.java      |  13 +-
- 20 files changed, 472 insertions(+), 23 deletions(-)
+ 20 files changed, 496 insertions(+), 23 deletions(-)
  create mode 100644 app/src/main/cpp/OverlapFrames.h
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
@@ -562,10 +562,10 @@ index 19e7015..03d5e9b 100644
                        int32_t& aTextureHeight,
 diff --git a/app/src/main/cpp/OverlapFrames.h b/app/src/main/cpp/OverlapFrames.h
 new file mode 100644
-index 0000000..e6bae71
+index 0000000..1e98248
 --- /dev/null
 +++ b/app/src/main/cpp/OverlapFrames.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,100 @@
 +// SPDX-License-Identifier: MIT
 +#ifndef BITBROWSER_OVERLAP_FRAMES_H
 +#define BITBROWSER_OVERLAP_FRAMES_H
@@ -573,6 +573,7 @@ index 0000000..e6bae71
 +#include <algorithm>
 +#include <array>
 +#include <cstdint>
++#include <vector>
 +
 +namespace crow {
 +
@@ -620,21 +621,46 @@ index 0000000..e6bae71
 +  void took(int64_t aTime) {
 +    mTook[mNext++ % mTook.size()] = aTime;
 +  }
-+  // The middle of the last five; 0 before there are five.
-+  int64_t middle() const {
-+    if (mNext < mTook.size()) return 0;
-+    auto sorted = mTook;
-+    std::sort(sorted.begin(), sorted.end());
-+    return sorted[sorted.size() / 2];
-+  }
 +  int64_t ahead(int64_t aPeriod) const {
 +    if (mNext < mTook.size()) return 2 * aPeriod;
-+    return std::clamp(middle(), aPeriod, 6 * aPeriod);
++    auto sorted = mTook;
++    std::sort(sorted.begin(), sorted.end());
++    return std::clamp(sorted[sorted.size() / 2], aPeriod, 6 * aPeriod);
 +  }
 +
 + private:
 +  std::array<int64_t, 5> mTook{};
 +  size_t mNext = 0;
++};
++
++// How old the positions were when their pictures were shown, for the debug log: every ten seconds,
++// the middle and the oldest. Tells "the hands lag" from "the frame is late".
++class OverlapAge {
++ public:
++  // True when there is something to say. Pictures from before a pause don't count with later ones.
++  bool shown(int64_t aNow, int64_t aAge) {
++    constexpr int64_t kSecond = 1000000000;
++    if (aNow - mLast > kSecond || aNow < mLast) {
++      mSince = aNow;
++      mAges.clear();
++    }
++    mLast = aNow;
++    mAges.push_back(aAge);
++    if (aNow - mSince < 10 * kSecond) return false;
++    std::sort(mAges.begin(), mAges.end());
++    pictures = mAges.size();
++    middle = mAges[mAges.size() / 2];
++    oldest = mAges.back();
++    mSince = aNow;
++    mAges.clear();
++    return true;
++  }
++  size_t pictures = 0;
++  int64_t middle = 0, oldest = 0;
++
++ private:
++  std::vector<int64_t> mAges;
++  int64_t mSince = 0, mLast = 0;
 +};
 +
 +}  // namespace crow
@@ -707,7 +733,7 @@ index b43f39a..262c8c2 100644
      <string name="bitbrowser_fps_badge" translatable="false">Show the frame rate in worlds</string>
      <string name="bitbrowser_code_cache" translatable="false">Keep compiled code between visits</string>
 diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
-index 30661f5..1b0b169 100644
+index 30661f5..e5be506 100644
 --- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 +++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 @@ -3,6 +3,7 @@
@@ -731,7 +757,7 @@ index 30661f5..1b0b169 100644
 +  };
 +  OverlapFrames<Placed> overlap;
 +  OverlapAhead overlapAhead;
-+  XrTime overlapSaidAt = 0;
++  OverlapAge overlapAge;
 +  Placed shown;
 +  bool overlappedRound = false;
 +  XrTime roundTime = 0;
@@ -801,7 +827,7 @@ index 30661f5..1b0b169 100644
    // Query head location
    XrSpaceLocation location {XR_TYPE_SPACE_LOCATION};
    CHECK_XRCMD(xrLocateSpace(m.viewSpace, m.localSpace, m.predictedDisplayTime, &location));
-@@ -1463,6 +1492,54 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+@@ -1463,6 +1492,52 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
    }
  }
  
@@ -841,11 +867,9 @@ index 30661f5..1b0b169 100644
 +    return false;
 +  m.shown = *placed;
 +  m.overlapAhead.took(m.roundTime - m.shown.askedIn);
-+  constexpr int64_t kTenSeconds = 10000000000;
-+  if (m.roundTime - m.overlapSaidAt >= kTenSeconds) {
-+    m.overlapSaidAt = m.roundTime;
-+    VRB_LOG("BitBrowser overlap: a picture is shown %.1f ms after its position was asked for (middle of five)",
-+            m.overlapAhead.middle() / 1e6);
++  if (m.overlapAge.shown(m.roundTime, m.roundTime - m.shown.askedIn)) {
++    VRB_LOG("BitBrowser overlap: positions were %.1f ms old when shown, the oldest %.1f (%zu pictures)",
++            m.overlapAge.middle / 1e6, m.overlapAge.oldest / 1e6, m.overlapAge.pictures);
 +  }
 +  // The badge and notices over the world are drawn for the picture's position, not the newest.
 +  m.cameras[0]->SetHeadTransform(m.shown.head);
@@ -856,7 +880,7 @@ index 30661f5..1b0b169 100644
  void
  DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
    if (!m.vrReady) {
-@@ -1514,8 +1591,11 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+@@ -1514,8 +1589,11 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
  
    const bool frameAhead = m.framePrediction == FramePrediction::ONE_FRAME_AHEAD;
    const XrPosef& predictedPose = frameAhead ? m.prevPredictedPose : m.predictedPose;

@@ -173,7 +173,14 @@ int main() {
     ok = ok && !kept.wanted(7) && !kept.wanted(0) && kept.wanted(1);
     kept.answer(1, 100);
     ok = ok && *kept.find(1) == 100 && !kept.find(5) && !kept.find(6);
-    std::printf("%s how far ahead, and numbers that start afresh\n", ok ? "ok  " : "FAIL");
+    // The log's line: every ten seconds, and nothing from before a pause.
+    crow::OverlapAge age;
+    int said = 0;
+    for (int i = 0; i <= 720; ++i) said += age.shown(1000 * refresh + i * refresh, i == 700 ? 90 : i % 3 + 1);
+    ok = ok && said == 1 && age.middle == 2 && age.oldest == 90 && age.pictures == 721;
+    for (int i = 0; i <= 700; ++i) said += age.shown(5000 * refresh + i * refresh, 5);
+    ok = ok && said == 1;
+    std::printf("%s how far ahead, how old, and numbers that start afresh\n", ok ? "ok  " : "FAIL");
     if (!ok) failed = 1;
   }
   for (int fault = NONE; fault < FAULTS; ++fault) {
