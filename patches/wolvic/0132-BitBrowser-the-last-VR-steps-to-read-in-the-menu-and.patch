@@ -1,0 +1,413 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 22:58:08 -0500
+Subject: [PATCH 132/132] BitBrowser: the last VR steps to read in the menu,
+ and no late VR message for a page that has gone
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../api/impl/TabWebContentsObserver.java      |  4 ++
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 22 ++++++-
+ .../igalia/wolvic/browser/api/WSession.java   |  4 ++
+ .../igalia/wolvic/browser/engine/Session.java | 14 +++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 34 ++++++++++
+ .../ui/widgets/WidgetManagerDelegate.java     |  2 +
+ .../wolvic/ui/widgets/WindowWidget.java       |  5 ++
+ .../com/igalia/wolvic/utils/VrStart.java      | 18 ++++++
+ .../com/igalia/wolvic/utils/VrSteps.java      | 62 +++++++++++++++++++
+ .../com/igalia/wolvic/utils/VrStartTest.java  | 11 ++++
+ .../com/igalia/wolvic/utils/VrStepsTest.java  | 33 ++++++++++
+ 11 files changed, 208 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/VrStepsTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index aeea63e..3235694 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -191,6 +191,10 @@ public class TabWebContentsObserver extends WebContentsObserver {
+         if (!navigationHandle.hasCommitted())
+             return;
+ 
++        if (!navigationHandle.isSameDocument()) {
++            navigationDelegate.onNewDocument(mSession);
++        }
++
+         // Error pages (including chrome://newtab) are still location changes.
+         navigationDelegate.onLocationChange(mSession, navigationHandle.getUrl().getSpec());
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index c43e290..369c47a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1296,9 +1296,28 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 @Override public void post(@NonNull Runnable what, long ms) { mHandler.postDelayed(what, ms); }
+                 @Override public void cancel(@NonNull Runnable what) { mHandler.removeCallbacks(what); }
+             },
+-            () -> showVrTrouble(R.string.bitbrowser_vr_slow_title, R.string.bitbrowser_vr_slow_body),
++            this::sayVrSlow,
+             () -> showVrTrouble(R.string.bitbrowser_vr_lost_title, R.string.bitbrowser_vr_lost_body));
+     private @Nullable PromptDialogWidget mVrTrouble;
++    // The message is about a start still waited for: it goes with its page.
++    private boolean mVrTroubleSlow;
++
++    private void sayVrSlow() {
++        com.igalia.wolvic.utils.VrSteps.record(com.igalia.wolvic.utils.VrSteps.Step.SLOW);
++        showVrTrouble(R.string.bitbrowser_vr_slow_title, R.string.bitbrowser_vr_slow_body);
++        mVrTroubleSlow = mVrTrouble != null;
++    }
++
++    @Override
++    public void onVrPageLeft(@NonNull WindowWidget aWindow) {
++        if (mWindows == null || mWindows.getFocusedWindow() != aWindow) {
++            return;
++        }
++        mVrStart.left();
++        if (mVrTroubleSlow) {
++            hideVrTrouble();
++        }
++    }
+ 
+     @Override
+     public void onVrAsked() {
+@@ -1335,6 +1354,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private void hideVrTrouble() {
+         PromptDialogWidget prompt = mVrTrouble;
+         mVrTrouble = null;
++        mVrTroubleSlow = false;
+         if (prompt != null) {
+             prompt.hide(REMOVE_WIDGET);
+             prompt.releaseWidget();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 54106ba..ab9029e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -403,6 +403,10 @@ public interface WSession {
+         default void onLocationChange(
+                 @NonNull final WSession session, @Nullable final String url) {}
+ 
++        /** BitBrowser (wolvic 0132): the tab's page gave way to another, not the same one moving on. */
++        @UiThread
++        default void onNewDocument(@NonNull final WSession session) {}
++
+         /**
+          * The view's ability to go back has changed.
+          *
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index e8999d7..99d7023 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -57,6 +57,7 @@ import com.igalia.wolvic.utils.InternalPages;
+ import com.igalia.wolvic.utils.SystemUtils;
+ import com.igalia.wolvic.utils.UrlUtils;
+ import com.igalia.wolvic.utils.VrOffer;
++import com.igalia.wolvic.utils.VrSteps;
+ 
+ import java.net.URI;
+ import java.net.URISyntaxException;
+@@ -1084,6 +1085,7 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         if (!mVrOffer.pressed()) {
+             return;
+         }
++        VrSteps.record(VrSteps.Step.PRESSED);
+         tellVrOffer(true);
+         if (mState.mSession == null || !mState.mSession.acceptImmersiveOffer()) {
+             tellVrOffer(mVrOffer.told(false));
+@@ -1098,6 +1100,9 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+     @Override
+     public void onImmersiveOffer(@NonNull WSession aSession, boolean aOffered) {
+         if (mState.mSession == aSession) {
++            if (aOffered) {
++                VrSteps.record(VrSteps.Step.OFFERED);
++            }
+             tellVrOffer(mVrOffer.told(aOffered));
+         }
+     }
+@@ -1244,6 +1249,15 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+ 
+     // NavigationDelegate
+ 
++    @Override
++    public void onNewDocument(@NonNull WSession aSession) {
++        if (mState.mSession == aSession) {
++            for (WSession.NavigationDelegate listener : mNavigationListeners) {
++                listener.onNewDocument(aSession);
++            }
++        }
++    }
++
+     @Override
+     public void onLocationChange(@NonNull WSession aSession, String aUri) {
+         if (mState.mSession != aSession) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index ec15a52..636900a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1594,12 +1594,16 @@ final class BitMenuView extends LinearLayout {
+             case 9:
+                 lastCrash();
+                 break;
++            case 8:
++                vrSteps();
++                break;
+             default:
+                 title("BitBrowser");
+                 note("Version "+BuildConfig.VERSION_NAME+"  ·  "+BuildConfig.VERSION_CODE);
+                 item(bb_update,"Updates","View update preferences",()->select(Page.UPDATES,0));
+                 item(bb_info,"Using BitBrowser","Menu, phone and world controls",()->select(Page.SETTINGS,7));
+                 item(bb_reload,"Last crash","If BitBrowser closed by itself, see why",()->select(Page.SETTINGS,9));
++                item(bb_headset,"VR steps","If VR didn't start, see where it stopped",()->select(Page.SETTINGS,8));
+                 setting(bb_shield,"Privacy policy","Read the policy",SettingViewType.PRIVACY_POLICY);
+                 setting(bb_file,"Terms of service","Read the terms",SettingViewType.TERMS_OF_SERVICE);
+         }
+@@ -1639,6 +1643,36 @@ final class BitMenuView extends LinearLayout {
+                 }));
+     }
+ 
++    // BitBrowser (wolvic 0132): read on the headset, or copied by the visitor. Nothing is sent.
++    private void vrSteps() {
++        title("VR steps");
++        String steps=com.igalia.wolvic.utils.VrSteps.read();
++        if(steps.isEmpty()) {
++            note("No page has offered or started VR since BitBrowser opened.");
++        } else {
++            note("The latest steps, newest last, with the time after the step before. No addresses are kept, and nothing is sent.");
++            TextView all=label(steps,18,TEXT,false);
++            all.setMaxLines(Integer.MAX_VALUE);
++            all.setLineSpacing(dp(6),1);
++            all.setBackground(box(CARD,17,LINE));
++            pad(all,20,16,20,16);
++            add(body,all,MATCH_PARENT,WRAP_CONTENT);
++            gap(body,14);
++            TextView feedback=label("",17,SOFT,false);
++            add(body,button(bb_copy,"Copy",true,()->{
++                android.content.ClipboardManager clipboard=activity.getSystemService(android.content.ClipboardManager.class);
++                if(clipboard==null) { feedback.setText("Clipboard unavailable"); return; }
++                clipboard.setPrimaryClip(android.content.ClipData.newPlainText("VR steps",
++                        "BitBrowser "+BuildConfig.VERSION_NAME+"\n"+steps));
++                feedback.setText("Copied");
++            }),MATCH_PARENT,55);
++            gap(body,8);
++            add(body,feedback,MATCH_PARENT,WRAP_CONTENT);
++        }
++        gap(body,8);
++        add(body,button(bb_back,"About BitBrowser",false,()->select(Page.SETTINGS,6)),MATCH_PARENT,55);
++    }
++
+     private void updates() {
+         title("BitBrowser  ·  "+BuildConfig.VERSION_NAME);
+         if(!BitBrowserDevUpdate.available(activity)) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 279a251..6abb09e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -134,6 +134,8 @@ public interface WidgetManagerDelegate {
+     boolean isWebXRPresenting();
+     /** BitBrowser (wolvic 0124): a page's request to start VR was allowed. */
+     default void onVrAsked() {}
++    /** BitBrowser (wolvic 0132): this window's page gave way to another. */
++    default void onVrPageLeft(@NonNull WindowWidget aWindow) {}
+     /** BitBrowser: in VR with a page's world, and nothing of the browser's drawn over it. */
+     boolean isWorldInClearView();
+     // BitBrowser: a window opened by a page while it is in VR is shown as a
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 481e66b..0f9cec0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -2398,6 +2398,11 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         mSession.captureBitmap();
+     }
+ 
++    @Override
++    public void onNewDocument(@NonNull WSession session) {
++        mWidgetManager.onVrPageLeft(this);
++    }
++
+     @Override
+     public void onLocationChange(@NonNull WSession session, @Nullable String url) {
+         if (mPromptDelegate != null &&
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java b/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+index d35b9f8..3614025 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+@@ -35,6 +35,7 @@ public final class VrStart {
+ 
+     /** A page's request for VR was allowed. */
+     public void asked() {
++        VrSteps.record(VrSteps.Step.ALLOWED);
+         mLater.cancel(mSlow);
+         if (!mIn) {
+             mLater.post(mSlow, SLOW_MS);
+@@ -47,10 +48,20 @@ public final class VrStart {
+         mDrawn = false;
+         mLeaving = false;
+         mSince = now;
++        VrSteps.record(VrSteps.Step.STARTED);
++    }
++
++    /** The page gave way to another: what it asked for is no longer waited for. */
++    public void left() {
++        mLater.cancel(mSlow);
++        VrSteps.record(VrSteps.Step.PAGE);
+     }
+ 
+     /** The world's first frame is on show. */
+     public void drew() {
++        if (mIn && !mDrawn) {
++            VrSteps.record(VrSteps.Step.DREW);
++        }
+         mDrawn = true;
+     }
+ 
+@@ -58,12 +69,19 @@ public final class VrStart {
+     public void leaving() {
+         mLater.cancel(mSlow);
+         mLeaving = true;
++        if (mIn) {
++            VrSteps.record(VrSteps.Step.LEAVING);
++        }
+     }
+ 
+     public void ended(long now) {
+         boolean lost = mIn && !mDrawn && !mLeaving && now - mSince <= LOST_MS;
++        if (mIn) {
++            VrSteps.record(VrSteps.Step.ENDED);
++        }
+         mIn = false;
+         if (lost) {
++            VrSteps.record(VrSteps.Step.LOST);
+             mLost.run();
+         }
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java b/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
+new file mode 100644
+index 0000000..dddf629
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
+@@ -0,0 +1,62 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++
++import java.util.ArrayDeque;
++import java.util.Locale;
++
++/**
++ * BitBrowser (wolvic 0132): the last steps of going into and out of VR, for the visitor to read on
++ * the headset when it goes wrong (Settings, About &amp; help, VR steps). Fixed words and the time
++ * between them only: no address, name or date. In memory, gone when BitBrowser closes, sent nowhere.
++ */
++public final class VrSteps {
++    public enum Step {
++        OFFERED("The page offered VR"),
++        PRESSED("VR pressed"),
++        ALLOWED("The page asked for VR"),
++        STARTED("VR started"),
++        DREW("The world's first picture"),
++        SLOW("Still not in VR: message shown"),
++        LOST("VR went before a picture: message shown"),
++        LEAVING("Left VR, or the headset came off"),
++        ENDED("VR ended"),
++        PAGE("The page changed");
++
++        final String words;
++        Step(String words) { this.words = words; }
++    }
++
++    static final int MAX = 30;
++    private static final VrSteps sSteps = new VrSteps();
++
++    private final ArrayDeque<String> mLines = new ArrayDeque<>();
++    private long mLast = -1;
++
++    public static void record(@NonNull Step step) {
++        sSteps.add(step, System.nanoTime() / 1_000_000);
++    }
++
++    /** The steps, oldest first, one a line; empty when there are none. */
++    public static @NonNull String read() {
++        return sSteps.text();
++    }
++
++    synchronized void add(@NonNull Step step, long nowMs) {
++        // Pages come and go without VR: only a change after some step of VR says anything.
++        if (step == Step.PAGE && (mLines.isEmpty() || mLines.getLast().endsWith(Step.PAGE.words))) {
++            return;
++        }
++        String after = mLast < 0 ? "" : String.format(Locale.ROOT, "+%.1f s  ", (nowMs - mLast) / 1000.0);
++        mLast = nowMs;
++        mLines.add(after + step.words);
++        if (mLines.size() > MAX) {
++            mLines.removeFirst();
++        }
++    }
++
++    synchronized @NonNull String text() {
++        return String.join("\n", mLines);
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java b/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
+index 20a5c25..e36a92e 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
+@@ -65,6 +65,17 @@ public class VrStartTest {
+         assertEquals(0, mSlow);
+     }
+ 
++    @Test public void leavingThePageStopsTheWait() {
++        mStart.asked();
++        mStart.left();
++        wait_();
++        assertEquals(0, mSlow);
++        // The next page's own request is watched.
++        mStart.asked();
++        wait_();
++        assertEquals(1, mSlow);
++    }
++
+     @Test public void aLongLoadEndedByThePageIsNotSaid() {
+         mStart.entered(1000);
+         mStart.ended(1001 + VrStart.LOST_MS);
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/VrStepsTest.java b/app/src/test/java/com/igalia/wolvic/utils/VrStepsTest.java
+new file mode 100644
+index 0000000..1b96ad1
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/VrStepsTest.java
+@@ -0,0 +1,33 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++public class VrStepsTest {
++    @Test public void saysEachStepAndTheTimeBetween() {
++        VrSteps s = new VrSteps();
++        assertEquals("", s.text());
++        s.add(VrSteps.Step.PRESSED, 50_000);
++        s.add(VrSteps.Step.ALLOWED, 50_040);
++        s.add(VrSteps.Step.STARTED, 51_290);
++        assertEquals("VR pressed\n+0.0 s  The page asked for VR\n+1.3 s  VR started", s.text());
++    }
++
++    @Test public void pagesWithoutVrAreNotListed() {
++        VrSteps s = new VrSteps();
++        s.add(VrSteps.Step.PAGE, 0);
++        s.add(VrSteps.Step.OFFERED, 1000);
++        s.add(VrSteps.Step.PAGE, 2000);
++        s.add(VrSteps.Step.PAGE, 3000);
++        assertEquals("The page offered VR\n+1.0 s  The page changed", s.text());
++    }
++
++    @Test public void keepsTheNewest() {
++        VrSteps s = new VrSteps();
++        for (int i = 0; i < 100; i++) s.add(VrSteps.Step.ENDED, i * 1000);
++        assertEquals(VrSteps.MAX, s.text().split("\n").length);
++        assertTrue(s.text().startsWith("+1.0 s"));
++    }
++}
+-- 
+2.43.0
+

@@ -302,6 +302,15 @@ The box says how much of the speech model it has fetched, and when it's getting 
 piece as it's said and stays open through pauses, until 3 seconds after the last word; a search or an address ends at
 the first pause. With no words for 8 seconds it says so, with "Try again", then closes (wolvic 0129).
 
+**The VR button** (chromium 0047, wolvic 0130, 0132): `navigator.xr.offerSession`, and a button on the address bar while
+an offer stands. The message about a slow start goes with its page, and Settings lists the last VR steps. See
+[docs/vr-button.md](../docs/vr-button.md).
+
+**How hard the headset is working** (chromium 0048, wolvic 0131): `nswp.load`, only on our own addresses listed in the
+engine, with the time each step of a frame takes. See [docs/headset-load.md](../docs/headset-load.md).
+
+**The VR shell at -O2 in test builds** (wolvic 0133): it was at -O0. Asserts stay.
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
