@@ -1,14 +1,27 @@
 # Why BitBrowser last stopped
 
 Menu › Settings › About & help › Last crash lists the latest stops from Android's own record, on the headset only.
-With wolvic 0140 the same page can also send **one report**, for the latest stop, and only when the visitor presses
-**Send to BitBlocks**. Never by itself, at a start or in the background.
+With wolvic 0140 **one report**, for the latest stop, also goes to BitBlocks by itself at the next start. The page shows
+every value in it, whether it has gone, and its receipt.
 
-**It is off.** `LastExit.OPEN` is `false` until BitBlocks takes these reports; the page then shows no report and no Send.
+**It is off.** `BitBrowserReports.OPEN` is `false` until BitBlocks takes these reports: no switch, no notice, nothing
+sent, and the page looks as it did.
+
+## The switch, and being told
+
+- **"Share speed and crash reports"** in Settings › Privacy. On at first in Dev builds, by the owner's decision of
+  2026-12-22; what other builds start with is decided later, in one place (`ON_AT_FIRST`). There is no speed report yet.
+- **Off** means nothing goes and nothing waits to go. Turned on again, only stops from then on are sent.
+- **Told first.** The first start shows what goes, that no page address, account or name is in it, and where the switch
+  is, for 20 seconds outside VR. Reports go from the start after that. When something new is added, `NOTICE` goes up by
+  one and everyone is told again before anything goes.
+- **When it goes:** 20 seconds after a start, never while a world is in VR, one try each start. No answer, too many
+  or closed: the next start tries again. A refusal is final.
+- BitBrowser has no Do Not Track or Global Privacy Control setting. If one is added, nothing may go while it is on.
 
 ## What is in it
 
-The page shows every value before anything goes: which part stopped (the app, graphics or a page), why, Android's code
+Which part stopped (the app, graphics or a page), why, Android's code
 for it and the signal, the day in UTC, BitBrowser's version and build, the headset's model, Android's version, the
 memory used to the nearest 10 MiB, up to ten places in code, a random number and the kind of report. A value that
 isn't known is sent as `null`.
@@ -17,12 +30,11 @@ isn't known is sent as `null`.
   said, the microphone's steps, names, keys, or a number for the headset or the person.
 - **Places** are an allow-list, not a filter: a known library and the place in it, or a class, method and line in
   known code. Anything else is the word `other`.
-- **The random number** is new for each stop. Pressing Send again after no answer sends the same one, so it isn't
-  counted twice. Its first ten characters are the receipt.
+- **The random number** is new for each stop. Another try sends the same one, so it isn't counted twice. Its first ten characters are the receipt.
 - **With the request:** no cookies, no sign-in, no page address, and `BitBrowser` as the only name.
 - It is kept for 90 days, and up to 30 more in backups. Cloudflare handles the connection, including the IP address.
 
-## When there is no Send
+## When nothing is sent
 
 - The visitor closed BitBrowser, it was updated, a permission changed, or it ended by itself in the ordinary way.
 - Graphics or a page ended within 10 seconds of the app itself, without a crash of its own: the app's end says why.
