@@ -311,6 +311,10 @@ engine, with the time each step of a frame takes. See [docs/headset-load.md](../
 
 **The VR shell at -O2 in test builds** (wolvic 0133): it was at -O0. Asserts stay.
 
+**Hands and controllers at the head's moment** (wolvic 0134): in a world they were placed one refresh earlier than the
+head. If the headset has no position that far ahead, a hand is placed as before, and stays so until 10 good frames in
+a row. Test: `tests/hands`.
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer
