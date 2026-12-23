@@ -20,11 +20,16 @@ crossing.
 
 | Call | What it does here |
 |---|---|
-| `nswp.can(name)` | `true` for `"navigate"` and `"airlock"`; `false` for everything else, `"windows"` and `"panels"` included, and anything about payments |
+| `nswp.can(name)` | `true` for `"navigate"`, `"airlock"`, `"windows"` (a window the page opens at a press is shown over the running world, chromium 0016) and `"showArrival"`; `false` for everything else, `"panels"` and anything about payments included |
 | `nswp.navigate(destination, carried)` | Sends `destination` (`{url}` or `{naddr}`) to the browser. **`carried` is not sent:** it stays in the page |
 | `nswp.navigate(destination, carried, card)` | The door's card (chromium 0037, wolvic 0084): `{title, summary?, image?, logo?, announcement?}`, shown in the Airlock as the page's words ("As <host> describes it"); a title of 1–60 characters or no card, summary cut to 280, plain text; pictures https with a sha256, fetched only while the Airlock shows, at most 2 MB (image) or 256 KB (logo), shown only if they match. The announcement (kind 37300) counts only when NSWP-01's four "Verified" rules hold against the destination's own `/.well-known/nswp.json`: then "As <host> describes itself", with no badge for any key. A card over 16 KiB loses its announcement |
 | `nswp.home()` | Asks for the visitor's home page (Wolvic's homepage setting) |
 | `nswp.showArrival()` | A page between two worlds (an airlock) asks to be shown in VR now; see below (chromium 0026) |
+
+**BitAgents from a world's own button:** at the press, if `nswp.can("windows")` is true,
+`window.open("https://portal.bitblocks.network/agents/", "_blank", "noopener")`. The world gets `null` back, so it holds
+nothing of that page. Up to wolvic 0155 the visitor sees the small page panel. From wolvic 0156 the browser knows the
+address and shows its own full BitAgents panel. Not tried on a headset.
 
 Not in frames, not in pages over plain http, not in fenced frames.
 
