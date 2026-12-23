@@ -1,16 +1,18 @@
-From d36b3193303cce2101e00253de66ce76007bd57a Mon Sep 17 00:00:00 2001
+From 2088b34206c9d91a7921b7e48365ff5d077fee5e Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 18:00:56 -0500
 Subject: [PATCH] BitBrowser: a panel's links open in a tab behind it, and its
  downloads ask in front
 
 A link to another site ended the panel. Now it opens in a tab behind it, which
-loads when it is chosen, and one line under the address says so. The panel and
-what is under way in it stay.
+loads when it is chosen. The panel and what is under way in it stay. One line
+says so, for four seconds in the middle at the panel's lower edge and then under
+the address.
 
 An ordinary download asked on the window behind the panel, and over a world
 not at all. The question now stands in front of the panel in both. So does the one
-for a file a page made itself.
+for a file a page made itself. A line says that the file is on its way, and
+another when it is saved or couldn't be.
 
 Files can go out before Wallet: until a payment has been seen to survive a closed
 menu, Wallet's button opens the menu's own Wallet page, as before.
@@ -19,18 +21,22 @@ Not tried on a headset.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../wolvic/browser/api/impl/SessionImpl.java  |  4 +
- .../com/igalia/wolvic/VRBrowserActivity.java  |  4 +-
- .../igalia/wolvic/browser/api/WSession.java   |  2 +
- .../wolvic/ui/widgets/AgentsSurface.java      | 96 ++++++++++++++++++-
- .../igalia/wolvic/ui/widgets/BitMenuView.java | 27 +++++-
- .../igalia/wolvic/ui/widgets/MenuPanel.java   | 14 ++-
- .../com/igalia/wolvic/ui/widgets/Windows.java | 10 ++
- .../wolvic/ui/widgets/WorkspacePolicy.java    | 10 ++
- .../wolvic/ui/widgets/BitMenuStateTest.java   | 19 +++-
- .../wolvic/ui/widgets/KeptPanelsTest.java     |  1 +
- .../ui/widgets/WorkspacePolicyTest.java       | 10 ++
- 11 files changed, 187 insertions(+), 10 deletions(-)
+ .../wolvic/browser/api/impl/SessionImpl.java  |   4 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   5 +-
+ .../igalia/wolvic/browser/api/WSession.java   |   2 +
+ .../wolvic/downloads/BlobDestination.java     |  17 ++
+ .../wolvic/ui/widgets/AgentsSurface.java      | 164 +++++++++++++++++-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  27 ++-
+ .../igalia/wolvic/ui/widgets/MenuPanel.java   |  14 +-
+ .../wolvic/ui/widgets/PanelNoteWidget.java    |  85 +++++++++
+ .../wolvic/ui/widgets/VrMenuWidget.java       |   2 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  10 ++
+ .../wolvic/ui/widgets/WorkspacePolicy.java    |  10 ++
+ .../wolvic/ui/widgets/BitMenuStateTest.java   |  19 +-
+ .../wolvic/ui/widgets/KeptPanelsTest.java     |   1 +
+ .../ui/widgets/WorkspacePolicyTest.java       |  10 ++
+ 14 files changed, 359 insertions(+), 11 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelNoteWidget.java
 
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
 index 6e78386..923f939 100644
@@ -48,10 +54,18 @@ index 6e78386..923f939 100644
          Integer mine = process(this);
          Integer theirs = other instanceof SessionImpl ? process((SessionImpl) other) : null;
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-index 1c03125..08be941 100644
+index 1c03125..c76063a 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-@@ -2500,7 +2500,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -2464,6 +2464,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                         if (!sent && uri != null) {
+                             java.util.concurrent.CompletableFuture.runAsync(() -> BlobDestination.discard(resolver, uri));
+                         }
++                        if (sent && workspace) (vr ? mVrMenu : mFlatMenu).saving(uri);
+                         if (current && !sent) {
+                             String message = getString(R.string.download_error_output);
+                             if (vr) askInVr(getString(R.string.download_confirm_title), message, 0,
+@@ -2500,7 +2501,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
              mDismissBlob = () -> finish.accept(false);
              prompt.setDelegate(() -> finish.accept(false));
              prompt.setButtonsDelegate((index, checked) -> finish.accept(index == PromptDialogWidget.POSITIVE));
@@ -75,8 +89,36 @@ index ee855c6..c34d401 100644
      /** BitBrowser: whether both pages run in one engine process, and so on one main thread. Null: not known. */
      @Nullable default Boolean sharesProcessWith(@Nullable WSession other) { return null; }
  
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/BlobDestination.java b/app/src/common/shared/com/igalia/wolvic/downloads/BlobDestination.java
+index c09938b..5c08eb4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/BlobDestination.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/BlobDestination.java
+@@ -32,6 +32,23 @@ public final class BlobDestination {
+         }
+     }
+ 
++    public enum State { WRITING, SAVED, GONE }
++
++    /** Where the engine is with it. Null: this Android can't say. */
++    public static State state(ContentResolver resolver, Uri row) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null;
++        android.os.Bundle all = new android.os.Bundle();
++        all.putInt(MediaStore.QUERY_ARG_MATCH_PENDING, MediaStore.MATCH_INCLUDE);
++        try (android.database.Cursor found = resolver.query(row,
++                new String[]{MediaStore.MediaColumns.IS_PENDING}, all, null)) {
++            if (found == null) return null;
++            if (!found.moveToFirst()) return State.GONE;
++            return found.getInt(0) == 0 ? State.SAVED : State.WRITING;
++        } catch (RuntimeException unavailable) {
++            return null;
++        }
++    }
++
+     public static void discard(ContentResolver resolver, Uri row) {
+         try {
+             resolver.delete(row, null, null);
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
-index add3f2f..dfe61c7 100644
+index add3f2f..462376c 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
 @@ -29,6 +29,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
@@ -128,7 +170,7 @@ index add3f2f..dfe61c7 100644
          // A page on screen may be paying: a failed load ends its stay, but doesn't throw it away.
          if(!success && showing==portal && panel.stepsBack()) { broken=true; return; }
          if(!success) { fail(); return; }
-@@ -221,15 +225,102 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+@@ -221,15 +225,165 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
          display=page.acquireDisplay();
          page.setActive(true);
          page.setFocused(true);
@@ -142,10 +184,27 @@ index add3f2f..dfe61c7 100644
 +    private long stoppedAt=-1;
 +    private WSession linked;
 +    private boolean stopped() { return stoppedAt>=0 && SystemClock.elapsedRealtime()-stoppedAt<1500; }
++    private PanelNoteWidget line;
++    /** In front of the page for a moment, then under the address. */
++    void say(String words) {
++        if(closed || showing==null) { note.accept(words); return; }
++        hideLine();
++        PanelNoteWidget next=new PanelNoteWidget(getContext());
++        line=next;
++        next.say(words,owner,mWidgetPlacement.worldWidth/mWidgetPlacement.width,()->{
++            if(line==next) line=null;
++            if(!closed) note.accept(words);
++        });
++    }
++    private void hideLine() {
++        PanelNoteWidget old=line;
++        line=null;
++        if(old!=null) old.drop();
++    }
 +    private void behind(String url) {
 +        boolean opened=mWidgetManager.getWindows().addTabBehind(url);
-+        note.accept(!opened ? "The link didn\u2019t open"
-+                : owner.immersive() ? "Opened in a tab, for after Leave VR" : "Opened in a tab");
++        say(!opened ? "The link didn\u2019t open"
++                : owner.immersive() ? "Opened in a tab. It\u2019s there when you leave VR." : "Opened in a tab");
 +    }
 +    /** A new window whose address came late, and is no approval. */
 +    private boolean linkIn(WSession page,String url) {
@@ -183,7 +242,7 @@ index add3f2f..dfe61c7 100644
 +    }
 +    private void askToSave(String url) {
 +        if(closed || chooser!=null || !owns(showing)) return;
-+        if(!WorkspacePolicy.web(url)) { note.accept("This file can\u2019t be saved"); return; }
++        if(!WorkspacePolicy.web(url)) { say("This file can\u2019t be saved"); return; }
 +        WSession from=showing;
 +        com.igalia.wolvic.downloads.DownloadJob job=com.igalia.wolvic.downloads.DownloadJob.fromUri(url,new java.util.HashMap<>());
 +        String title=getResources().getString(com.igalia.wolvic.R.string.download_confirm_title);
@@ -191,8 +250,7 @@ index add3f2f..dfe61c7 100644
 +        String yes=getResources().getString(com.igalia.wolvic.R.string.download_confirm_download);
 +        Runnable save=()->{
 +            if(closed || showing!=from) return;
-+            ((com.igalia.wolvic.VRBrowserActivity)getContext()).getServicesProvider().getDownloadsManager().startDownload(job);
-+            note.accept("Downloading to this headset");
++            download(job);
 +        };
 +        if(owner.immersive()) {
 +            mWidgetManager.askInVr(title,job.getFilename(),com.igalia.wolvic.R.drawable.ic_icon_downloads,no,yes,()->{},save);
@@ -220,6 +278,53 @@ index add3f2f..dfe61c7 100644
 +        if(!showChooser(prompt)) finish.accept(false);
 +    }
 +
++    private static final String DOWNLOADING="Downloading to this headset", NOT_SAVED="The file couldn\u2019t be saved";
++    private String saved() {
++        return panel==MenuPanel.FILES ? "Saved. It\u2019s under On this headset." : "Saved. It\u2019s in Files, under On this headset.";
++    }
++    private final java.util.List<com.igalia.wolvic.downloads.DownloadsManager.DownloadsListener> waiting=new java.util.ArrayList<>();
++    private com.igalia.wolvic.downloads.DownloadsManager downloads() {
++        return ((com.igalia.wolvic.VRBrowserActivity)getContext()).getServicesProvider().getDownloadsManager();
++    }
++    private void download(com.igalia.wolvic.downloads.DownloadJob job) {
++        com.igalia.wolvic.downloads.DownloadsManager.DownloadsListener end=new com.igalia.wolvic.downloads.DownloadsManager.DownloadsListener() {
++            @Override public void onDownloadCompleted(com.igalia.wolvic.downloads.Download file) {
++                if(job.getUri().equals(file.getUri())) done(saved());
++            }
++            @Override public void onDownloadError(String error,String file) {
++                if(job.getUri().equals(file) || job.getFilename().equals(file)) done(NOT_SAVED);
++            }
++            // Not from inside the manager's own round of its listeners.
++            private void done(String words) {
++                ui.post(()->{
++                    if(!waiting.remove(this)) return;
++                    downloads().removeListener(this);
++                    if(!closed) say(words);
++                });
++            }
++        };
++        waiting.add(end);
++        downloads().addListener(end);
++        say(DOWNLOADING);
++        downloads().startDownload(job);
++    }
++    /** A file the page made itself: the engine writes it into {@code row} and shows the row once it is whole. */
++    void saving(android.net.Uri row) { ui.postDelayed(()->look(row,0),400); }
++    private void look(android.net.Uri row,int round) {
++        if(closed || round>600) return;
++        android.content.ContentResolver files=getContext().getApplicationContext().getContentResolver();
++        java.util.concurrent.CompletableFuture.supplyAsync(()->com.igalia.wolvic.downloads.BlobDestination.state(files,row))
++                .whenComplete((state,error)->ui.post(()->{
++                    if(closed || state==null) return;
++                    if(state==com.igalia.wolvic.downloads.BlobDestination.State.SAVED) say(saved());
++                    else if(state==com.igalia.wolvic.downloads.BlobDestination.State.GONE) say(NOT_SAVED);
++                    else {
++                        if(round==0) say(DOWNLOADING);
++                        ui.postDelayed(()->look(row,round+1),1000);
++                    }
++                }));
++    }
++
      @Override public WResult<WSession> onNewSession(WSession page,String url,OnNewSessionCallback callback) {
          if(callback==null || chooser!=null || !WorkspacePolicy.canOpen(ownsPortal(page),popup!=null,pressed,SystemClock.elapsedRealtime()))
              return null;
@@ -231,7 +336,24 @@ index add3f2f..dfe61c7 100644
          WSession next=portal.newMenuClient(true);
          if(next==null) return null;
          conceal();
-@@ -372,6 +463,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+@@ -312,7 +466,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         return true;
+     }
+     private com.igalia.wolvic.ui.widgets.dialogs.SelectionActionWidget bar;
+-    boolean ownsBar(Widget widget) { return bar!=null && bar==widget; }
++    boolean ownsBar(Widget widget) { return widget!=null && (bar==widget || line==widget); }
+     private void hideBar() {
+         com.igalia.wolvic.ui.widgets.dialogs.SelectionActionWidget old=bar;
+         bar=null;
+@@ -365,6 +519,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+ 
+     private void conceal() {
+         hideBar();
++        hideLine();
+         if(chooser!=null) chooser.cancelMenuChoice();
+         deadline=SystemClock.elapsedRealtime()+20000;
+         pressed=0;
+@@ -372,6 +527,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
          if(keyboard!=null) keyboard.detachWorkspace(this);
          if(showing!=null) {
              showing.setFocused(false);
@@ -239,6 +361,15 @@ index add3f2f..dfe61c7 100644
              showing.setActive(false);
              if(display!=null) {
                  display.surfaceDestroyed();
+@@ -390,6 +546,8 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         boolean keep=!closed && (panel.stepsBack() ? showing!=null || popup!=null
+                 : popup==null && showing==portal && accepts(portal) && !mWidgetManager.getWindows().isInPrivateMode());
+         closed=true;
++        for(com.igalia.wolvic.downloads.DownloadsManager.DownloadsListener end:waiting) downloads().removeListener(end);
++        waiting.clear();
+         ui.removeCallbacks(timer);
+         conceal();
+         WSession child=popup;
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
 index c4a2504..c9a98ca 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
@@ -332,6 +463,110 @@ index b36de27..206238c 100644
          return null;
      }
  }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelNoteWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelNoteWidget.java
+new file mode 100644
+index 0000000..f884956
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelNoteWidget.java
+@@ -0,0 +1,85 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import android.content.Context;
++import android.graphics.Typeface;
++import android.graphics.drawable.GradientDrawable;
++import android.util.TypedValue;
++import android.view.Gravity;
++import android.view.MotionEvent;
++import android.widget.TextView;
++
++import com.igalia.wolvic.R;
++
++/**
++ * BitBrowser: one line in front of a panel's page, in the middle at its lower edge, where it is seen while the eye
++ * is on what was just pressed. It goes by itself; a press on it, meant for what it covers, sends it away at once.
++ */
++final class PanelNoteWidget extends UIWidget {
++    static final long SHOWN_MS = 4000;
++    private static final int ABOVE_EDGE = 26;
++    private final TextView words;
++    private Runnable gone;
++    private final Runnable timer = this::away;
++
++    PanelNoteWidget(Context context) {
++        super(context);
++        float dp = context.getResources().getDisplayMetrics().density;
++        words = new TextView(context);
++        words.setTypeface(context.getResources().getFont(R.font.bb_ubuntu), Typeface.BOLD);
++        words.setTextSize(TypedValue.COMPLEX_UNIT_DIP, 20); // As the bar's buttons.
++        words.setTextColor(0xfff7faff);
++        words.setIncludeFontPadding(false);
++        words.setSingleLine(true);
++        words.setGravity(Gravity.CENTER);
++        words.setPadding((int) (26 * dp), (int) (17 * dp), (int) (26 * dp), (int) (17 * dp));
++        GradientDrawable ground = new GradientDrawable();
++        ground.setColor(0xff143c56);
++        ground.setStroke(Math.round(2 * dp), 0xff65e5ff);
++        ground.setCornerRadius(18 * dp);
++        words.setBackground(ground);
++        addView(words, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, Gravity.CENTER));
++    }
++
++    @Override protected void initializeWidgetPlacement(WidgetPlacement p) {
++        p.width = 400;
++        p.height = 60;
++        p.anchorX = p.parentAnchorX = 0.5f;
++        p.anchorY = p.parentAnchorY = 0f;
++        p.visible = p.layer = p.cylinder = false;
++    }
++
++    /** {@code metersPerUnit}: the menu's own scale. {@code after} runs once, when the line has gone. */
++    void say(String line, UIWidget over, float metersPerUnit, Runnable after) {
++        words.setText(line);
++        words.announceForAccessibility(line);
++        gone = after;
++        WidgetPlacement p = mWidgetPlacement;
++        p.scene = over.getPlacement().scene;
++        p.parentHandle = over.getHandle();
++        p.setSizeFromMeasure(getContext(), this);
++        p.worldWidth = p.width * metersPerUnit;
++        p.translationY = WidgetPlacement.unitFromMeters(ABOVE_EDGE * metersPerUnit);
++        p.translationZ = WidgetPlacement.unitFromMeters(0.02f);
++        show(KEEP_FOCUS);
++        postDelayed(timer, SHOWN_MS);
++    }
++
++    /** Off the screen, with nothing after it. */
++    void drop() {
++        gone = null;
++        away();
++    }
++
++    private void away() {
++        removeCallbacks(timer);
++        Runnable after = gone;
++        gone = null;
++        if (isVisible()) hide(REMOVE_WIDGET);
++        if (after != null) after.run();
++    }
++
++    @Override public void handleTouchEvent(MotionEvent event) {
++        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) post(this::away);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 8868ecd..1c4f602 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -16,6 +16,8 @@ public class VrMenuWidget extends UIWidget {
+     public boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+         return workspace!=null && workspace.showChooser(chooser);
+     }
++    /** A file the panel's page made is on its way into this row of the headset's downloads. */
++    public void saving(android.net.Uri row) { if(hasWorkspace()) workspace.saving(row); }
+     public boolean ownsSurface(Widget widget) { return workspace!=null && (workspace==widget || workspace.ownsBar(widget)); }
+     public boolean ownsWorkspace(com.igalia.wolvic.browser.api.WSession source) {
+         return workspace!=null && workspace.ownsPortal(source);
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
 index c6721a0..75e28c6 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java

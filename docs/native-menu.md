@@ -46,8 +46,8 @@ BitAgents, Files and Wallet are one family (wolvic 0159): side by side in the do
 - **Before BitBrowser closes one it asks it** `agents-holds/1`, from `https://menu.bitbrowser.invalid`. An empty text means nothing would be lost. While the answer is `paying`, the page is not closed by time, short memory, private browsing or cleared data; it is only out of reach then. No answer leaves the page open, for 30 minutes at most, or 5 once private browsing has begun.
 - **The engine freezes a page after a minute out of sight.** So the first question comes after 45 seconds and each one wakes the page for up to 2 seconds. While it is paying or sending it is asked every 30 seconds, and so keeps running.
 - When BitBrowser itself ends, everything ends. A payment must be picked up at the next opening; that is BitLogin's part.
-- **A link to another site** opens in a tab behind the panel (wolvic 0161). It loads when the tab is chosen; a line under the address says that it opened. The panel stays.
-- **A file to save:** the question stands in front of the panel, over a world too.
+- **A link to another site** opens in a tab behind the panel (wolvic 0161). It loads when the tab is chosen; a line says that it opened, for four seconds at the panel's lower edge and then under the address. The panel stays.
+- **A file to save:** the question stands in front of the panel, over a world too. A line says when the file is on its way, and another when it is saved or couldn't be, while the panel is open.
 - **Wallet waits.** Until a payment has been seen to survive a closed menu, `MenuPanel.sWalletOpens` is false and its button opens the menu's own Wallet page.
 - If a page doesn't open: **Try again**, in the same place. **Open in a tab** is there too, outside a world.
 
