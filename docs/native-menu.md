@@ -75,7 +75,7 @@ On a headset, test single and multiple selection, long filenames, portrait photo
 Use a separate test build and test identity. This patch has no physical headset qualification yet.
 
 1. Open each entry point in a normal tab and a private tab. Test controller hover, select, scroll, Back, switching windows and reopening. Confirm there is no personal information in the private menu.
-2. In a world, verify the browser owns input while the menu is up. Test Resume, Back, Leave VR, tabs, saving, report and microphone controls. Switch to an BitAgents conversation and return.
+2. In a world, verify the browser owns input while the menu is up. Test Resume, Back, Leave VR, tabs, saving, report and microphone controls. Switch to a BitAgents conversation and return.
 3. Check Phone alignment and grip movement. Cancel it in each supported way. Verify the view-only path does not request camera access. Test trusted QR with consent granted, denied and cancelled.
 4. Open settings details, then return to the previous section. Confirm the startup options survive restart.
 5. On the test feed exercise offline, current, cancelled and rejected packages. Confirm only a matching package reaches Android after an explicit Install action. Verify restart and tab restoration.
