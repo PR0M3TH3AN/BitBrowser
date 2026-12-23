@@ -27,7 +27,9 @@ a payment, never learns what BitLogin is.
 - [ ] **A panel over a world that keeps moving when the world is late.** It is drawn into the world's picture, so it stands still with it. It would need a layer of its own.
 - [ ] **Send why BitBrowser last stopped** ([last-exit.md](last-exit.md)). Built 2026-12-22 (wolvic 0140), off; not tried on a headset.
 - [ ] **Tell BitBlocks how worlds run and pages load** ([speed-reports.md](speed-reports.md)). Built 2026-12-22 (chromium 0053, wolvic 0142), off; not tried on a headset.
-- [ ] **A Do Not Track switch in Settings, Privacy.** A PR of its own after the speed reports. One switch that tells sites (the `DNT` and `Sec-GPC` headers and what pages can read) and stops BitBrowser's own reports, through `BitBrowserReports.setDoNotTrack`, which is there already. It says plainly that sites may ignore it.
+- [ ] **Last crash says whether BitBrowser had opened** (wolvic 0144, 2026-12-22). Not tried on a Quest. To check: a build made only for this that stops on purpose, once before its first window and once after; never on the update feed.
+- [ ] **Do Not Track in Settings, Privacy.** Built 2026-12-22 (chromium 0054, wolvic 0143), not tried on a Quest. Sites get `DNT: 1` and pages can read `navigator.doNotTrack`; BitBrowser's own reports stop. To check on the built browser: a page of ours that shows the `DNT` its request had and `navigator.doNotTrack`, with the switch off, on and off again; a page that was already open; and that a waiting report is gone once it is on. Not done: Global Privacy Control (`Sec-GPC`), which the engine doesn't have and which has legal weight in some places, so it is a question of its own.
+- [ ] **Rows that switch at once shouldn't have an arrow.** In BitBrowser's menu every row ends in an arrow, also those that only turn something on or off (Do Not Track, Share speed and crash reports, Bottom dock, Tab position, Passthrough, Start in passthrough, Check automatically). An arrow promises a page. Give all of them a switch or no arrow, in one go (the Orchestrator, 2026-12-22).
 
 ## 1. A trusted panel over the world
 
