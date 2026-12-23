@@ -342,7 +342,7 @@ hold, who gets them and how to turn them off. The first start's notice opens it.
 that it doesn't cover them. Not tried on a Quest.
 
 **Was Agents left open beside a world?** (wolvic 0150) A world's speed report ends with `keptPage`, and the log says it
-as a world begins. The notice and What is shared name it. Not tried on a Quest.
+as a world begins. What is shared names it. Not tried on a Quest.
 
 **Nothing fetched from Igalia, heyVR or Mozilla at a start** (wolvic 0141). Wolvic asked for four files and the visitor's
 country every time it opened. The list of 44 surroundings and 12 keyboard dictionaries is now in the app
