@@ -387,6 +387,8 @@ they next start. Sites may ignore it, and the row says so.
 
 **Files and Wallet inside the menu** (wolvic 0159, [docs/native-menu.md](../docs/native-menu.md)): BitLogin's own pages in
 the place BitAgents has, from one list of panels. A page is asked before it is closed, and one that is paying stays.
+Links to other sites open in a tab behind the panel, downloads ask in front of it, and Wallet waits for its payment test
+(wolvic 0161).
 Tests: `KeptPanelsTest`, `BitMenuStateTest`.
 
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the

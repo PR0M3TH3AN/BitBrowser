@@ -1,0 +1,444 @@
+From d36b3193303cce2101e00253de66ce76007bd57a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 18:00:56 -0500
+Subject: [PATCH] BitBrowser: a panel's links open in a tab behind it, and its
+ downloads ask in front
+
+A link to another site ended the panel. Now it opens in a tab behind it, which
+loads when it is chosen, and one line under the address says so. The panel and
+what is under way in it stay.
+
+An ordinary download asked on the window behind the panel, and over a world
+not at all. The question now stands in front of the panel in both. So does the one
+for a file a page made itself.
+
+Files can go out before Wallet: until a payment has been seen to survive a closed
+menu, Wallet's button opens the menu's own Wallet page, as before.
+
+Not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  4 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  4 +-
+ .../igalia/wolvic/browser/api/WSession.java   |  2 +
+ .../wolvic/ui/widgets/AgentsSurface.java      | 96 ++++++++++++++++++-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 27 +++++-
+ .../igalia/wolvic/ui/widgets/MenuPanel.java   | 14 ++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 10 ++
+ .../wolvic/ui/widgets/WorkspacePolicy.java    | 10 ++
+ .../wolvic/ui/widgets/BitMenuStateTest.java   | 19 +++-
+ .../wolvic/ui/widgets/KeptPanelsTest.java     |  1 +
+ .../ui/widgets/WorkspacePolicyTest.java       | 10 ++
+ 11 files changed, 187 insertions(+), 10 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 6e78386..923f939 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -238,6 +238,10 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         }
+     }
+ 
++    @Override public void takeDownloads() {
++        if (isOpen()) DownloadManagerBridge.get().setDelegate(this);
++    }
++
+     @Override @Nullable public Boolean sharesProcessWith(@Nullable WSession other) {
+         Integer mine = process(this);
+         Integer theirs = other instanceof SessionImpl ? process((SessionImpl) other) : null;
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 1c03125..08be941 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2500,7 +2500,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             mDismissBlob = () -> finish.accept(false);
+             prompt.setDelegate(() -> finish.accept(false));
+             prompt.setButtonsDelegate((index, checked) -> finish.accept(index == PromptDialogWidget.POSITIVE));
+-            prompt.show(UIWidget.REQUEST_FOCUS);
++            // From a panel it stands in front of the panel, like the page's other questions.
++            if (!workspace) prompt.show(UIWidget.REQUEST_FOCUS);
++            else if (!showWorkspaceChooser(prompt)) finish.accept(false);
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index ee855c6..c34d401 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -40,6 +40,8 @@ public interface WSession {
+      * hidden page is awake until it has answered, for {@code ms} at most: the engine freezes it otherwise.
+      */
+     default void askWhatItHolds(long ms, java.util.function.Consumer<String> answer) {}
++    /** BitBrowser: files this or any page asks to save are offered to this one's delegate: it is in front. */
++    default void takeDownloads() {}
+     /** BitBrowser: whether both pages run in one engine process, and so on one main thread. Null: not known. */
+     @Nullable default Boolean sharesProcessWith(@Nullable WSession other) { return null; }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index add3f2f..dfe61c7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -29,6 +29,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private final MenuPanel panel;
+     private final KeyboardWidget keyboard;
+     private final java.util.function.Consumer<Boolean> address;
++    private final java.util.function.Consumer<String> note;
+     private final Runnable fallback;
+     private WSession popup, showing;
+     private WDisplay display;
+@@ -40,13 +41,14 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private final Runnable timer=this::check;
+ 
+     AgentsSurface(VrMenuWidget host,MenuPanel shown,WSession parent,WSession page,
+-                  java.util.function.Consumer<Boolean> origin,Runnable failed) {
++                  java.util.function.Consumer<Boolean> origin,java.util.function.Consumer<String> say,Runnable failed) {
+         super(host.getContext());
+         owner=host;
+         panel=shown;
+         source=parent;
+         portal=page;
+         address=origin;
++        note=say;
+         fallback=failed;
+         keyboard=mWidgetManager.getKeyboard();
+         mWidgetPlacement.parentHandle=owner.getHandle();
+@@ -191,7 +193,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(!current()) { owner.close(); return; }
+         if(showing==null && SystemClock.elapsedRealtime()>deadline) fail();
+         if(showing==null || owns(showing)) stepping=0;
+-        else if(!panel.stepsBack() || showing.menuAddress()!=null || ++stepping>STEPS) fail();
++        else if((!panel.stepsBack() && !stopped()) || showing.menuAddress()!=null || ++stepping>STEPS) fail();
+         if(closed) return;
+         ui.postDelayed(timer,350);
+     }
+@@ -199,6 +201,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     @Override public void onLocationChange(WSession page,String url) {
+         if(closed || (page!=portal && page!=popup)) return;
+         if((url==null || url.isEmpty() || "about:blank".equals(url)) && showing!=page) return;
++        if(linkIn(page,url)) return;
+         boolean accepted=page==portal ? panel.accepts(url)
+                 : WorkspacePolicy.approval(url,BitBrowserBitLogin.ACCOUNT_URL);
+         if(!accepted) { lost|=page==portal; fail(); return; }
+@@ -206,6 +209,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     }
+     @Override public void onPageStop(WSession page,boolean success) {
+         if(closed || page!=(popup!=null?popup:portal)) return;
++        if(!success && page==portal && stopped()) return;
+         // A page on screen may be paying: a failed load ends its stay, but doesn't throw it away.
+         if(!success && showing==portal && panel.stepsBack()) { broken=true; return; }
+         if(!success) { fail(); return; }
+@@ -221,15 +225,102 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         display=page.acquireDisplay();
+         page.setActive(true);
+         page.setFocused(true);
++        page.takeDownloads();
+         if(keyboard!=null) keyboard.attachWorkspace(this,owner);
+         show(REQUEST_FOCUS);
+         connectDisplay();
+     }
+ 
++    // A link to another site opens in a tab behind the panel; the panel and what is under way in it stay.
++    private long stoppedAt=-1;
++    private WSession linked;
++    private boolean stopped() { return stoppedAt>=0 && SystemClock.elapsedRealtime()-stoppedAt<1500; }
++    private void behind(String url) {
++        boolean opened=mWidgetManager.getWindows().addTabBehind(url);
++        note.accept(!opened ? "The link didn\u2019t open"
++                : owner.immersive() ? "Opened in a tab, for after Leave VR" : "Opened in a tab");
++    }
++    /** A new window whose address came late, and is no approval. */
++    private boolean linkIn(WSession page,String url) {
++        if(page!=popup || page==showing || !WorkspacePolicy.web(url)
++                || WorkspacePolicy.approval(url,BitBrowserBitLogin.ACCOUNT_URL)) return false;
++        if(linked==page) return true;
++        linked=page;
++        ui.post(()->{
++            if(closed || popup!=page) return;
++            dismissApproval();
++            behind(url);
++        });
++        return true;
++    }
++    @Override public WResult<com.igalia.wolvic.browser.api.WAllowOrDeny> onLoadRequest(WSession page,LoadRequest request) {
++        if(closed || linkIn(page,request.uri)) return null;
++        if(page!=portal || showing!=portal || popup!=null || chooser!=null || request.isRedirect
++                || !WorkspacePolicy.leaves(request.uri,panel.address)
++                || !WorkspacePolicy.canOpen(true,false,pressed,SystemClock.elapsedRealtime())) return null;
++        pressed=0;
++        stoppedAt=SystemClock.elapsedRealtime();
++        // Not from inside the engine's own call.
++        ui.post(()->{
++            if(closed || !portal.isOpen()) return;
++            portal.stop();
++            behind(request.uri);
++        });
++        return null;
++    }
++
++    /** A file the page asks to save: the question stands in front of the panel, and over a world too. */
++    @Override public void onExternalResponse(WSession page,com.igalia.wolvic.browser.api.WWebResponse file) {
++        String url=file.uri();
++        ui.post(()->askToSave(url));
++    }
++    private void askToSave(String url) {
++        if(closed || chooser!=null || !owns(showing)) return;
++        if(!WorkspacePolicy.web(url)) { note.accept("This file can\u2019t be saved"); return; }
++        WSession from=showing;
++        com.igalia.wolvic.downloads.DownloadJob job=com.igalia.wolvic.downloads.DownloadJob.fromUri(url,new java.util.HashMap<>());
++        String title=getResources().getString(com.igalia.wolvic.R.string.download_confirm_title);
++        String no=getResources().getString(com.igalia.wolvic.R.string.download_confirm_cancel);
++        String yes=getResources().getString(com.igalia.wolvic.R.string.download_confirm_download);
++        Runnable save=()->{
++            if(closed || showing!=from) return;
++            ((com.igalia.wolvic.VRBrowserActivity)getContext()).getServicesProvider().getDownloadsManager().startDownload(job);
++            note.accept("Downloading to this headset");
++        };
++        if(owner.immersive()) {
++            mWidgetManager.askInVr(title,job.getFilename(),com.igalia.wolvic.R.drawable.ic_icon_downloads,no,yes,()->{},save);
++            return;
++        }
++        com.igalia.wolvic.ui.widgets.dialogs.PromptDialogWidget prompt=
++                new com.igalia.wolvic.ui.widgets.dialogs.PromptDialogWidget(getContext());
++        prompt.setTitle(title);
++        prompt.setBody((CharSequence)job.getFilename());
++        prompt.setCheckboxVisible(false);
++        prompt.setDescriptionVisible(false);
++        prompt.setIcon(com.igalia.wolvic.R.drawable.ic_icon_downloads);
++        prompt.setButtons(new String[]{no,yes});
++        boolean[] done={false};
++        java.util.function.Consumer<Boolean> finish=allowed->{
++            if(done[0]) return;
++            done[0]=true;
++            prompt.hide(REMOVE_WIDGET);
++            prompt.releaseWidget();
++            if(allowed) save.run();
++        };
++        prompt.setDelegate(()->finish.accept(false));
++        prompt.setButtonsDelegate((index,checked)->finish.accept(
++                index==com.igalia.wolvic.ui.widgets.dialogs.PromptDialogWidget.POSITIVE));
++        if(!showChooser(prompt)) finish.accept(false);
++    }
++
+     @Override public WResult<WSession> onNewSession(WSession page,String url,OnNewSessionCallback callback) {
+         if(callback==null || chooser!=null || !WorkspacePolicy.canOpen(ownsPortal(page),popup!=null,pressed,SystemClock.elapsedRealtime()))
+             return null;
+         pressed=0;
++        if(WorkspacePolicy.web(url) && !WorkspacePolicy.approval(url,BitBrowserBitLogin.ACCOUNT_URL)) {
++            behind(url);
++            return null;
++        }
+         WSession next=portal.newMenuClient(true);
+         if(next==null) return null;
+         conceal();
+@@ -372,6 +463,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(keyboard!=null) keyboard.detachWorkspace(this);
+         if(showing!=null) {
+             showing.setFocused(false);
++            source.takeDownloads();
+             showing.setActive(false);
+             if(display!=null) {
+                 display.surfaceDestroyed();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index c4a2504..c9a98ca 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -517,7 +517,22 @@ final class BitMenuView extends LinearLayout {
+         pad(bar,18,0,10,0);
+         add(stage,bar,MATCH_PARENT,68);
+         TextView origin=label(panel.name,18,agents?AgentsStyle.INK:TEXT,true);
+-        fill(bar,origin);
++        // Under the address, never in its place.
++        TextView said=label("",15,agents?AgentsStyle.QUIET:SOFT,false);
++        said.setVisibility(GONE);
++        LinearLayout names=group(true);
++        names.setGravity(Gravity.CENTER_VERTICAL);
++        add(names,origin,MATCH_PARENT,WRAP_CONTENT);
++        add(names,said,MATCH_PARENT,WRAP_CONTENT);
++        fill(bar,names);
++        Runnable unsaid=()->said.setVisibility(GONE);
++        java.util.function.Consumer<String> say=line->{
++            said.removeCallbacks(unsaid);
++            said.setText(line);
++            said.setVisibility(VISIBLE);
++            said.announceForAccessibility(line);
++            said.postDelayed(unsaid,6000);
++        };
+         if(vr) {
+             // Leave VR is in reach here too, but away from Resume: a slip mustn't end the visit.
+             add(bar,button(bb_exit,"Leave VR",false,()->host.runAction(host.leave)),WRAP_CONTENT,54);
+@@ -580,7 +595,7 @@ final class BitMenuView extends LinearLayout {
+                         +PageActions.origin(login?BitBrowserBitLogin.ACCOUNT_URL:panel.address));
+                 message.setText("");
+                 if(beside!=null) beside.setVisibility(login?GONE:VISIBLE);
+-            },fallback);
++            },say,fallback);
+             host.workspace.start();
+         });
+     }
+@@ -1235,7 +1250,13 @@ final class BitMenuView extends LinearLayout {
+             note("Check the address and review each request in BitLogin before confirming.");
+             return;
+         }
+-        pagePanel(); // Over a page of a world. Otherwise the panel itself opens.
++        if (host.panelSource!=null || currentService()==ServicePanel.WALLET) { pagePanel(); return; }
++        // Until Wallet itself opens as a panel, MenuPanel.
++        title("BitLogin wallet");
++        note("Open your wallet to view your balance. BitLogin asks you to confirm any payment.");
++        item(bb_wallet,"Continue in BitLogin","bitlogin.network",() -> openAccountSection("wallet"));
++        if (BitBrowserBitLogin.npub(activity)==null)
++            item(bb_user,"Sign in","Choose phone or headset",()->select(Page.PROFILE,0));
+     }
+ 
+     private PageActions.Channel pageChannel;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+index b36de27..206238c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+@@ -44,6 +44,14 @@ public enum MenuPanel {
+         keepMs = minutes * 60_000L;
+     }
+ 
++    /**
++     * Files goes out before Wallet: that waits until a payment has been seen to survive a closed menu. Until
++     * then its button opens the menu's own Wallet page, as before.
++     */
++    static boolean sWalletOpens = false;
++
++    private boolean ready() { return this != WALLET || sWalletOpens; }
++
+     /** Whether a page at {@code url} is still this panel's own. */
+     boolean accepts(@Nullable String url) {
+         return within == null ? address.equals(url) : WorkspacePolicy.approval(url, within);
+@@ -54,18 +62,18 @@ public enum MenuPanel {
+ 
+     /** The panel that fills this part of the menu, or null. */
+     @Nullable static MenuPanel at(Page page, int section) {
+-        for (MenuPanel panel : values()) if (panel.page == page && panel.section == section) return panel;
++        for (MenuPanel panel : values()) if (panel.ready() && panel.page == page && panel.section == section) return panel;
+         return null;
+     }
+ 
+     @Nullable static MenuPanel of(Page page) {
+-        for (MenuPanel panel : values()) if (panel.page == page) return panel;
++        for (MenuPanel panel : values()) if (panel.ready() && panel.page == page) return panel;
+         return null;
+     }
+ 
+     /** The panel a world's own button asked for, by its exact address. */
+     @Nullable static MenuPanel forAddress(@Nullable String url) {
+-        for (MenuPanel panel : values()) if (panel.address.equals(url)) return panel;
++        for (MenuPanel panel : values()) if (panel.ready() && panel.address.equals(url)) return panel;
+         return null;
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index c6721a0..75e28c6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -1782,6 +1782,16 @@ public void selectTab(@NonNull Session aTab) {
+         showTabAddedNotification();
+     }
+ 
++    /** BitBrowser: a link pressed in one of the menu's panels. The tab loads when it is chosen, so a world beside it isn't slowed. */
++    public boolean addTabBehind(@NonNull String aUri) {
++        Session front = mFocusedWindow == null ? null : mFocusedWindow.getSession();
++        if (front == null || isInPrivateMode()) return false;
++        SessionStore.get().createSuspendedSession(aUri, false).updateLastUse();
++        front.updateLastUse();
++        saveState();
++        return true;
++    }
++
+     @Override
+     public void onTabAdd() {
+         addTab(mFocusedWindow);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+index 435069a..fe0d41f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+@@ -8,6 +8,16 @@ final class WorkspacePolicy {
+         if(address==null || connect==null || connect.isEmpty()) return false;
+         return address.equals(connect) || address.startsWith(connect+"?") || address.startsWith(connect+"#");
+     }
++    /** An ordinary web page: a link to it opens in a tab behind the panel. */
++    static boolean web(String address) {
++        return address!=null && (address.startsWith("https://") || address.startsWith("http://"));
++    }
++    /** A link that would take the panel's page itself to another site. */
++    static boolean leaves(String address,String home) {
++        if(!web(address)) return false;
++        String origin=com.igalia.wolvic.browser.api.PageActions.origin(address);
++        return origin==null || !origin.equals(com.igalia.wolvic.browser.api.PageActions.origin(home));
++    }
+     static boolean canOpen(boolean foreground, boolean popup, long press, long now) {
+         return foreground && !popup && press>0 && now>=press && now-press<=2500;
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+index 0a73b1c..f904a5e 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+@@ -23,11 +23,28 @@ public class BitMenuStateTest {
+             assertEquals(panel.page, BitMenuState.overWorld(panel, true, false));
+             assertEquals(Page.BROWSER, BitMenuState.overWorld(panel, false, false));
+             assertEquals(Page.BROWSER, BitMenuState.overWorld(panel, true, true));
+-            assertEquals(panel, MenuPanel.at(panel.page, new BitMenuState(false, panel.page).section()));
++            if (panel != MenuPanel.WALLET)
++                assertEquals(panel, MenuPanel.at(panel.page, new BitMenuState(false, panel.page).section()));
+         }
+         assertEquals(Page.BROWSER, BitMenuState.overWorld(null, true, false));
+     }
+ 
++    @Test public void walletWaitsForItsPaymentTest() {
++        assertFalse(MenuPanel.sWalletOpens);
++        assertNull(MenuPanel.at(Page.WALLET, 0));
++        assertNull(MenuPanel.of(Page.WALLET));
++        assertNull(MenuPanel.forAddress(MenuPanel.WALLET.address));
++        assertEquals(MenuPanel.FILES, MenuPanel.forAddress(MenuPanel.FILES.address));
++        MenuPanel.sWalletOpens = true;
++        try {
++            assertEquals(MenuPanel.WALLET, MenuPanel.at(Page.WALLET, 0));
++            assertEquals(MenuPanel.WALLET, MenuPanel.of(Page.WALLET));
++            assertEquals(MenuPanel.WALLET, MenuPanel.forAddress(MenuPanel.WALLET.address));
++        } finally {
++            MenuPanel.sWalletOpens = false;
++        }
++    }
++
+     @Test public void guestCanUseBrowserControls() {
+         BitMenuState state = new BitMenuState(true, Page.BROWSER);
+         for (Page page : new Page[]{Page.BROWSER, Page.PHONE, Page.SETTINGS, Page.UPDATES}) {
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+index c767ba1..bbeaa68 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+@@ -142,6 +142,7 @@ public class KeptPanelsTest {
+         assertFalse(MenuPanel.WALLET.accepts(null));
+         assertFalse(MenuPanel.AGENTS.accepts(MenuPanel.AGENTS.address + "add"));
+         for (MenuPanel panel : MenuPanel.values()) {
++            if (panel == MenuPanel.WALLET) continue; // BitMenuStateTest.walletWaitsForItsPaymentTest
+             assertEquals(panel, MenuPanel.at(panel.page, panel.section));
+             assertEquals(panel, MenuPanel.forAddress(panel.address));
+         }
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/WorkspacePolicyTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/WorkspacePolicyTest.java
+index 9c600f7..43d1af2 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/WorkspacePolicyTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/WorkspacePolicyTest.java
+@@ -23,4 +23,14 @@ public class WorkspacePolicyTest {
+         assertFalse(WorkspacePolicy.canOpen(true,true,10,20));
+         assertFalse(WorkspacePolicy.canOpen(false,false,10,20));
+     }
++
++    @Test public void linksToOtherSitesOpenBehind() {
++        String home="https://bitlogin.network/connect/?in=menu#files";
++        for(String away:new String[]{"https://example.org/","http://example.org/a","http://bitlogin.network/connect/",
++                "https://bitlogin.network:8443/","https://bitlogin.network.other.invalid/connect/"})
++            assertTrue(away,WorkspacePolicy.leaves(away,home));
++        for(String not:new String[]{null,"","about:blank","blob:https://example.org/1","javascript:void(0)","file:///a",
++                "intent://example.org","https://bitlogin.network/pair/",home})
++            assertFalse(not,WorkspacePolicy.leaves(not,home));
++    }
+ }
+-- 
+2.43.0
+
