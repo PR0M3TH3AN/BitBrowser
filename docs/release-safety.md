@@ -29,7 +29,8 @@ them on 23 December 2026).
 5. The same command without `--first-try`. Only now does it count as the build to go back to.
 6. If it doesn't open: the way back goes out at once, and the line says `crashed`.
 
-Without arguments the script checks the table, and that the site doesn't offer a build that is known to crash.
+Without arguments the script checks the table, that the site doesn't offer a build that is known to crash, and that the page is the one
+made from `site/index.html.in`.
 
 ## Which engine changes need their app half
 

@@ -50,6 +50,11 @@ class ReleaseCheck(unittest.TestCase):
         self.assertTrue(rc.mixed(["patches/chromium/1.patch", "patches/wolvic/2.patch"]))
         self.assertFalse(rc.mixed(["patches/wolvic/2.patch", "docs/a.md"]))
 
+    def test_the_page_is_made_from_its_source(self):
+        self.assertEqual([], list(rc.source("<a>M1.0 2.0L-3.0 4.0<b>", "<a>@GRID@<b>")))
+        self.assertEqual(1, len(list(rc.source("<a>M1.0 2.0<button><b>", "<a>@GRID@<b>"))))
+        self.assertEqual(1, len(list(rc.source("<a>M1.0<c>", "<a>@GRID@<b>"))))
+
     HEADER = """// a note
 static const int32_t kVRExternalVersion = 22;
 struct A {

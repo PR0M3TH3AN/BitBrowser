@@ -2,7 +2,8 @@
 """BitBrowser's release rules that a computer can check (docs/release-safety.md).
 
   release-check.py
-      The table in docs/releases.md is sound, and what the site offers isn't known to crash.
+      The table in docs/releases.md is sound, what the site offers isn't known to crash, and its page
+      is the one made from its source.
   release-check.py offer BUILD --way-back BUILD [--first-try] [--since COMMIT] [--together WHY]
       May BUILD be offered? --first-try: it is offered to be tried, and the offer says that nobody
       has started it. --since: the commit of the build before it; engine and app changes together
@@ -66,6 +67,14 @@ def site(rows, feed, page):
         yield f"the feed offers {name}, which crashes at startup"
     if feed["url"] not in page:
         yield "the download page and the feed don't offer the same file"
+
+
+def source(page, text):
+    """site/build.py draws the floor grid into index.html.in; the rest must be the page as it is."""
+    before, grid, after = text.partition("@GRID@")
+    drawn = page[len(before):len(page) - len(after)]
+    if not grid or not page.startswith(before) or not page.endswith(after) or not re.fullmatch(r"[ML0-9 .-]+", drawn):
+        yield "site/index.html isn't what site/build.py makes of index.html.in: change the source, then build"
 
 
 def offer(rows, build, back, first_try):
@@ -154,8 +163,9 @@ def main():
                 if mixed(names) and not args.together:
                     found.append(f"engine and app both changed since {args.since}: one of them at a time")
         elif not found:
-            found += site(rows, json.loads((root / "site/updates/dev.json").read_text()),
-                          (root / "site/index.html").read_text())
+            page = (root / "site/index.html").read_text()
+            found += site(rows, json.loads((root / "site/updates/dev.json").read_text()), page)
+            found += source(page, (root / "site/index.html.in").read_text())
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
         found = [str(e)]
     for one in found:
