@@ -57,11 +57,14 @@ world can't tell which BitBrowser it is in except by what the device can do.
 
 ### C. Desktop: Linux, Windows and macOS
 
+**Linux and Windows have a newer plan (2026-12-23): [plans/every-platform.md](plans/every-platform.md).** It says how PC
+headsets, the engine move and the releases go. Where the two differ, that page counts.
+
 - **The engine** builds on all three. The patches need porting where they
   touch Android-only code (most are in shared Blink and browser code).
 - **The shell:** a desktop window with the same Airlock and settings.
   Worlds at a desk use mouse, keyboard and gamepads; PC VR headsets reach
-  WebXR through OpenXR on Windows (and SteamVR on Linux), a later step.
+  WebXR through OpenXR on Windows, and on Linux from Chromium 157 on.
 - **Per system:** an installer, code signing (Windows Authenticode, Apple
   notarization with an Apple developer account) and automatic updates.
 - **Order:** Linux first (the build machine is Linux), then Windows, then
