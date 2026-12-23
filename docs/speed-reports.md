@@ -17,7 +17,7 @@ what other builds start with are those of [last-exit.md](last-exit.md). Measurin
 - **A page:** every one opened, twenty a day. Its report ends after VR's first half minute, or when the page goes.
 - **Nothing is written or sent while a world is measured.** Reports wait in memory, then in a file, and go one by one 10
   seconds after VR or 20 seconds after a start, never in VR. After three days without an answer they are deleted.
-- **Off** means nothing is measured, and what waits is deleted.
+- **Off** means nothing is measured, and what waits is deleted. Figures of a minute that come after it are thrown away.
 
 ## What it costs
 

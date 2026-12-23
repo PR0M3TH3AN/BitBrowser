@@ -18,24 +18,24 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../igalia/wolvic/browser/api/NswpDoor.java   |   1 +
  .../igalia/wolvic/browser/api/WSession.java   |  13 +
  .../igalia/wolvic/browser/engine/Session.java |   1 +
- .../igalia/wolvic/ui/widgets/BitMenuView.java |  96 ++++-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 100 ++++-
  .../wolvic/utils/BitBrowserGpuTime.java       |   5 +
  .../igalia/wolvic/utils/BitBrowserLoad.java   | 109 ++++-
  .../wolvic/utils/BitBrowserReports.java       |  44 +-
  .../com/igalia/wolvic/utils/LastExit.java     |  44 +-
  .../com/igalia/wolvic/utils/PageLoads.java    | 184 ++++++++
  .../com/igalia/wolvic/utils/SpeedPlace.java   |  75 ++++
- .../com/igalia/wolvic/utils/SpeedQueue.java   | 165 ++++++++
- .../com/igalia/wolvic/utils/SpeedReport.java  | 306 ++++++++++++++
- .../com/igalia/wolvic/utils/SpeedReports.java | 374 ++++++++++++++++
+ .../com/igalia/wolvic/utils/SpeedQueue.java   | 168 +++++++
+ .../com/igalia/wolvic/utils/SpeedReport.java  | 306 +++++++++++++
+ .../com/igalia/wolvic/utils/SpeedReports.java | 384 ++++++++++++++++
  .../com/igalia/wolvic/utils/SpeedStretch.java | 155 +++++++
  .../com/igalia/wolvic/utils/VrStart.java      |   1 +
- app/src/main/cpp/BitBrowserPerf.cpp           |  24 ++
+ app/src/main/cpp/BitBrowserPerf.cpp           |  24 +
  app/src/main/cpp/BitBrowserPerf.h             |   6 +
  app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |   1 +
  .../com/igalia/wolvic/utils/LastExitTest.java |   4 +-
- .../igalia/wolvic/utils/SpeedReportsTest.java | 400 ++++++++++++++++++
- 23 files changed, 2002 insertions(+), 38 deletions(-)
+ .../igalia/wolvic/utils/SpeedReportsTest.java | 421 ++++++++++++++++++
+ 23 files changed, 2040 insertions(+), 38 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/PageLoads.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/SpeedPlace.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
@@ -214,7 +214,7 @@ index 99d7023..1810ece 100644
          if (mState.mSession == null || !mState.mSession.acceptImmersiveOffer()) {
              tellVrOffer(mVrOffer.told(false));
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
-index 8d96c31..e441715 100644
+index 8d96c31..4623fda 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
 @@ -32,6 +32,7 @@ import com.igalia.wolvic.utils.BitBrowserDevUpdate;
@@ -236,7 +236,7 @@ index 8d96c31..e441715 100644
          int color=selected ? ICE : 0xffd6e5f6;
          LinearLayout r=group(false);
          click(r,selected?ON:0,selected?0xff276786:0,()->select(page,sub));
-@@ -1539,10 +1542,10 @@ final class BitMenuView extends LinearLayout {
+@@ -1539,12 +1542,15 @@ final class BitMenuView extends LinearLayout {
                  setting(bb_tabs,"Pop-ups","Site exceptions",SettingViewType.POPUP_EXCEPTIONS);
                  setting(bb_headset,"WebXR","Site exceptions",SettingViewType.WEBXR_EXCEPTIONS);
                  if(BitBrowserReports.OPEN) {
@@ -250,8 +250,13 @@ index 8d96c31..e441715 100644
 +                        if(!asked) BitBrowserReports.setOn(activity,!share);
                          select(Page.SETTINGS,1);
                      });
++                    // The second sentence is BitPulse's own, word for word.
++                    note("What BitBrowser shares goes to BitPulse, BitBlocks' own service. "
++                            +"BitPulse's operator and the operator's own AI assistants can read it.");
                  }
-@@ -1607,12 +1610,17 @@ final class BitMenuView extends LinearLayout {
+                 if(state.allows(Page.PROFILE)) setting(bb_lock,"Logins & passwords","Manage saved website logins",SettingViewType.LOGINS_AND_PASSWORDS);
+                 break;
+@@ -1607,12 +1613,17 @@ final class BitMenuView extends LinearLayout {
              case 8:
                  vrSteps();
                  break;
@@ -269,7 +274,7 @@ index 8d96c31..e441715 100644
                  item(bb_headset,"VR steps","If VR didn't start, see where it stopped",()->select(Page.SETTINGS,8));
                  setting(bb_shield,"Privacy policy","Read the policy",SettingViewType.PRIVACY_POLICY);
                  setting(bb_file,"Terms of service","Read the terms",SettingViewType.TERMS_OF_SERVICE);
-@@ -1641,6 +1649,7 @@ final class BitMenuView extends LinearLayout {
+@@ -1641,6 +1652,7 @@ final class BitMenuView extends LinearLayout {
  
      private void crashPage(String found, LastExit.Report report) {
          title("Last crash");
@@ -277,7 +282,7 @@ index 8d96c31..e441715 100644
          if(report!=null) {
              crashReport(report);
              add(body,label("Kept on this headset",21,TEXT,true),MATCH_PARENT,WRAP_CONTENT);
-@@ -1675,13 +1684,81 @@ final class BitMenuView extends LinearLayout {
+@@ -1675,13 +1687,82 @@ final class BitMenuView extends LinearLayout {
          status.setMaxLines(3);
          add(body,status,MATCH_PARENT,WRAP_CONTENT);
          gap(body,12);
@@ -335,7 +340,8 @@ index 8d96c31..e441715 100644
 +        if(last[0]!=null) note("With two numbers, the first is the usual one and the second is near the highest. "
 +                +"Clocks show the lowest first.");
 +        note("BitBlocks keeps a report for 90 days, and up to 30 more in backups. "
-+                +"Cloudflare handles the connection, including your IP.");
++                +"Cloudflare handles the connection, including your IP. "
++                +"BitPulse's operator and the operator's own AI assistants can read it.");
 +        item(bb_shield,"Share speed and crash reports",BitBrowserReports.state(activity)
 +                        +(BitBrowserReports.isDoNotTrack(activity)?"":". Change it in Privacy"),()->select(Page.SETTINGS,1));
 +        gap(body,14);
@@ -361,7 +367,7 @@ index 8d96c31..e441715 100644
              gap(line,12);
              TextView value=label(row[1],17,TEXT,false);
              value.setMaxLines(Integer.MAX_VALUE);
-@@ -1690,11 +1767,6 @@ final class BitMenuView extends LinearLayout {
+@@ -1690,11 +1771,6 @@ final class BitMenuView extends LinearLayout {
              gap(card,10);
          }
          add(body,card,MATCH_PARENT,WRAP_CONTENT);
@@ -993,10 +999,10 @@ index 0000000..83234bf
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
 new file mode 100644
-index 0000000..4d4f72e
+index 0000000..e615e7c
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
-@@ -0,0 +1,165 @@
+@@ -0,0 +1,168 @@
 +// SPDX-License-Identifier: MIT
 +package com.igalia.wolvic.utils;
 +
@@ -1032,6 +1038,7 @@ index 0000000..4d4f72e
 +
 +    private final File mWaiting, mLast;
 +    private final List<String> mNew = new ArrayList<>();
++    private boolean mOver;
 +
 +    SpeedQueue(@NonNull File aFolder) {
 +        mWaiting = new File(aFolder, "speed-waiting.txt");
@@ -1047,8 +1054,9 @@ index 0000000..4d4f72e
 +        return java.time.LocalDate.parse(aBody.substring(at, at + 10)).toEpochDay();
 +    }
 +
++    /** After {@link #forget} nothing is taken: a minute's figures may come after the switch went off. */
 +    void add(@NonNull String aBody) {
-+        if (aBody.getBytes(StandardCharsets.UTF_8).length <= MOST_BYTES) {
++        if (!mOver && aBody.getBytes(StandardCharsets.UTF_8).length <= MOST_BYTES) {
 +            mNew.add(aBody);
 +        }
 +    }
@@ -1100,8 +1108,9 @@ index 0000000..4d4f72e
 +        }
 +    }
 +
-+    /** The switch went off: nothing waits any more. */
++    /** The switch went off: nothing waits any more, and nothing will in this one. */
 +    void forget() {
++        mOver = true;
 +        mNew.clear();
 +        mWaiting.delete();
 +        // A last report that never went is forgotten with them.
@@ -1476,10 +1485,10 @@ index 0000000..50a67a5
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
 new file mode 100644
-index 0000000..ab1524a
+index 0000000..af3f697
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,384 @@
 +// SPDX-License-Identifier: MIT
 +package com.igalia.wolvic.utils;
 +
@@ -1519,7 +1528,7 @@ index 0000000..ab1524a
 +    private static final String PREF_COUNTS = "bitbrowser_speed_counts";
 +    private static final long SEND_AFTER_VR_MS = 10_000, FIGURES_MS = 2_000;
 +
-+    private static @Nullable SpeedReports sReports;
++    private static volatile @Nullable SpeedReports sReports;
 +
 +    private final VRBrowserActivity mActivity;
 +    private final ExecutorService mWork;
@@ -1748,7 +1757,7 @@ index 0000000..ab1524a
 +
 +    @Override
 +    public void loaded(@NonNull String place, @NonNull SpeedReport.Loading loading) {
-+        if (today(2) >= SpeedQueue.LOADINGS) {
++        if (sReports != this || today(2) >= SpeedQueue.LOADINGS) {
 +            return;
 +        }
 +        String body = SpeedReport.loading(head(place, 2), loading);
@@ -1813,7 +1822,17 @@ index 0000000..ab1524a
 +            if (done[0]) return;
 +            done[0] = true;
 +            Integer usedMiB = used[0];
++            // Sharing may have gone off since the minute ended, here or before the work's turn comes. The
++            // queue takes nothing after that either.
++            if (sReports != this) {
++                ended.stop();
++                return;
++            }
 +            mWork.execute(() -> {
++                if (sReports != this) {
++                    ended.stop();
++                    return;
++                }
 +                SpeedReport.Around around = ended.around(mActivity);
 +                around.inVrMs = inVrMs;
 +                around.ramUsedMiB = usedMiB;
@@ -2129,10 +2148,10 @@ index f137a99..aac29f7 100644
      /** The page has to show every value that goes. */
 diff --git a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
 new file mode 100644
-index 0000000..4ef2050
+index 0000000..a9d7cb4
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,421 @@
 +// SPDX-License-Identifier: MIT
 +package com.igalia.wolvic.utils;
 +
@@ -2521,6 +2540,27 @@ index 0000000..4ef2050
 +        for (java.io.File file : mFolder.getRoot().listFiles()) {
 +            assertFalse(new String(Files.readAllBytes(file.toPath())).contains("nonce"));
 +        }
++    }
++
++    @Test public void figuresThatComeAfterTheSwitchWentOff() throws Exception {
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        queue.add(body("loading", "2026-12-22", 1));
++        queue.keep();
++        // A minute ends, sharing goes off, and then its figures come.
++        queue.forget();
++        queue.add(body("stretch", "2026-12-22", 2));
++        queue.keep();
++        assertTrue(queue.waiting().isEmpty());
++        assertNull(queue.last("stretch"));
++        assertNull(queue.last("loading"));
++        // The next start's finds nothing, and takes again.
++        SpeedQueue next = new SpeedQueue(mFolder.getRoot());
++        List<String> sent = new ArrayList<>();
++        next.send(java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); return 204; }, () -> true);
++        assertTrue(sent.isEmpty());
++        next.add(body("stretch", "2026-12-22", 3));
++        next.keep();
++        assertEquals(1, next.waiting().size());
 +    }
 +
 +    @Test public void aBrokenFileStopsNothing() throws Exception {
