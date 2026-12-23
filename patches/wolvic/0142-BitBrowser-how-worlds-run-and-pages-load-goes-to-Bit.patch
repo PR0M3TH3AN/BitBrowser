@@ -1,0 +1,2578 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:18:12 -0500
+Subject: [PATCH] BitBrowser: how worlds run and pages load goes to BitBlocks
+ by itself
+
+A minute of a world in VR at most every ten, and the times of each page
+opened, with one word for the place: our own worlds by name, anything else
+"other". Nothing is measured in private windows or where people sign in,
+approve or pay, and nothing is written or sent while a world is measured.
+Under the same switch and notice as the last stop, and off like it for now.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  10 +
+ .../api/impl/TabWebContentsObserver.java      |  16 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +
+ .../igalia/wolvic/browser/api/NswpDoor.java   |   1 +
+ .../igalia/wolvic/browser/api/WSession.java   |  13 +
+ .../igalia/wolvic/browser/engine/Session.java |   1 +
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 100 ++++-
+ .../wolvic/utils/BitBrowserGpuTime.java       |   5 +
+ .../igalia/wolvic/utils/BitBrowserLoad.java   | 109 ++++-
+ .../wolvic/utils/BitBrowserReports.java       |  44 +-
+ .../com/igalia/wolvic/utils/LastExit.java     |  44 +-
+ .../com/igalia/wolvic/utils/PageLoads.java    | 184 ++++++++
+ .../com/igalia/wolvic/utils/SpeedPlace.java   |  75 ++++
+ .../com/igalia/wolvic/utils/SpeedQueue.java   | 168 +++++++
+ .../com/igalia/wolvic/utils/SpeedReport.java  | 306 +++++++++++++
+ .../com/igalia/wolvic/utils/SpeedReports.java | 384 ++++++++++++++++
+ .../com/igalia/wolvic/utils/SpeedStretch.java | 155 +++++++
+ .../com/igalia/wolvic/utils/VrStart.java      |   1 +
+ app/src/main/cpp/BitBrowserPerf.cpp           |  24 +
+ app/src/main/cpp/BitBrowserPerf.h             |   6 +
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |   1 +
+ .../com/igalia/wolvic/utils/LastExitTest.java |   4 +-
+ .../igalia/wolvic/utils/SpeedReportsTest.java | 421 ++++++++++++++++++
+ 23 files changed, 2040 insertions(+), 38 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/PageLoads.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/SpeedPlace.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/SpeedReport.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/SpeedStretch.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 3c43b9e..7bb6968 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -371,6 +371,16 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         org.chromium.wolvic.Tab.leaveVr(contents == null || contents.isDestroyed() ? null : contents);
+     }
+ 
++    @Override
++    public boolean stretchStart() {
++        return org.chromium.wolvic.Tab.stretchStart();
++    }
++
++    @Override
++    public @Nullable String stretchEnd(double hz) {
++        return org.chromium.wolvic.Tab.stretchEnd(hz);
++    }
++
+     @Override
+     public void endImmersiveHold() {
+         org.chromium.wolvic.Tab.endImmersiveHold();
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index 3235694..36472ac 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -112,6 +112,11 @@ public class TabWebContentsObserver extends WebContentsObserver {
+     public void didStartNavigationInPrimaryMainFrame(NavigationHandle navigationHandle) {
+         BitBrowserDebugLog.record("nav-start", describe(navigationHandle));
+         super.didStartNavigationInPrimaryMainFrame(navigationHandle);
++        if (!navigationHandle.isSameDocument()) {
++            com.igalia.wolvic.utils.SpeedReports.pageStarted(mSession, navigationHandle.getNavigationId(),
++                    navigationHandle.getUrl().getSpec(), mSession.getSettings().getUsePrivateMode(),
++                    navigationHandle.isReload());
++        }
+ 
+         // Rewrite mobile YouTube watch URLs to their desktop variant before the request
+         // is initiated. The load is deferred because starting a navigation synchronously
+@@ -182,6 +187,15 @@ public class TabWebContentsObserver extends WebContentsObserver {
+                 + " committed=" + navigationHandle.hasCommitted() + " error=" + navigationHandle.errorCode()
+                 + " http=" + navigationHandle.httpStatusCode() + " errorPage=" + navigationHandle.isErrorPage()
+                 + " download=" + navigationHandle.isDownload());
++        if (!navigationHandle.isSameDocument()) {
++            if (navigationHandle.hasCommitted()) {
++                com.igalia.wolvic.utils.SpeedReports.pageAnswered(mSession, navigationHandle.getNavigationId(),
++                        navigationHandle.getUrl().getSpec(), navigationHandle.isErrorPage());
++            } else {
++                com.igalia.wolvic.utils.SpeedReports.pageGaveUp(mSession, navigationHandle.getNavigationId(),
++                        navigationHandle.isDownload());
++            }
++        }
+         WSession.NavigationDelegate navigationDelegate = mSession.getNavigationDelegate();
+         if (navigationDelegate == null)
+             return;
+@@ -212,6 +226,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+     @Override
+     public void didStopLoading(GURL url, boolean isKnownValid) {
+         BitBrowserDebugLog.record("load-stop", url.getSpec());
++        com.igalia.wolvic.utils.SpeedReports.pageReady(mSession);
+         @Nullable WSession.ProgressDelegate delegate = mSession.getProgressDelegate();
+         if (delegate != null) {
+             delegate.onPageStop(mSession, true);
+@@ -317,6 +332,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+ 
+     @Override
+     public void didFirstVisuallyNonEmptyPaint() {
++        com.igalia.wolvic.utils.SpeedReports.pagePainted(mSession);
+         @Nullable WSession.ContentDelegate delegate = mSession.getContentDelegate();
+         if (delegate != null) {
+             delegate.onFirstContentfulPaint(mSession);
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 33a5371..e0116e7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -679,6 +679,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // BitBrowser (wolvic 0062): the open visit's numbers are written now; the app may be
+         // closing, or the headset coming off.
+         com.igalia.wolvic.utils.BitBrowserPerf.endVisit(300);
++        com.igalia.wolvic.utils.SpeedReports.paused();
+         mCanOfferBlob = false;
+         if (mBlobSave != null) dismissBlob(mBlobSave);
+         mHandler.removeCallbacks(mPairingTick);
+@@ -1607,6 +1608,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mIsPresentingImmersive.postValue(true);
+         runOnUiThread(() -> {
+             mVrStart.entered(SystemClock.elapsedRealtime());
++            com.igalia.wolvic.utils.SpeedReports.vrEntered();
+             hideVrTrouble();
+             settleVrButton();
+             mWindows.enterImmersiveMode();
+@@ -1680,6 +1682,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 listener.onExitWebXR();
+             }
+             mVrStart.ended(SystemClock.elapsedRealtime());
++            com.igalia.wolvic.utils.SpeedReports.vrEnded();
+         });
+         com.igalia.wolvic.utils.BitBrowserLoad.inVr(null);
+ 
+@@ -1724,6 +1727,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         runOnUiThread(() -> {
+             if (aRendering) {
+                 mVrStart.drew();
++                com.igalia.wolvic.utils.SpeedReports.worldDrew();
+                 sayWorldPermissions();
+             }
+             for (WebXRListener listener: mWebXRListeners) {
+@@ -1738,6 +1742,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     void onWebXRCrossing(boolean aOldWorldLive) {
+         mWorldDrawn = false;
+         runOnUiThread(() -> {
++            com.igalia.wolvic.utils.SpeedReports.worldLeft();
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onWebXRCrossing(aOldWorldLive);
+             }
+@@ -2803,6 +2808,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Override
+     public void setImmersivePanel(int aHandle) {
+         mImmersivePanelUp = aHandle != 0;
++        com.igalia.wolvic.utils.SpeedReports.worldCovered(aHandle != 0);
+         mWebXRInterstitial.setPanelUp(aHandle != 0);
+         queueRunnable(() -> setImmersivePanelNative(aHandle));
+         // The world under the panel is told it is "visible-blurred" meanwhile.
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+index 8035ce4..9663a76 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/NswpDoor.java
+@@ -150,6 +150,7 @@ public class NswpDoor {
+             return;
+         }
+         going();
++        if (!isHome) com.igalia.wolvic.utils.SpeedReports.door();
+         mLoad.accept(isHome ? url
+                 : NswpArrival.addressFor(url, carried, immersive, share && canShare(immersive)));
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index ab9029e..eb8047d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -2685,6 +2685,19 @@ public interface WSession {
+     default void leaveVr() {
+     }
+ 
++    /**
++     * BitBrowser (wolvic 0142): times the world in VR, whatever its page, for BitBrowser's own speed
++     * report. False while a page's own speed test runs.
++     */
++    default boolean stretchStart() {
++        return false;
++    }
++
++    /** Its figures, or null if there are none. {@code hz}: the screen's rate, 0 if not known. */
++    default @Nullable String stretchEnd(double hz) {
++        return null;
++    }
++
+     /** BitBrowser (wolvic 0052): the visitor leaves the VR held between pages. */
+     default void endImmersiveHold() {
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 99d7023..1810ece 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -1086,6 +1086,7 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+             return;
+         }
+         VrSteps.record(VrSteps.Step.PRESSED);
++        com.igalia.wolvic.utils.SpeedReports.vrPressed();
+         tellVrOffer(true);
+         if (mState.mSession == null || !mState.mSession.acceptImmersiveOffer()) {
+             tellVrOffer(mVrOffer.told(false));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 8d96c31..4623fda 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -32,6 +32,7 @@ import com.igalia.wolvic.utils.BitBrowserDevUpdate;
+ import com.igalia.wolvic.utils.BitBrowserProfilePicture;
+ import com.igalia.wolvic.utils.BitBrowserReports;
+ import com.igalia.wolvic.utils.LastExit;
++import com.igalia.wolvic.utils.SpeedReports;
+ 
+ import java.util.List;
+ import java.util.concurrent.CompletableFuture;
+@@ -207,7 +208,9 @@ final class BitMenuView extends LinearLayout {
+     }
+     private void nav(LinearLayout parent,int ic,String name,Page page,int sub) {
+         if (!state.allows(page)) return;
+-        boolean selected=state.page()==page && (parent==rail || state.section()==sub);
++        // What opens from About & help has no name of its own in the list.
++        int shown=state.page()==Page.SETTINGS && state.section()>6 ? 6 : state.section();
++        boolean selected=state.page()==page && (parent==rail || shown==sub);
+         int color=selected ? ICE : 0xffd6e5f6;
+         LinearLayout r=group(false);
+         click(r,selected?ON:0,selected?0xff276786:0,()->select(page,sub));
+@@ -1539,12 +1542,15 @@ final class BitMenuView extends LinearLayout {
+                 setting(bb_tabs,"Pop-ups","Site exceptions",SettingViewType.POPUP_EXCEPTIONS);
+                 setting(bb_headset,"WebXR","Site exceptions",SettingViewType.WEBXR_EXCEPTIONS);
+                 if(BitBrowserReports.OPEN) {
+-                    boolean share=BitBrowserReports.isOn(activity);
+-                    item(bb_info,"Share speed and crash reports",(share?"On":"Off")
+-                            +". No page address, account or name",()->{
+-                        BitBrowserReports.setOn(activity,!share);
++                    boolean share=BitBrowserReports.isOn(activity), asked=BitBrowserReports.isDoNotTrack(activity);
++                    item(bb_info,"Share speed and crash reports",BitBrowserReports.state(activity)
++                            +(asked?"":". Never your name, account or a page's address"),()->{
++                        if(!asked) BitBrowserReports.setOn(activity,!share);
+                         select(Page.SETTINGS,1);
+                     });
++                    // The second sentence is BitPulse's own, word for word.
++                    note("What BitBrowser shares goes to BitPulse, BitBlocks' own service. "
++                            +"BitPulse's operator and the operator's own AI assistants can read it.");
+                 }
+                 if(state.allows(Page.PROFILE)) setting(bb_lock,"Logins & passwords","Manage saved website logins",SettingViewType.LOGINS_AND_PASSWORDS);
+                 break;
+@@ -1607,12 +1613,17 @@ final class BitMenuView extends LinearLayout {
+             case 8:
+                 vrSteps();
+                 break;
++            case 10:
++                speedReports();
++                break;
+             default:
+                 title("BitBrowser");
+                 note("Version "+BuildConfig.VERSION_NAME+"  ·  "+BuildConfig.VERSION_CODE);
+                 item(bb_update,"Updates","View update preferences",()->select(Page.UPDATES,0));
+                 item(bb_info,"Using BitBrowser","Menu, phone and world controls",()->select(Page.SETTINGS,7));
+                 item(bb_reload,"Last crash","If BitBrowser closed by itself, see why",()->select(Page.SETTINGS,9));
++                if(BitBrowserReports.OPEN)
++                    item(bb_info,"Last speed reports","How a world ran, and how a page loaded",()->select(Page.SETTINGS,10));
+                 item(bb_headset,"VR steps","If VR didn't start, see where it stopped",()->select(Page.SETTINGS,8));
+                 setting(bb_shield,"Privacy policy","Read the policy",SettingViewType.PRIVACY_POLICY);
+                 setting(bb_file,"Terms of service","Read the terms",SettingViewType.TERMS_OF_SERVICE);
+@@ -1641,6 +1652,7 @@ final class BitMenuView extends LinearLayout {
+ 
+     private void crashPage(String found, LastExit.Report report) {
+         title("Last crash");
++        if(BitBrowserReports.OPEN && report==null) nothingGoes();
+         if(report!=null) {
+             crashReport(report);
+             add(body,label("Kept on this headset",21,TEXT,true),MATCH_PARENT,WRAP_CONTENT);
+@@ -1675,13 +1687,82 @@ final class BitMenuView extends LinearLayout {
+         status.setMaxLines(3);
+         add(body,status,MATCH_PARENT,WRAP_CONTENT);
+         gap(body,12);
++        reportCard(report.rows(),150,false);
++        gap(body,12);
++        note("It says the day, never the time. BitBlocks keeps it for 90 days, and up to 30 more in backups. "
++                +"Cloudflare handles the connection, including your IP.");
++        item(bb_shield,"Share speed and crash reports","On. Change it in Privacy",()->select(Page.SETTINGS,1));
++        gap(body,16);
++    }
++
++    /** Why no report goes, if none does. */
++    private void nothingGoes() {
++        if(BitBrowserReports.isDoNotTrack(activity))
++            note("Do Not Track is on, so BitBrowser measures nothing for BitBlocks and sends no reports.");
++        else if(!BitBrowserReports.isOn(activity))
++            note("Sharing is off, so BitBrowser measures nothing for BitBlocks and sends no reports.");
++    }
++
++    // BitBrowser (wolvic 0142): the newest of each, whole.
++    private void speedReports() {
++        title("Last speed reports");
++        Context app=activity.getApplicationContext();
++        int ticket=state.revision();
++        TextView looking=label("Looking…",18,TEXT,false);
++        add(body,looking,MATCH_PARENT,WRAP_CONTENT);
++        CompletableFuture.supplyAsync(()->new String[][]{SpeedReports.last(app,true),SpeedReports.last(app,false)})
++                .whenComplete((last,error)->activity.runOnUiThread(()->{
++            if(!state.current(ticket) || !looking.isAttachedToWindow()) return;
++            body.removeAllViews();
++            speedPage(last==null?new String[2][]:last);
++        }));
++    }
++
++    private void speedPage(String[][] last) {
++        title("Last speed reports");
++        nothingGoes();
++        boolean none=last[0]==null && last[1]==null;
++        if(none && BitBrowserReports.isOn(activity))
++            note("Nothing has been measured yet. Open a page, or stay in a world in VR for two minutes.");
++        String[] heads={"A minute in a world","A page that loaded"};
++        for(int i=0;i<2;i++) {
++            if(last[i]==null) continue;
++            add(body,label(heads[i],21,TEXT,true),MATCH_PARENT,WRAP_CONTENT);
++            gap(body,6);
++            for(String line:SpeedReports.answer(last[i][1]))
++                add(body,label(line,20,ICE,true),MATCH_PARENT,WRAP_CONTENT);
++            gap(body,10);
++            note(last[i][0].equals("sent") ? "BitBlocks has this report. It is the whole report:"
++                    : last[i][0].equals("waits") ? "This goes to BitBlocks by itself when you are out of VR. It is the whole report:"
++                    : "BitBlocks didn't accept this report. It won't be sent again.");
++            reportCard(SpeedReports.rows(last[i][1]),210,i==0);
++            gap(body,16);
++        }
++        if(last[0]!=null) note("With two numbers, the first is the usual one and the second is near the highest. "
++                +"Clocks show the lowest first.");
++        note("BitBlocks keeps a report for 90 days, and up to 30 more in backups. "
++                +"BitPulse's operator and the operator's own AI assistants can read it. "
++                +"Cloudflare handles the connection, including your IP.");
++        item(bb_shield,"Share speed and crash reports",BitBrowserReports.state(activity)
++                        +(BitBrowserReports.isDoNotTrack(activity)?"":". Change it in Privacy"),()->select(Page.SETTINGS,1));
++        gap(body,14);
++        add(body,button(bb_back,"About BitBrowser",false,()->select(Page.SETTINGS,6)),MATCH_PARENT,55);
++    }
++
++    private void reportCard(java.util.List<String[]> rows, int names, boolean headed) {
+         LinearLayout card=group(true);
+         card.setBackground(box(CARD,17,LINE));
+         pad(card,20,16,20,8);
+-        for(String[] row:report.rows()) {
++        for(String[] row:rows) {
++            String heading=headed?SpeedReports.heading(row[0]):null;
++            if(heading!=null) {
++                if(card.getChildCount()>0) gap(card,14);
++                add(card,label(heading,19,TEXT,true),MATCH_PARENT,WRAP_CONTENT);
++                gap(card,10);
++            }
+             LinearLayout line=group(false);
+             line.setGravity(Gravity.TOP);
+-            add(line,label(row[0],17,SOFT,false),150,WRAP_CONTENT);
++            add(line,label(row[0],17,SOFT,false),names,WRAP_CONTENT);
+             gap(line,12);
+             TextView value=label(row[1],17,TEXT,false);
+             value.setMaxLines(Integer.MAX_VALUE);
+@@ -1690,11 +1771,6 @@ final class BitMenuView extends LinearLayout {
+             gap(card,10);
+         }
+         add(body,card,MATCH_PARENT,WRAP_CONTENT);
+-        gap(body,12);
+-        note("It says the day, never the time. BitBlocks keeps it for 90 days, and up to 30 more in backups. "
+-                +"Cloudflare handles the connection, including your IP.");
+-        item(bb_shield,"Share speed and crash reports","On. Change it in Privacy",()->select(Page.SETTINGS,1));
+-        gap(body,16);
+     }
+ 
+     // BitBrowser (wolvic 0132): read on the headset, or copied by the visitor. Nothing is sent.
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
+index e08cd05..6d85429 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
+@@ -168,11 +168,16 @@ public final class BitBrowserGpuTime {
+             answer.accept(null);
+             return;
+         }
++        SpeedReports.pageMeasures();
+         Thread call = new Thread(() -> run(seconds, clear, answer), "BitBrowserGpuTime");
+         sCall = call;
+         call.start();
+     }
+ 
++    static synchronized boolean isBusy() {
++        return sCall != null;
++    }
++
+     /** The page that asked has gone. */
+     public static synchronized void cancel() {
+         Thread call = sCall;
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
+index adf3dfc..739ebdd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserLoad.java
+@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
+  *
+  * The figures are the headset's own line a second, read as BitBrowserGpuTime reads it: only between
+  * a test's start and end, or for one reading. Nothing is kept, logged or sent; the page is answered.
++ * BitBrowser's own stretches are another matter (SpeedReports).
+  * What isn't known is null, never 0. BitPulse refuses a whole block over one bad figure, so each is
+  * checked here against its limits.
+  */
+@@ -107,14 +108,7 @@ public final class BitBrowserLoad {
+         if (in.size() < 2) {
+             return null;
+         }
+-        Integer stale = null;
+-        // Added up only when no second is missing: a sum over a gap would say too little.
+-        if (in.size() == MAX_READINGS || in.size() >= (endMs - startMs) / 1000 - 2) {
+-            stale = 0;
+-            for (Second s : in) {
+-                stale = s.stale == null || stale == null ? null : (Integer) Math.min(stale + s.stale, 100000);
+-            }
+-        }
++        Integer stale = stale(in, startMs, endMs, 100000);
+         return json(in.size(), pair(in, s -> s.gpuPct, false), pair(in, s -> s.cpuPct, false),
+                 pair(in, s -> s.gpuMHz, true), pair(in, s -> s.gpuMs, false), d, stale);
+     }
+@@ -163,6 +157,104 @@ public final class BitBrowserLoad {
+         return all == 0 ? null : "[" + (all >> 32) + "," + (all >> 16 & 0xffff) + "," + (all & 0xffff) + "]";
+     }
+ 
++    /**
++     * wolvic 0142: a stretch of any world, for BitBrowser's own speed report. Never beside a page's
++     * own test: one that begins ends it (SpeedReports). {@code meter}: with the headset's own line a
++     * second, whose cost isn't known, so most stretches do without.
++     */
++    static synchronized void stretchStart(boolean meter) {
++        sStretch = new Stretch();
++        nativeDisplayRate(true);
++        nativeStartPositionAge();
++        if (meter) {
++            Test test = new Test();
++            sStretch.test = follow(test) ? test : null;
++        }
++    }
++
++    static synchronized @NonNull Stretch stretchEnd() {
++        Stretch stretch = sStretch == null ? new Stretch() : sStretch;
++        // A page's test that took its place has begun a new age, and goes on.
++        if (sStretch != null && sTest == null) {
++            stretch.age = nativeStopPositionAge();
++            stretch.rate = nativeDisplayRate(false);
++        }
++        stretch.end = System.currentTimeMillis();
++        stretch.overlap = sOverlap;
++        sStretch = null;
++        return stretch;
++    }
++
++    private static @Nullable Stretch sStretch;
++
++    static final class Stretch {
++        private final long start = System.currentTimeMillis();
++        private long end, age;
++        private @Nullable Boolean overlap;
++        private @Nullable Test test;
++        // The screen's, as the VR software gives it. 0: not known, below: it changed on the way.
++        private float rate;
++
++        float rate() { return Math.max(rate, 0); }
++        boolean rateChanged() { return rate < 0; }
++        boolean metered() { return test != null; }
++
++        void stop() { if (test != null) BitBrowserLoad.stop(test); }
++
++        @NonNull SpeedReport.Around around(@NonNull Context context) {
++            SpeedReport.Around a = new SpeedReport.Around();
++            Device d = device(context.getApplicationContext());
++            a.ramFreeMiB = d.ramFreeMiB;
++            a.heat = d.heat;
++            a.charging = d.charging;
++            a.overlap = overlap;
++            a.positionAge = age(age);
++            a.hz = within(Math.round(rate), 1, 240);
++            a.meter = metered();
++            if (test != null) {
++                stop();
++                synchronized (test.seconds) {
++                    a.lines = lines(test.seconds, start, end);
++                }
++            }
++            return a;
++        }
++    }
++
++    static @NonNull SpeedReport.Lines lines(@NonNull List<Second> all, long startMs, long endMs) {
++        List<Second> in = inside(all, startMs, endMs);
++        SpeedReport.Lines l = new SpeedReport.Lines();
++        l.foveation = middle(in, s -> s.foveation);
++        l.stale = stale(in, startMs, endMs, 4000);
++        l.gpuLevel = middle(in, s -> s.gpuLevel);
++        l.cpuLevel = middle(in, s -> s.cpuLevel);
++        l.gpuMs = pair(in, s -> s.gpuMs, false);
++        l.gpuPct = pair(in, s -> s.gpuPct, false);
++        l.cpuPct = pair(in, s -> s.cpuPct, false);
++        l.corePct = pair(in, s -> s.corePct, false);
++        l.gpuMHz = pair(in, s -> s.gpuMHz, true);
++        l.cpuMHz = pair(in, s -> s.cpuMHz, true);
++        return l;
++    }
++
++    /** Added up only when no second is missing: a sum over a gap would say too little. */
++    private static @Nullable Integer stale(List<Second> in, long startMs, long endMs, int most) {
++        if (in.size() < 2 || in.size() < MAX_READINGS && in.size() < (endMs - startMs) / 1000 - 2) {
++            return null;
++        }
++        Integer stale = 0;
++        for (Second s : in) {
++            stale = s.stale == null || stale == null ? null : (Integer) Math.min(stale + s.stale, most);
++        }
++        return stale;
++    }
++
++    /** A page's own test runs, or a look at the headset's line. */
++    static synchronized boolean isBusy() {
++        return sTest != null || BitBrowserGpuTime.isBusy();
++    }
++
++    private static native float nativeDisplayRate(boolean start);
+     private static native void nativeStartPositionAge();
+     private static native long nativeStopPositionAge();
+ 
+@@ -242,6 +334,7 @@ public final class BitBrowserLoad {
+     public static void ask(@NonNull Context context, @NonNull String version, @NonNull String what,
+                            @NonNull String steps, @NonNull Consumer<String> answer) {
+         final Context app = context.getApplicationContext();
++        SpeedReports.pageMeasures();
+         switch (what) {
+             case "start":
+                 answer.accept(begin() ? "true" : null);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+index 87e72eb..298964c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -25,8 +25,8 @@ import java.util.concurrent.Executors;
+  * crash reports" in Settings, Privacy. Nothing goes before the visitor has been told what goes and
+  * where the switch is, and then only from the next start on, so there is time to turn it off.
+  *
+- * BitBrowser has no Do Not Track or Global Privacy Control setting. If one is added, {@link #may}
+- * has to be false while it is on.
++ * While Do Not Track or Global Privacy Control is on nothing goes, whatever the switch says.
++ * BitBrowser has no such setting yet: one that is added tells {@link #setDoNotTrack}.
+  */
+ public final class BitBrowserReports {
+     /** Off until BitBlocks takes the reports: no switch, no notice, and nothing goes. */
+@@ -35,10 +35,12 @@ public final class BitBrowserReports {
+     static final boolean ON_AT_FIRST = BuildConfig.DEBUG;
+ 
+     /** One more than before whenever something new goes: everyone is then told again first. */
+-    static final int NOTICE = 1;
+-    public static final String NOTICE_TEXT = "This Dev build tells BitBlocks by itself why BitBrowser last stopped. "
+-            + "No page address, account or name is in it. To turn it off: Menu, Settings, Privacy.";
++    static final int NOTICE = 2;
++    public static final String NOTICE_TEXT = "BitBrowser Dev now shares how fast worlds run, how long pages take to load, and why it last "
++            + "stopped. It says which of our own worlds you were in, never any other address, and never who you are. "
++            + "Turn it off in Settings, Privacy.";
+     private static final String PREF_ON = "bitbrowser_share_reports";
++    private static final String PREF_DO_NOT_TRACK = "bitbrowser_do_not_track";
+     private static final String PREF_TOLD = "bitbrowser_share_reports_told";
+     private static final String PREF_SINCE = "bitbrowser_share_reports_since";
+     private static final int NOTICE_ID = 9140, NOTICE_MS = 20_000;
+@@ -54,7 +56,25 @@ public final class BitBrowserReports {
+     }
+ 
+     public static boolean isOn(@NonNull Context aContext) {
+-        return prefs(aContext).getBoolean(PREF_ON, ON_AT_FIRST);
++        return prefs(aContext).getBoolean(PREF_ON, ON_AT_FIRST) && !isDoNotTrack(aContext);
++    }
++
++    public static boolean isDoNotTrack(@NonNull Context aContext) {
++        return prefs(aContext).getBoolean(PREF_DO_NOT_TRACK, false);
++    }
++
++    /** What the switch's row says. */
++    public static @NonNull String state(@NonNull Context aContext) {
++        return isDoNotTrack(aContext) ? "Off while Do Not Track is on" : isOn(aContext) ? "On" : "Off";
++    }
++
++    /** On: nothing goes and nothing waits to go. Off again: the switch counts, for what happens from now on. */
++    static void setDoNotTrack(@NonNull Context aContext, boolean aOn) {
++        prefs(aContext).edit().putBoolean(PREF_DO_NOT_TRACK, aOn)
++                .putLong(PREF_SINCE, System.currentTimeMillis()).apply();
++        if (aOn) {
++            forget(aContext);
++        }
+     }
+ 
+     /** Off: nothing goes and nothing waits to go. On again: only what happens from now on. */
+@@ -66,11 +86,16 @@ public final class BitBrowserReports {
+         }
+         to.apply();
+         if (!aOn) {
+-            Context app = aContext.getApplicationContext();
+-            sWork.execute(() -> LastExit.forgetWaiting(app));
++            forget(aContext);
+         }
+     }
+ 
++    private static void forget(Context aContext) {
++        Context app = aContext.getApplicationContext();
++        sWork.execute(() -> LastExit.forgetWaiting(app));
++        SpeedReports.stop(app, sWork);
++    }
++
+     /** A stop from before this isn't sent: the switch was off then. */
+     static long since(@NonNull Context aContext) {
+         return prefs(aContext).getLong(PREF_SINCE, 0);
+@@ -93,6 +118,8 @@ public final class BitBrowserReports {
+         }
+         sStarted = true;
+         if (may(aActivity)) {
++            // Measuring begins with the start after the notice, too.
++            SpeedReports.start(aActivity, sWork);
+             later(() -> send(aActivity), SEND_AFTER_MS);
+         } else if (isOn(aActivity)) {
+             later(() -> tell(aActivity), TELL_AFTER_MS);
+@@ -136,6 +163,7 @@ public final class BitBrowserReports {
+         }
+         Context app = aActivity.getApplicationContext();
+         sWork.execute(() -> LastExit.send(app));
++        SpeedReports.sendWaiting();
+     }
+ 
+     private static void later(Runnable aWhat, long aMs) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+index 7032bf9..6c6e900 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+@@ -61,6 +61,8 @@ public final class LastExit {
+     private static final Pattern VERSION = Pattern.compile(
+             "(\\d{1,5}(?:\\.\\d{1,5}){0,3})(?:-(\\d{4}-\\d{2}-\\d{2}(?:[a-z]{1,2}|-[a-z]{1,12})?))?");
+ 
++    private static final Pattern ANDROID = Pattern.compile("([1-9]\\d?)(?:\\..*)?");
++
+     private LastExit() {}
+ 
+     /** What would be sent, and nothing else. A value that isn't known is null. */
+@@ -252,7 +254,7 @@ public final class LastExit {
+                 r.version = version.group(1);
+                 r.build = version.group(2);
+             }
+-            Matcher android = Pattern.compile("([1-9]\\d?)(?:\\..*)?").matcher(aRan[1]);
++            Matcher android = ANDROID.matcher(aRan[1]);
+             r.android = android.matches() ? Integer.valueOf(android.group(1)) : null;
+         }
+         r.device = device(aModel);
+@@ -351,13 +353,7 @@ public final class LastExit {
+         File file = new File(aContext.getFilesDir(), SENT);
+         String[] kept = file.exists() ? read(file).split(" ") : new String[0];
+         if (!numbered(aReport, kept)) {
+-            byte[] random = new byte[16];
+-            new java.security.SecureRandom().nextBytes(random);
+-            StringBuilder hex = new StringBuilder();
+-            for (byte b : random) {
+-                hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+-            }
+-            aReport.nonce = hex.toString();
++            aReport.nonce = random();
+             keep(aContext, aReport);
+         }
+     }
+@@ -372,6 +368,29 @@ public final class LastExit {
+         return true;
+     }
+ 
++    /** A report's own number. */
++    static @NonNull String random() {
++        byte[] random = new byte[16];
++        new java.security.SecureRandom().nextBytes(random);
++        StringBuilder hex = new StringBuilder();
++        for (byte b : random) {
++            hex.append(String.format(Locale.ROOT, "%02x", b & 0xff));
++        }
++        return hex.toString();
++    }
++
++    /** The version's number and its build, each null when it isn't as BitBlocks takes it. */
++    static @NonNull String[] version(@NonNull String aName) {
++        Matcher version = VERSION.matcher(aName);
++        return version.matches() ? new String[] {version.group(1), version.group(2)} : new String[2];
++    }
++
++    /** Android's own number, or null. */
++    static @Nullable Integer android(@NonNull String aRelease) {
++        Matcher android = ANDROID.matcher(aRelease);
++        return android.matches() ? (Integer) Integer.parseInt(android.group(1)) : null;
++    }
++
+     private static void keep(Context aContext, Report aReport) throws IOException {
+         Files.write(new File(aContext.getFilesDir(), SENT).toPath(), (aReport.at + " " + aReport.part + " "
+                 + aReport.nonce + " " + aReport.state).getBytes(StandardCharsets.UTF_8));
+@@ -426,6 +445,7 @@ public final class LastExit {
+     /** No cookies, no sign-in, no page behind it, and not the headset's own name for itself. */
+     static int post(@NonNull HttpURLConnection aConnection, @NonNull String aBody) throws IOException {
+         byte[] body = aBody.getBytes(StandardCharsets.UTF_8);
++        sPosting = true;
+         try {
+             aConnection.setInstanceFollowRedirects(false);
+             aConnection.setUseCaches(false);
+@@ -441,7 +461,15 @@ public final class LastExit {
+             }
+             return aConnection.getResponseCode();
+         } finally {
++            sPosting = false;
+             aConnection.disconnect();
+         }
+     }
++
++    private static volatile boolean sPosting;
++
++    /** A report is on its way: no world is measured meanwhile. */
++    static boolean isPosting() {
++        return sPosting;
++    }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/PageLoads.java b/app/src/common/shared/com/igalia/wolvic/utils/PageLoads.java
+new file mode 100644
+index 0000000..771ce60
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/PageLoads.java
+@@ -0,0 +1,184 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.Map;
++import java.util.WeakHashMap;
++
++/**
++ * BitBrowser: how long the pages opened take, for the "loading" report (docs/speed-reports.md). A
++ * page's address is turned into one word as it comes in and isn't kept. UI thread only.
++ */
++public final class PageLoads {
++    /** A page's figures are finished. */
++    interface Done {
++        void loaded(@NonNull String place, @NonNull SpeedReport.Loading loading);
++    }
++
++    /** A door that hasn't led to a page by then didn't. */
++    static final long DOOR_MS = 10_000;
++
++    private static final class Page {
++        long id, start, pressed = -1;
++        @Nullable String place;
++        boolean inVr;
++        final SpeedReport.Loading figures = new SpeedReport.Loading();
++    }
++
++    private static final class Tab {
++        @Nullable Page coming, shown;
++    }
++
++    private final Map<Object, Tab> mTabs = new WeakHashMap<>();
++    private final Done mDone;
++    private boolean mFirst = true;
++    private long mDoor = Long.MIN_VALUE / 2;
++
++    PageLoads(@NonNull Done aDone) {
++        mDone = aDone;
++    }
++
++    private Tab tab(Object aTab) {
++        Tab tab = mTabs.get(aTab);
++        if (tab == null) {
++            mTabs.put(aTab, tab = new Tab());
++        }
++        return tab;
++    }
++
++    /** The visitor goes through a door: the next page is behind it. */
++    void door(long aNow) {
++        mDoor = aNow;
++    }
++
++    /** A page is asked for. {@code aPlace} null: nothing of it is measured. */
++    void started(@NonNull Object aTab, long aId, @Nullable String aPlace, boolean aAgain, boolean aInVr, long aNow) {
++        Tab tab = tab(aTab);
++        if (tab.coming != null) {
++            // Another took its place before it answered.
++            finish(tab.coming);
++        }
++        boolean door = aNow - mDoor <= DOOR_MS;
++        mDoor = Long.MIN_VALUE / 2;
++        Page page = tab.coming = new Page();
++        page.id = aId;
++        page.start = aNow;
++        page.place = aPlace;
++        page.inVr = aInVr;
++        page.figures.how = aAgain ? "again" : door ? "door" : mFirst ? "start" : "other";
++        if (aPlace != null) {
++            mFirst = false;
++        }
++    }
++
++    /** The page asked for won't come: the visitor went elsewhere, or it is a download, not a page. */
++    void gaveUp(@NonNull Object aTab, long aId, boolean aDownload) {
++        Tab tab = tab(aTab);
++        if (tab.coming != null && tab.coming.id == aId) {
++            if (!aDownload) {
++                finish(tab.coming);
++            }
++            tab.coming = null;
++        }
++    }
++
++    /** The page asked for takes over. */
++    void answered(@NonNull Object aTab, long aId, @Nullable String aPlace, boolean aFailed, long aNow) {
++        Tab tab = tab(aTab);
++        Page page = tab.coming != null && tab.coming.id == aId ? tab.coming : null;
++        if (page != null) {
++            tab.coming = null;
++        }
++        if (tab.shown != null) {
++            finish(tab.shown);
++        }
++        tab.shown = page;
++        if (page == null) {
++            return;
++        }
++        // It may have been sent on. Both ends must be places where measuring is right.
++        page.place = page.place == null ? null : aPlace;
++        if (aFailed) {
++            page.figures.result = "failed";
++            finish(page);
++            tab.shown = null;
++        } else {
++            page.figures.answerMs = aNow - page.start;
++        }
++    }
++
++    void painted(@NonNull Object aTab, long aNow) {
++        Page page = tab(aTab).shown;
++        if (page != null && page.figures.pictureMs == null) {
++            page.figures.pictureMs = aNow - page.start;
++        }
++    }
++
++    void ready(@NonNull Object aTab, long aNow) {
++        Page page = tab(aTab).shown;
++        if (page != null && tab(aTab).coming == null && page.figures.readyMs == null) {
++            page.figures.readyMs = aNow - page.start;
++            page.figures.result = "arrived";
++        }
++    }
++
++    /** VR was pressed, in the address bar or on the page. The first press counts. */
++    void pressed(@NonNull Object aTab, long aNow) {
++        Page page = tab(aTab).shown;
++        if (page != null && page.pressed < 0) {
++            page.pressed = aNow;
++        }
++    }
++
++    /** VR ended, or didn't begin: a later press starts afresh. */
++    void vrOver(@NonNull Object aTab) {
++        Page page = tab(aTab).shown;
++        if (page != null) {
++            page.pressed = -1;
++        }
++    }
++
++    /** The world's first picture in VR. */
++    void drew(@NonNull Object aTab, long aNow) {
++        Page page = tab(aTab).shown;
++        if (page != null && !page.inVr && page.pressed >= 0 && page.figures.vrMs == null) {
++            page.figures.vrMs = aNow - page.pressed;
++        }
++    }
++
++    /** VR's first half minute is over, and this ends the page's report. Null: not measured. */
++    void firstPart(@NonNull Object aTab, @Nullable Integer aWorst, @Nullable Integer aLate) {
++        Tab tab = tab(aTab);
++        if (tab.shown == null) {
++            return;
++        }
++        tab.shown.figures.vrWorst = aWorst;
++        tab.shown.figures.vrLate = aLate;
++        if ("arrived".equals(tab.shown.figures.result)) {
++            finish(tab.shown);
++            tab.shown = null;
++        }
++    }
++
++    /** BitBrowser is put away: what is known is all there will be. */
++    void close() {
++        for (Tab tab : mTabs.values()) {
++            // A page still coming may yet arrive.
++            if (tab.shown != null) finish(tab.shown);
++            tab.shown = null;
++        }
++    }
++
++    /** The switch went off. */
++    void forget() {
++        mTabs.clear();
++    }
++
++    private void finish(@NonNull Page aPage) {
++        if (aPage.place != null) {
++            mDone.loaded(aPage.place, aPage.figures);
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedPlace.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedPlace.java
+new file mode 100644
+index 0000000..83234bf
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedPlace.java
+@@ -0,0 +1,75 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.net.MalformedURLException;
++import java.net.URL;
++import java.util.Arrays;
++import java.util.HashSet;
++import java.util.Locale;
++import java.util.Set;
++
++/**
++ * BitBrowser: where a speed report was measured, as one word (docs/speed-reports.md). Our own worlds
++ * by exact address; any other site is only "other". Where people sign in, approve or pay, nothing is
++ * measured at all. The address itself goes no further than this.
++ */
++final class SpeedPlace {
++    static final String OTHER = "other";
++    private static final String OURS = ".bitblocks.network", PORTAL = "portal.bitblocks.network";
++    private static final Set<String> WORLDS = new HashSet<>(Arrays.asList("gallery", "grove", "tour", "arcade",
++            "observatory", "workshop", "cathedral", "library", "starter", "foundry", "forge"));
++    private static final String[] NEVER = {"bitlogin.network", "login.bitblocks.network", "bitunlock.network"};
++    private static final String[] NEVER_IN_PORTAL = {"/account", "/agents", "/computers"};
++
++    private SpeedPlace() {}
++
++    /** The word, or null: nothing is measured there. */
++    static @Nullable String of(@Nullable String aAddress) {
++        final URL url;
++        try {
++            url = new URL(aAddress == null ? "" : aAddress);
++        } catch (MalformedURLException e) {
++            return null;
++        }
++        boolean secure = "https".equals(url.getProtocol());
++        String host = url.getHost().toLowerCase(Locale.ROOT);
++        if (host.endsWith(".")) {
++            host = host.substring(0, host.length() - 1);
++        }
++        if (host.isEmpty() || !secure && !"http".equals(url.getProtocol()) || never(host, url.getPath())) {
++            return null;
++        }
++        if (!secure || url.getPort() != -1 && url.getPort() != 443) {
++            return OTHER;
++        }
++        if (host.equals("bitblocks.network")) return "bitblocks";
++        if (host.equals("www.combatrig.net")) return "combatrig";
++        if (host.equals(PORTAL)) return url.getPath().equals("/walk/cyberspace/") ? "cyberspace" : OTHER;
++        if (host.endsWith(OURS)) {
++            String name = host.substring(0, host.length() - OURS.length());
++            if (WORLDS.contains(name)) return name;
++        }
++        return OTHER;
++    }
++
++    private static boolean never(@NonNull String aHost, @NonNull String aPath) {
++        for (String site : NEVER) {
++            if (aHost.equals(site) || aHost.endsWith("." + site)) {
++                return true;
++            }
++        }
++        if (aHost.equals(PORTAL)) {
++            String path = aPath.toLowerCase(Locale.ROOT);
++            for (String page : NEVER_IN_PORTAL) {
++                // An escaped path could be any of them.
++                if (path.startsWith(page) || path.contains("%")) {
++                    return true;
++                }
++            }
++        }
++        return false;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+new file mode 100644
+index 0000000..e615e7c
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+@@ -0,0 +1,168 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.StandardCopyOption;
++import java.util.ArrayList;
++import java.util.Iterator;
++import java.util.List;
++import java.util.function.BooleanSupplier;
++
++/**
++ * BitBrowser: speed reports that haven't gone yet (docs/speed-reports.md): in memory while a world is
++ * measured, then one a line in a file, for three days at most. One thread only.
++ */
++final class SpeedQueue {
++    /** The most a headset sends in a day, by kind. */
++    static final int STRETCHES = 6, LOADINGS = 20;
++    static final int DAYS = 3;
++    static final int MOST = (STRETCHES + LOADINGS) * (DAYS + 1);
++    static final int MOST_BYTES = 2048;
++
++    /** Sends one body and gives the answer's code, 0 for none. */
++    interface Post {
++        int send(@NonNull String body);
++    }
++
++    private final File mWaiting, mLast;
++    private final List<String> mNew = new ArrayList<>();
++    private boolean mOver;
++
++    SpeedQueue(@NonNull File aFolder) {
++        mWaiting = new File(aFolder, "speed-waiting.txt");
++        mLast = new File(aFolder, "speed-last.txt");
++    }
++
++    static String kindOf(@NonNull String aBody) {
++        return aBody.contains("\"kind\":\"" + SpeedReport.STRETCH + "\"") ? SpeedReport.STRETCH : SpeedReport.LOADING;
++    }
++
++    private static long dayOf(String aBody) {
++        int at = aBody.indexOf("\"day\":\"") + 7;
++        return java.time.LocalDate.parse(aBody.substring(at, at + 10)).toEpochDay();
++    }
++
++    /** After {@link #forget} nothing is taken: a minute's figures may come after the switch went off. */
++    void add(@NonNull String aBody) {
++        if (!mOver && aBody.getBytes(StandardCharsets.UTF_8).length <= MOST_BYTES) {
++            mNew.add(aBody);
++        }
++    }
++
++    /** To the file. Never while a world is measured. */
++    void keep() {
++        if (mNew.isEmpty()) {
++            return;
++        }
++        List<String> all = waiting();
++        all.addAll(mNew);
++        mNew.clear();
++        while (all.size() > MOST) {
++            all.remove(0);
++        }
++        write(mWaiting, all);
++        for (String body : all) {
++            keepLast(body, "waits");
++        }
++    }
++
++    /**
++     * Sends what waits, one after another. No answer, too many or closed: the rest waits for the next
++     * time, with the same numbers. {@code aGoOn} is asked before each.
++     */
++    void send(long aToday, @NonNull Post aPost, @NonNull BooleanSupplier aGoOn) {
++        List<String> all = waiting();
++        for (Iterator<String> i = all.iterator(); i.hasNext();) {
++            long day = 0;
++            try {
++                day = dayOf(i.next());
++            } catch (RuntimeException ignored) {
++                // Not one of ours: it goes the way of the old.
++            }
++            if (aToday - day > DAYS || day > aToday) {
++                i.remove();
++            }
++        }
++        write(mWaiting, all);
++        while (!all.isEmpty() && aGoOn.getAsBoolean()) {
++            String body = all.get(0);
++            String state = LastExit.after(aPost.send(body));
++            if (LastExit.after(0).equals(state)) {
++                return;
++            }
++            all.remove(0);
++            write(mWaiting, all);
++            keepLast(body, state);
++        }
++    }
++
++    /** The switch went off: nothing waits any more, and nothing will in this one. */
++    void forget() {
++        mOver = true;
++        mNew.clear();
++        mWaiting.delete();
++        // A last report that never went is forgotten with them.
++        for (String kind : new String[] {SpeedReport.STRETCH, SpeedReport.LOADING}) {
++            String[] last = last(kind);
++            if (last != null && last[0].equals("waits")) {
++                List<String> lines = read(mLast);
++                lines.removeIf(line -> kind.equals(kindOf(line)));
++                write(mLast, lines);
++            }
++        }
++    }
++
++    /** The newest report of a kind: "waits", "sent" or "refused", and its body. Null: none yet. */
++    @Nullable String[] last(@NonNull String aKind) {
++        for (String line : read(mLast)) {
++            int space = line.indexOf(' ');
++            if (space > 0 && kindOf(line).equals(aKind)) {
++                return new String[] {line.substring(0, space), line.substring(space + 1)};
++            }
++        }
++        return null;
++    }
++
++    private void keepLast(String aBody, String aState) {
++        String[] last = last(kindOf(aBody));
++        // Older ones going later don't take a newer one's place.
++        if (last != null && !last[1].equals(aBody) && !aState.equals("waits")) {
++            return;
++        }
++        List<String> lines = read(mLast);
++        lines.removeIf(line -> kindOf(line).equals(kindOf(aBody)));
++        lines.add(aState + " " + aBody);
++        write(mLast, lines);
++    }
++
++    @VisibleForTesting
++    @NonNull List<String> waiting() {
++        return read(mWaiting);
++    }
++
++    private static List<String> read(File aFile) {
++        try {
++            return aFile.exists() ? new ArrayList<>(Files.readAllLines(aFile.toPath(), StandardCharsets.UTF_8))
++                    : new ArrayList<>();
++        } catch (IOException | RuntimeException e) {
++            return new ArrayList<>();
++        }
++    }
++
++    private static void write(File aFile, List<String> aLines) {
++        File next = new File(aFile.getPath() + ".new");
++        try {
++            Files.write(next.toPath(), aLines, StandardCharsets.UTF_8);
++            Files.move(next.toPath(), aFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
++        } catch (IOException ignored) {
++            // What was there stays.
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReport.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReport.java
+new file mode 100644
+index 0000000..50a67a5
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReport.java
+@@ -0,0 +1,306 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Locale;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * BitBrowser: the two speed reports as BitBlocks takes them, a closed list of fields in one order
++ * (docs/speed-reports.md). What isn't known is null, never 0. A figure outside its limits would have
++ * the whole report refused, so each is checked here.
++ */
++final class SpeedReport {
++    static final String STRETCH = "stretch", LOADING = "loading";
++    private static final String[] FROM_ENGINE = {"frameMs", "pageMs", "commandsMs", "copyMs", "askMs", "waitMs"};
++
++    private SpeedReport() {}
++
++    /** What both begin with. */
++    static final class Head {
++        String nonce, day, version, build, device, place;
++        @Nullable Integer android;
++        boolean first;
++
++        @NonNull String json(@NonNull String aKind) {
++            return "{\"v\":1,\"project\":\"bitbrowser\",\"kind\":\"" + aKind + "\",\"synthetic\":false,\"nonce\":\"" + nonce
++                    + "\",\"day\":\"" + day + "\",\"browserVersion\":" + text(version) + ",\"browserBuild\":" + text(build)
++                    + ",\"device\":\"" + device + "\",\"android\":" + android + ",\"place\":\"" + place
++                    + "\",\"firstToday\":" + first;
++        }
++    }
++
++    /** What the app itself knows of a stretch, beside the engine's figures. */
++    static final class Around {
++        long inVrMs;
++        @Nullable Boolean overlap, charging;
++        /** Whether the headset's own line a second was read. */
++        boolean meter;
++        @Nullable Integer hz, ramFreeMiB, ramUsedMiB, heatRoom;
++        @Nullable String heat, positionAge;
++        /** The headset's own line a second, as its part of the report, all null without. */
++        @NonNull Lines lines = new Lines();
++    }
++
++    static final class Lines {
++        @Nullable Integer foveation, stale, gpuLevel, cpuLevel;
++        @Nullable String gpuMs, gpuPct, cpuPct, corePct, gpuMHz, cpuMHz;
++    }
++
++    /** Null when the engine's figures don't hold together: then nothing goes. */
++    static @Nullable String stretch(@NonNull Head aHead, @NonNull String aEngine, @NonNull Around a) {
++        Integer frames = number(aEngine, "frames", 20, 30000);
++        Integer worst = number(aEngine, "worst", 0, 60000);
++        // The minute is ended by a timer, which may be a little late.
++        if (frames == null || worst == null || a.hz != null && frames > a.hz * 66) {
++            return null;
++        }
++        // Refreshes are counted at the screen's rate: without it they say nothing.
++        String refreshes = a.hz == null ? null : list(aEngine, "refreshes", 4, 30000);
++        if (refreshes != null && sum(refreshes) != frames) {
++            return null;
++        }
++        // Known only when a frame's own steps follow each other.
++        boolean apart = !Boolean.TRUE.equals(a.overlap);
++        String slowest = refreshes == null || !apart ? null : list(aEngine, "slowest", 5, 30000);
++        if (slowest != null && sum(slowest) > late(aEngine)) {
++            return null;
++        }
++        Integer width = number(aEngine, "width", 1, 16384), height = number(aEngine, "height", 1, 16384);
++        boolean size = width != null && height != null;
++        StringBuilder all = new StringBuilder(aHead.json(STRETCH))
++                .append(",\"inVr\":\"").append(inVr(a.inVrMs))
++                .append("\",\"meter\":").append(a.meter)
++                .append(",\"frames\":").append(frames)
++                .append(",\"width\":").append(size ? width : null)
++                .append(",\"height\":").append(size ? height : null)
++                .append(",\"samples\":").append(number(aEngine, "samples", 1, 4))
++                .append(",\"backend\":").append(text(word(aEngine, "backend")))
++                .append(",\"overlapFrames\":").append(a.overlap)
++                .append(",\"hz\":").append(a.hz)
++                .append(",\"foveation\":").append(a.lines.foveation)
++                .append(",\"refreshes\":").append(refreshes)
++                .append(",\"worst\":").append(worst)
++                .append(",\"stale\":").append(a.lines.stale);
++        for (String part : FROM_ENGINE) {
++            all.append(",\"").append(part).append("\":").append(rising(aEngine, part));
++        }
++        return all.append(",\"wakesMs\":").append(apart ? rising(aEngine, "wakesMs") : null)
++                .append(",\"paceMs\":").append(apart ? rising(aEngine, "paceMs") : null)
++                .append(",\"slowest\":").append(slowest)
++                .append(",\"positionAgeMs\":").append(a.positionAge)
++                .append(",\"gpuMs\":").append(some(a.lines.gpuMs))
++                .append(",\"gpuPct\":").append(a.lines.gpuPct)
++                .append(",\"cpuPct\":").append(a.lines.cpuPct)
++                .append(",\"busiestCorePct\":").append(a.lines.corePct)
++                .append(",\"gpuMHz\":").append(some(a.lines.gpuMHz))
++                .append(",\"cpuMHz\":").append(some(a.lines.cpuMHz))
++                .append(",\"gpuLevel\":").append(a.lines.gpuLevel)
++                .append(",\"cpuLevel\":").append(a.lines.cpuLevel)
++                .append(",\"ramFreeMiB\":").append(tens(a.ramFreeMiB))
++                .append(",\"ramUsedMiB\":").append(tens(a.ramUsedMiB))
++                .append(",\"heat\":").append(text(a.heat))
++                .append(",\"heatRoom\":").append(a.heatRoom)
++                .append(",\"charging\":").append(a.charging)
++                .append('}').toString();
++    }
++
++    /** One page opened. Times are in ms; null when it never came to that. */
++    static final class Loading {
++        @NonNull String how = "other", result = "left";
++        @Nullable Long answerMs, pictureMs, readyMs, vrMs;
++        @Nullable Integer vrWorst, vrLate;
++    }
++
++    static @NonNull String loading(@NonNull Head aHead, @NonNull Loading l) {
++        // Of another site an exact time could give away which page it was.
++        int step = SpeedPlace.OTHER.equals(aHead.place) ? 100 : 10;
++        Long worst = l.vrWorst == null ? null : (Long) l.vrWorst.longValue();
++        return aHead.json(LOADING) + ",\"how\":\"" + l.how + "\",\"result\":\"" + l.result
++                + "\",\"answerMs\":" + rounded(l.answerMs, step, 600000) + ",\"pictureMs\":" + rounded(l.pictureMs, step, 600000)
++                + ",\"readyMs\":" + rounded(l.readyMs, step, 600000) + ",\"vrMs\":" + rounded(l.vrMs, step, 600000)
++                + ",\"vrWorst\":" + rounded(worst, step == 100 ? 100 : 1, 60000)
++                + ",\"vrLate\":" + (l.vrLate == null ? null : (Integer) Math.min(l.vrLate, 9999)) + "}";
++    }
++
++    static @Nullable Long rounded(@Nullable Long aMs, int aStep, long aMost) {
++        return aMs == null || aMs < 0 ? null : (Long) Math.min(aMost, (aMs + aStep / 2) / aStep * aStep);
++    }
++
++    /** A chip that worked for no time, or at no speed, wasn't read. */
++    private static @Nullable String some(@Nullable String aPair) {
++        return aPair == null || aPair.startsWith("[0,") || aPair.endsWith(",0]") ? null : aPair;
++    }
++
++    private static @Nullable Integer tens(@Nullable Integer aMiB) {
++        return aMiB == null ? null : (Integer) (aMiB / 10 * 10);
++    }
++
++    static @NonNull String inVr(long aMs) {
++        long minutes = aMs / 60000;
++        return minutes < 5 ? "under5" : minutes < 15 ? "under15" : minutes < 30 ? "under30" : minutes < 60 ? "under60" : "over60";
++    }
++
++    /** Late frames of a part: those held for two refreshes or more. */
++    static @Nullable Integer late(@NonNull String aEngine) {
++        String counts = list(aEngine, "refreshes", 4, 30000);
++        return counts == null ? null : (Integer) (sum(counts) - Integer.parseInt(counts.substring(1, counts.indexOf(','))));
++    }
++
++    /** What all of BitBrowser's processes use, from the engine's line: "browser=310/420 page=890/960". */
++    static @Nullable Integer usedMiB(@NonNull String aLine) {
++        Matcher m = Pattern.compile("=(\\d{1,6})/").matcher(aLine);
++        int sum = 0;
++        while (m.find()) sum += Integer.parseInt(m.group(1));
++        return sum == 0 ? null : (Integer) Math.min(sum, 65530);
++    }
++
++    // For reading a report on the headset: a field, its name, and what its number is.
++    private static final String[][] NAMES = {
++            {"day", "Day"}, {"browserVersion", "Version"}, {"browserBuild", "Build"}, {"device", "Headset"},
++            {"android", "Android"}, {"place", "Place"}, {"firstToday", "First that day"},
++            {"inVr", "Time in VR"}, {"meter", "Headset's meter read"}, {"frames", "Pictures"}, {"width", "Picture width"}, {"height", "Picture height"},
++            {"samples", "Smoothing samples"}, {"backend", "Drawn with"}, {"overlapFrames", "Overlapped frames"},
++            {"hz", "Screen rate", "Hz"}, {"foveation", "Softer edges, level"},
++            {"refreshes", "Held 1, 2, 3, 4+ turns"}, {"worst", "Longest stop", "ms"}, {"stale", "Shown twice"},
++            {"frameMs", "Whole picture", "1/100"}, {"pageMs", "The page's work", "1/100"},
++            {"commandsMs", "Its drawing orders", "1/100"}, {"copyMs", "Copying", "1/100"}, {"askMs", "Asking for the next", "1/100"},
++            {"waitMs", "Waiting for a turn", "1/100"}, {"wakesMs", "Waking up", "1/100"}, {"paceMs", "The headset's pacing", "1/100"},
++            {"slowest", "Slowest part, late ones"}, {"positionAgeMs", "Age of hands and head", "1/100"},
++            {"gpuMs", "Graphics chip's work", "1/100"}, {"gpuPct", "Graphics chip busy", "%"},
++            {"cpuPct", "Processor busy", "%"}, {"busiestCorePct", "Busiest core", "%"}, {"gpuMHz", "Graphics clock", "MHz"},
++            {"cpuMHz", "Processor clock", "MHz"}, {"gpuLevel", "Graphics level"}, {"cpuLevel", "Processor level"},
++            {"ramFreeMiB", "Memory free", "MB"}, {"ramUsedMiB", "Memory used", "MB"}, {"heat", "Heat"},
++            {"heatRoom", "Towards too hot", "%"}, {"charging", "Charging"},
++            {"how", "Opened"}, {"result", "Result"}, {"answerMs", "The site answered", "ms"},
++            {"pictureMs", "First picture", "ms"}, {"readyMs", "Loaded", "ms"}, {"vrMs", "VR after the press", "ms"},
++            {"vrWorst", "VR's longest stop", "ms"}, {"vrLate", "VR's late pictures"}};
++
++    /** Whether it went well, from the report's own figures; nothing where they don't say. */
++    static @NonNull List<String> answer(@NonNull String aBody) {
++        List<String> lines = new ArrayList<>();
++        if (aBody.contains("\"kind\":\"" + LOADING + "\"")) {
++            Integer ready = number(aBody, "readyMs", 0, 600000);
++            lines.add(aBody.contains("\"result\":\"failed\"") ? "It didn't load"
++                    : ready != null ? String.format(Locale.ROOT, "Loaded in %.1f seconds", ready / 1000.0)
++                    : "Left before it had loaded");
++            return lines;
++        }
++        Integer frames = number(aBody, "frames", 1, 30000), late = late(aBody);
++        Integer worst = number(aBody, "worst", 0, 60000), hz = number(aBody, "hz", 1, 240);
++        if (frames != null && late != null) {
++            // Rounded down, so that 100 means every one.
++            lines.add((100 * (frames - late) / frames) + " of 100 pictures were on time");
++        }
++        if (worst != null) {
++            lines.add("Longest stop: " + worst + " ms");
++        }
++        if (frames != null) {
++            // A stretch is a minute, ended by a timer that may be a little late.
++            int each = Math.round(frames * 1000f / SpeedStretch.LONG_MS);
++            lines.add("About " + (hz == null ? each : Math.min(each, hz)) + " pictures a second"
++                    + (hz == null ? "" : ", on a screen that shows " + hz));
++        }
++        return lines;
++    }
++
++    static @Nullable String heading(@NonNull String aRow) {
++        switch (aRow) {
++            case "Day": return "This build";
++            case "Pictures": return "Pictures";
++            case "Whole picture": return "Where the time went";
++            case "Graphics chip's work": return "The headset";
++            default: return null;
++        }
++    }
++
++    /** A report's fields and values for reading: all that says something, and nothing it doesn't hold. */
++    static @NonNull List<String[]> rows(@NonNull String aBody) {
++        List<String[]> rows = new ArrayList<>();
++        for (String[] name : NAMES) {
++            Matcher m = Pattern.compile("\"" + name[0] + "\":(\\[[^\\]]*\\]|\"[^\"]*\"|[^,}]+)").matcher(aBody);
++            if (m.find()) {
++                rows.add(new String[] {name[1], value(m.group(1), name.length > 2 ? name[2] : "")});
++            }
++        }
++        return rows;
++    }
++
++    private static String value(String aValue, String aUnit) {
++        if (aValue.equals("null")) return "Not known";
++        if (aValue.equals("true")) return "Yes";
++        if (aValue.equals("false")) return "No";
++        if (aValue.startsWith("\"")) return word(aValue.substring(1, aValue.length() - 1));
++        String[] all = aValue.replaceAll("[\\[\\]]", "").split(",");
++        for (int i = 0; aUnit.equals("1/100") && i < all.length; i++) {
++            all[i] = String.format(Locale.ROOT, "%.2f", Integer.parseInt(all[i]) / 100.0);
++        }
++        String unit = aUnit.equals("1/100") ? "ms" : aUnit;
++        return String.join(" · ", all) + (unit.isEmpty() ? "" : unit.equals("%") ? "%" : " " + unit);
++    }
++
++    private static String word(String aWord) {
++        switch (aWord) {
++            case "under5": return "Under 5 minutes";
++            case "under15": return "5 to 15 minutes";
++            case "under30": return "15 to 30 minutes";
++            case "under60": return "30 to 60 minutes";
++            case "over60": return "An hour or more";
++            case "opengles": return "OpenGL ES";
++            case "door": return "Through a door";
++            case "start": return "First since the start";
++            case "again": return "Again";
++            case "arrived": return "Arrived";
++            case "failed": return "Failed";
++            case "left": return "Left before it loaded";
++            case "unspecified": return "Not one we know";
++            case "other": return "Other";
++            default:
++                return aWord.isEmpty() || !Character.isLetter(aWord.charAt(0)) ? aWord
++                        : Character.toUpperCase(aWord.charAt(0)) + aWord.substring(1).replace("_3s", " 3S").replace('_', ' ');
++        }
++    }
++
++    // The engine's answer is one flat object of ours: numbers, lists of them, words and null.
++    static @Nullable Integer number(@NonNull String aFrom, @NonNull String aName, int aLeast, int aMost) {
++        Matcher m = Pattern.compile("\"" + aName + "\":(\\d{1,9})[,}]").matcher(aFrom);
++        if (!m.find()) return null;
++        int value = Integer.parseInt(m.group(1));
++        return value < aLeast || value > aMost ? null : (Integer) value;
++    }
++
++    static @Nullable String list(@NonNull String aFrom, @NonNull String aName, int aSize, int aMost) {
++        Matcher m = Pattern.compile("\"" + aName + "\":(\\[\\d{1,9}(?:,\\d{1,9}){" + (aSize - 1) + "}\\])").matcher(aFrom);
++        if (!m.find()) return null;
++        for (String one : m.group(1).replaceAll("[\\[\\]]", "").split(",")) {
++            if (Integer.parseInt(one) > aMost) return null;
++        }
++        return m.group(1);
++    }
++
++    /** A middle and a 95th percentile. One that is missing or the wrong way round is left out alone. */
++    private static @Nullable String rising(String aFrom, String aName) {
++        String pair = list(aFrom, aName, 2, 65535);
++        if (pair == null) return null;
++        String[] two = pair.substring(1, pair.length() - 1).split(",");
++        return Integer.parseInt(two[0]) > Integer.parseInt(two[1]) ? null : pair;
++    }
++
++    private static @Nullable String word(String aFrom, String aName) {
++        Matcher m = Pattern.compile("\"" + aName + "\":\"(opengles|vulkan|other)\"").matcher(aFrom);
++        return m.find() ? m.group(1) : null;
++    }
++
++    private static int sum(String aList) {
++        int sum = 0;
++        for (String one : aList.replaceAll("[\\[\\]]", "").split(",")) sum += Integer.parseInt(one);
++        return sum;
++    }
++
++    private static String text(@Nullable String aValue) { return aValue == null ? "null" : "\"" + aValue + "\""; }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+new file mode 100644
+index 0000000..af3f697
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+@@ -0,0 +1,384 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.os.Build;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.PowerManager;
++import android.os.SystemClock;
++import android.preference.PreferenceManager;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.BuildConfig;
++import com.igalia.wolvic.VRBrowserActivity;
++import com.igalia.wolvic.browser.api.WSession;
++import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.browser.engine.SessionStore;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
++
++import java.io.IOException;
++import java.net.HttpURLConnection;
++import java.net.URL;
++import java.util.concurrent.ExecutorService;
++
++/**
++ * BitBrowser: how worlds run and how long pages take to load, told to BitBlocks by itself
++ * (docs/speed-reports.md). What happens in BitBrowser comes in here, on the UI thread; the switch, and
++ * whether anything may go at all, is {@link BitBrowserReports}. Off, nothing is measured.
++ *
++ * Nothing is written or sent while a world is measured: a report waits in memory until then.
++ */
++public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure {
++    private static final String ADDRESS = "https://collect.relay.bitblocks.network/v1/automatic";
++    private static final String PREF_COUNTS = "bitbrowser_speed_counts";
++    private static final long SEND_AFTER_VR_MS = 10_000, FIGURES_MS = 2_000;
++
++    private static volatile @Nullable SpeedReports sReports;
++
++    private final VRBrowserActivity mActivity;
++    private final ExecutorService mWork;
++    private final Handler mHandler = new Handler(Looper.getMainLooper());
++    private final SpeedQueue mQueue;
++    private final PageLoads mLoads = new PageLoads(this);
++    private final SpeedStretch mStretch;
++    // The day, its stretches and loadings, and all whole minutes ever: written with the reports.
++    private final long[] mCounts = new long[4];
++    private volatile boolean mInVr;
++
++    private SpeedReports(@NonNull VRBrowserActivity aActivity, @NonNull ExecutorService aWork) {
++        mActivity = aActivity;
++        mWork = aWork;
++        mQueue = new SpeedQueue(aActivity.getFilesDir());
++        String[] kept = prefs().getString(PREF_COUNTS, "").split(" ");
++        for (int i = 0; kept.length == mCounts.length && i < kept.length; i++) {
++            mCounts[i] = Long.parseLong(kept[i]);
++        }
++        mStretch = new SpeedStretch(this, new SpeedStretch.Later() {
++            @Override public void post(@NonNull Runnable what, long ms) { mHandler.postDelayed(what, ms); }
++            @Override public void cancel(@NonNull Runnable what) { mHandler.removeCallbacks(what); }
++            @Override public long now() { return SystemClock.elapsedRealtime(); }
++        });
++    }
++
++    /** Once a start, when reports may go: measuring begins. */
++    static void start(@NonNull VRBrowserActivity aActivity, @NonNull ExecutorService aWork) {
++        sReports = new SpeedReports(aActivity, aWork);
++    }
++
++    /** What waits is sent, unless somebody is in VR. */
++    static void sendWaiting() {
++        if (sReports != null) sReports.send();
++    }
++
++    /** The switch went off. Nothing is measured and nothing waits. */
++    static void stop(@NonNull Context aContext, @NonNull ExecutorService aWork) {
++        SpeedReports reports = sReports;
++        sReports = null;
++        if (reports != null) {
++            reports.mStretch.left();
++            reports.mLoads.forget();
++            aWork.execute(reports.mQueue::forget);
++        } else {
++            aWork.execute(() -> new SpeedQueue(aContext.getFilesDir()).forget());
++        }
++    }
++
++    /** The newest report of a kind, see {@link SpeedQueue#last}. Not for the main thread. */
++    public static @Nullable String[] last(@NonNull Context aContext, boolean aStretch) {
++        return new SpeedQueue(aContext.getFilesDir()).last(aStretch ? SpeedReport.STRETCH : SpeedReport.LOADING);
++    }
++
++    /** A report's values in plain words. */
++    public static @NonNull java.util.List<String[]> rows(@NonNull String aBody) {
++        return SpeedReport.rows(aBody);
++    }
++
++    /** What a report comes to, a line each. */
++    public static @NonNull java.util.List<String> answer(@NonNull String aBody) {
++        return SpeedReport.answer(aBody);
++    }
++
++    /** The heading above the row of this name, in a minute's report, or null. */
++    public static @Nullable String heading(@NonNull String aRow) {
++        return SpeedReport.heading(aRow);
++    }
++
++    // What happens to a page.
++
++    public static void pageStarted(@NonNull WSession aTab, long aId, @Nullable String aAddress, boolean aPrivate, boolean aAgain) {
++        SpeedReports r = sReports;
++        if (r != null) r.mLoads.started(aTab, aId, aPrivate ? null : SpeedPlace.of(aAddress), aAgain, r.mInVr, now());
++    }
++
++    public static void pageGaveUp(@NonNull WSession aTab, long aId, boolean aDownload) {
++        SpeedReports r = sReports;
++        if (r != null) r.mLoads.gaveUp(aTab, aId, aDownload);
++    }
++
++    public static void pageAnswered(@NonNull WSession aTab, long aId, @Nullable String aAddress, boolean aFailed) {
++        SpeedReports r = sReports;
++        if (r != null) r.mLoads.answered(aTab, aId, SpeedPlace.of(aAddress), aFailed, now());
++    }
++
++    public static void pagePainted(@NonNull WSession aTab) {
++        SpeedReports r = sReports;
++        if (r != null) r.mLoads.painted(aTab, now());
++    }
++
++    public static void pageReady(@NonNull WSession aTab) {
++        SpeedReports r = sReports;
++        if (r != null) r.mLoads.ready(aTab, now());
++    }
++
++    /** The visitor goes through a door. */
++    public static void door() {
++        SpeedReports r = sReports;
++        if (r != null) r.mLoads.door(now());
++    }
++
++    // What happens in VR.
++
++    /** VR was pressed, in the address bar or on the page. */
++    public static void vrPressed() {
++        SpeedReports r = sReports;
++        WSession tab = r == null || r.mInVr ? null : r.tab();
++        if (tab != null) r.mLoads.pressed(tab, now());
++    }
++
++    public static void vrEntered() {
++        SpeedReports r = sReports;
++        if (r == null) return;
++        r.mInVr = true;
++        r.mStretch.entered();
++    }
++
++    /** A world draws. */
++    public static void worldDrew() {
++        SpeedReports r = sReports;
++        if (r == null) return;
++        WSession tab = r.tab();
++        if (tab != null) r.mLoads.drew(tab, now());
++        r.mStretch.drew();
++    }
++
++    /** A door is on the way, or the headset comes off. */
++    public static void worldLeft() {
++        SpeedReports r = sReports;
++        if (r != null) r.mStretch.left();
++    }
++
++    /** One of BitBrowser's own panels is over the world, or gone. */
++    public static void worldCovered(boolean aCovered) {
++        SpeedReports r = sReports;
++        if (r != null) r.mStretch.covered(aCovered);
++    }
++
++    /** One of our own pages measures by itself. */
++    static void pageMeasures() {
++        SpeedReports r = sReports;
++        if (r != null) r.mStretch.pageMeasures();
++    }
++
++    public static void vrEnded() {
++        SpeedReports r = sReports;
++        if (r == null) return;
++        r.mStretch.left();
++        r.mInVr = false;
++        WSession tab = r.tab();
++        if (tab != null) r.mLoads.vrOver(tab);
++        r.keep();
++        r.mHandler.postDelayed(r::send, SEND_AFTER_VR_MS);
++    }
++
++    /** BitBrowser is put away, and may not come back. */
++    public static void paused() {
++        SpeedReports r = sReports;
++        if (r == null) return;
++        r.mStretch.left();
++        r.mLoads.close();
++        r.keep();
++    }
++
++    private static long now() {
++        return SystemClock.elapsedRealtime();
++    }
++
++    private @Nullable Session session() {
++        WindowWidget window = mActivity.getFocusedWindow();
++        return window == null ? null : window.getSession();
++    }
++
++    private @Nullable WSession tab() {
++        Session session = session();
++        return session == null ? null : session.getWSession();
++    }
++
++    private void send() {
++        mWork.execute(() -> mQueue.send(System.currentTimeMillis() / 86_400_000L, SpeedReports::post,
++                () -> !mInVr && sReports == this));
++    }
++
++    private static int post(@NonNull String aBody) {
++        try {
++            return LastExit.post((HttpURLConnection) new URL(ADDRESS).openConnection(), aBody);
++        } catch (IOException | RuntimeException e) {
++            return 0;
++        }
++    }
++
++    private SharedPreferences prefs() {
++        return PreferenceManager.getDefaultSharedPreferences(mActivity);
++    }
++
++    private void keep() {
++        prefs().edit().putString(PREF_COUNTS, mCounts[0] + " " + mCounts[1] + " " + mCounts[2] + " " + mCounts[3]).apply();
++        mWork.execute(mQueue::keep);
++    }
++
++    /** How many of a kind there have been today: 1 for stretches, 2 for loadings. */
++    private long today(int aKind) {
++        long day = System.currentTimeMillis() / 86_400_000L;
++        if (mCounts[0] != day) {
++            mCounts[0] = day;
++            mCounts[1] = mCounts[2] = 0;
++        }
++        return mCounts[aKind];
++    }
++
++    private SpeedReport.Head head(String aPlace, int aKind) {
++        SpeedReport.Head head = new SpeedReport.Head();
++        head.first = today(aKind) == 0;
++        mCounts[aKind]++;
++        head.place = aPlace;
++        head.nonce = LastExit.random();
++        head.day = java.time.LocalDate.ofEpochDay(mCounts[0]).toString();
++        String[] version = LastExit.version(BuildConfig.VERSION_NAME);
++        head.version = version[0];
++        head.build = version[1];
++        head.device = LastExit.device(Build.MODEL);
++        head.android = LastExit.android(Build.VERSION.RELEASE);
++        return head;
++    }
++
++    @Override
++    public void loaded(@NonNull String place, @NonNull SpeedReport.Loading loading) {
++        if (sReports != this || today(2) >= SpeedQueue.LOADINGS) {
++            return;
++        }
++        String body = SpeedReport.loading(head(place, 2), loading);
++        mWork.execute(() -> mQueue.add(body));
++        if (!mInVr) {
++            keep();
++        }
++    }
++
++    // SpeedStretch.Measure
++
++    @Override
++    public @Nullable String place() {
++        Session session = session();
++        return session == null || session.isPrivateMode() ? null : SpeedPlace.of(session.getCurrentUri());
++    }
++
++    @Override
++    public boolean start(boolean first, boolean meter) {
++        WSession tab = tab();
++        if (tab == null || (first ? today(2) >= SpeedQueue.LOADINGS : today(1) >= SpeedQueue.STRETCHES)
++                || LastExit.isPosting() || BitBrowserLoad.isBusy() || !tab.stretchStart()) {
++            return false;
++        }
++        BitBrowserLoad.stretchStart(meter);
++        return true;
++    }
++
++    @Override
++    public int count() {
++        return (int) (mCounts[3] % 1000);
++    }
++
++    @Override
++    public void first(@NonNull String place) {
++        BitBrowserLoad.Stretch ended = BitBrowserLoad.stretchEnd();
++        WSession tab = tab();
++        String engine = tab == null ? null : tab.stretchEnd(ended.rate());
++        if (tab != null) {
++            mLoads.firstPart(tab, engine == null ? null : SpeedReport.number(engine, "worst", 0, 60000),
++                    engine == null ? null : SpeedReport.late(engine));
++        }
++    }
++
++    @Override
++    public void minute(@NonNull String place, long inVrMs) {
++        BitBrowserLoad.Stretch ended = BitBrowserLoad.stretchEnd();
++        WSession tab = tab();
++        String engine = tab == null ? null : tab.stretchEnd(ended.rate());
++        mCounts[3]++;
++        if (engine == null || ended.rateChanged()) {
++            // A minute at two rates can't be compared with any other.
++            ended.stop();
++            keep();
++            return;
++        }
++        SpeedReport.Head head = head(place, 1);
++        // Each process says what it uses, after the minute: some may be slow, or not answer.
++        Integer[] used = {null};
++        boolean[] done = {false};
++        Runnable finish = () -> {
++            if (done[0]) return;
++            done[0] = true;
++            Integer usedMiB = used[0];
++            // Sharing may have gone off since the minute ended, here or before the work's turn comes. The
++            // queue takes nothing after that either.
++            if (sReports != this) {
++                ended.stop();
++                return;
++            }
++            mWork.execute(() -> {
++                if (sReports != this) {
++                    ended.stop();
++                    return;
++                }
++                SpeedReport.Around around = ended.around(mActivity);
++                around.inVrMs = inVrMs;
++                around.ramUsedMiB = usedMiB;
++                around.heatRoom = heatRoom(mActivity);
++                String body = SpeedReport.stretch(head, engine, around);
++                if (body != null) mQueue.add(body);
++            });
++            keep();
++        };
++        SessionStore.get().readProcessMemory(line -> {
++            used[0] = SpeedReport.usedMiB(line);
++            // The headset's line speaks for the second before it, and comes a little late.
++            if (!ended.metered()) finish.run();
++        });
++        mHandler.postDelayed(finish, FIGURES_MS);
++    }
++
++    @Override
++    public void drop() {
++        BitBrowserLoad.stretchEnd().stop();
++        WSession tab = tab();
++        if (tab != null) tab.stretchEnd(0);
++    }
++
++    @Override
++    public void noFirst() {
++        WSession tab = tab();
++        if (tab != null) mLoads.firstPart(tab, null, null);
++    }
++
++    /** Hundredths of the way to where Android slows the headset down, 100. Null: not known. */
++    private static @Nullable Integer heatRoom(Context aContext) {
++        PowerManager power = aContext.getSystemService(PowerManager.class);
++        if (power == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
++            return null;
++        }
++        float room = power.getThermalHeadroom(0);
++        return Float.isNaN(room) || room < 0 ? null : (Integer) Math.min(200, Math.round(room * 100));
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedStretch.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedStretch.java
+new file mode 100644
+index 0000000..08dff30
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedStretch.java
+@@ -0,0 +1,155 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser: when a world in VR is measured, for the speed reports (docs/speed-reports.md). First
++ * the half minute after it draws, then a minute at most every ten. One that isn't wholly the world's
++ * own, with a panel over it, a door on the way or a page's own test, is dropped. UI thread only.
++ */
++public final class SpeedStretch {
++    static final long FIRST_MS = 30_000, LONG_MS = 60_000, EVERY_MS = 600_000, AGAIN_MS = 60_000;
++    /** Only so many of the long ones read the headset's line: what that costs shows in the others. */
++    static final int METER_EVERY = 5;
++
++    /** What measures, and what comes of it. */
++    interface Measure {
++        /** The place of the world shown, or null: nothing is measured now. */
++        @Nullable String place();
++        /** Begins. False: not now. */
++        boolean start(boolean first, boolean meter);
++        /** Ends the first part. */
++        void first(@NonNull String place);
++        /** Ends a minute. */
++        void minute(@NonNull String place, long inVrMs);
++        /** Ends either, and forgets it. */
++        void drop();
++        /** The first part of this page won't come. */
++        void noFirst();
++        /** How many whole minutes there have been, ever. */
++        int count();
++    }
++
++    interface Later {
++        void post(@NonNull Runnable what, long ms);
++        void cancel(@NonNull Runnable what);
++        long now();
++    }
++
++    private final Measure mMeasure;
++    private final Later mLater;
++    private final Runnable mNext = this::next, mEnd = this::end;
++    private boolean mWorld, mCovered, mFirstDue, mRunning, mRunningFirst;
++    private @Nullable String mPlace;
++    private long mInVr, mDue;
++
++    SpeedStretch(@NonNull Measure aMeasure, @NonNull Later aLater) {
++        mMeasure = aMeasure;
++        mLater = aLater;
++        mDue = Long.MIN_VALUE;
++    }
++
++    void entered() {
++        mInVr = mLater.now();
++        mCovered = false;
++    }
++
++    /** A page's world draws, for the first time since it came or was hidden by a door. */
++    void drew() {
++        if (mWorld) {
++            return;
++        }
++        mWorld = true;
++        mFirstDue = true;
++        if (mCovered) {
++            mFirstDue = false;
++            mMeasure.noFirst();
++        }
++        next();
++    }
++
++    /** A panel, a question or the menu is over the world, or gone. */
++    void covered(boolean aCovered) {
++        mCovered = aCovered;
++        if (aCovered) {
++            drop();
++        } else if (mWorld) {
++            next();
++        }
++    }
++
++    /** The world is left: by a door, or VR ends, or the headset comes off. */
++    void left() {
++        drop();
++        mWorld = false;
++        mFirstDue = false;
++    }
++
++    /** The page measures by itself. */
++    void pageMeasures() {
++        drop();
++        if (mWorld) {
++            next();
++        }
++    }
++
++    private void next() {
++        mLater.cancel(mNext);
++        if (!mWorld || mCovered || mRunning) {
++            return;
++        }
++        long now = mLater.now();
++        if (!mFirstDue && now < mDue) {
++            mLater.post(mNext, mDue - now);
++            return;
++        }
++        mPlace = mMeasure.place();
++        boolean meter = !mFirstDue && mMeasure.count() % METER_EVERY == METER_EVERY - 1;
++        if (mPlace == null || !mMeasure.start(mFirstDue, meter)) {
++            if (mFirstDue) {
++                mFirstDue = false;
++                mMeasure.noFirst();
++            }
++            mDue = Math.max(mDue, now + AGAIN_MS);
++            mLater.post(mNext, mDue - now);
++            return;
++        }
++        mRunning = true;
++        mRunningFirst = mFirstDue;
++        mFirstDue = false;
++        mLater.post(mEnd, mRunningFirst ? FIRST_MS : LONG_MS);
++    }
++
++    private void end() {
++        mRunning = false;
++        if (!mPlace.equals(mMeasure.place())) {
++            mMeasure.drop();
++            if (mRunningFirst) mMeasure.noFirst();
++            mDue = Math.max(mDue, mLater.now() + AGAIN_MS);
++        } else if (mRunningFirst) {
++            mMeasure.first(mPlace);
++        } else {
++            long now = mLater.now();
++            mDue = now - LONG_MS + EVERY_MS;
++            mMeasure.minute(mPlace, now - mInVr);
++        }
++        next();
++    }
++
++    private void drop() {
++        mLater.cancel(mNext);
++        if (!mRunning) {
++            return;
++        }
++        mRunning = false;
++        mLater.cancel(mEnd);
++        mMeasure.drop();
++        if (mRunningFirst) {
++            mMeasure.noFirst();
++        }
++        // Not again at once: whatever was over the world may leave work behind.
++        mDue = Math.max(mDue, mLater.now() + AGAIN_MS);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java b/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+index 3614025..426efd7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+@@ -36,6 +36,7 @@ public final class VrStart {
+     /** A page's request for VR was allowed. */
+     public void asked() {
+         VrSteps.record(VrSteps.Step.ALLOWED);
++        SpeedReports.vrPressed();
+         mLater.cancel(mSlow);
+         if (!mIn) {
+             mLater.post(mSlow, SLOW_MS);
+diff --git a/app/src/main/cpp/BitBrowserPerf.cpp b/app/src/main/cpp/BitBrowserPerf.cpp
+index d981c60..e0d1bab 100644
+--- a/app/src/main/cpp/BitBrowserPerf.cpp
++++ b/app/src/main/cpp/BitBrowserPerf.cpp
+@@ -7,6 +7,7 @@
+ #include <jni.h>
+ #include <atomic>
+ #include <cmath>
++#include <cstdlib>
+ #include <mutex>
+ #include <time.h>
+ 
+@@ -24,6 +25,9 @@ const char* const kMetricPaths[kMetrics] = {
+ 
+ namespace {
+ 
++std::atomic<int64_t> sPeriod{0};
++std::atomic<bool> sPeriodChanged{false};
++
+ std::atomic<bool> sWanted{false};
+ std::atomic<bool> sMetricsOn{false};
+ std::mutex sLock;
+@@ -76,6 +80,21 @@ int64_t Now() {
+   return int64_t(t.tv_sec) * 1000000000LL + t.tv_nsec;
+ }
+ 
++void SetPeriod(int64_t aPeriod) {
++  const int64_t before = sPeriod.load(std::memory_order_relaxed);
++  if (aPeriod == before) return;
++  // A rate the headset offers is at least a tenth away from the next.
++  if (std::llabs(aPeriod - before) > before / 50) sPeriodChanged.store(true, std::memory_order_relaxed);
++  sPeriod.store(aPeriod, std::memory_order_relaxed);
++}
++
++float Rate(bool aStart) {
++  if (aStart) sPeriodChanged.store(false, std::memory_order_relaxed);
++  const int64_t period = sPeriod.load(std::memory_order_relaxed);
++  if (sPeriodChanged.load(std::memory_order_relaxed)) return -1;
++  return period > 0 ? 1e9f / static_cast<float>(period) : 0;
++}
++
+ bool Wanted() { return sWanted.load(std::memory_order_relaxed); }
+ void SetWanted(bool aWanted) { sWanted.store(aWanted); }
+ bool MetricsOn() { return sMetricsOn.load(); }
+@@ -232,6 +251,11 @@ Java_com_igalia_wolvic_utils_BitBrowserPerf_nativeMetricsOn(JNIEnv*, jclass) {
+   return crow::BitBrowserPerf::MetricsOn() ? JNI_TRUE : JNI_FALSE;
+ }
+ 
++JNIEXPORT jfloat JNICALL
++Java_com_igalia_wolvic_utils_BitBrowserLoad_nativeDisplayRate(JNIEnv*, jclass, jboolean aStart) {
++  return crow::BitBrowserPerf::Rate(aStart == JNI_TRUE);
++}
++
+ // BitBrowserLoad's position age, for one speed test.
+ JNIEXPORT void JNICALL
+ Java_com_igalia_wolvic_utils_BitBrowserLoad_nativeStartPositionAge(JNIEnv*, jclass) {
+diff --git a/app/src/main/cpp/BitBrowserPerf.h b/app/src/main/cpp/BitBrowserPerf.h
+index 5e8fc6d..ff4a2b5 100644
+--- a/app/src/main/cpp/BitBrowserPerf.h
++++ b/app/src/main/cpp/BitBrowserPerf.h
+@@ -55,6 +55,12 @@ bool MetricsDue();
+ void SetMetric(int aMetric, double aValue);
+ void AddCost(int64_t aNanos);
+ 
++// The screen's rate as OpenXR gives it, for BitBrowser's own speed reports (docs/speed-reports.md):
++// the period is noted every frame, at the cost of one load. Rate, from any thread: 0 when not known,
++// below 0 when it has changed since Rate(true).
++void SetPeriod(int64_t aPeriod);
++float Rate(bool aStart);
++
+ // Event thread (the render thread too, in Wolvic).
+ void SetPerfLevel(bool aGpu, int aLevel);
+ void SetCounterPaths(const std::string& aPaths);
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 918fc37..6ef8746 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -1418,6 +1418,7 @@ DeviceDelegateOpenXR::WaitAndBegin(XrFrameState& frameState) {
+   WakeStamps::Asked();
+   CHECK_XRCMD(xrWaitFrame(m.session, &frameWaitInfo, &frameState));
+   WakeStamps::Paced();
++  BitBrowserPerf::SetPeriod(frameState.predictedDisplayPeriod);
+ 
+   // BitBrowser: the frame rate as the runtime sees it, for the debug log (BitBrowserPerf.h).
+   if (BitBrowserPerf::Wanted()) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+index f137a99..aac29f7 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+@@ -145,8 +145,8 @@ public class LastExitTest {
+         assertFalse(BitBrowserReports.may(true, 0));
+         assertFalse(BitBrowserReports.may(false, BitBrowserReports.NOTICE));
+         assertTrue(BitBrowserReports.may(true, BitBrowserReports.NOTICE));
+-        assertTrue(BitBrowserReports.NOTICE_TEXT.contains("No page address, account or name")
+-                && BitBrowserReports.NOTICE_TEXT.contains("turn it off"));
++        assertTrue(BitBrowserReports.NOTICE_TEXT.contains("never who you are")
++                && BitBrowserReports.NOTICE_TEXT.contains("Turn it off"));
+     }
+ 
+     /** The page has to show every value that goes. */
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+new file mode 100644
+index 0000000..a9d7cb4
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+@@ -0,0 +1,421 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.rules.TemporaryFolder;
++
++import java.nio.file.Files;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.List;
++
++public class SpeedReportsTest {
++    @Rule public final TemporaryFolder mFolder = new TemporaryFolder();
++    private static final String ENGINE = "{\"width\":3360,\"height\":1760,\"samples\":4,\"backend\":\"opengles\",\"frames\":3000,"
++            + "\"frameMs\":[1389,2778],\"pageMs\":[400,700],\"commandsMs\":[200,300],\"copyMs\":[100,150],\"askMs\":[20,40],"
++            + "\"waitMs\":[600,900],\"wakesMs\":[80,200],\"paceMs\":[500,700],\"refreshes\":[2900,80,15,5],\"slowest\":[60,20,10,5,5],\"worst\":180}";
++
++    private static SpeedReport.Head head(String place) {
++        SpeedReport.Head h = new SpeedReport.Head();
++        h.nonce = "0123456789abcdef0123456789abcdef";
++        h.day = "2026-12-22";
++        h.version = "1.5";
++        h.build = "2026-12-22-wakes";
++        h.device = "quest_3s";
++        h.android = 14;
++        h.place = place;
++        h.first = true;
++        return h;
++    }
++
++    // Places
++
++    @Test public void ourWorldsByExactAddress() {
++        assertEquals("forge", SpeedPlace.of("https://forge.bitblocks.network/walk/?x=1#y"));
++        assertEquals("bitblocks", SpeedPlace.of("https://bitblocks.network"));
++        assertEquals("combatrig", SpeedPlace.of("https://www.combatrig.net:443/a"));
++        assertEquals("cyberspace", SpeedPlace.of("https://portal.bitblocks.network/walk/cyberspace/#secret"));
++        for (String other : new String[] {"https://portal.bitblocks.network/walk/cyberspace/x", "https://portal.bitblocks.network/",
++                "http://forge.bitblocks.network/", "https://forge.bitblocks.network:8443/", "https://forge.bitblocks.network.example.com/",
++                "https://a.forge.bitblocks.network/", "https://combatrig.net/", "https://relay.bitblocks.network/", "https://example.com/forge"}) {
++            assertEquals(other, "other", SpeedPlace.of(other));
++        }
++    }
++
++    @Test public void nothingWherePeopleSignInApproveOrPay() {
++        for (String never : new String[] {"https://bitlogin.network/", "https://www.bitlogin.network/a", "https://BitLogin.network./",
++                "https://login.bitblocks.network/x", "http://bitunlock.network/", "https://bitunlock.network:444/pay",
++                "https://portal.bitblocks.network/account/", "https://portal.bitblocks.network/agents/x",
++                "https://portal.bitblocks.network/Computers/", "https://portal.bitblocks.network/%61ccount/",
++                "about:blank", "file:///a", "chrome://newtab", "data:text/html,a", "", null}) {
++            assertNull(never, SpeedPlace.of(never));
++        }
++        assertEquals("other", SpeedPlace.of("https://notbitlogin.network/"));
++    }
++
++    // The two reports
++
++    @Test public void theWholeStretchAndNoFieldMore() {
++        SpeedReport.Around a = new SpeedReport.Around();
++        a.inVrMs = 6 * 60000;
++        a.overlap = false;
++        a.charging = true;
++        a.hz = 72;
++        a.ramFreeMiB = 1239;
++        a.ramUsedMiB = SpeedReport.usedMiB("browser=310/420 gpu=205/300 page=890/960");
++        a.heat = "light";
++        a.heatRoom = 81;
++        a.positionAge = "[2100,3000,2200]";
++        assertEquals("{\"v\":1,\"project\":\"bitbrowser\",\"kind\":\"stretch\",\"synthetic\":false,\"nonce\":\"0123456789abcdef0123456789abcdef\","
++                + "\"day\":\"2026-12-22\",\"browserVersion\":\"1.5\",\"browserBuild\":\"2026-12-22-wakes\",\"device\":\"quest_3s\",\"android\":14,"
++                + "\"place\":\"forge\",\"firstToday\":true,\"inVr\":\"under15\",\"meter\":false,\"frames\":3000,\"width\":3360,\"height\":1760,\"samples\":4,\"backend\":\"opengles\","
++                + "\"overlapFrames\":false,\"hz\":72,\"foveation\":null,\"refreshes\":[2900,80,15,5],\"worst\":180,\"stale\":null,"
++                + "\"frameMs\":[1389,2778],\"pageMs\":[400,700],\"commandsMs\":[200,300],\"copyMs\":[100,150],\"askMs\":[20,40],\"waitMs\":[600,900],"
++                + "\"wakesMs\":[80,200],\"paceMs\":[500,700],\"slowest\":[60,20,10,5,5],\"positionAgeMs\":[2100,3000,2200],"
++                + "\"gpuMs\":null,\"gpuPct\":null,\"cpuPct\":null,\"busiestCorePct\":null,\"gpuMHz\":null,\"cpuMHz\":null,\"gpuLevel\":null,\"cpuLevel\":null,"
++                + "\"ramFreeMiB\":1230,\"ramUsedMiB\":1400,\"heat\":\"light\",\"heatRoom\":81,\"charging\":true}",
++                SpeedReport.stretch(head("forge"), ENGINE, a));
++        a.hz = null;
++        String without = SpeedReport.stretch(head("forge"), ENGINE, a);
++        assertTrue(without.contains("\"refreshes\":null") && without.contains("\"slowest\":null"));
++        a.hz = 72;
++        assertNull(SpeedReport.stretch(head("forge"), ENGINE.replace("2900", "2901"), a));
++        assertNull(SpeedReport.stretch(head("forge"), ENGINE.replace("\"frames\":3000", "\"frames\":3"), a));
++        assertNull(SpeedReport.stretch(head("forge"), ENGINE.replace("[60,20", "[90,20"), a));
++        // One odd pair is left out, not the minute.
++        for (String odd : new String[] {"[1389,2778]", "[600,900]", "[80,200]"}) {
++            String name = ENGINE.substring(0, ENGINE.indexOf(odd));
++            name = name.substring(name.lastIndexOf(",") + 1);
++            for (String instead : new String[] {"[2779,2778]", "[1,65536]", "null"}) {
++                assertTrue(SpeedReport.stretch(head("forge"), ENGINE.replace(odd, instead), a).contains(name + "null,"));
++            }
++        }
++        a.hz = 45;
++        assertNull(SpeedReport.stretch(head("forge"), ENGINE, a));
++        a.hz = 72;
++        a.overlap = true;
++        assertTrue(SpeedReport.stretch(head("forge"), ENGINE, a).contains("\"wakesMs\":null,\"paceMs\":null,\"slowest\":null"));
++        a.lines.gpuMs = "[0,900]";
++        a.lines.gpuMHz = "[456,492]";
++        String some = SpeedReport.stretch(head("forge"), ENGINE.replace("\"width\":3360", "\"width\":0"), a);
++        assertTrue(some.contains("\"width\":null,\"height\":null") && some.contains("\"gpuMs\":null") && some.contains("\"gpuMHz\":[456,492]"));
++        assertEquals(Integer.valueOf(100), SpeedReport.late(ENGINE));
++        assertNull(SpeedReport.usedMiB(""));
++    }
++
++    @Test public void theWholeLoadingAndCoarserTimesElsewhere() {
++        SpeedReport.Loading l = new SpeedReport.Loading();
++        l.how = "door";
++        l.result = "arrived";
++        l.answerMs = 344L;
++        l.pictureMs = 1251L;
++        l.readyMs = 700000L;
++        l.vrWorst = 1234;
++        l.vrLate = 7;
++        String own = SpeedReport.loading(head("grove"), l);
++        assertTrue(own, own.endsWith("\"place\":\"grove\",\"firstToday\":true,\"how\":\"door\",\"result\":\"arrived\",\"answerMs\":340,"
++                + "\"pictureMs\":1250,\"readyMs\":600000,\"vrMs\":null,\"vrWorst\":1234,\"vrLate\":7}"));
++        assertTrue(SpeedReport.loading(head("other"), l).endsWith("\"answerMs\":300,\"pictureMs\":1300,\"readyMs\":600000,"
++                + "\"vrMs\":null,\"vrWorst\":1200,\"vrLate\":7}"));
++    }
++
++    @Test public void everyFieldCanBeReadOnTheHeadset() {
++        String body = SpeedReport.stretch(head("forge"), ENGINE, new SpeedReport.Around());
++        // All but v, project, kind, synthetic and the number.
++        assertEquals(body.split("\":").length - 1 - 5, SpeedReport.rows(body).size());
++        String page = SpeedReport.loading(head("other"), new SpeedReport.Loading());
++        assertEquals(page.split("\":").length - 1 - 5, SpeedReport.rows(page).size());
++        List<String> read = new ArrayList<>();
++        for (String[] row : SpeedReport.rows(body)) read.add(row[0] + "=" + row[1]);
++        assertTrue(read.toString(), read.containsAll(Arrays.asList("Headset=Quest 3S", "Place=Forge", "Whole picture=13.89 · 27.78 ms",
++                "Longest stop=180 ms", "Screen rate=Not known", "Drawn with=OpenGL ES", "Time in VR=Under 5 minutes", "Day=2026-12-22")));
++    }
++
++    // Pages
++
++    private final List<String> mLoaded = new ArrayList<>();
++    private final PageLoads mLoads = new PageLoads((place, l) -> mLoaded.add(place + " " + l.how + " " + l.result + " " + l.answerMs
++            + " " + l.pictureMs + " " + l.readyMs + " " + l.vrMs + " " + l.vrWorst + " " + l.vrLate));
++
++    @Test public void whetherItRanWellComesFirst() {
++        SpeedReport.Around a = new SpeedReport.Around();
++        a.hz = 72;
++        String minute = SpeedReport.stretch(head("forge"), ENGINE, a);
++        assertEquals(Arrays.asList("96 of 100 pictures were on time", "Longest stop: 180 ms",
++                "About 50 pictures a second, on a screen that shows 72"), SpeedReport.answer(minute));
++        a.hz = null;
++        assertEquals(Arrays.asList("Longest stop: 180 ms", "About 50 pictures a second"),
++                SpeedReport.answer(SpeedReport.stretch(head("forge"), ENGINE, a)));
++        SpeedReport.Loading page = new SpeedReport.Loading();
++        assertEquals(Arrays.asList("Left before it had loaded"), SpeedReport.answer(SpeedReport.loading(head("grove"), page)));
++        page.result = "arrived";
++        page.readyMs = 4120L;
++        assertEquals(Arrays.asList("Loaded in 4.1 seconds"), SpeedReport.answer(SpeedReport.loading(head("grove"), page)));
++        page.result = "failed";
++        page.readyMs = null;
++        assertEquals(Arrays.asList("It didn't load"), SpeedReport.answer(SpeedReport.loading(head("grove"), page)));
++        List<String> headings = new ArrayList<>();
++        for (String[] row : SpeedReport.rows(minute)) {
++            if (SpeedReport.heading(row[0]) != null) headings.add(SpeedReport.heading(row[0]));
++        }
++        assertEquals(Arrays.asList("This build", "Pictures", "Where the time went", "The headset"), headings);
++    }
++
++    @Test public void aPageAndThenItsWorld() {
++        Object tab = new Object();
++        mLoads.started(tab, 1, "forge", false, false, 1000);
++        mLoads.answered(tab, 1, "forge", false, 1300);
++        mLoads.painted(tab, 1500);
++        mLoads.painted(tab, 1900);
++        mLoads.ready(tab, 2000);
++        mLoads.pressed(tab, 5000);
++        mLoads.drew(tab, 6200);
++        assertTrue(mLoaded.isEmpty());
++        mLoads.firstPart(tab, 90, 4);
++        assertEquals("[forge start arrived 300 500 1000 1200 90 4]", mLoaded.toString());
++        mLoads.close();
++        assertEquals(1, mLoaded.size());
++    }
++
++    @Test public void doorsReloadsAndPagesLeft() {
++        Object tab = new Object();
++        mLoads.started(tab, 1, "grove", false, false, 0);
++        mLoads.gaveUp(tab, 1, false);
++        mLoads.door(1000);
++        mLoads.started(tab, 2, "forge", false, true, 1100);
++        mLoads.answered(tab, 2, "forge", false, 1200);
++        mLoads.ready(tab, 1500);
++        mLoads.drew(tab, 1600);
++        mLoads.started(tab, 3, "forge", true, true, 9000);
++        mLoads.answered(tab, 3, "forge", true, 9100);
++        mLoads.started(tab, 4, "other", false, false, 9200);
++        mLoads.gaveUp(tab, 4, true);
++        assertEquals("[grove start left null null null null null null, forge door arrived 100 null 400 null null null, "
++                + "forge again failed null null null null null null]", mLoaded.toString());
++    }
++
++    @Test public void anOlderPagesEndIsNotTheNewOnes() {
++        Object tab = new Object();
++        mLoads.started(tab, 1, "grove", false, false, 0);
++        mLoads.started(tab, 2, "forge", false, false, 100);
++        mLoads.gaveUp(tab, 1, false);
++        mLoads.answered(tab, 2, "forge", false, 200);
++        mLoads.close();
++        assertEquals("[grove start left null null null null null null, forge other left 100 null null null null null]", mLoaded.toString());
++    }
++
++    @Test public void nothingOfAPageThatIsNeverMeasuredOrLeadsToOne() {
++        Object tab = new Object();
++        mLoads.started(tab, 1, null, false, false, 0);
++        mLoads.answered(tab, 1, "forge", false, 10);
++        mLoads.started(tab, 2, "forge", false, false, 20);
++        mLoads.answered(tab, 2, null, false, 30);
++        mLoads.close();
++        assertTrue(mLoaded.isEmpty());
++    }
++
++    // Stretches
++
++    private long mNow = 0;
++    private String mPlace = "forge";
++    private boolean mStarts = true;
++    private int mCount = 0;
++    private final List<String> mDid = new ArrayList<>();
++    private final List<Object[]> mPosted = new ArrayList<>();
++    private final SpeedStretch mStretch = new SpeedStretch(new SpeedStretch.Measure() {
++        @Override public String place() { return mPlace; }
++        @Override public boolean start(boolean first, boolean meter) {
++            if (mStarts) mDid.add(mNow / 1000 + (first ? " first" : " minute") + (meter ? " meter" : ""));
++            return mStarts;
++        }
++        @Override public void first(String place) { mDid.add(mNow / 1000 + " first done"); }
++        @Override public void minute(String place, long inVrMs) { mCount++; mDid.add(mNow / 1000 + " done " + inVrMs / 1000); }
++        @Override public void drop() { mDid.add(mNow / 1000 + " drop"); }
++        @Override public void noFirst() { mDid.add(mNow / 1000 + " no first"); }
++        @Override public int count() { return mCount; }
++    }, new SpeedStretch.Later() {
++        @Override public void post(Runnable what, long ms) { mPosted.add(new Object[] {mNow + ms, what}); }
++        @Override public void cancel(Runnable what) { mPosted.removeIf(p -> p[1] == what); }
++        @Override public long now() { return mNow; }
++    });
++
++    private void until(long seconds) {
++        while (true) {
++            Object[] next = null;
++            for (Object[] p : mPosted) if (next == null || (long) p[0] < (long) next[0]) next = p;
++            if (next == null || (long) next[0] > seconds * 1000) break;
++            mPosted.remove(next);
++            mNow = (long) next[0];
++            ((Runnable) next[1]).run();
++        }
++        mNow = seconds * 1000;
++    }
++
++    @Test public void theFirstHalfMinuteThenAMinuteEveryTen() {
++        mStretch.entered();
++        mStretch.drew();
++        until(3000);
++        assertEquals("[0 first, 30 first done, 30 minute, 90 done 90, 630 minute, 690 done 690, 1230 minute, 1290 done 1290, "
++                + "1830 minute, 1890 done 1890, 2430 minute meter, 2490 done 2490]", mDid.toString());
++        mStretch.left();
++        until(9000);
++        assertEquals(12, mDid.size());
++    }
++
++    @Test public void aPanelADoorOrAPagesOwnTestDropsIt() {
++        mStretch.entered();
++        mStretch.drew();
++        until(10);
++        mStretch.covered(true);
++        until(100);
++        mStretch.covered(false);
++        until(120);
++        mStretch.pageMeasures();
++        until(130);
++        mStretch.left();
++        assertEquals("[0 first, 10 drop, 10 no first, 100 minute, 120 drop]", mDid.toString());
++        until(1000);
++        mStretch.drew();
++        assertEquals("1000 first", mDid.get(mDid.size() - 1));
++    }
++
++    @Test public void notWhereNothingIsMeasuredNorAcrossTwoPlaces() {
++        mPlace = null;
++        mStretch.entered();
++        mStretch.drew();
++        until(20);
++        assertEquals("[0 no first]", mDid.toString());
++        mPlace = "forge";
++        until(70);
++        mPlace = "grove";
++        until(121);
++        assertEquals("[0 no first, 60 minute, 120 drop]", mDid.toString());
++    }
++
++    // A page where people sign in, approve or pay, between two worlds: nothing of it, and nothing across it.
++    @Test public void intoAPrivatePlaceAndBack() {
++        for (String address : new String[] {"https://bitlogin.network/a", "https://login.bitblocks.network/", "https://bitunlock.network/pay",
++                "https://portal.bitblocks.network/account/", "https://portal.bitblocks.network/agents/", "https://portal.bitblocks.network/computers/"}) {
++            String there = SpeedPlace.of(address), world = SpeedPlace.of("https://grove.bitblocks.network/");
++            Object tab = new Object();
++            PageLoads loads = new PageLoads((place, l) -> mLoaded.add(place + " " + l.how + " " + l.result + " " + l.answerMs));
++            mLoaded.clear();
++            long at = 0;
++            for (int page = 1; page <= 3; page++, at += 10000) {
++                String place = page == 2 ? there : world;
++                loads.started(tab, page, place, false, page > 1, at);
++                loads.answered(tab, page, place, false, at + 100 * page);
++                loads.painted(tab, at + 500);
++                loads.ready(tab, at + 1000);
++                loads.pressed(tab, at + 2000);
++                loads.drew(tab, at + 3000);
++            }
++            loads.close();
++            assertEquals(address, "[grove start arrived 100, grove other arrived 300]", mLoaded.toString());
++
++            // VR goes on through both doors.
++            mDid.clear();
++            mCount = 0;
++            long from = mNow / 1000 + 10000;
++            until(from);
++            mPlace = world;
++            mStretch.entered();
++            mStretch.drew();
++            until(from + 50);
++            mStretch.left();
++            mPlace = there;
++            mStretch.drew();
++            until(from + 2000);
++            mStretch.left();
++            mPlace = world;
++            mStretch.drew();
++            until(from + 2100);
++            mStretch.left();
++            assertEquals(address, "[" + from + " first, " + (from + 30) + " first done, " + (from + 30) + " minute, " + (from + 50) + " drop, "
++                    + (from + 50) + " no first, " + (from + 2000) + " first, " + (from + 2030) + " first done, " + (from + 2030) + " minute, "
++                    + (from + 2090) + " done 2090]", mDid.toString());
++        }
++    }
++
++    // What waits
++
++    private static String body(String kind, String day, int n) {
++        return "{\"v\":1,\"kind\":\"" + kind + "\",\"nonce\":\"" + n + "\",\"day\":\"" + day + "\"}";
++    }
++
++    @Test public void sentOneByOneAndKeptWithoutAnAnswer() throws Exception {
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        long today = java.time.LocalDate.parse("2026-12-22").toEpochDay();
++        queue.add(body("stretch", "2026-12-18", 1));
++        queue.add(body("stretch", "2026-12-19", 2));
++        queue.add(body("loading", "2026-12-22", 3));
++        queue.add(body("loading", "2026-12-22", 4));
++        assertEquals(0, mFolder.getRoot().list().length);
++        queue.keep();
++        assertEquals("waits", queue.last("stretch")[0]);
++        int[] answers = {204, 503};
++        List<String> sent = new ArrayList<>();
++        queue.send(today, body -> { sent.add(body); return answers[sent.size() - 1]; }, () -> true);
++        assertEquals(Arrays.asList(body("stretch", "2026-12-19", 2), body("loading", "2026-12-22", 3)), sent);
++        assertEquals(2, queue.waiting().size());
++        assertEquals("sent", queue.last("stretch")[0]);
++        assertEquals("waits", queue.last("loading")[0]);
++        queue.send(today, body -> 400, () -> false);
++        assertEquals(2, queue.waiting().size());
++        queue.send(today, body -> 400, () -> true);
++        assertEquals("refused", queue.last("loading")[0]);
++        assertTrue(queue.last("loading")[1].contains("\"4\""));
++        assertTrue(queue.waiting().isEmpty());
++    }
++
++    @Test public void switchedOffNothingWaits() throws Exception {
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        queue.add(body("loading", "2026-12-22", 1));
++        queue.keep();
++        queue.add(body("loading", "2026-12-22", 2));
++        queue.forget();
++        queue.keep();
++        assertTrue(queue.waiting().isEmpty());
++        assertNull(queue.last("loading"));
++        for (java.io.File file : mFolder.getRoot().listFiles()) {
++            assertFalse(new String(Files.readAllBytes(file.toPath())).contains("nonce"));
++        }
++    }
++
++    @Test public void figuresThatComeAfterTheSwitchWentOff() throws Exception {
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        queue.add(body("loading", "2026-12-22", 1));
++        queue.keep();
++        // A minute ends, sharing goes off, and then its figures come.
++        queue.forget();
++        queue.add(body("stretch", "2026-12-22", 2));
++        queue.keep();
++        assertTrue(queue.waiting().isEmpty());
++        assertNull(queue.last("stretch"));
++        assertNull(queue.last("loading"));
++        // The next start's finds nothing, and takes again.
++        SpeedQueue next = new SpeedQueue(mFolder.getRoot());
++        List<String> sent = new ArrayList<>();
++        next.send(java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); return 204; }, () -> true);
++        assertTrue(sent.isEmpty());
++        next.add(body("stretch", "2026-12-22", 3));
++        next.keep();
++        assertEquals(1, next.waiting().size());
++    }
++
++    @Test public void aBrokenFileStopsNothing() throws Exception {
++        Files.write(new java.io.File(mFolder.getRoot(), "speed-waiting.txt").toPath(), "rubbish\n".getBytes());
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        queue.add(body("loading", "2026-12-22", 1));
++        queue.keep();
++        List<String> sent = new ArrayList<>();
++        queue.send(java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); return 204; }, () -> true);
++        assertEquals(1, sent.size());
++    }
++}
+-- 
+2.43.0
+

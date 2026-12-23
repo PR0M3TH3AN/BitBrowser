@@ -26,6 +26,8 @@ a payment, never learns what BitLogin is.
 - [ ] **No black beside a world while attaching or dictating** ([boxes-over-a-world.md](boxes-over-a-world.md)). Built 2026-12-22 (wolvic 0146), not tried on a headset. If it was in the flat room, the cause is another: read the line in Last crash.
 - [ ] **A panel over a world that keeps moving when the world is late.** It is drawn into the world's picture, so it stands still with it. It would need a layer of its own.
 - [ ] **Send why BitBrowser last stopped** ([last-exit.md](last-exit.md)). Built 2026-12-22 (wolvic 0140), off; not tried on a headset.
+- [ ] **Tell BitBlocks how worlds run and pages load** ([speed-reports.md](speed-reports.md)). Built 2026-12-22 (chromium 0053, wolvic 0142), off; not tried on a headset.
+- [ ] **A Do Not Track switch in Settings, Privacy.** A PR of its own after the speed reports. One switch that tells sites (the `DNT` and `Sec-GPC` headers and what pages can read) and stops BitBrowser's own reports, through `BitBrowserReports.setDoNotTrack`, which is there already. It says plainly that sites may ignore it.
 
 ## 1. A trusted panel over the world
 
@@ -196,3 +198,4 @@ a payment, never learns what BitLogin is.
 - [x] **Photos in the picker and typing into a page** (wolvic 0023): seen working on the headset 2026-12-09 (25 photos listed; notes typed and sent from the drop page).
 - [ ] **The left Menu button's "Where to?" card**: the owner found it annoying. Open: go back at once on a press, with Where to? on a hold? Waiting on his word.
 - [ ] **Check Ladybird again** (next: 2027-12, or when it ships WebGL 2, WebRTC and Android): [platforms.md](platforms.md), "A second engine later".
+- [ ] **Keyboard dictionaries from our own address.** 12 dictionaries and 44 surroundings still come from igalia.github.io when chosen or needed; if that address goes, English suggestions go too. Host the dictionaries ourselves, their licences checked first. The pictures can wait: several are for non-commercial use only.

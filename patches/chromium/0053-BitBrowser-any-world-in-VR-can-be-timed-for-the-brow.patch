@@ -1,0 +1,738 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:18:12 -0500
+Subject: [PATCH] BitBrowser: any world in VR can be timed for the browser's
+ own speed report
+
+A minute at a time, asked for by the app and never beside a page's own speed
+test. The figures are those a page's test gets, with the late frames counted
+by how long they were held, the longest stop, which part was the slowest in
+the late ones, and the size, samples and backend the world is drawn with.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../public/platform/bitbrowser_world_frame.h  |   6 +
+ .../exported/bitbrowser_world_frame.cc        |  28 ++-
+ wolvic/bitbrowser/nswp.mojom                  |   6 +
+ wolvic/bitbrowser/nswp_host.cc                |  71 +++++-
+ wolvic/bitbrowser/nswp_host.h                 |   8 +
+ wolvic/browser/tab_jni.cc                     |  15 ++
+ wolvic/browser/vr/wvr_frame_steps.cc          | 218 ++++++++++++++----
+ wolvic/browser/vr/wvr_frame_steps.h           |  14 ++
+ wolvic/java/org/chromium/wolvic/Tab.java      |  18 ++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |  30 ++-
+ wolvic/renderer/bitbrowser_nswp_bridge.h      |   7 +
+ 11 files changed, 374 insertions(+), 47 deletions(-)
+
+diff --git a/third_party/blink/public/platform/bitbrowser_world_frame.h b/third_party/blink/public/platform/bitbrowser_world_frame.h
+index c400c26376..b67122e5f1 100644
+--- a/third_party/blink/public/platform/bitbrowser_world_frame.h
++++ b/third_party/blink/public/platform/bitbrowser_world_frame.h
+@@ -30,6 +30,12 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+   static void FrameDone(bool sent);
+   // The last frame sent, or unknown if none was in the last two seconds.
+   static BitBrowserWorldFrame Last();
++
++  // chromium 0053: called as a world begins to draw, and when it is drawn
++  // another way. One listener, for the life of the process.
++  static void SetListener(void (*listener)(const BitBrowserWorldFrame&));
++  // Another page may be the one drawing now: the next frame is told again.
++  static void TellAgain();
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+index 67e0f268ff..83fb2c7a56 100644
+--- a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
++++ b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+@@ -14,6 +14,11 @@ BitBrowserWorldFrame g_making;
+ int g_layers = 0;
+ BitBrowserWorldFrame g_last;
+ base::TimeTicks g_last_at;
++void (*g_listener)(const BitBrowserWorldFrame&) = nullptr;
++bool g_tell = true;
++
++// After such a pause, another page's world may have been in VR meanwhile.
++constexpr base::TimeDelta kPause = base::Seconds(2);
+ 
+ }  // namespace
+ 
+@@ -26,8 +31,18 @@ void BitBrowserWorldFrame::AddLayer(const BitBrowserWorldFrame& layer) {
+ // static
+ void BitBrowserWorldFrame::FrameDone(bool sent) {
+   if (sent) {
++    const BitBrowserWorldFrame before = g_last;
++    const base::TimeTicks now = base::TimeTicks::Now();
+     g_last = g_layers == 1 ? g_making : BitBrowserWorldFrame();
+-    g_last_at = base::TimeTicks::Now();
++    if (g_tell || g_last_at.is_null() || now - g_last_at > kPause ||
++        g_last.width != before.width || g_last.height != before.height ||
++        g_last.samples != before.samples) {
++      g_tell = false;
++      if (g_listener) {
++        g_listener(g_last);
++      }
++    }
++    g_last_at = now;
+   }
+   g_layers = 0;
+ }
+@@ -41,4 +56,15 @@ BitBrowserWorldFrame BitBrowserWorldFrame::Last() {
+   return g_last;
+ }
+ 
++// static
++void BitBrowserWorldFrame::SetListener(
++    void (*listener)(const BitBrowserWorldFrame&)) {
++  g_listener = listener;
++}
++
++// static
++void BitBrowserWorldFrame::TellAgain() {
++  g_tell = true;
++}
++
+ }  // namespace blink
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 3d620b1bba..2670eb0d58 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -64,6 +64,12 @@ interface NswpHost {
+   // only between the two, or for the one; nothing is kept.
+   // chromium 0050: or "device", for the headset's name (nswp_headset.h).
+   Load(string what) => (string? answer_json);
++
++  // chromium 0053: how the page's world in VR is drawn, told as it begins and
++  // when it changes, for BitBrowser's own speed report (docs/speed-reports.md):
++  // one eye's size, 0 if not known, and the samples in use, 0 if the page
++  // chooses them itself. In memory only.
++  WorldDrawn(int32 width, int32 height, int32 samples);
+ };
+ 
+ // The kit meter's summary of a visit (NSWP @nswp/core, "nswp-meter-visit/1"),
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 39896c5500..857772f71d 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -7,6 +7,8 @@
+ #include "base/json/json_writer.h"
+ #include "base/logging.h"
+ #include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/string_util.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/system/sys_info.h"
+@@ -49,6 +51,23 @@ NswpHostImpl* g_scanning = nullptr;
+ // The page whose speed test is running, likewise.
+ LoadOwner g_load_owner;
+ 
++// The app's own stretch, in the same place: its address is its name.
++constexpr char kStretch = 0;
++
++// How the world in VR is drawn, as its page told. 0 is not known.
++struct WorldDrawnAs {
++  const NswpHostImpl* page = nullptr;
++  int32_t width = 0;
++  int32_t height = 0;
++  int32_t samples = 0;
++} g_drawn;
++constexpr int32_t kMaxEyeSize = 16384;
++
++std::string GpuBackend() {
++  const gpu::GPUInfo gpu = content::GpuDataManager::GetInstance()->GetGPUInfo();
++  return GpuBackendWord(gpu.gl_renderer, gpu.gl_version);
++}
++
+ // The kit refuses an arrival longer than this; a destination is far smaller.
+ constexpr size_t kMaxDestinationJson = 16 * 1024;
+ // chromium 0037: a door's card with its announcement, read only to drop the
+@@ -90,6 +109,9 @@ NswpHostImpl::NswpHostImpl(content::RenderFrameHost& render_frame_host,
+ 
+ NswpHostImpl::~NswpHostImpl() {
+   Hosts().erase(id_);
++  if (g_drawn.page == this) {
++    g_drawn = {};
++  }
+   if (g_scanning == this) {
+     g_scanning = nullptr;
+     // The page asking went away: the app stops the camera now.
+@@ -306,12 +328,57 @@ void NswpHostImpl::GpuTimeResult(content::WebContents* web_contents,
+   }
+   std::string backend;
+   if (figures_json) {
+-    const gpu::GPUInfo gpu = content::GpuDataManager::GetInstance()->GetGPUInfo();
+-    backend = GpuBackendWord(gpu.gl_renderer, gpu.gl_version);
++    backend = GpuBackend();
+   }
+   std::move(it->second->gpu_time_pending_).Run(std::move(figures_json), backend);
+ }
+ 
++void NswpHostImpl::WorldDrawn(int32_t width, int32_t height, int32_t samples) {
++  if (!render_frame_host().IsInPrimaryMainFrame()) {
++    return;
++  }
++  const bool size = width > 0 && width <= kMaxEyeSize && height > 0 &&
++                    height <= kMaxEyeSize;
++  g_drawn = {.page = this,
++             .width = size ? width : 0,
++             .height = size ? height : 0,
++             .samples = samples == 1 || samples == 2 || samples == 4 ? samples
++                                                                     : 0};
++}
++
++// static
++bool NswpHostImpl::StretchStart() {
++  if (!g_load_owner.Is(nullptr)) {
++    return false;
++  }
++  g_load_owner.Start(&kStretch);
++  wolvic::WvrFrameSteps::StartStretch();
++  return true;
++}
++
++// static
++std::optional<std::string> NswpHostImpl::StretchEnd(double hz) {
++  // A page's own test took its place, and goes on.
++  if (!g_load_owner.End(&kStretch)) {
++    return std::nullopt;
++  }
++  const std::optional<std::string> figures =
++      wolvic::WvrFrameSteps::StopStretch(hz);
++  if (!figures) {
++    return std::nullopt;
++  }
++  auto known = [](int32_t n) {
++    return n ? base::NumberToString(n) : std::string("null");
++  };
++  const std::string backend = GpuBackend();
++  return base::StrCat(
++      {"{\"width\":", known(g_drawn.width), ",\"height\":",
++       known(g_drawn.height), ",\"samples\":", known(g_drawn.samples),
++       ",\"backend\":",
++       backend.empty() ? "null" : base::StrCat({"\"", backend, "\""}), ",",
++       *figures, "}"});
++}
++
+ void NswpHostImpl::CancelScan() {
+   if (g_scanning != this || !scan_pending_) {
+     return;
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 3e7f9349de..c239363cdb 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -43,6 +43,7 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+                 SignedInCallback callback) override;
+   void GpuTime(int32_t seconds, GpuTimeCallback callback) override;
+   void Load(const std::string& what, LoadCallback callback) override;
++  void WorldDrawn(int32_t width, int32_t height, int32_t samples) override;
+ 
+   // The browser says the door the shown page asked for won't open: the page's
+   // nswp.navigate settles false.
+@@ -62,6 +63,13 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+   static void LoadResult(content::WebContents* web_contents,
+                          std::optional<std::string> answer_json);
+ 
++  // chromium 0053: the app times a stretch of whatever world is in VR, for its
++  // own speed report (docs/speed-reports.md). Never beside a page's own speed
++  // test: false if one is running, and one begun later ends the stretch.
++  static bool StretchStart();
++  // Its figures as JSON, or nullopt: too few frames, or ended by a page's test.
++  static std::optional<std::string> StretchEnd(double hz);
++
+  private:
+   NswpHostImpl(content::RenderFrameHost& render_frame_host,
+                mojo::PendingReceiver<mojom::NswpHost> receiver);
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index d9c65296f0..fce1a45081 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -120,6 +120,21 @@ void JNI_Tab_NswpLoadResult(JNIEnv* env,
+       WebContents::FromJavaWebContents(jweb_contents), std::move(json));
+ }
+ 
++// BitBrowser (chromium 0053): the app's own stretch of a world in VR.
++jboolean JNI_Tab_StretchStart(JNIEnv* env) {
++  return bitbrowser::NswpHostImpl::StretchStart();
++}
++
++base::android::ScopedJavaLocalRef<jstring> JNI_Tab_StretchEnd(JNIEnv* env,
++                                                              jdouble hz) {
++  const std::optional<std::string> figures =
++      bitbrowser::NswpHostImpl::StretchEnd(hz);
++  if (!figures) {
++    return nullptr;
++  }
++  return base::android::ConvertUTF8ToJavaString(env, *figures);
++}
++
+ // BitBrowser: one of the browser's panels is up over a world in VR, or gone.
+ void JNI_Tab_SetBrowserPanelUp(JNIEnv* env, jboolean up) {
+   WvrDevice::SetBrowserPanelUp(up);
+diff --git a/wolvic/browser/vr/wvr_frame_steps.cc b/wolvic/browser/vr/wvr_frame_steps.cc
+index 3c4aa90912..340df81b05 100644
+--- a/wolvic/browser/vr/wvr_frame_steps.cc
++++ b/wolvic/browser/vr/wvr_frame_steps.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <cmath>
+ #include <cstdint>
+ #include <utility>
+ #include <vector>
+@@ -36,6 +37,12 @@ constexpr std::array<const char*, kWakes> kWakeNames = {
+ constexpr size_t kMinFrames = 20;
+ // Ten minutes at 100 a second.
+ constexpr size_t kMaxFrames = 60000;
++// A minute at 120 a second, and some.
++constexpr size_t kStretchFrames = 7500;
++// No pacing is known for the frame. A real one is never this long: the wait
++// that holds it has the same limit, and would be it.
++constexpr uint16_t kUnknown = UINT16_MAX;
++constexpr int64_t kLongestMs = 60000;
+ 
+ std::atomic<bool> g_on{false};
+ 
+@@ -44,6 +51,12 @@ struct Record {
+   // Hundredths of a millisecond, one list for each step.
+   std::array<std::vector<uint16_t>, kSteps> steps;
+   std::array<std::vector<uint16_t>, kWakes> wakes;
++  // The headset's own pacing inside each frame's wait, in step with `steps`.
++  std::vector<uint16_t> paces;
++  uint16_t pace = kUnknown;  // Of the frame under way.
++  // When the page last got a frame, and the longest it went without one.
++  base::TimeTicks last_given;
++  base::TimeDelta worst;
+   // The marks of the frame under way, and the next one due.
+   std::array<base::TimeTicks, kMarks> at;
+   size_t due = 0;
+@@ -75,7 +88,114 @@ uint16_t Rank(const std::vector<uint16_t>& sorted, size_t percent) {
+   return sorted[(sorted.size() * percent + 99) / 100 - 1];
+ }
+ 
+-// All of them, in the log, and sorted for the report, which has a place for
++// What was kept, taken out as a test or a stretch stops.
++struct Taken {
++  std::array<std::vector<uint16_t>, kSteps> steps;
++  std::array<std::vector<uint16_t>, kWakes> wakes;
++  std::vector<uint16_t> paces;
++  bool overlapped = false;
++  base::TimeTicks last_given;
++  base::TimeDelta worst;
++};
++
++void Clear(Record& r) {
++  for (auto& step : r.steps) {
++    step.clear();
++  }
++  for (auto& wake : r.wakes) {
++    wake.clear();
++  }
++  r.paces.clear();
++  r.pace = kUnknown;
++  r.last_given = base::TimeTicks();
++  r.worst = base::TimeDelta();
++  r.due = 0;
++  r.overlapped = {};
++  r.given = 0;
++}
++
++Taken Take() {
++  Record& r = Kept();
++  Taken t;
++  base::AutoLock lock(r.lock);
++  g_on.store(false, std::memory_order_relaxed);
++  t.steps = std::exchange(r.steps, {});
++  t.wakes = std::exchange(r.wakes, {});
++  t.paces = std::exchange(r.paces, {});
++  t.overlapped = r.given != 0;
++  t.last_given = r.last_given;
++  t.worst = r.worst;
++  return t;
++}
++
++void Given(Record& r, base::TimeTicks now) {
++  if (!r.last_given.is_null()) {
++    r.worst = std::max(r.worst, now - r.last_given);
++  }
++  r.last_given = now;
++}
++
++// For how many refreshes a frame was held, 4 for more: to the nearest, as our
++// pages' own report counts them.
++size_t Refreshes(uint16_t frame, double hz) {
++  return static_cast<size_t>(
++      std::clamp<long>(std::lround(frame * hz / 100000.0), 1, 4));
++}
++
++// The step a late frame lost most in. Its wait holds the headset's own pacing,
++// which a frame made late by another step sits out too.
++size_t Slowest(const Taken& t, size_t frame) {
++  size_t slowest = 1;
++  int longest = -1;
++  for (size_t i = 1; i < kSteps; ++i) {
++    int ms = t.steps[i][frame];
++    if (i == kSteps - 1) {
++      ms -= t.paces[frame];
++    }
++    if (ms > longest) {
++      longest = ms;
++      slowest = i;
++    }
++  }
++  return slowest - 1;
++}
++
++template <size_t N>
++std::string List(const std::array<size_t, N>& counts) {
++  std::string list = "[";
++  for (size_t i = 0; i < N; ++i) {
++    base::StrAppend(&list, {i ? "," : "", base::NumberToString(counts[i])});
++  }
++  return list + "]";
++}
++
++// The figures every report has. Sorts what it is given.
++std::string Figures(Taken& t) {
++  std::string json =
++      base::StrCat({"\"frames\":", base::NumberToString(t.steps[0].size())});
++  for (size_t i = 0; i < kSteps; ++i) {
++    std::sort(t.steps[i].begin(), t.steps[i].end());
++    base::StrAppend(&json, {",\"", kNames[i], "\":[",
++                            base::NumberToString(Rank(t.steps[i], 50)), ",",
++                            base::NumberToString(Rank(t.steps[i], 95)), "]"});
++  }
++  // Overlapped frames have no such stamps: a part with any of them can't say.
++  auto say = [&](const char* name, std::vector<uint16_t>& wakes) {
++    if (t.overlapped || wakes.size() < kMinFrames) {
++      base::StrAppend(&json, {",\"", name, "\":null"});
++      return;
++    }
++    std::sort(wakes.begin(), wakes.end());
++    base::StrAppend(&json, {",\"", name, "\":[",
++                            base::NumberToString(Rank(wakes, 50)), ",",
++                            base::NumberToString(Rank(wakes, 95)), "]"});
++  };
++  say("wakesMs", t.wakes[5]);
++  say("paceMs", t.wakes[2]);
++  return json;
++}
++
++// All of them, in the log of a page's speed test. The report has a place for
+ // "both wakes" and "headset's wait" only.
+ void SayWakes(std::array<std::vector<uint16_t>, kWakes>& wakes) {
+   const size_t frames = wakes[5].size();
+@@ -105,58 +225,64 @@ void SayWakes(std::array<std::vector<uint16_t>, kWakes>& wakes) {
+ void WvrFrameSteps::Start() {
+   Record& r = Kept();
+   base::AutoLock lock(r.lock);
++  Clear(r);
++  g_on.store(true, std::memory_order_relaxed);
++}
++
++// static
++std::optional<std::string> WvrFrameSteps::Stop() {
++  Taken t = Take();
++  SayWakes(t.wakes);
++  if (t.steps[0].size() < kMinFrames) {
++    return std::nullopt;
++  }
++  return base::StrCat({"{", Figures(t), "}"});
++}
++
++// static
++void WvrFrameSteps::StartStretch() {
++  Record& r = Kept();
++  base::AutoLock lock(r.lock);
++  Clear(r);
+   for (auto& step : r.steps) {
+-    step.clear();
++    step.reserve(kStretchFrames);
+   }
+   for (auto& wake : r.wakes) {
+-    wake.clear();
++    wake.reserve(kStretchFrames);
+   }
+-  r.due = 0;
+-  r.overlapped = {};
+-  r.given = 0;
++  r.paces.reserve(kStretchFrames);
+   g_on.store(true, std::memory_order_relaxed);
+ }
+ 
+ // static
+-std::optional<std::string> WvrFrameSteps::Stop() {
+-  Record& r = Kept();
+-  std::array<std::vector<uint16_t>, kSteps> steps;
+-  std::array<std::vector<uint16_t>, kWakes> wakes;
+-  bool overlapped;
+-  {
+-    base::AutoLock lock(r.lock);
+-    g_on.store(false, std::memory_order_relaxed);
+-    steps = std::exchange(r.steps, {});
+-    wakes = std::exchange(r.wakes, {});
+-    overlapped = r.given != 0;
+-  }
+-  SayWakes(wakes);
+-  const size_t frames = steps[0].size();
++std::optional<std::string> WvrFrameSteps::StopStretch(double hz,
++                                                      base::TimeTicks now) {
++  Taken t = Take();
++  const size_t frames = t.steps[0].size();
+   if (frames < kMinFrames) {
+     return std::nullopt;
+   }
+-  std::string json =
+-      base::StrCat({"{\"frames\":", base::NumberToString(frames)});
+-  for (size_t i = 0; i < kSteps; ++i) {
+-    std::sort(steps[i].begin(), steps[i].end());
+-    base::StrAppend(&json, {",\"", kNames[i], "\":[",
+-                            base::NumberToString(Rank(steps[i], 50)), ",",
+-                            base::NumberToString(Rank(steps[i], 95)), "]"});
+-  }
+-  // Overlapped frames have no such stamps: a part with any of them can't say.
+-  auto say = [&](const char* name, const std::vector<uint16_t>& sorted) {
+-    if (overlapped || sorted.size() < kMinFrames) {
+-      base::StrAppend(&json, {",\"", name, "\":null"});
+-      return;
++  // A world that hangs as the stretch ends has no next frame to say so.
++  const base::TimeDelta worst = std::max(t.worst, now - t.last_given);
++  // Before the figures are sorted: a frame's steps lie at the same place.
++  std::string late = ",\"refreshes\":null,\"slowest\":null";
++  if (hz > 0) {
++    std::array<size_t, 4> refreshes = {};
++    std::array<size_t, kSteps - 1> slowest = {};
++    for (size_t i = 0; i < frames; ++i) {
++      const size_t held = Refreshes(t.steps[0][i], hz);
++      ++refreshes[held - 1];
++      if (held > 1 && t.paces[i] != kUnknown) {
++        ++slowest[Slowest(t, i)];
++      }
+     }
+-    base::StrAppend(&json, {",\"", name, "\":[",
+-                            base::NumberToString(Rank(sorted, 50)), ",",
+-                            base::NumberToString(Rank(sorted, 95)), "]"});
+-  };
+-  say("wakesMs", wakes[5]);
+-  say("paceMs", wakes[2]);
+-  json += "}";
+-  return json;
++    late = base::StrCat({",\"refreshes\":", List(refreshes), ",\"slowest\":",
++                         t.overlapped ? "null" : List(slowest)});
++  }
++  return base::StrCat(
++      {Figures(t), late, ",\"worst\":",
++       base::NumberToString(static_cast<size_t>(std::clamp<int64_t>(
++           worst.InMicroseconds() / 1000, 0, kLongestMs)))});
+ }
+ 
+ // static
+@@ -174,6 +300,9 @@ void WvrFrameSteps::PassedAt(Mark mark, base::TimeTicks now) {
+     return;
+   }
+   const size_t m = static_cast<size_t>(mark);
++  if (mark == Mark::kGiven) {
++    Given(r, now);
++  }
+   if (mark == Mark::kGiven && r.due == kMarks &&
+       r.steps[0].size() < kMaxFrames) {
+     const auto& at = r.at;
+@@ -183,8 +312,10 @@ void WvrFrameSteps::PassedAt(Mark mark, base::TimeTicks now) {
+     r.steps[3].push_back(Hundredths(at[3] - at[2]));
+     r.steps[4].push_back(Hundredths(at[4] - at[3]));
+     r.steps[5].push_back(Hundredths(at[5] - at[4]));
++    r.paces.push_back(r.pace);
+   }
+   if (mark == Mark::kGiven) {
++    r.pace = kUnknown;
+     r.due = 0;
+   } else if (r.due == 0 || m != r.due) {
+     // A frame the page didn't draw, or one begun before the test: not counted.
+@@ -226,7 +357,8 @@ void WvrFrameSteps::ShellStamps(int64_t woke,
+     r.wakes[0].push_back(Hundredths(woke_at - offered));
+   }
+   r.wakes[1].push_back(Hundredths(asked_at - woke_at));
+-  r.wakes[2].push_back(Hundredths(went_on - asked_at));
++  r.pace = Hundredths(went_on - asked_at);
++  r.wakes[2].push_back(r.pace);
+   r.wakes[3].push_back(Hundredths(sent_at - went_on));
+   r.wakes[4].push_back(Hundredths(taken - sent_at));
+   r.wakes[5].push_back(
+@@ -263,11 +395,13 @@ void WvrFrameSteps::OverlappedPassedAt(Mark mark,
+     for (size_t i = 2; i < kSteps; ++i) {
+       r.steps[i].push_back(Hundredths(f.at[i] - f.at[i - 1]));
+     }
++    r.paces.push_back(kUnknown);
+     f = {};
+   };
+   auto& f = r.overlapped[number % r.overlapped.size()];
+   const size_t m = static_cast<size_t>(mark);
+   if (mark == Mark::kGiven) {
++    Given(r, now);
+     auto& before = r.overlapped[r.given % r.overlapped.size()];
+     if (r.given != 0 && before.number == r.given) {
+       before.frame = now - before.at[0];
+diff --git a/wolvic/browser/vr/wvr_frame_steps.h b/wolvic/browser/vr/wvr_frame_steps.h
+index e30f0a5986..d9235324d8 100644
+--- a/wolvic/browser/vr/wvr_frame_steps.h
++++ b/wolvic/browser/vr/wvr_frame_steps.h
+@@ -5,6 +5,7 @@
+ #ifndef WOLVIC_BROWSER_VR_WVR_FRAME_STEPS_H_
+ #define WOLVIC_BROWSER_VR_WVR_FRAME_STEPS_H_
+ 
++#include <cstddef>
+ #include <cstdint>
+ #include <optional>
+ #include <string>
+@@ -37,6 +38,19 @@ class WvrFrameSteps {
+   // Stops. The figures as JSON, or nullopt with too few frames to say.
+   static std::optional<std::string> Stop();
+ 
++  // BitBrowser (chromium 0053): a stretch of any world, for the app's own speed
++  // report (docs/speed-reports.md). Room for a minute is made first, so none is
++  // made while it runs.
++  static void StartStretch();
++  // Stops. The same figures and more, as JSON without its braces: frames held
++  // for 1, 2, 3, and 4 or more refreshes; the longest time from one frame to the
++  // next, drawn or not, in ms; and how often each of the five steps was the
++  // longest of a late frame, with the headset's own pacing taken out of the
++  // wait. `hz` is the screen's rate, 0 if not known.
++  static std::optional<std::string> StopStretch(
++      double hz,
++      base::TimeTicks now = base::TimeTicks::Now());
++
+   // On the VR thread.
+   static void Passed(Mark mark);
+   static void PassedAt(Mark mark, base::TimeTicks at);
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 6afbcb9172..08e6d4a73c 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -338,6 +338,22 @@ public class Tab {
+         TabJni.get().nswpLoadResult(webContents, answer);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0053): times a stretch of whatever world is in VR, for BitBrowser's own
++     * speed report. False while a page's own speed test runs.
++     */
++    public static boolean stretchStart() {
++        return TabJni.get().stretchStart();
++    }
++
++    /**
++     * Ends it. Its figures as JSON, or null: too few frames, or a page's own test took its place.
++     * {@code hz} is the screen's rate, 0 if not known.
++     */
++    public static String stretchEnd(double hz) {
++        return TabJni.get().stretchEnd(hz);
++    }
++
+     /**
+      * BitBrowser: one of the browser's own panels is up over a world in VR (or gone). The page's
+      * XR session is "visible-blurred" meanwhile.
+@@ -360,6 +376,8 @@ public class Tab {
+         void nswpScanResult(WebContents webContents, String text);
+         void nswpGpuTimeResult(WebContents webContents, String figures);
+         void nswpLoadResult(WebContents webContents, String answer);
++        boolean stretchStart();
++        String stretchEnd(double hz);
+         void endImmersiveHold();
+         void leaveVr(WebContents webContents);
+         void carryNextNavigation();
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 7a3ba10063..fa47cc733e 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -2,10 +2,12 @@
+ 
+ #include <memory>
+ #include <optional>
++#include <set>
+ #include <string>
+ 
+ #include "base/command_line.h"
+ #include "base/functional/bind.h"
++#include "base/no_destructor.h"
+ #include "v8/include/v8-external.h"
+ #include "v8/include/v8-microtask-queue.h"
+ #include "v8/include/v8-promise.h"
+@@ -35,6 +37,12 @@ namespace wolvic {
+ 
+ namespace {
+ 
++// chromium 0053: every bridge of this process, for WorldDrawn.
++std::set<BitBrowserNswpBridge*>& Bridges() {
++  static base::NoDestructor<std::set<BitBrowserNswpBridge*>> bridges;
++  return *bridges;
++}
++
+ // chromium 0027: "meter", the kit meter's summary of each visit, is offered
+ // only while the app's test log is on (the browser starts this renderer with
+ // the switch), so an ordinary visitor's page never meters.
+@@ -523,9 +531,25 @@ void AddMethod(v8::Local<v8::Context> context,
+ }  // namespace
+ 
+ BitBrowserNswpBridge::BitBrowserNswpBridge(content::RenderFrame* render_frame)
+-    : content::RenderFrameObserver(render_frame) {}
++    : content::RenderFrameObserver(render_frame) {
++  Bridges().insert(this);
++  blink::BitBrowserWorldFrame::SetListener(&BitBrowserNswpBridge::WorldDrawn);
++}
++
++BitBrowserNswpBridge::~BitBrowserNswpBridge() {
++  Bridges().erase(this);
++}
+ 
+-BitBrowserNswpBridge::~BitBrowserNswpBridge() = default;
++// static
++void BitBrowserNswpBridge::WorldDrawn(const blink::BitBrowserWorldFrame& drawn) {
++  // Two pages of one site can share this process; the browser takes the word of
++  // the one being shown.
++  for (BitBrowserNswpBridge* bridge : Bridges()) {
++    if (bridge->render_frame()->IsMainFrame()) {
++      bridge->Host()->WorldDrawn(drawn.width, drawn.height, drawn.samples);
++    }
++  }
++}
+ 
+ void BitBrowserNswpBridge::DidCreateScriptContext(
+     v8::Local<v8::Context> context,
+@@ -539,6 +563,8 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   if (!frame) {
+     return;
+   }
++  // chromium 0053: a new page: its world is told from the start.
++  blink::BitBrowserWorldFrame::TellAgain();
+   blink::WebSecurityOrigin origin = frame->GetSecurityOrigin();
+   if (origin.IsOpaque() || !origin.IsPotentiallyTrustworthy()) {
+     return;
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.h b/wolvic/renderer/bitbrowser_nswp_bridge.h
+index fc8a29b560..dfaa1a6b6d 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.h
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.h
+@@ -15,6 +15,10 @@
+ #include "v8/include/v8-forward.h"
+ #include "wolvic/bitbrowser/nswp.mojom.h"
+ 
++namespace blink {
++struct BitBrowserWorldFrame;
++}
++
+ namespace wolvic {
+ 
+ class BitBrowserNswpBridge : public content::RenderFrameObserver {
+@@ -33,6 +37,9 @@ class BitBrowserNswpBridge : public content::RenderFrameObserver {
+   void SendMeter(const std::string& visit_json);
+ 
+  private:
++  // chromium 0053: how this process's world in VR is drawn, for the browser.
++  static void WorldDrawn(const blink::BitBrowserWorldFrame& drawn);
++
+   // content::RenderFrameObserver:
+   void DidCreateScriptContext(v8::Local<v8::Context> context,
+                               int32_t world_id) override;
+-- 
+2.43.0
+
