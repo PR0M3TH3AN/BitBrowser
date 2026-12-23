@@ -7,6 +7,7 @@ every value in it, whether it has gone, and its receipt.
 **It is on** since wolvic 0149: BitBlocks takes these reports. With `BitBrowserReports.OPEN` set to `false` there is no
 switch and no notice, and nothing is sent. Settings › Privacy › **What is shared** says what every report holds, who gets
 it and how to turn it off; pressing the first start's notice opens it. Whoever adds a value to a report adds it there and in the notice's number.
+Its sentence on who can read the reports is BitPulse's, word for word; it changes only together with BitPulse.
 
 ## The switch, and being told
 
