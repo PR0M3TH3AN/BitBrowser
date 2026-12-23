@@ -363,7 +363,7 @@ that there is no VR, nothing is read or written, and Last crash says why. Not tr
 
 **BitAgents over any world, one press away** (wolvic 0156; the name on every screen is wolvic 0155): if it was the last
 thing open in the menu and its page is still kept (30 minutes), the left Menu button opens it directly, with thread and
-draft. "BitBrowser" in its bar leads to World controls. The first time it is Menu, then BitAgents. A world's button may open its
+draft. "BitBrowser" in its bar leads to World controls; Resume and Leave VR stand in the bar itself. The first time it is Menu, then BitAgents. A world's button may open its
 address ([docs/bridge.md](../docs/bridge.md)). Not tried on a headset.
 
 **Nothing fetched from Igalia, heyVR or Mozilla at a start** (wolvic 0141). Wolvic asked for four files and the visitor's

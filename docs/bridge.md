@@ -28,7 +28,10 @@ crossing.
 
 **BitAgents from a world's own button:** at the press, if `nswp.can("windows")` is true,
 `window.open("https://portal.bitblocks.network/agents/", "_blank", "noopener")`. The world gets `null` back, so it holds
-nothing of that page. Up to wolvic 0155 the visitor sees the small page panel. From wolvic 0156 the browser knows the
+nothing of that page. Up to wolvic 0155 the visitor sees the small page panel. By the code, someone already signed in
+stays signed in there, typing works, and so does a voice message in the page. Signing in anew does not: its window is
+made but not shown. Nor does the microphone on the keyboard: its box isn't drawn there. Until then, the row can also say
+"Menu on your left controller, then Agents", which opens the full panel. From wolvic 0156 the browser knows the
 address and shows its own full BitAgents panel. Not tried on a headset.
 
 Not in frames, not in pages over plain http, not in fenced frames.
