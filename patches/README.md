@@ -353,6 +353,10 @@ the next opens without last time's tabs, Room layout or measuring. A line says s
 tab list, none of them loading. Else they stay in their file. A plain start that lasted is followed by a usual one. The report of an early stop goes at once, before the engine and the tabs.
 Not tried on a headset.
 
+**A kept tab file that lacks parts** (wolvic 0153) no longer stops the start: windows without a place and tabs that
+couldn't be read are left out. `OldDataTest` reads what earlier builds keep on the headset, whole and damaged
+([release-safety.md](../docs/release-safety.md)).
+
 **Nothing fetched from Igalia, heyVR or Mozilla at a start** (wolvic 0141). Wolvic asked for four files and the visitor's
 country every time it opened. The list of 44 surroundings and 12 keyboard dictionaries is now in the app
 (`res/raw/remote_props.json`). Their pictures and files still come from igalia.github.io: a surrounding when it is picked,
