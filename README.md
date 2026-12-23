@@ -104,8 +104,8 @@ implementation.
 | PICO, other Android headsets | Same fork | After Quest |
 | Android XR | Same fork, or Chrome's WebXR | Whether a third-party browser can be immersive there is unverified |
 | Steam Frame (SteamOS, ARM64) | The Android APK, or a Linux ARM64 build | Valve documents APK support; browser behaviour unverified |
-| Windows / SteamVR | Chromium + OpenXR | Chromium's OpenXR works on Windows; untested by us |
-| Linux / SteamVR | Chromium + OpenXR | No upstream headset support on Linux; unofficial patches only |
+| Windows / SteamVR | Chromium + OpenXR | Chromium's OpenXR works on Windows; untested by us. Same plan |
+| Linux / SteamVR | Chromium + OpenXR | Upstream since Chromium 157, off by default; our engine is still 150. Planned: [docs/plans/every-platform.md](docs/plans/every-platform.md) |
 
 **Not targets** (the owner, 2026-11-24: "No apple. No Sony"): Apple Vision
 Pro, since Apple allows no other browser engine on visionOS and an app's web

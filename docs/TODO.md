@@ -191,6 +191,7 @@ a payment, never learns what BitLogin is.
 - [ ] **A written way to take each Chromium and Wolvic release.** A standing cost: every security fix, for as long as people use it.
 - [ ] **The cyberspace room on PICO and other platforms.** They need compressed versions of the faces.
 - [ ] **Builds for PICO, Android XR, Steam Frame and SteamVR.** After the Quest.
+- [ ] **One release for every platform: Quest, Linux, Windows.** The owner, 2026-12-23; after the Quest speed tests. The plan: [plans/every-platform.md](plans/every-platform.md).
 - [ ] **Sideloading for testers.** SideQuest or similar, after signing.
 - [ ] **On hold: Meta's Horizon Store.** Waits for the owner's decision and a Meta developer organisation in their name.
 - [x] **Doors straight through by default** (the owner, 2026-12-09: "total immersion, every world part of the same place"). Airlock once with a note, then only for doors that fail their checks; Settings › Privacy › Ask at each door. Mic carried. chromium 0013, wolvic 0019.
