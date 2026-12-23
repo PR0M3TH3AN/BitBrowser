@@ -1,0 +1,215 @@
+From 820e2fd36a28ebe587fbc5d38a369bf3158bfbc0 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:02:31 -0500
+Subject: [PATCH] BitBrowser: no VR where the app and the engine lay out their
+ shared memory differently
+
+A field added to moz_external_vr.h on one side only shifted everything behind it,
+and nothing noticed. The version goes up to 22, the size is fixed at compile
+time, and the engine compares both with the app's as VR is set up: where they
+differ it offers no VR and tells the app why. VRManager holds the two numbers for
+the app's tests. The controller names the app's copy had are in this one too.
+Pages are told of those two as a controller with trigger, squeeze and thumbstick.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/browser/vr/moz_external_vr.h           | 17 ++++++++++++-
+ wolvic/browser/vr/wvr_api.cc                  | 25 +++++++++++++++++++
+ wolvic/browser/vr/wvr_api.h                   |  5 ++++
+ wolvic/browser/vr/wvr_device_provider.cc      |  6 ++++-
+ wolvic/browser/vr/wvr_manager.cc              |  5 ++++
+ .../java/org/chromium/wolvic/VRManager.java   | 23 +++++++++++++++++
+ 6 files changed, 79 insertions(+), 2 deletions(-)
+
+diff --git a/wolvic/browser/vr/moz_external_vr.h b/wolvic/browser/vr/moz_external_vr.h
+index a9c5e6e22d..5471096467 100644
+--- a/wolvic/browser/vr/moz_external_vr.h
++++ b/wolvic/browser/vr/moz_external_vr.h
+@@ -54,7 +54,10 @@ namespace gfx {
+ // running at the same time? Or...what if we have multiple
+ // release builds running on same machine? (Bug 1563232)
+ #define SHMEM_VERSION "0.0.13"
+-static const int32_t kVRExternalVersion = 21;
++// BitBrowser: raise it with every change to what the shared memory holds, in the
++// engine's copy of this file and in the app's. The engine compares it and the
++// size as VR is set up, and offers no VR where they differ.
++static const int32_t kVRExternalVersion = 22;
+ 
+ // We assign VR presentations to groups with a bitmask.
+ // Currently, we will only display either content or chrome.
+@@ -186,6 +189,8 @@ enum class VRControllerType : uint8_t {
+   Pico4,
+   MetaQuest3,
+   MagicLeap2,
++  YvrTouch,
++  YvrTouch2,
+   _end
+ };
+ 
+@@ -216,6 +221,8 @@ inline constexpr bool IsEnumCase<gfx::VRControllerType>(
+     case gfx::VRControllerType::MetaQuest3:
+     case gfx::VRControllerType::MagicLeap2:
+     case gfx::VRControllerType::PicoNeo3:
++    case gfx::VRControllerType::YvrTouch:
++    case gfx::VRControllerType::YvrTouch2:
+     case gfx::VRControllerType::_end:
+       return true;
+   }
+@@ -893,6 +900,14 @@ static_assert(std::is_pod<VRTelemetryState>::value);
+ static_assert(std::is_pod<VRExternalShmem>::value,
+               "VRExternalShmem must be a POD type.");
+ 
++#if defined(__ANDROID__) && defined(__LP64__)
++// BitBrowser: if this fails, the fields have changed. Change the engine's copy
++// and the app's alike, raise kVRExternalVersion in both, and the two numbers in
++// the engine's VRManager.java.
++static_assert(sizeof(VRExternalShmem) == 44720,
++              "raise kVRExternalVersion in both copies");
++#endif
++
+ }  // namespace gfx
+ }  // namespace mozilla
+ 
+diff --git a/wolvic/browser/vr/wvr_api.cc b/wolvic/browser/vr/wvr_api.cc
+index 37f91fdd21..fbca419fc2 100644
+--- a/wolvic/browser/vr/wvr_api.cc
++++ b/wolvic/browser/vr/wvr_api.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/android/jni_android.h"
+ #include "base/android/jni_string.h"
++#include "base/logging.h"
+ #include "wolvic/jni_headers/VRManager_jni.h"
+ 
+ namespace wolvic {
+@@ -19,8 +20,32 @@ namespace {
+ std::atomic<bool> g_navigation_transition{false};
+ }  // namespace
+ 
++// static
++bool WvrApi::MemoryFits() {
++  JNIEnv* env = base::android::AttachCurrentThread();
++  auto* shmem = reinterpret_cast<mozilla::gfx::VRExternalShmem*>(
++      content::Java_VRManager_getExternalContext(env));
++  constexpr int32_t kSize = sizeof(mozilla::gfx::VRExternalShmem);
++  // These two come first, whatever the rest looks like.
++  if (!shmem || (shmem->version == mozilla::gfx::kVRExternalVersion &&
++                 shmem->size == kSize)) {
++    return true;
++  }
++  LOG(ERROR) << "BitBrowser: no VR, the app's shared memory is version "
++             << shmem->version << ", " << shmem->size
++             << " bytes, and the engine's "
++             << mozilla::gfx::kVRExternalVersion << ", " << kSize;
++  content::Java_VRManager_onMemoryDiffers(env, shmem->version, shmem->size,
++                                          mozilla::gfx::kVRExternalVersion,
++                                          kSize);
++  return false;
++}
++
+ // static
+ void WvrApi::SetNavigationTransition(bool active) {
++  if (!MemoryFits()) {
++    return;
++  }
+   g_navigation_transition.store(active);
+   JNIEnv* env = base::android::AttachCurrentThread();
+   auto* shmem = reinterpret_cast<mozilla::gfx::VRExternalShmem*>(
+diff --git a/wolvic/browser/vr/wvr_api.h b/wolvic/browser/vr/wvr_api.h
+index 3b2b29e8cc..ead939fbe4 100644
+--- a/wolvic/browser/vr/wvr_api.h
++++ b/wolvic/browser/vr/wvr_api.h
+@@ -23,6 +23,11 @@ class WvrApi {
+ 
+   ~WvrApi() = default;
+ 
++  // BitBrowser: whether the app was built with the same layout of the shared
++  // memory. If not, every read and write past the first fields goes to a wrong
++  // place, so nothing of it may be used. True while there is no memory yet.
++  static bool MemoryFits();
++
+   void StartWebXR();
+   void ExitWebXR();
+ 
+diff --git a/wolvic/browser/vr/wvr_device_provider.cc b/wolvic/browser/vr/wvr_device_provider.cc
+index 93183ebb78..1d5287ab85 100644
+--- a/wolvic/browser/vr/wvr_device_provider.cc
++++ b/wolvic/browser/vr/wvr_device_provider.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/memory/ptr_util.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
++#include "wolvic/browser/vr/wvr_api.h"
+ #include "wolvic/browser/vr/wvr_device.h"
+ 
+ namespace wolvic {
+@@ -15,7 +16,10 @@ WvrDeviceProvider::~WvrDeviceProvider() = default;
+ 
+ void WvrDeviceProvider::Initialize(device::VRDeviceProviderClient* client,
+                                    content::WebContents* initializing_web_contents) {
+-  vr_device_ = base::WrapUnique(new WvrDevice());
++  // BitBrowser: without a device, pages are told that there is no VR.
++  if (WvrApi::MemoryFits()) {
++    vr_device_ = base::WrapUnique(new WvrDevice());
++  }
+   if (vr_device_) {
+     client->AddRuntime(vr_device_->GetId(), vr_device_->GetDeviceData(),
+                        vr_device_->BindXRRuntime());
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index 6cab143b7e..3535c59059 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -476,6 +476,11 @@ static void PopulateProfiles(
+       input_source->description->profiles = {
+           "pico-4", "generic-trigger-squeeze-thumbstick"};
+       break;
++    case mozilla::gfx::VRControllerType::YvrTouch:
++    case mozilla::gfx::VRControllerType::YvrTouch2:
++      input_source->description->profiles = {
++          "generic-trigger-squeeze-thumbstick"};
++      break;
+     case mozilla::gfx::VRControllerType::PicoGaze:
+     case mozilla::gfx::VRControllerType::_empty:
+       input_source->description->profiles = {"generic-button"};
+diff --git a/wolvic/java/org/chromium/wolvic/VRManager.java b/wolvic/java/org/chromium/wolvic/VRManager.java
+index 758204715e..50bba718b7 100644
+--- a/wolvic/java/org/chromium/wolvic/VRManager.java
++++ b/wolvic/java/org/chromium/wolvic/VRManager.java
+@@ -11,6 +11,10 @@ import org.jni_zero.JNINamespace;
+ 
+ @JNINamespace("content")
+ public class VRManager {
++    /** BitBrowser: kVRExternalVersion and the size in moz_external_vr.h, for the app's tests to compare. */
++    public static final int MEMORY_VERSION = 22;
++    public static final int MEMORY_SIZE = 44720;
++
+     private static long mExternalContext;
+ 
+     @CalledByNative
+@@ -24,4 +28,23 @@ public class VRManager {
+     public static synchronized void setExternalContext(final long externalContext) {
+         mExternalContext = externalContext;
+     }
++
++    /** BitBrowser: told if the app and the engine lay out the memory they share differently. */
++    public interface MemoryListener {
++        void onMemoryDiffers(int appVersion, int appSize, int engineVersion, int engineSize);
++    }
++
++    private static MemoryListener sMemoryListener;
++
++    public static synchronized void setMemoryListener(MemoryListener listener) {
++        sMemoryListener = listener;
++    }
++
++    @CalledByNative
++    private static synchronized void onMemoryDiffers(
++            int appVersion, int appSize, int engineVersion, int engineSize) {
++        if (sMemoryListener != null) {
++            sMemoryListener.onMemoryDiffers(appVersion, appSize, engineVersion, engineSize);
++        }
++    }
+ }
+-- 
+2.43.0
+

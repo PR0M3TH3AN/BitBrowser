@@ -22,6 +22,10 @@
 using State = mozilla::gfx::VRSystemState;
 static mozilla::gfx::VRExternalShmem shared;
 intptr_t content::Java_VRManager_getExternalContext(JNIEnv*) { return reinterpret_cast<intptr_t>(&shared); }
+void content::Java_VRManager_onMemoryDiffers(JNIEnv*, int32_t, int32_t, int32_t, int32_t) {
+  std::puts("FAIL the engine takes the shared memory for another");
+  std::exit(1);
+}
 
 static std::mutex queueLock;
 static std::deque<uint64_t> queue;  // Android's picture queue: each picture's own stamp
@@ -165,6 +169,8 @@ static void visit(int aSeed) {
 }
 
 int main() {
+  shared.version = mozilla::gfx::kVRExternalVersion;
+  shared.size = sizeof(shared);
   pthread_mutex_init(&shared.systemMutex, nullptr);
   pthread_mutex_init(&shared.geckoMutex, nullptr);
   pthread_cond_init(&shared.systemCond, nullptr);

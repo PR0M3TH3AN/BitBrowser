@@ -1,0 +1,148 @@
+From 5f9af7cfb02ef679a841df6b5db501a20ec85df1 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 14:02:31 -0500
+Subject: [PATCH] BitBrowser: the memory shared with the engine has a version
+ and size that are compared
+
+The app's half of chromium 0055. Version 22, the size fixed at compile time, and
+a test that compares both with the engine the app is built with. If they still
+differ, the engine offers no VR and Last crash says so.
+
+Tested on a computer; not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/RuntimeImpl.java  |  1 +
+ .../com/igalia/wolvic/utils/LastCrash.java    | 13 ++++++
+ app/src/main/cpp/moz_external_vr.h            | 13 +++++-
+ .../igalia/wolvic/utils/SharedMemoryTest.java | 42 +++++++++++++++++++
+ 4 files changed, 68 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/SharedMemoryTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index 8666b5f..d738500 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -155,6 +155,7 @@ public class RuntimeImpl implements WRuntime {
+ 
+     @Override
+     public void setExternalVRContext(long externalContext) {
++        VRManager.setMemoryListener(com.igalia.wolvic.utils.LastCrash::memoryDiffers);
+         VRManager.setExternalContext(externalContext);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index c71589a..80b30e9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -46,8 +46,20 @@ public final class LastCrash {
+     private static final long OPENED_AFTER_MS = 3000;
+     private static volatile boolean sOpened;
+ 
++    private static volatile String sMemory = "";
++
+     private LastCrash() {}
+ 
++    /** The engine offers no VR: it and the app lay out the memory they share differently. */
++    public static void memoryDiffers(int aAppVersion, int aAppSize, int aEngineVersion, int aEngineSize) {
++        sMemory = memoryLine(aAppVersion, aAppSize, aEngineVersion, aEngineSize);
++    }
++
++    static @NonNull String memoryLine(int aAppVersion, int aAppSize, int aEngineVersion, int aEngineSize) {
++        return "This build has no VR: its two halves don't fit together\nApp " + aAppVersion + ", " + aAppSize
++                + " bytes. Engine " + aEngineVersion + ", " + aEngineSize + " bytes.";
++    }
++
+     /** The microphone's latest steps, with times, so a freeze shows where it got to. Our words only. */
+     public static void step(@NonNull String aStep) {
+         final File file = sSteps;
+@@ -141,6 +153,7 @@ public final class LastCrash {
+     /** The latest stops that weren't the visitor's doing, newest first; empty for none. Reads files. */
+     public static @NonNull String read(@NonNull Context aContext) {
+         List<String> found = new ArrayList<>();
++        if (!sMemory.isEmpty()) found.add(sMemory);
+         File file = new File(aContext.getFilesDir(), FILE);
+         try {
+             if (file.exists()) {
+diff --git a/app/src/main/cpp/moz_external_vr.h b/app/src/main/cpp/moz_external_vr.h
+index 6cfb6af..9e10d39 100644
+--- a/app/src/main/cpp/moz_external_vr.h
++++ b/app/src/main/cpp/moz_external_vr.h
+@@ -49,7 +49,10 @@ namespace gfx {
+ // running at the same time? Or...what if we have multiple
+ // release builds running on same machine? (Bug 1563232)
+ #define SHMEM_VERSION "0.0.13"
+-static const int32_t kVRExternalVersion = 21;
++// BitBrowser: raise it with every change to what the shared memory holds, in the
++// engine's copy of this file and in the app's. The engine compares it and the
++// size as VR is set up, and offers no VR where they differ.
++static const int32_t kVRExternalVersion = 22;
+ 
+ // We assign VR presentations to groups with a bitmask.
+ // Currently, we will only display either content or chrome.
+@@ -896,6 +899,14 @@ static_assert(std::is_pod<VRTelemetryState>::value);
+ static_assert(std::is_pod<VRExternalShmem>::value,
+               "VRExternalShmem must be a POD type.");
+ 
++#if defined(__ANDROID__) && defined(__LP64__) && defined(CHROMIUM)
++// BitBrowser: if this fails, the fields have changed. Change the engine's copy
++// and the app's alike, raise kVRExternalVersion in both, and the two numbers in
++// the engine's VRManager.java.
++static_assert(sizeof(VRExternalShmem) == 44720,
++              "raise kVRExternalVersion in both copies");
++#endif
++
+ }  // namespace gfx
+ }  // namespace mozilla
+ 
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SharedMemoryTest.java b/app/src/test/java/com/igalia/wolvic/utils/SharedMemoryTest.java
+new file mode 100644
+index 0000000..dd47095
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/SharedMemoryTest.java
+@@ -0,0 +1,42 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.Paths;
++import java.util.regex.Matcher;
++import java.util.regex.Pattern;
++
++/**
++ * BitBrowser: the app and the engine it is built with share a piece of memory (moz_external_vr.h).
++ * The engine that comes as a file must have been compiled with the same layout.
++ */
++public class SharedMemoryTest {
++    private static int inHeader(String aPattern) throws IOException {
++        Path header = Paths.get("src/main/cpp/moz_external_vr.h");
++        if (!Files.exists(header)) header = Paths.get("app").resolve(header);
++        Matcher found = Pattern.compile(aPattern)
++                .matcher(new String(Files.readAllBytes(header), StandardCharsets.UTF_8));
++        assertTrue(aPattern, found.find());
++        return Integer.parseInt(found.group(1));
++    }
++
++    @Test public void theEngineHasTheSameLayout() throws Exception {
++        // By name: only the Chromium engine has it.
++        Class<?> engine = Class.forName("org.chromium.wolvic.VRManager");
++        assertEquals(engine.getField("MEMORY_VERSION").getInt(null), inHeader("kVRExternalVersion = (\\d+);"));
++        assertEquals(engine.getField("MEMORY_SIZE").getInt(null), inHeader("sizeof\\(VRExternalShmem\\) == (\\d+)"));
++    }
++
++    @Test public void whatThePageSays() {
++        assertEquals("This build has no VR: its two halves don't fit together\n"
++                + "App 22, 44720 bytes. Engine 21, 44688 bytes.", LastCrash.memoryLine(22, 44720, 21, 44688));
++    }
++}
+-- 
+2.43.0
+

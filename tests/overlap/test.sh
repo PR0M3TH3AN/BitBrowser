@@ -49,6 +49,9 @@ for side in "$src/wolvic/browser/vr" "$cpp"; do
 done
 [ "$(cat "$out"/layout-*.txt | sort | uniq -u | wc -l)" = 0 ] || { echo "FAIL the engine and the shell lay the shared memory out differently"; exit 1; }
 echo "ok   both sides lay the shared memory out the same"
+# If they ever don't, the engine says so and touches nothing (chromium 0055).
+${CXX:-g++} -std=c++20 -O1 $flags "$here/MemoryTest.cpp" "$src/wolvic/browser/vr/wvr_api.cc" -o "$out/memory"
+"$out/memory"
 # 4. The shell's OpenXR files against a stand-in headset (HeadsetTest.cpp).
 xr="$shell/app/src/openxr/cpp"
 openxr=${OPENXR_INCLUDE:-$(find "${GRADLE_USER_HOME:-$HOME/.gradle}/caches" -path '*openxr_loader*/include/openxr/openxr.h' 2>/dev/null | head -1 | sed 's,/openxr/openxr.h$,,')}
