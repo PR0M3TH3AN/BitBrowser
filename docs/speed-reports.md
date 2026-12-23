@@ -4,7 +4,7 @@ With chromium 0053 and wolvic 0142 BitBrowser measures two things by itself and 
 (`stretch`) and **a page that loaded** (`loading`). Menu › Settings › About & help › Last speed reports shows the newest
 of each, every value in it, and whether it has gone.
 
-**It is off.** Nothing is measured, written or sent while `BitBrowserReports.OPEN` is `false`. The switch, the notice and
+**It is on** since wolvic 0149. Nothing is measured, written or sent while `BitBrowserReports.OPEN` is `false`. The switch, the notice and
 what other builds start with are those of [last-exit.md](last-exit.md). Measuring begins with the start after the notice.
 
 ## When
