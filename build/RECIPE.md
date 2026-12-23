@@ -167,6 +167,9 @@ taken out again: that build crashed at the start on a Quest
 - `-PbitbrowserBuildTag=<tag>` names the build apart in the headset's library
   ("BitBrowser Dev <tag>") and in its version ("<version>-<tag>"), for
   side-by-side trials.
+  The tag is the day, then nothing, one or two letters, or a dash and one word of at most 12 lowercase **letters**:
+  `2026-12-23`, `2026-12-23b`, `2026-12-23-agents`. No digits in the word: Forge, BitPulse and our own reports don't
+  read `-overlap2`, and then a speed test doesn't say which build it ran in.
 
 The drop page lists every test build in `BITBROWSER_APKS` at `/builds`, each
 at `/apk/<file name>`. `/apk` stays the newest, or the file named in
