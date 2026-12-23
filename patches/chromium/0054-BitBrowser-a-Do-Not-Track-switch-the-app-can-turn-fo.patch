@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:57:34 -0500
+Subject: [PATCH] BitBrowser: a Do Not Track switch the app can turn, for pages
+ and their workers
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/browser/tab_jni.cc                |  5 +++
+ wolvic/browser/wolvic_contents.cc        | 42 ++++++++++++++++++++++++
+ wolvic/browser/wolvic_contents.h         |  7 ++++
+ wolvic/java/org/chromium/wolvic/Tab.java | 10 ++++++
+ wolvic/wolvic_content_browser_client.cc  |  8 +++++
+ wolvic/wolvic_content_browser_client.h   |  4 +++
+ 6 files changed, 76 insertions(+)
+
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index fce1a45081..b2ede544f4 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -161,6 +161,11 @@ void JNI_Tab_SetMeterOn(JNIEnv* env, jboolean on) {
+   bitbrowser::NswpMeterImpl::SetOn(on);
+ }
+ 
++// BitBrowser (chromium 0054): the visitor's Do Not Track switch.
++void JNI_Tab_SetDoNotTrack(JNIEnv* env, jboolean on) {
++  WolvicContents::SetDoNotTrack(on);
++}
++
+ // BitBrowser (chromium 0031): a trial build's stand-in BitLogin may scan.
+ void JNI_Tab_SetScanTestOrigin(JNIEnv* env,
+                                const jni_zero::JavaRef<jstring>& origin) {
+diff --git a/wolvic/browser/wolvic_contents.cc b/wolvic/browser/wolvic_contents.cc
+index 4465138602..1e15895aca 100644
+--- a/wolvic/browser/wolvic_contents.cc
++++ b/wolvic/browser/wolvic_contents.cc
+@@ -14,6 +14,7 @@
+ #include "content/public/browser/page.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
++#include "base/containers/flat_set.h"
+ #include "base/no_destructor.h"
+ #include "url/gurl.h"
+ #include "url/url_constants.h"
+@@ -21,6 +22,7 @@
+ #include "url/origin.h"
+ #include "third_party/skia/include/core/SkColor.h"
+ #include "third_party/blink/public/common/manifest/manifest_util.h"
++#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+ #include "wolvic/browser/webapps/manifest_builder.h"
+ #include "wolvic/browser/wolvic_web_contents_delegate.h"
+ #include "wolvic/wolvic_browser_context.h"
+@@ -51,6 +53,18 @@ class WolvicContentsUserData : public base::SupportsUserData::Data {
+   raw_ptr<WolvicContents> contents_;
+ };
+ 
++namespace {
++
++bool g_do_not_track = false;
++
++// Every page there is, to tell of a change.
++base::flat_set<WolvicContents*>& AllContents() {
++  static base::NoDestructor<base::flat_set<WolvicContents*>> all;
++  return *all;
++}
++
++}  // namespace
++
+ // static
+ WolvicContents* WolvicContents::FromWebContents(WebContents* web_contents) {
+   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+@@ -67,9 +81,37 @@ WolvicContents::WolvicContents(
+ void
+ WolvicContents::Init() {
+   web_contents_->SetUserData(kWolvicContentsUserDataKey, std::make_unique<WolvicContentsUserData>(this));
++  AllContents().insert(this);
++  ApplyDoNotTrack();
++}
++
++// static
++void WolvicContents::SetDoNotTrack(bool on) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  if (g_do_not_track == on) {
++    return;
++  }
++  g_do_not_track = on;
++  for (WolvicContents* contents : AllContents()) {
++    contents->ApplyDoNotTrack();
++  }
++}
++
++// static
++bool WolvicContents::DoNotTrack() {
++  return g_do_not_track;
++}
++
++void WolvicContents::ApplyDoNotTrack() {
++  blink::RendererPreferences* prefs = web_contents_->GetMutableRendererPrefs();
++  if (prefs->enable_do_not_track != g_do_not_track) {
++    prefs->enable_do_not_track = g_do_not_track;
++    web_contents_->SyncRendererPrefs();
++  }
+ }
+ 
+ WolvicContents::~WolvicContents() {
++  AllContents().erase(this);
+   web_contents_->RemoveUserData(kWolvicContentsUserDataKey);
+   WebContentsObserver::Observe(nullptr);
+ }
+diff --git a/wolvic/browser/wolvic_contents.h b/wolvic/browser/wolvic_contents.h
+index 091c6639a7..72b49338a6 100644
+--- a/wolvic/browser/wolvic_contents.h
++++ b/wolvic/browser/wolvic_contents.h
+@@ -22,6 +22,11 @@ class WolvicContents : public content::WebContentsObserver {
+   // BitBrowser: where the home page's door leads (the app's setting).
+   static void SetDoorAddress(const GURL& door);
+ 
++  // BitBrowser (chromium 0054): the visitor's Do Not Track switch, for every
++  // open page and each one after. Sites get "DNT: 1", and scripts can read it.
++  static void SetDoNotTrack(bool on);
++  static bool DoNotTrack();
++
+   WolvicContents(std::unique_ptr<content::WebContents> web_contents);
+   void Init();
+ 
+@@ -38,6 +43,8 @@ class WolvicContents : public content::WebContentsObserver {
+   void SetDelegate(std::unique_ptr<WolvicWebContentsDelegate>);
+ 
+  private:
++  void ApplyDoNotTrack();
++
+   // BitBrowser (chromium 0026): the page's background is dark until it paints.
+   bool dark_until_paint_ = false;
+   // Called once the installable data has been fetched.
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 08e6d4a73c..b3aae81a16 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -254,6 +254,15 @@ public class Tab {
+         TabJni.get().setMeterOn(on);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0054): whether sites are asked not to track the visitor, by the "DNT"
++     * header and navigator.doNotTrack. Open pages learn of a change; their workers when they next
++     * start.
++     */
++    public static void setDoNotTrack(boolean on) {
++        TabJni.get().setDoNotTrack(on);
++    }
++
+     /**
+      * BitBrowser (chromium 0031): a trial build's stand-in BitLogin (an https origin on the test
+      * runner, never live), whose /headset/ and /connect/ pages may scan too. Set only by a debug
+@@ -371,6 +380,7 @@ public class Tab {
+         void setSignInSites(String[] origins);
+         void setDoorAddress(String door);
+         void setMeterOn(boolean on);
++        void setDoNotTrack(boolean on);
+         void setScanTestOrigin(String origin);
+         void nswpDoorDeclined(WebContents webContents);
+         void nswpScanResult(WebContents webContents, String text);
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index 7e768e2472..23ee45f9c9 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -22,12 +22,14 @@
+ #include "media/mojo/mojom/media_drm_storage.mojom.h"
+ #include "services/network/public/mojom/network_context.mojom.h"
+ #include "third_party/blink/public/common/associated_interfaces/associated_interface_registry.h"
++#include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
+ #include "wolvic/browser/dialogs/http_auth_manager.h"
+ #include "wolvic/browser/service_tab_launcher.h"
+ #include "wolvic/browser/session_settings.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/wolvic_browser_interface_binders.h"
++#include "wolvic/browser/wolvic_contents.h"
+ #include "wolvic/wolvic_browser_context.h"
+ #include "wolvic/wolvic_content_main_delegate.h"
+ #include "wolvic/wolvic_main_parts.h"
+@@ -133,6 +135,12 @@ WolvicContentBrowserClient::GetGeneratedCodeCacheSettings(
+                                              context->GetPath());
+ }
+ 
++void WolvicContentBrowserClient::UpdateRendererPreferencesForWorker(
++    content::BrowserContext* browser_context,
++    blink::RendererPreferences* out_prefs) {
++  out_prefs->enable_do_not_track = WolvicContents::DoNotTrack();
++}
++
+ // static
+ WolvicContentBrowserClient* WolvicContentBrowserClient::Get() {
+   return g_instance;
+diff --git a/wolvic/wolvic_content_browser_client.h b/wolvic/wolvic_content_browser_client.h
+index 3025e28b7d..28b160e215 100644
+--- a/wolvic/wolvic_content_browser_client.h
++++ b/wolvic/wolvic_content_browser_client.h
+@@ -52,6 +52,10 @@ class WolvicContentBrowserClient : public content::ContentBrowserClient {
+   // between visits, except in private windows.
+   content::GeneratedCodeCacheSettings GetGeneratedCodeCacheSettings(
+       content::BrowserContext* context) override;
++  // BitBrowser (chromium 0054): Do Not Track, for service and shared workers.
++  void UpdateRendererPreferencesForWorker(
++      content::BrowserContext* browser_context,
++      blink::RendererPreferences* out_prefs) override;
+   std::unique_ptr<content::BrowserMainParts> CreateBrowserMainParts(
+       bool is_integration_test) override;
+   std::unique_ptr<content::DevToolsManagerDelegate>
+-- 
+2.43.0
+

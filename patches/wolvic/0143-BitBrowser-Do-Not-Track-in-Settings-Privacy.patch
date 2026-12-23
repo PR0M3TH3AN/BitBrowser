@@ -1,0 +1,108 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:57:35 -0500
+Subject: [PATCH] BitBrowser: Do Not Track in Settings, Privacy
+
+Sites are asked not to track the visitor (chromium 0054), and BitBrowser's own
+reports stop while it is on.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/browser/api/impl/SessionImpl.java  |  9 +++++++++
+ .../com/igalia/wolvic/ui/widgets/BitMenuView.java    | 12 +++++++++---
+ .../com/igalia/wolvic/utils/BitBrowserReports.java   |  6 +++---
+ 3 files changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 7bb6968..41ff096 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -111,6 +111,9 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+                 () -> com.igalia.wolvic.utils.BitBrowserQrScan.cancel("the page went away"));
+         final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
+         sDoorListener = (prefs, changed) -> {
++            if (com.igalia.wolvic.utils.BitBrowserReports.PREF_DO_NOT_TRACK.equals(changed)) {
++                tellEngineOfDoNotTrack(app);
++            }
+             if (key.equals(changed)) {
+                 org.chromium.wolvic.Tab.setDoorAddress(
+                         com.igalia.wolvic.browser.SettingsStore.getInstance(app).getBitBrowserDoor());
+@@ -120,6 +123,11 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+                 .registerOnSharedPreferenceChangeListener(sDoorListener);
+     }
+ 
++    // BitBrowser (wolvic 0143): the visitor's Do Not Track switch, which sites are told of.
++    private static void tellEngineOfDoNotTrack(android.content.Context app) {
++        org.chromium.wolvic.Tab.setDoNotTrack(com.igalia.wolvic.utils.BitBrowserReports.isDoNotTrack(app));
++    }
++
+     private static void tellEngineThePlace() {
+         org.chromium.wolvic.Tab.setPlace(
+                 com.igalia.wolvic.browser.BitBrowserPlace.origins().toArray(new String[0]));
+@@ -134,6 +142,7 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         public void onReady() {
+             assert mTab == null;
+             tellEngineWhereTheDoorLeads(mRuntime.getContainerView().getContext());
++            tellEngineOfDoNotTrack(mRuntime.getContainerView().getContext());
+             // BitBrowser (wolvic 0055): pages are offered window.nswp.meter, the kit meter's
+             // summary of each visit, only while the test log is on. Told as each tab is made;
+             // renderers started after a change see it.
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 4623fda..b100fa3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1541,11 +1541,17 @@ final class BitMenuView extends LinearLayout {
+                 setting(bb_shield,"Privacy settings","Review permissions and clear browsing data",SettingViewType.PRIVACY);
+                 setting(bb_tabs,"Pop-ups","Site exceptions",SettingViewType.POPUP_EXCEPTIONS);
+                 setting(bb_headset,"WebXR","Site exceptions",SettingViewType.WEBXR_EXCEPTIONS);
++                boolean ask=BitBrowserReports.isDoNotTrack(activity);
++                item(bb_eye,"Do Not Track",ask?"On. Sites are asked, and may ignore it"
++                        :"Off. Ask sites not to track you. They may ignore it",()->{
++                    BitBrowserReports.setDoNotTrack(activity,!ask);
++                    select(Page.SETTINGS,1);
++                });
+                 if(BitBrowserReports.OPEN) {
+-                    boolean share=BitBrowserReports.isOn(activity), asked=BitBrowserReports.isDoNotTrack(activity);
++                    boolean share=BitBrowserReports.isOn(activity);
+                     item(bb_info,"Share speed and crash reports",BitBrowserReports.state(activity)
+-                            +(asked?"":". Never your name, account or a page's address"),()->{
+-                        if(!asked) BitBrowserReports.setOn(activity,!share);
++                            +(ask?"":". Never your name, account or a page's address"),()->{
++                        if(!ask) BitBrowserReports.setOn(activity,!share);
+                         select(Page.SETTINGS,1);
+                     });
+                     // The second sentence is BitPulse's own, word for word.
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+index 298964c..f467002 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -26,7 +26,7 @@ import java.util.concurrent.Executors;
+  * where the switch is, and then only from the next start on, so there is time to turn it off.
+  *
+  * While Do Not Track or Global Privacy Control is on nothing goes, whatever the switch says.
+- * BitBrowser has no such setting yet: one that is added tells {@link #setDoNotTrack}.
++ * The visitor's Do Not Track switch (Settings, Privacy) is kept here; the engine tells sites of it.
+  */
+ public final class BitBrowserReports {
+     /** Off until BitBlocks takes the reports: no switch, no notice, and nothing goes. */
+@@ -40,7 +40,7 @@ public final class BitBrowserReports {
+             + "stopped. It says which of our own worlds you were in, never any other address, and never who you are. "
+             + "Turn it off in Settings, Privacy.";
+     private static final String PREF_ON = "bitbrowser_share_reports";
+-    private static final String PREF_DO_NOT_TRACK = "bitbrowser_do_not_track";
++    public static final String PREF_DO_NOT_TRACK = "bitbrowser_do_not_track";
+     private static final String PREF_TOLD = "bitbrowser_share_reports_told";
+     private static final String PREF_SINCE = "bitbrowser_share_reports_since";
+     private static final int NOTICE_ID = 9140, NOTICE_MS = 20_000;
+@@ -69,7 +69,7 @@ public final class BitBrowserReports {
+     }
+ 
+     /** On: nothing goes and nothing waits to go. Off again: the switch counts, for what happens from now on. */
+-    static void setDoNotTrack(@NonNull Context aContext, boolean aOn) {
++    public static void setDoNotTrack(@NonNull Context aContext, boolean aOn) {
+         prefs(aContext).edit().putBoolean(PREF_DO_NOT_TRACK, aOn)
+                 .putLong(PREF_SINCE, System.currentTimeMillis()).apply();
+         if (aOn) {
+-- 
+2.43.0
+
