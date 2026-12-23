@@ -4,7 +4,8 @@
 
 2026-12-22-hands wouldn't open on the owner's Quest 3S: it crashed at the start. Its replacement,
 2026-12-22-handsback, opened. The two builds have the same source except for wolvic 0133, which compiled the headset
-shell and the KTX picture libraries at `-O2` instead of `-O0`.
+shell at `-O2` instead of `-O0`. It was meant for the KTX picture libraries too, but they set `-O0` themselves: their
+code is the same, byte for byte, in both builds.
 
 That makes `-O2` very probably the trigger. It isn't proven: each build was reported once, and the failing line isn't
 known yet. `-O2` can also bring out a mistake in our code that was there all along. 0133 is out of the patch set until
