@@ -1,0 +1,1013 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 22:58:13 -0500
+Subject: [PATCH] BitBrowser: no black beside a world while attaching or
+ dictating
+
+Attaching a file and dictating start heavy work, which can hold a running world
+up. Its last picture then stays where it was drawn for, and a turned head looked
+past its edge into black. While one of our panels is over a world, the picture
+now has a wide, soft copy of itself behind it with its edges drawn out.
+
+The heavy work goes behind whatever draws: the speech model, the list of files
+and the small pictures are read at low priority, one small picture at a time,
+and a video is opened for its length only after the list is there.
+
+Last crash in the menu keeps a line for each of the last boxes: how long the
+heavy parts took, and how often the picture stopped, a world was held or nothing
+was shown. No file names, no words; on the headset only.
+
+Not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   9 +
+ .../wolvic/speech/VoskSpeechRecognizer.java   |   5 +
+ .../wolvic/ui/adapters/FileGallery.java       |  16 +-
+ .../wolvic/ui/adapters/GalleryPreviews.java   |   9 +-
+ .../ui/widgets/WidgetManagerDelegate.java     |   2 +
+ .../ui/widgets/dialogs/VoiceSearchWidget.java |   2 +
+ .../ui/widgets/prompts/FilePromptWidget.java  |  29 +++-
+ .../com/igalia/wolvic/utils/BoxNotes.java     | 160 ++++++++++++++++++
+ .../com/igalia/wolvic/utils/LastCrash.java    |   8 +-
+ app/src/main/cpp/BoxWatch.h                   |  65 +++++++
+ app/src/main/cpp/BrowserWorld.cpp             |  31 ++++
+ app/src/main/cpp/BrowserWorld.h               |   3 +
+ app/src/main/cpp/DeviceDelegate.h             |   4 +
+ app/src/main/cpp/ExternalBlitter.cpp          |  65 +++++++
+ app/src/main/cpp/ExternalBlitter.h            |   2 +
+ app/src/main/cpp/Surround.h                   |  34 ++++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |  59 ++++++-
+ app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   2 +
+ .../com/igalia/wolvic/utils/BoxNotesTest.java |  30 ++++
+ 19 files changed, 520 insertions(+), 15 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+ create mode 100644 app/src/main/cpp/BoxWatch.h
+ create mode 100644 app/src/main/cpp/Surround.h
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 9eb3696..8676cd0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2815,6 +2815,14 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+     }
+ 
++    @Override
++    public void watchBox(boolean aOpen, @Nullable java.util.function.Consumer<int[]> aCounts) {
++        queueRunnable(() -> {
++            int[] counts = watchBoxNative(aOpen);
++            if (aCounts != null) aCounts.accept(counts);
++        });
++    }
++
+     // Called from native when the visitor presses the Menu button while the panel is up.
+     @Keep
+     @SuppressWarnings("unused")
+@@ -3368,6 +3376,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void setCylinderDensityNative(float aDensity);
+     private native void setWebXRIntersitialStateNative(@WebXRInterstitialState int aState);
+     private native void setImmersivePanelNative(int aHandle);
++    private native int[] watchBoxNative(boolean aOpen);
+     private native void setIsServo(boolean aIsServo);
+     private native void setPointerModeNative(@PointerMode int aMode);
+     private native void setHandTrackingEnabledNative(boolean value);
+diff --git a/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java b/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
+index 5b3cc0c..1cdc1e8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
++++ b/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
+@@ -14,6 +14,7 @@ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ import androidx.core.content.ContextCompat;
+ 
++import com.igalia.wolvic.utils.BoxNotes;
+ import com.igalia.wolvic.utils.SystemUtils;
+ 
+ import org.json.JSONException;
+@@ -94,6 +95,8 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+         mStopRecognition.set(false);
+ 
+         mExecutor.execute(() -> {
++            // BitBrowser: reading the model in takes a second or more of a core, over a running world.
++            BoxNotes.outOfTheWay();
+             if (!mModelManager.isModelDownloaded(settings.locale)) {
+                 mMainHandler.post(() -> {
+                     mIsActive = false;
+@@ -114,8 +117,10 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+                     return;
+                 }
+ 
++                final long since = android.os.SystemClock.uptimeMillis();
+                 mModel = new Model(modelPath);
+                 mRecognizer = new Recognizer(mModel, (float) SAMPLE_RATE);
++                BoxNotes.took("Speech model", since);
+ 
+                 int bufferSize = AudioRecord.getMinBufferSize(SAMPLE_RATE, CHANNEL_CONFIG, AUDIO_FORMAT);
+                 if (bufferSize == AudioRecord.ERROR || bufferSize == AudioRecord.ERROR_BAD_VALUE) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+index af2fe25..4d8d896 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+@@ -161,6 +161,11 @@ public final class FileGallery extends LinearLayout {
+         update();
+     }
+ 
++    /** The videos' lengths have been read: say them where a tile is already there. */
++    public void lengthsKnown() {
++        for (int i = 0; i < grid.getChildCount(); i++) ((Tile) grid.getChildAt(i)).describe();
++    }
++
+     private void update() {
+         int count = files.selectedCount();
+         title.setText(multiple ? "Choose files" : "Choose a file");
+@@ -231,9 +236,7 @@ public final class FileGallery extends LinearLayout {
+                 big = large;
+                 frame.getLayoutParams().height = dp(this, big ? 268 : 175);
+                 name.setText(item.getFilename());
+-                String date = item.getDateMs() <= 0 ? "" :
+-                        new SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(new Date(item.getDateMs())) + "   ·   ";
+-                detail.setText(date + item.getSizeString(getContext()));
++                describe();
+                 image.setScaleType(ImageView.ScaleType.CENTER);
+                 previews.load(image, item, big);
+                 image.setImageDrawable(glyph(this, R.drawable.bb_file, SOFT));
+@@ -241,6 +244,13 @@ public final class FileGallery extends LinearLayout {
+             mark(chosen);
+         }
+ 
++        void describe() {
++            if (item == null) return;
++            String date = item.getDateMs() <= 0 ? "" :
++                    new SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(new Date(item.getDateMs())) + "   ·   ";
++            detail.setText(date + item.getSizeString(getContext()));
++        }
++
+         void mark(boolean chosen) {
+             check.setVisibility(chosen ? VISIBLE : GONE);
+             name.setTextColor(chosen ? ICE : TEXT);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/GalleryPreviews.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/GalleryPreviews.java
+index a81781f..3c03379 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/GalleryPreviews.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/GalleryPreviews.java
+@@ -13,6 +13,8 @@ import android.os.Looper;
+ import android.util.Size;
+ import android.widget.ImageView;
+ 
++import com.igalia.wolvic.utils.BoxNotes;
++
+ import java.io.File;
+ import java.io.IOException;
+ import java.util.HashMap;
+@@ -21,9 +23,9 @@ import java.util.concurrent.LinkedBlockingQueue;
+ import java.util.concurrent.ThreadPoolExecutor;
+ import java.util.concurrent.TimeUnit;
+ 
+-/** Only visible tiles own previews. Never persist a copy or log the selected path. */
++/** One at a time and out of the way of what draws. Only visible tiles own previews. Never persist a copy or log the selected path. */
+ final class GalleryPreviews {
+-    private final ThreadPoolExecutor workers = new ThreadPoolExecutor(2, 2, 10, TimeUnit.SECONDS,
++    private final ThreadPoolExecutor workers = new ThreadPoolExecutor(1, 1, 10, TimeUnit.SECONDS,
+             new LinkedBlockingQueue<>());
+     private final Map<ImageView, Request> pending = new HashMap<>();
+     private final Handler main = new Handler(Looper.getMainLooper());
+@@ -71,12 +73,15 @@ final class GalleryPreviews {
+ 
+         @Override public void run() {
+             if (signal.isCanceled()) return;
++            BoxNotes.outOfTheWay();
++            final long since = android.os.SystemClock.uptimeMillis();
+             Bitmap result = null;
+             try {
+                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) result = decode();
+             } catch (IOException | RuntimeException ignored) {
+                 // Unreadable, unsupported, removed, cancelled or permission revoked. Keep the file icon.
+             }
++            BoxNotes.took("Small pictures", since);
+             Bitmap bitmap = result;
+             if (!signal.isCanceled()) main.post(() -> {
+                 if (pending.get(view) != this) return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 6abb09e..aed7419 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -150,6 +150,8 @@ public interface WidgetManagerDelegate {
+     }
+     // BitBrowser: tells the native side which widget is the panel (0 for none).
+     void setImmersivePanel(int aHandle);
++    /** BitBrowser: counts what the view does while a box is open; the counts come on the render thread. */
++    default void watchBox(boolean aOpen, @Nullable java.util.function.Consumer<int[]> aCounts) {}
+     // BitBrowser: a page asked for a door (window.nswp.navigate). Shows the
+     // browser's own Airlock over the running session; false if not in VR.
+     boolean showAirlock(@NonNull com.igalia.wolvic.browser.api.NswpDoor aDoor);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
+index 48c289f..e92ef6a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/VoiceSearchWidget.java
+@@ -463,6 +463,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+             super.show(aShowFlags);
+         }
+         com.igalia.wolvic.utils.LastCrash.step("listening box opened");
++        com.igalia.wolvic.utils.BoxNotes.opened(this, "Dictation", mWidgetManager);
+ 
+         ensurePermissionsAndStartVoiceSearch();
+     }
+@@ -477,6 +478,7 @@ public class VoiceSearchWidget extends UIDialog implements Application.ActivityL
+     public void hide(@HideFlags int aHideFlags) {
+         removeCallbacks(mCloseQuietly);
+         super.hide(aHideFlags);
++        com.igalia.wolvic.utils.BoxNotes.closed(this, getContext(), mWidgetManager);
+         stopVoiceSearch();
+         setState(mInitialState);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index 08f467b..7f37472 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -15,6 +15,7 @@ import com.igalia.wolvic.downloads.DownloadsManager;
+ import com.igalia.wolvic.ui.adapters.FileGallery;
+ import com.igalia.wolvic.ui.adapters.FileUploadItem;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
++import com.igalia.wolvic.utils.BoxNotes;
+ 
+ import java.io.File;
+ import java.util.ArrayList;
+@@ -104,6 +105,7 @@ public class FilePromptWidget extends PromptWidget {
+     @Override public void show(@ShowFlags int flags, boolean addLast) {
+         if (closed) return;
+         super.show(flags, addLast);
++        BoxNotes.opened(this, "Attachments", mWidgetManager);
+         askForMediaOnce();
+         refresh();
+     }
+@@ -115,6 +117,8 @@ public class FilePromptWidget extends PromptWidget {
+         int revision = ++generation;
+         catalog.execute(() -> {
+             if (revision != generation) return;
++            BoxNotes.outOfTheWay();
++            final long since = android.os.SystemClock.uptimeMillis();
+             List<FileUploadItem> items = new ArrayList<>();
+             try {
+                 items.addAll(getFileItemsFromMedia());
+@@ -128,9 +132,23 @@ public class FilePromptWidget extends PromptWidget {
+                 // Downloads may be unavailable while the headset is changing permissions.
+             }
+             items.sort((a, b) -> Long.compare(b.getDateMs(), a.getDateMs()));
++            BoxNotes.took("List of files", since);
+             ui.post(() -> {
+                 if (!closed && revision == generation) gallery.setFiles(items, mMimeTypes, mMultiple);
+             });
++            // Last, and one by one: a video that Android has no length for has to be opened for it.
++            for (FileUploadItem item : items) {
++                if (revision != generation) return;
++                if (item.getDurationMs() > 0 || !item.getMimeType().startsWith("video/")
++                        || !"file".equals(item.getUri().getScheme())) continue;
++                final long began = android.os.SystemClock.uptimeMillis();
++                final long length = videoLength(new File(item.getUri().getPath()));
++                BoxNotes.took("Videos' lengths", began);
++                ui.post(() -> {
++                    item.withDuration(length);
++                    if (!closed && revision == generation) gallery.lengthsKnown();
++                });
++            }
+         });
+     }
+ 
+@@ -199,12 +217,7 @@ public class FilePromptWidget extends PromptWidget {
+                 break;
+             }
+             String mime = mimeFor(f);
+-            FileUploadItem item = new FileUploadItem(f.getName(), Uri.fromFile(f), mime, f.length())
+-                    .withDate(f.lastModified());
+-            if (mime.startsWith("video/")) {
+-                item.withDuration(videoLength(f));
+-            }
+-            items.add(item);
++            items.add(new FileUploadItem(f.getName(), Uri.fromFile(f), mime, f.length()).withDate(f.lastModified()));
+         }
+         return items;
+     }
+@@ -278,8 +291,7 @@ public class FilePromptWidget extends PromptWidget {
+                 FileUploadItem item = new FileUploadItem(name, Uri.fromFile(new File(path)), mime, c.getLong(3))
+                         .withDate(c.getLong(4) * 1000L);
+                 if (mime.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                    long ms = c.getLong(5);
+-                    item.withDuration(ms > 0 ? ms : videoLength(new File(path)));
++                    item.withDuration(c.getLong(5));
+                 }
+                 items.add(item);
+             }
+@@ -295,6 +307,7 @@ public class FilePromptWidget extends PromptWidget {
+         generation++;
+         gallery.close();
+         super.hide(aHideFlags);
++        BoxNotes.closed(this, getContext(), mWidgetManager);
+         if (mWidgetManager != null) {
+             mWidgetManager.removePermissionListener(mMediaListener);
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+new file mode 100644
+index 0000000..641594a
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+@@ -0,0 +1,160 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++import android.os.Process;
++import android.os.SystemClock;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.BuildConfig;
++import com.igalia.wolvic.ui.widgets.WidgetManagerDelegate;
++
++import java.io.File;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.text.SimpleDateFormat;
++import java.util.Date;
++import java.util.LinkedHashMap;
++import java.util.Locale;
++import java.util.Map;
++
++/**
++ * BitBrowser: what the view did while the attachment box or the listening box was open, one line a
++ * box, to read in the menu beside Last crash. On the headset only. Our own words and times: never a
++ * file's name, never a word that was said. Boxes are opened and closed on the main thread.
++ */
++public final class BoxNotes {
++    private static final String FILE = "last-boxes.txt";
++    private static final long TICK_MS = 100;
++    /**
++     * Low, but short of Android's own "background" (10), which can leave a thread only the
++     * headset's slowest cores: somebody is waiting for what these threads do.
++     */
++    private static final int OUT_OF_THE_WAY = Process.THREAD_PRIORITY_BACKGROUND - 1;
++
++    /** What the shell counted while a box was open; the order is BoxWatch.h's. */
++    static final int STOPS = 0, LONGEST_STOP = 1, UNSEEN = 2, HOLDS = 3, LONGEST_HOLD = 4, HELD = 5, COUNTS = 6;
++
++    private static final class Work {
++        int times;
++        long all, longest;
++    }
++
++    private static final Map<String, Work> sWork = new LinkedHashMap<>();
++    private static volatile Object sOwner;
++    private static String sName;
++    private static long sOpened, sTicked, sLongestGap;
++    private static Handler sTicks;
++
++    private BoxNotes() {}
++
++    /** For a thread that does a box's heavy work: whatever draws goes first. */
++    public static void outOfTheWay() {
++        try {
++            Process.setThreadPriority(OUT_OF_THE_WAY);
++        } catch (RuntimeException ignored) {
++            // It still works, only not as politely.
++        }
++    }
++
++    public static void opened(@NonNull Object aBox, @NonNull String aName, @Nullable WidgetManagerDelegate aShell) {
++        if (aShell == null) return;  // A box that went without saying so is forgotten for this one.
++        synchronized (sWork) {
++            sWork.clear();
++        }
++        sOwner = aBox;
++        sName = aName;
++        sOpened = sTicked = SystemClock.uptimeMillis();
++        sLongestGap = 0;
++        aShell.watchBox(true, null);
++        if (sTicks == null) sTicks = new Handler(Looper.getMainLooper());
++        sTicks.removeCallbacksAndMessages(null);
++        sTicks.postDelayed(BoxNotes::tick, TICK_MS);
++    }
++
++    private static void tick() {
++        if (sOwner == null) return;
++        gap();
++        sTicks.postDelayed(BoxNotes::tick, TICK_MS);
++    }
++
++    private static void gap() {
++        long now = SystemClock.uptimeMillis();
++        sLongestGap = Math.max(sLongestGap, now - sTicked - TICK_MS);
++        sTicked = now;
++    }
++
++    /** One piece of heavy work, by our own name for it. Any thread; nothing is kept with no box open. */
++    public static void took(@NonNull String aWork, long aSinceUptimeMs) {
++        if (sOwner == null) return;
++        long ms = SystemClock.uptimeMillis() - aSinceUptimeMs;
++        synchronized (sWork) {
++            Work work = sWork.computeIfAbsent(aWork, k -> new Work());
++            work.times++;
++            work.all += ms;
++            work.longest = Math.max(work.longest, ms);
++        }
++    }
++
++    public static void closed(@NonNull Object aBox, @NonNull Context aContext, @Nullable WidgetManagerDelegate aShell) {
++        if (sOwner != aBox) return;
++        gap();
++        sTicks.removeCallbacksAndMessages(null);
++        final String work = work();
++        final String name = sName;
++        final long open = SystemClock.uptimeMillis() - sOpened, gap = sLongestGap;
++        final String when = new SimpleDateFormat("d MMM HH:mm:ss", Locale.US).format(new Date());
++        final File file = new File(aContext.getFilesDir(), FILE);
++        sOwner = null;
++        if (aShell != null) {
++            aShell.watchBox(false, counts -> LastCrash.keepLine(file,
++                    line(when, BuildConfig.VERSION_NAME, name, open, work, gap, counts)));
++        }
++    }
++
++    private static String work() {
++        StringBuilder all = new StringBuilder();
++        synchronized (sWork) {
++            for (Map.Entry<String, Work> one : sWork.entrySet()) {
++                Work w = one.getValue();
++                all.append(" ").append(one.getKey()).append(" ").append(seconds(w.all));
++                if (w.times > 1) all.append(" (").append(w.times).append(", longest ").append(seconds(w.longest)).append(")");
++                all.append(".");
++            }
++        }
++        return all.toString();
++    }
++
++    static @NonNull String line(@NonNull String aWhen, @NonNull String aBuild, @NonNull String aName, long aOpenMs,
++                                @NonNull String aWork, long aGapMs, @Nullable int[] aCounts) {
++        String line = aWhen + "  " + aBuild + "  " + aName + ", open " + seconds(aOpenMs) + "." + aWork
++                + " Menus stood still at most " + seconds(aGapMs) + ".";
++        if (aCounts == null || aCounts.length != COUNTS) return line;
++        line += " Picture stopped " + times(aCounts[STOPS]) + ", longest " + seconds(aCounts[LONGEST_STOP]) + ".";
++        line += " Nothing shown: " + times(aCounts[UNSEEN]) + ".";
++        return line + (aCounts[HOLDS] < 0 ? " Not in a world."
++                : " World held " + times(aCounts[HOLDS]) + ", longest " + seconds(aCounts[LONGEST_HOLD])
++                + ", " + seconds(aCounts[HELD]) + " in all.");
++    }
++
++    private static String times(int aTimes) {
++        return aTimes == 1 ? "once" : aTimes + " times";
++    }
++
++    private static String seconds(long aMs) {
++        return String.format(Locale.US, "%.1f s", aMs / 1000.0);
++    }
++
++    static @NonNull String read(@NonNull Context aContext) {
++        File file = new File(aContext.getFilesDir(), FILE);
++        try {
++            return file.exists() ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
++        } catch (Exception ignored) {
++            return "";
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 3082b78..387ca45 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -45,7 +45,11 @@ public final class LastCrash {
+     public static void step(@NonNull String aStep) {
+         final File file = sSteps;
+         if (file == null) return;
+-        final String line = new SimpleDateFormat("d MMM HH:mm:ss.SSS", Locale.US).format(new Date()) + "  " + aStep;
++        keepLine(file, new SimpleDateFormat("d MMM HH:mm:ss.SSS", Locale.US).format(new Date()) + "  " + aStep);
++    }
++
++    /** Adds a line to a small file that keeps its latest few. */
++    static void keepLine(@NonNull File file, @NonNull String line) {
+         sWriter.execute(() -> {
+             try {
+                 String kept = file.exists() ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
+@@ -123,6 +127,8 @@ public final class LastCrash {
+         } catch (Exception ignored) {
+             // Only a note.
+         }
++        String boxes = BoxNotes.read(aContext);
++        if (!boxes.isEmpty()) found.add("Attachments and dictation, latest\n" + boxes);
+         return String.join("\n\n", found);
+     }
+ 
+diff --git a/app/src/main/cpp/BoxWatch.h b/app/src/main/cpp/BoxWatch.h
+new file mode 100644
+index 0000000..85eabf4
+--- /dev/null
++++ b/app/src/main/cpp/BoxWatch.h
+@@ -0,0 +1,65 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_BOXWATCH_H
++#define VRBROWSER_BOXWATCH_H
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++
++namespace crow {
++
++// BitBrowser: what the view does while one of our boxes is open (BoxNotes.java). Render thread only.
++class BoxWatch {
++public:
++  // Stops, the longest, rounds with nothing shown, holds, the longest, all of them. Times in ms.
++  // Holds are -1 if no world was running.
++  using Counts = std::array<int32_t, 6>;
++
++  void Start(int64_t aNowNs) {
++    *this = BoxWatch();
++    mOn = true;
++    mLastRound = aNowNs;
++  }
++  // A round has gone to the headset; not shown: with nothing in it, which is black.
++  void Round(int64_t aNowNs, bool aShown) {
++    if (!mOn) return;
++    const int64_t gap = aNowNs - mLastRound;
++    mLastRound = aNowNs;
++    if (gap > kStopNs) ++mStops;
++    mLongestStop = std::max(mLongestStop, gap);
++    if (!aShown) ++mUnseen;
++  }
++  // A world is running, and gave a new picture for this round or didn't.
++  void World(int64_t aNowNs, bool aPicture) {
++    if (!mOn) return;
++    if (!mWorld) mLastPicture = aNowNs;
++    mWorld = true;
++    if (aPicture) Picture(aNowNs);
++  }
++  Counts Stop(int64_t aNowNs) {
++    if (mWorld) Picture(aNowNs);  // One still held as the box closes counts up to here.
++    mOn = false;
++    return {mStops, Ms(mLongestStop), mUnseen, mWorld ? mHolds : -1, Ms(mLongestHold), Ms(mHeld)};
++  }
++
++private:
++  static constexpr int64_t kStopNs = 100000000;  // the shell's own rounds: seven refreshes missed
++  static constexpr int64_t kHoldNs = 250000000;  // as long as the shell waits for a world's picture
++  static int32_t Ms(int64_t aNs) { return (int32_t) std::min<int64_t>(aNs / 1000000, INT32_MAX); }
++  void Picture(int64_t aNowNs) {
++    const int64_t gap = aNowNs - mLastPicture;
++    mLastPicture = aNowNs;
++    if (gap < kHoldNs) return;
++    ++mHolds;
++    mHeld += gap;
++    mLongestHold = std::max(mLongestHold, gap);
++  }
++  bool mOn = false, mWorld = false;
++  int32_t mStops = 0, mUnseen = 0, mHolds = 0;
++  int64_t mLastRound = 0, mLongestStop = 0, mLastPicture = 0, mLongestHold = 0, mHeld = 0;
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_BOXWATCH_H
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index ecbb3e7..15c3cb3 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -12,6 +12,7 @@
+ #include "EngineSurfaceTexture.h"
+ #include "ExternalBlitter.h"
+ #include "BitBrowserPerf.h"
++#include "BoxWatch.h"
+ #include "PositionAge.h"
+ #include "CarryFrame.h"
+ #include "DoorTimer.h"
+@@ -241,6 +242,7 @@ struct BrowserWorld::State {
+   // opened, level and turned only by the head's yaw.
+   vrb::Matrix immersivePanelAnchor = vrb::Matrix::Identity();
+   void PlaceImmersiveControllers();
++  BoxWatch box;
+   double lastBatteryLevelUpdate = -1.0;
+   bool reorientRequested = false;
+   LockMode lockMode = LockMode::NO_LOCK;
+@@ -1513,6 +1515,7 @@ BrowserWorld::EndFrame() {
+   } else {
+     m.device->EndFrame();
+   }
++  m.box.Round(BitBrowserPerf::Now(), m.device->ShouldRender());
+   m.drawHandler = nullptr;
+ }
+ 
+@@ -2084,6 +2087,16 @@ BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
+   m.immersivePanelHandle = aHandle;
+ }
+ 
++void
++BrowserWorld::WatchBox() {
++  m.box.Start(BitBrowserPerf::Now());
++}
++
++BoxWatch::Counts
++BrowserWorld::BoxCounts() {
++  return m.box.Stop(BitBrowserPerf::Now());
++}
++
+ // BitBrowser: in a session the engine leaves the controller models at the
+ // origin (the page draws its own hands). While the panel is up they are moved
+ // to the hands' pointing poses, so the beam the visitor sees is the one used.
+@@ -2391,6 +2404,7 @@ BrowserWorld::TickImmersive() {
+   }
+   // DeviceDelegate::StartFrame() might have failed and then we should discard the frame.
+   aDiscardFrame = aDiscardFrame || !m.device->ShouldRender();
++  m.box.World(BitBrowserPerf::Now(), !aDiscardFrame && state == ExternalVR::VRState::Rendering);
+ 
+   // Pick one background on this thread, before installing either eye's
+   // draw handler. The same native interstitial still owns trusted panels.
+@@ -2484,6 +2498,11 @@ void
+ BrowserWorld::DrawImmersiveWithPanel(device::Eye aEye) {
+   ASSERT(m.device->ShouldRender());
+   const CameraPtr camera = aEye == device::Eye::Left ? m.leftCamera : m.rightCamera;
++  // Our boxes can hold the world up, and then the head turns past the edge of its last picture.
++  if (aEye == device::Eye::Left && m.device->BeginSurround()) {
++    m.blitter->DrawSurround();
++    m.device->EndSurround();
++  }
+   m.device->BindEye(aEye);
+   m.blitter->Draw(aEye);
+   VRB_GL_CHECK(glDepthMask(GL_FALSE));
+@@ -2834,6 +2853,18 @@ JNI_METHOD(void, setImmersivePanelNative)
+   crow::BrowserWorld::Instance().SetImmersivePanel(aHandle);
+ }
+ 
++JNI_METHOD(jintArray, watchBoxNative)
++(JNIEnv* aEnv, jobject, jboolean aOpen) {
++  if (aOpen) {
++    crow::BrowserWorld::Instance().WatchBox();
++    return nullptr;
++  }
++  const auto counts = crow::BrowserWorld::Instance().BoxCounts();
++  jintArray result = aEnv->NewIntArray((jsize) counts.size());
++  if (result) aEnv->SetIntArrayRegion(result, 0, (jsize) counts.size(), counts.data());
++  return result;
++}
++
+ JNI_METHOD(void, setIsServo)
+ (JNIEnv*, jobject, jboolean aIsServo) {
+   crow::BrowserWorld::Instance().SetIsServo(aIsServo);
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index 4637583..6582f6e 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -9,6 +9,7 @@
+ #include "vrb/Forward.h"
+ #include "vrb/MacroUtils.h"
+ 
++#include "BoxWatch.h"
+ #include "DeviceDelegate.h"
+ 
+ #include <jni.h>
+@@ -84,6 +85,8 @@ public:
+   void SetWebXRInterstitalState(const WebXRInterstialState aState);
+   // BitBrowser: the widget shown as a panel over a running session, or 0.
+   void SetImmersivePanel(const int32_t aHandle);
++  void WatchBox();
++  BoxWatch::Counts BoxCounts();
+   void SetIsServo(const bool aIsServo);
+   void SetPointerMode(crow::DeviceDelegate::PointerMode);
+   void SetHandTrackingEnabled(bool);
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index 5d8fed4..13598e8 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -103,6 +103,10 @@ public:
+   // BitBrowser, today's way: this round draws the page's new picture. The cameras and the picture
+   // go where it was drawn for. After StartFrame, and after the newest position has gone out.
+   virtual void PlaceForPagePicture() {}
++  // BitBrowser: what lies beyond this round's picture (Surround.h), drawn between the two, before
++  // either eye. False: there is none, and nothing to end.
++  virtual bool BeginSurround() { return false; }
++  virtual void EndSurround() {}
+   virtual void EndFrame(const FrameEndMode aMode = FrameEndMode::APPLY) = 0;
+   virtual bool IsInGazeMode() const { return false; };
+   virtual int32_t GazeModeIndex() const { return -1; };
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index d46d714..57b29a7 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "ExternalBlitter.h"
+ #include "EngineSurfaceTexture.h"
++#include "Surround.h"
+ #include "vrb/ConcreteClass.h"
+ #include "vrb/private/ResourceGLState.h"
+ #include "vrb/gl.h"
+@@ -87,6 +88,9 @@ struct ExternalBlitter::State : public vrb::ResourceGL::State {
+   GLint aPosition;
+   GLint aUV;
+   GLint uTexture0;
++  GLuint surroundShader = 0;  // Surround.h
++  GLuint surroundProgram = 0;
++  GLint surroundPosition = 0, surroundUV = 0, surroundTexture = 0, surroundInside = 0;
+   device::EyeRect eyes[device::EyeCount];
+   EngineSurfaceTexturePtr surface;
+   GLfloat leftUV[8];
+@@ -320,6 +324,42 @@ ExternalBlitter::Draw(const device::Eye aEye) {
+   }
+ }
+ 
++void
++ExternalBlitter::DrawSurround() {
++  if (!m.surroundProgram || !m.surface) {
++    // Black, as it would be without one.
++    VRB_GL_CHECK(glClearColor(0, 0, 0, 1));
++    VRB_GL_CHECK(glClear(GL_COLOR_BUFFER_BIT));
++    return;
++  }
++  const GLboolean enabled = glIsEnabled(GL_DEPTH_TEST);
++  if (enabled) {
++    VRB_GL_CHECK(glDisable(GL_DEPTH_TEST));
++  }
++  VRB_GL_CHECK(glUseProgram(m.surroundProgram));
++  VRB_GL_CHECK(glActiveTexture(GL_TEXTURE0));
++  VRB_GL_CHECK(glBindTexture(GL_TEXTURE_EXTERNAL_OES, m.surface->GetTextureName()));
++  VRB_GL_CHECK(glUniform1i(m.surroundTexture, 0));
++  for (int eye = 0; eye < 2; ++eye) {
++    const GLfloat* own = eye == 0 ? m.leftUV : m.rightUV;
++    GLfloat left = own[0], right = own[4], top = own[1], bottom = own[3];
++    const GLfloat inX = (right - left) * Surround::kInset, inY = (bottom - top) * Surround::kInset;
++    VRB_GL_CHECK(glUniform4f(m.surroundInside, left + inX, top + inY, right - inX, bottom - inY));
++    Surround::Spread(left, right);
++    Surround::Spread(top, bottom);
++    const GLfloat uv[8] = {left, top, left, bottom, right, top, right, bottom};
++    VRB_GL_CHECK(glViewport(eye * Surround::kSize, 0, Surround::kSize, Surround::kSize));
++    VRB_GL_CHECK(glVertexAttribPointer((GLuint) m.surroundPosition, 3, GL_FLOAT, GL_FALSE, 0, sVerticies));
++    VRB_GL_CHECK(glEnableVertexAttribArray((GLuint) m.surroundPosition));
++    VRB_GL_CHECK(glVertexAttribPointer((GLuint) m.surroundUV, 2, GL_FLOAT, GL_FALSE, 0, uv));
++    VRB_GL_CHECK(glEnableVertexAttribArray((GLuint) m.surroundUV));
++    VRB_GL_CHECK(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
++  }
++  if (enabled) {
++    VRB_GL_CHECK(glEnable(GL_DEPTH_TEST));
++  }
++}
++
+ void
+ ExternalBlitter::EndFrame() {
+   if (m.surface) {
+@@ -408,10 +448,35 @@ ExternalBlitter::InitializeGL() {
+     m.aUV = vrb::GetAttributeLocation(m.program, "a_uv");
+     m.uTexture0 = vrb::GetUniformLocation(m.program, "u_texture0");
+   }
++  // The same copy, except that a place outside the picture shows its nearest edge.
++  const std::string read = "texture2D(u_texture0, v_uv)";
++  const size_t at = fragment.find(read);
++  if (m.vertexShader && at != std::string::npos) {
++    fragment.replace(at, read.size(), "texture2D(u_texture0, clamp(v_uv, u_inside.xy, u_inside.zw))");
++    fragment.insert(fragment.find("varying vec2 v_uv;"), "uniform vec4 u_inside;\n");
++    m.surroundShader = vrb::LoadShader(GL_FRAGMENT_SHADER, fragment.c_str());
++    if (m.surroundShader) {
++      m.surroundProgram = vrb::CreateProgram(m.vertexShader, m.surroundShader);
++    }
++  }
++  if (m.surroundProgram) {
++    m.surroundPosition = vrb::GetAttributeLocation(m.surroundProgram, "a_position");
++    m.surroundUV = vrb::GetAttributeLocation(m.surroundProgram, "a_uv");
++    m.surroundTexture = vrb::GetUniformLocation(m.surroundProgram, "u_texture0");
++    m.surroundInside = vrb::GetUniformLocation(m.surroundProgram, "u_inside");
++  }
+ }
+ 
+ void
+ ExternalBlitter::ShutdownGL() {
++  if (m.surroundProgram) {
++    VRB_GL_CHECK(glDeleteProgram(m.surroundProgram));
++    m.surroundProgram = 0;
++  }
++  if (m.surroundShader) {
++    VRB_GL_CHECK(glDeleteShader(m.surroundShader));
++    m.surroundShader = 0;
++  }
+   if (m.program) {
+     VRB_GL_CHECK(glDeleteProgram(m.program));
+     m.program = 0;
+diff --git a/app/src/main/cpp/ExternalBlitter.h b/app/src/main/cpp/ExternalBlitter.h
+index 6797872..cc961db 100644
+--- a/app/src/main/cpp/ExternalBlitter.h
++++ b/app/src/main/cpp/ExternalBlitter.h
+@@ -24,6 +24,8 @@ public:
+   bool StartFrame(const int32_t aSurfaceHandle, const device::EyeRect& aLeftEye, const device::EyeRect& aRightEye, bool aRequireFresh = false);
+   uint64_t PictureNumber();
+   void Draw(const device::Eye aEye);
++  // BitBrowser: both eyes, side by side, as Surround.h says.
++  void DrawSurround();
+   void EndFrame();
+   void StopPresenting();
+   void CancelFrame(const int32_t aSurfaceHandle);
+diff --git a/app/src/main/cpp/Surround.h b/app/src/main/cpp/Surround.h
+new file mode 100644
+index 0000000..74e2989
+--- /dev/null
++++ b/app/src/main/cpp/Surround.h
+@@ -0,0 +1,34 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_SURROUND_H
++#define VRBROWSER_SURROUND_H
++
++#include <cmath>
++
++namespace crow {
++
++// BitBrowser: what lies beyond a world's picture that is held in place while the head turns. The
++// picture again, small and soft, kSpread times as wide and high, its edges drawn out.
++struct Surround {
++  static constexpr float kSpread = 6.0f;
++  static constexpr int kSize = 128;     // for each eye: the picture itself is about 21 of them across
++  static constexpr float kInset = 0.02f;  // of the picture, so an edge has no line of its own
++
++  // The two ends of the wider view, as angles, for the picture's own two.
++  static void Widen(float& aLow, float& aHigh) {
++    const float low = std::tan(aLow), high = std::tan(aHigh);
++    const float middle = (low + high) / 2, half = (high - low) / 2 * kSpread;
++    aLow = std::atan(middle - half);
++    aHigh = std::atan(middle + half);
++  }
++  // The same for the place in the picture that each end of the drawing shows.
++  static void Spread(float& aFrom, float& aTo) {
++    const float middle = (aFrom + aTo) / 2, half = (aTo - aFrom) / 2 * kSpread;
++    aFrom = middle - half;
++    aTo = middle + half;
++  }
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_SURROUND_H
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 918fc37..e17de04 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "OverlapFrames.h"
+ #include "PositionAge.h"
++#include "Surround.h"
+ #include "WakeStamps.h"
+ #include "DeviceDelegateOpenXR.h"
+ #include "BitBrowserPerf.h"
+@@ -142,6 +143,9 @@ struct DeviceDelegateOpenXR::State {
+   vrb::Matrix newestHead = vrb::Matrix::Identity();
+   bool pagePicture = false;    // this round draws the page's new picture
+   bool drew = false;           // this round draws a picture of any kind
++  OpenXRSwapChainPtr surround;  // Surround.h; made when the first box opens over a world
++  bool surroundDrawn = false;  // this round draws it
++  bool surrounded = false;     // the last picture drawn has it, and so when it is shown again
+   Placed drawnFor;             // of the last picture drawn, which is shown again if none comes
+   XrTime roundTime = 0;
+   XrDuration roundPeriod = 0;
+@@ -1048,6 +1052,7 @@ struct DeviceDelegateOpenXR::State {
+   void Shutdown() {
+     // Release swapChains before destroying the instance. Note that layers are backed by swapchains.
+     eyeSwapChains.clear();
++    surround.reset();
+     uiLayers.clear();
+     cubeLayer.reset();
+     equirectLayer.reset();
+@@ -1158,6 +1163,7 @@ DeviceDelegateOpenXR::SetRenderMode(const device::RenderMode aMode) {
+   m.page.views.clear();
+   m.pageTook = false;
+   m.drawnFor.views.clear();
++  m.surrounded = m.surroundDrawn = false;
+   vrb::RenderContextPtr render = m.context.lock();
+   for (OpenXRSwapChainPtr& eyeSwapchain: m.eyeSwapChains) {
+     XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo();
+@@ -1660,6 +1666,31 @@ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
+     layer->SetCurrentEye(aWhich);
+ }
+ 
++bool
++DeviceDelegateOpenXR::BeginSurround() {
++  // Where the room shows through a world, nothing may stand behind it.
++  if (!m.vrReady || !mShouldRender || m.boundSwapChain || m.renderMode != device::RenderMode::Immersive ||
++      m.shouldUsePassthrough || IsPassthroughEnabled())
++    return false;
++  if (!m.surround) {
++    vrb::RenderContextPtr render = m.context.lock();
++    m.surround = OpenXRSwapChain::create();
++    XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo(Surround::kSize * 2, Surround::kSize);
++    info.sampleCount = 1;
++    m.surround->InitFBO(render, m.session, info, m.GetFBOAttributes());
++  }
++  m.surround->AcquireImage();
++  m.surround->BindFBO();
++  VRB_GL_CHECK(glViewport(0, 0, m.surround->Width(), m.surround->Height()));
++  m.surroundDrawn = true;
++  return true;
++}
++
++void
++DeviceDelegateOpenXR::EndSurround() {
++  m.surround->ReleaseImage();
++}
++
+ bool
+ DeviceDelegateOpenXR::IsPassthroughEnabled() const {
+     if (m.renderMode == device::RenderMode::StandAlone)
+@@ -1703,7 +1734,9 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   if (m.drew) {
+     m.drawnFor.views = targetViews;
+     m.drawnFor.origin = origin;
++    m.surrounded = m.surroundDrawn;
+   }
++  m.surroundDrawn = false;
+ 
+   std::vector<const XrCompositionLayerBaseHeader*>& layers = m.frameEndLayers;
+   layers.clear();
+@@ -1797,11 +1830,35 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+       return;
+   }
+ 
++  // BitBrowser: under the world's picture, and wider. The picture then covers it whole: a world's own
++  // see-through places are black, as they are without it.
++  XrCompositionLayerProjection surroundLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
++  std::vector<XrCompositionLayerProjectionView> surroundViews;
++  const bool surrounded = m.surrounded && m.surround && m.renderMode == device::RenderMode::Immersive &&
++                          layers.size() + 2 <= std::max(1u, m.systemProperties.graphicsProperties.maxLayerCount);
++  if (surrounded) {
++    surroundViews.resize(targetViews.size());
++    for (size_t i = 0; i < targetViews.size(); ++i) {
++      surroundViews[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
++      surroundViews[i].pose = targetViews[i].pose;
++      surroundViews[i].fov = targetViews[i].fov;
++      Surround::Widen(surroundViews[i].fov.angleLeft, surroundViews[i].fov.angleRight);
++      Surround::Widen(surroundViews[i].fov.angleDown, surroundViews[i].fov.angleUp);
++      surroundViews[i].subImage.swapchain = m.surround->SwapChain();
++      surroundViews[i].subImage.imageRect.offset = {(int32_t) i * Surround::kSize, 0};
++      surroundViews[i].subImage.imageRect.extent = {Surround::kSize, Surround::kSize};
++    }
++    surroundLayer.space = m.localSpace;
++    surroundLayer.viewCount = (uint32_t) surroundViews.size();
++    surroundLayer.views = surroundViews.data();
++    layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&surroundLayer));
++  }
++
+   // Add main eye buffer layer
+   XrCompositionLayerProjection projectionLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+   std::vector<XrCompositionLayerProjectionView> projectionLayerViews;
+   projectionLayerViews.resize(targetViews.size());
+-  projectionLayer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
++  projectionLayer.layerFlags = surrounded ? 0 : XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
+   for (int i = 0; i < targetViews.size(); ++i) {
+     const OpenXRSwapChainPtr& viewSwapChain =  m.eyeSwapChains[i];
+     projectionLayerViews[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.h b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+index 397bca1..04e30ae 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.h
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+@@ -53,6 +53,8 @@ public:
+   void StartOverlappedFrame() override;
+   bool ShowOverlapped(uint64_t aNumber) override;
+   void PlaceForPagePicture() override;
++  bool BeginSurround() override;
++  void EndSurround() override;
+   void BindEye(const device::Eye aWhich) override;
+   void EndFrame(const FrameEndMode aMode) override;
+   VRLayerQuadPtr CreateLayerQuad(int32_t aWidth, int32_t aHeight,
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+new file mode 100644
+index 0000000..b7d1967
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+@@ -0,0 +1,30 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++
++import org.junit.Test;
++
++public class BoxNotesTest {
++    @Test public void aWorldThatWasHeld() {
++        assertEquals("22 Dec 20:41:07  1.5-dev  Dictation, open 6.2 s. Speech model 1.9 s. Menus stood still at most 0.1 s."
++                        + " Picture stopped 3 times, longest 0.3 s. Nothing shown: 0 times. World held once, longest 1.1 s, 1.1 s in all.",
++                BoxNotes.line("22 Dec 20:41:07", "1.5-dev", "Dictation", 6200, " Speech model 1.9 s.", 140,
++                        new int[] {3, 270, 0, 1, 1104, 1104}));
++    }
++
++    @Test public void theFlatRoomAndNoCounts() {
++        assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Picture stopped once, longest 1.0 s."
++                        + " Nothing shown: 12 times. Not in a world.",
++                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, new int[] {1, 1000, 12, -1, 0, 0}));
++        assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s.",
++                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, null));
++    }
++
++    /** With no shell there is nothing to count, and heavy work then leaves no trace. */
++    @Test public void nothingWithoutABox() {
++        BoxNotes.opened(this, "Attachments", null);
++        BoxNotes.took("Small pictures", 0);
++        BoxNotes.closed(this, null, null);
++    }
++}
+-- 
+2.43.0
+

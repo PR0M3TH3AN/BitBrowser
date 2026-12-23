@@ -320,6 +320,10 @@ a row. Test: `tests/hands`.
 **Overlapped frames** (chromium 0049, wolvic 0135, [docs/overlap-frames.md](../docs/overlap-frames.md)): a world may
 start its next frame before the last one is shown. A switch in Developer Options, off by default.
 
+**No black beside a world while attaching or dictating** (wolvic 0146, [docs/boxes-over-a-world.md](../docs/boxes-over-a-world.md)):
+a soft, wide copy lies behind a world's picture while one of our panels is open, the boxes' heavy work gives way, and
+Last crash has a line for each of the latest boxes. Not tried on a Quest.
+
 **Why it last stopped** (wolvic 0140, [docs/last-exit.md](../docs/last-exit.md)): one report goes by
 itself at the next start, once the visitor was told, with a switch in Settings, Privacy. Off until BitBlocks takes them.
 
