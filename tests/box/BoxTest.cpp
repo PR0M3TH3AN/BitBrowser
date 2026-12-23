@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+#include "BoxWatch.h"
+#include "Surround.h"
+#include <cstdio>
+#include <cstdlib>
+static void is(bool ok, const char* what) { if (!ok) { std::fprintf(stderr, "failed: %s\n", what); std::exit(1); } }
+static bool near(float a, float b) { return std::fabs(a - b) < 1e-4f; }
+int main() {
+  using crow::BoxWatch;
+  using crow::Surround;
+  const int64_t ms = 1000000;
+  BoxWatch box;
+  box.Round(5 * ms, false);
+  box.World(5 * ms, false);
+  box.Start(1000 * ms);
+  for (int64_t t = 1014; t < 1500; t += 14) box.Round(t * ms, true);
+  is(box.Stop(1500 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0}, "a flat room, all well, nothing left from before");
+
+  box.Start(0);
+  int64_t now = 0;
+  const auto round = [&](int64_t took, bool picture) { now += took * ms; box.World(now, picture); box.Round(now, true); };
+  for (int i = 0; i < 20; ++i) round(14, true);
+  for (int i = 0; i < 4; ++i) round(250, false);
+  round(14, true);
+  for (int i = 0; i < 20; ++i) round(28, true);
+  box.Round(now += 14 * ms, false);
+  round(300, false);
+  is(box.Stop(now) == BoxWatch::Counts{5, 300, 1, 2, 1014, 1014 + 314}, "a world held for a second, a black round, and one still held at the end");
+  box.Round(now + 9000 * ms, false);
+  box.Start(now);
+  is(box.Stop(now) == BoxWatch::Counts{0, 0, 0, -1, 0, 0}, "closed, nothing counts, and each box starts from nothing");
+
+  // The wider view and the wider drawing have to agree: the picture's own edge stays where it is.
+  float left = -0.94f, right = 0.70f;
+  const float tl = std::tan(left), tr = std::tan(right);
+  Surround::Widen(left, right);
+  float from = 0.5f, to = 1.0f;
+  Surround::Spread(from, to);
+  const float atEdge = (0.5f - from) / (to - from), atRight = (1.0f - from) / (to - from);
+  is(near(std::tan(left) + atEdge * (std::tan(right) - std::tan(left)), tl), "the left edge");
+  is(near(std::tan(left) + atRight * (std::tan(right) - std::tan(left)), tr), "the right edge");
+  is(left > -1.5707f && right < 1.5707f && left < -1.3f && right > 1.3f, "nearly half a turn, and never one");
+  std::puts("Box tests passed");
+}
