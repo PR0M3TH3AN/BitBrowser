@@ -36,7 +36,8 @@ made from `site/index.html.in`.
 
 The two share a piece of memory, laid out in `moz_external_vr.h`. Each has a copy of that file. A field added on one side
 only shifts everything behind it, and until chromium 0055 nothing noticed. So a change to that file always goes into both
-at once, and three things watch over it:
+at once, and three things are to watch over it. Points 1 and 3 and the unit test come with chromium 0055 and its app half,
+which are written but not in yet; the script is here, and until then it names two controller types that one copy lacks:
 
 1. **While compiling:** each copy holds the size. Another field, and it doesn't compile until the numbers are raised.
 2. **Before a build:** `python3 tools/release-check.py memory <wolvic> <chromium>` compares the two copies, and a unit test,
