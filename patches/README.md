@@ -352,7 +352,7 @@ pages can read it, and BitBrowser's own reports stop. Open pages learn of a chan
 they next start. Sites may ignore it, and the row says so.
 
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the
-build. On the headset only. See [docs/last-exit.md](../docs/last-exit.md).
+build. With wolvic 0145 the report says it too (`opened`). See [docs/last-exit.md](../docs/last-exit.md).
 
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
