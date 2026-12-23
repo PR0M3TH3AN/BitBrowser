@@ -10,7 +10,7 @@ what other builds start with are those of [last-exit.md](last-exit.md). Measurin
 ## When
 
 - **A world in VR:** the half minute after it draws belongs to its page's `loading` report. Then a minute, and another at
-  most every ten minutes, six a day.
+  most every ten minutes, six a day, also after BitBrowser was closed and opened again (wolvic 0150, `SpeedDay`).
 - **A minute is dropped** if anything of BitBrowser's comes over the world (menu, question, Airlock, panel), a door opens,
   VR ends, the headset comes off, the address leads to another place, the screen's rate changes, or the page runs a speed
   test of its own.

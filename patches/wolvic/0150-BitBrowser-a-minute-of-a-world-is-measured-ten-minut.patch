@@ -1,0 +1,378 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 06:12:23 -0500
+Subject: [PATCH 150/151] BitBrowser: a minute of a world is measured ten
+ minutes apart after a restart too
+
+"What is shared" says at most every ten minutes and six a day. The six held over a
+restart; the ten minutes began anew. Both are now kept in one place, with tests for
+them, for 20 pages a day, and for nothing beginning to go while somebody is in VR.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/utils/BitBrowserReports.java       | 24 ++++--
+ .../com/igalia/wolvic/utils/SpeedDay.java     | 73 +++++++++++++++++
+ .../com/igalia/wolvic/utils/SpeedReports.java | 42 ++++------
+ .../com/igalia/wolvic/utils/SpeedStretch.java |  5 ++
+ .../igalia/wolvic/utils/SpeedReportsTest.java | 80 +++++++++++++++++++
+ 5 files changed, 192 insertions(+), 32 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/SpeedDay.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+index 5a2fcda..ff1c38c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -20,6 +20,8 @@ import com.igalia.wolvic.ui.widgets.WindowWidget;
+ 
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
++import java.util.function.BiConsumer;
++import java.util.function.BooleanSupplier;
+ 
+ /**
+  * BitBrowser: the one switch for the reports that go to BitBlocks by themselves, "Share speed and
+@@ -156,17 +158,25 @@ public final class BitBrowserReports {
+     }
+ 
+     private static void send(VRBrowserActivity aActivity) {
+-        if (gone(aActivity)) {
++        outsideVr(() -> gone(aActivity), aActivity::isWebXRPresenting, BitBrowserReports::later, () -> {
++            Context app = aActivity.getApplicationContext();
++            sWork.execute(() -> LastExit.send(app));
++            SpeedReports.sendWaiting();
++        });
++    }
++
++    /** Never while a world runs: then it is asked again a minute later, until BitBrowser is gone. */
++    @VisibleForTesting
++    static void outsideVr(@NonNull BooleanSupplier aGone, @NonNull BooleanSupplier aInVr,
++                          @NonNull BiConsumer<Runnable, Long> aLater, @NonNull Runnable aWhat) {
++        if (aGone.getAsBoolean()) {
+             return;
+         }
+-        if (aActivity.isWebXRPresenting()) {
+-            // Never while a world runs.
+-            later(() -> send(aActivity), AGAIN_MS);
++        if (aInVr.getAsBoolean()) {
++            aLater.accept(() -> outsideVr(aGone, aInVr, aLater, aWhat), AGAIN_MS);
+             return;
+         }
+-        Context app = aActivity.getApplicationContext();
+-        sWork.execute(() -> LastExit.send(app));
+-        SpeedReports.sendWaiting();
++        aWhat.run();
+     }
+ 
+     private static void later(Runnable aWhat, long aMs) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedDay.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedDay.java
+new file mode 100644
+index 0000000..270dbfc
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedDay.java
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++
++/**
++ * BitBrowser: how much has been measured, so that no day has more than {@link SpeedQueue#STRETCHES}
++ * minutes and {@link SpeedQueue#LOADINGS} pages, and no ten minutes more than one minute. Written with
++ * the reports and read at the next start: closing BitBrowser doesn't begin the count anew. Stays on
++ * the headset.
++ */
++final class SpeedDay {
++    static final int MINUTES = 0, PAGES = 1;
++    private static final int[] MOST = {SpeedQueue.STRETCHES, SpeedQueue.LOADINGS};
++
++    // The day, its minutes and pages, all whole minutes ever, and when the next may begin (the clock's time).
++    private final long[] mKept = new long[5];
++
++    SpeedDay(@NonNull String aKept) {
++        String[] kept = aKept.split(" ");
++        try {
++            for (int i = 0; kept.length == mKept.length && i < kept.length; i++) {
++                mKept[i] = Long.parseLong(kept[i]);
++            }
++        } catch (NumberFormatException e) {
++            java.util.Arrays.fill(mKept, 0);
++        }
++    }
++
++    private long today(int aKind, long aDay) {
++        if (mKept[0] != aDay) {
++            mKept[0] = aDay;
++            mKept[1] = mKept[2] = 0;
++        }
++        return mKept[1 + aKind];
++    }
++
++    /** Whether the day has had all it may have of a kind. */
++    boolean full(int aKind, long aDay) {
++        return today(aKind, aDay) >= MOST[aKind];
++    }
++
++    /** One more of a kind. True: the first that day. */
++    boolean count(int aKind, long aDay) {
++        boolean first = today(aKind, aDay) == 0;
++        mKept[1 + aKind]++;
++        return first;
++    }
++
++    /** A whole minute has ended, whether or not a report comes of it. */
++    void minuteEnded(long aNow) {
++        mKept[3]++;
++        mKept[4] = aNow - SpeedStretch.LONG_MS + SpeedStretch.EVERY_MS;
++    }
++
++    /** How long until the next may begin. Never longer than after a minute, whatever the clock was set to. */
++    long untilNextMs(long aNow) {
++        return Math.max(0, Math.min(mKept[4] - aNow, SpeedStretch.EVERY_MS - SpeedStretch.LONG_MS));
++    }
++
++    int minutesEver() {
++        return (int) (mKept[3] % 1000);
++    }
++
++    @Override
++    public @NonNull String toString() {
++        StringBuilder all = new StringBuilder();
++        for (long one : mKept) {
++            all.append(all.length() == 0 ? "" : " ").append(one);
++        }
++        return all.toString();
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+index af3f697..3d2bb86 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+@@ -45,23 +45,21 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     private final SpeedQueue mQueue;
+     private final PageLoads mLoads = new PageLoads(this);
+     private final SpeedStretch mStretch;
+-    // The day, its stretches and loadings, and all whole minutes ever: written with the reports.
+-    private final long[] mCounts = new long[4];
++    // Written with the reports.
++    private final SpeedDay mDay;
+     private volatile boolean mInVr;
+ 
+     private SpeedReports(@NonNull VRBrowserActivity aActivity, @NonNull ExecutorService aWork) {
+         mActivity = aActivity;
+         mWork = aWork;
+         mQueue = new SpeedQueue(aActivity.getFilesDir());
+-        String[] kept = prefs().getString(PREF_COUNTS, "").split(" ");
+-        for (int i = 0; kept.length == mCounts.length && i < kept.length; i++) {
+-            mCounts[i] = Long.parseLong(kept[i]);
+-        }
++        mDay = new SpeedDay(prefs().getString(PREF_COUNTS, ""));
+         mStretch = new SpeedStretch(this, new SpeedStretch.Later() {
+             @Override public void post(@NonNull Runnable what, long ms) { mHandler.postDelayed(what, ms); }
+             @Override public void cancel(@NonNull Runnable what) { mHandler.removeCallbacks(what); }
+             @Override public long now() { return SystemClock.elapsedRealtime(); }
+         });
++        mStretch.notBefore(mDay.untilNextMs(System.currentTimeMillis()));
+     }
+ 
+     /** Once a start, when reports may go: measuring begins. */
+@@ -218,7 +216,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     }
+ 
+     private void send() {
+-        mWork.execute(() -> mQueue.send(System.currentTimeMillis() / 86_400_000L, SpeedReports::post,
++        mWork.execute(() -> mQueue.send(day(), SpeedReports::post,
+                 () -> !mInVr && sReports == this));
+     }
+ 
+@@ -235,27 +233,21 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     }
+ 
+     private void keep() {
+-        prefs().edit().putString(PREF_COUNTS, mCounts[0] + " " + mCounts[1] + " " + mCounts[2] + " " + mCounts[3]).apply();
++        prefs().edit().putString(PREF_COUNTS, mDay.toString()).apply();
+         mWork.execute(mQueue::keep);
+     }
+ 
+-    /** How many of a kind there have been today: 1 for stretches, 2 for loadings. */
+-    private long today(int aKind) {
+-        long day = System.currentTimeMillis() / 86_400_000L;
+-        if (mCounts[0] != day) {
+-            mCounts[0] = day;
+-            mCounts[1] = mCounts[2] = 0;
+-        }
+-        return mCounts[aKind];
++    private static long day() {
++        return System.currentTimeMillis() / 86_400_000L;
+     }
+ 
+     private SpeedReport.Head head(String aPlace, int aKind) {
+         SpeedReport.Head head = new SpeedReport.Head();
+-        head.first = today(aKind) == 0;
+-        mCounts[aKind]++;
++        long day = day();
++        head.first = mDay.count(aKind, day);
+         head.place = aPlace;
+         head.nonce = LastExit.random();
+-        head.day = java.time.LocalDate.ofEpochDay(mCounts[0]).toString();
++        head.day = java.time.LocalDate.ofEpochDay(day).toString();
+         String[] version = LastExit.version(BuildConfig.VERSION_NAME);
+         head.version = version[0];
+         head.build = version[1];
+@@ -266,10 +258,10 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+ 
+     @Override
+     public void loaded(@NonNull String place, @NonNull SpeedReport.Loading loading) {
+-        if (sReports != this || today(2) >= SpeedQueue.LOADINGS) {
++        if (sReports != this || mDay.full(SpeedDay.PAGES, day())) {
+             return;
+         }
+-        String body = SpeedReport.loading(head(place, 2), loading);
++        String body = SpeedReport.loading(head(place, SpeedDay.PAGES), loading);
+         mWork.execute(() -> mQueue.add(body));
+         if (!mInVr) {
+             keep();
+@@ -287,7 +279,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     @Override
+     public boolean start(boolean first, boolean meter) {
+         WSession tab = tab();
+-        if (tab == null || (first ? today(2) >= SpeedQueue.LOADINGS : today(1) >= SpeedQueue.STRETCHES)
++        if (tab == null || mDay.full(first ? SpeedDay.PAGES : SpeedDay.MINUTES, day())
+                 || LastExit.isPosting() || BitBrowserLoad.isBusy() || !tab.stretchStart()) {
+             return false;
+         }
+@@ -297,7 +289,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+ 
+     @Override
+     public int count() {
+-        return (int) (mCounts[3] % 1000);
++        return mDay.minutesEver();
+     }
+ 
+     @Override
+@@ -316,14 +308,14 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+         BitBrowserLoad.Stretch ended = BitBrowserLoad.stretchEnd();
+         WSession tab = tab();
+         String engine = tab == null ? null : tab.stretchEnd(ended.rate());
+-        mCounts[3]++;
++        mDay.minuteEnded(System.currentTimeMillis());
+         if (engine == null || ended.rateChanged()) {
+             // A minute at two rates can't be compared with any other.
+             ended.stop();
+             keep();
+             return;
+         }
+-        SpeedReport.Head head = head(place, 1);
++        SpeedReport.Head head = head(place, SpeedDay.MINUTES);
+         // Each process says what it uses, after the minute: some may be slow, or not answer.
+         Integer[] used = {null};
+         boolean[] done = {false};
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedStretch.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedStretch.java
+index 08dff30..84b2c39 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedStretch.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedStretch.java
+@@ -51,6 +51,11 @@ public final class SpeedStretch {
+         mDue = Long.MIN_VALUE;
+     }
+ 
++    /** The last minute may have been measured before BitBrowser was closed and opened again. */
++    void notBefore(long aMs) {
++        mDue = mLater.now() + aMs;
++    }
++
+     void entered() {
+         mInVr = mLater.now();
+         mCovered = false;
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+index a9d7cb4..7eafb8c 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+@@ -374,6 +374,86 @@ public class SpeedReportsTest {
+         assertTrue(queue.waiting().isEmpty());
+     }
+ 
++    // What "What is shared" promises: six minutes and 20 pages a day, ten minutes apart, never in VR.
++
++    @Test public void sixMinutesAndTwentyPagesADayAlsoAfterARestart() {
++        SpeedDay day = new SpeedDay("");
++        int[] most = {6, 20};
++        for (int kind : new int[] {SpeedDay.MINUTES, SpeedDay.PAGES}) {
++            for (int n = 0; n < most[kind]; n++) {
++                assertFalse(day.full(kind, 20809));
++                assertEquals(n == 0, day.count(kind, 20809));
++                day = new SpeedDay(day.toString());
++            }
++            assertTrue(day.full(kind, 20809));
++        }
++        assertTrue(day.full(SpeedDay.MINUTES, 20809));
++        assertFalse(day.full(SpeedDay.MINUTES, 20810) || day.full(SpeedDay.PAGES, 20810));
++        assertTrue(day.count(SpeedDay.PAGES, 20810));
++        assertFalse(new SpeedDay("rubbish 1 2 3 4").full(SpeedDay.PAGES, 20809));
++    }
++
++    @Test public void tenMinutesApartAlsoAfterARestart() {
++        long clock = 1798000000000L;
++        SpeedDay day = new SpeedDay("");
++        assertEquals(0, day.untilNextMs(clock));
++        day.minuteEnded(clock);
++        day = new SpeedDay(day.toString());
++        assertEquals(1, day.minutesEver());
++        assertEquals(540000, day.untilNextMs(clock));
++        assertEquals(420000, day.untilNextMs(clock + 120000));
++        assertEquals(0, day.untilNextMs(clock + 540000));
++        // The clock was set back a year: no longer than after a minute.
++        assertEquals(540000, day.untilNextMs(clock - 31536000000L));
++        // Opened again two minutes after a minute ended, and straight into VR.
++        mStretch.notBefore(day.untilNextMs(clock + 120000));
++        mStretch.entered();
++        mStretch.drew();
++        until(500);
++        assertEquals("[0 first, 30 first done, 420 minute, 480 done 480]", mDid.toString());
++    }
++
++    @Test public void tenMinutesApartAlsoOverTwoVisits() {
++        mStretch.entered();
++        mStretch.drew();
++        until(100);
++        mStretch.left();
++        until(200);
++        mStretch.entered();
++        mStretch.drew();
++        until(700);
++        assertEquals("[0 first, 30 first done, 30 minute, 90 done 90, 200 first, 230 first done, 630 minute, 690 done 490]", mDid.toString());
++    }
++
++    @Test public void nothingBeginsToGoInVr() {
++        boolean[] is = {true, false};
++        int[] went = {0};
++        List<Runnable> later = new ArrayList<>();
++        BitBrowserReports.outsideVr(() -> is[1], () -> is[0], (what, ms) -> { assertEquals(60000L, (long) ms); later.add(what); }, () -> went[0]++);
++        for (int n = 0; n < 3; n++) later.remove(0).run();
++        assertEquals(0, went[0]);
++        is[0] = false;
++        later.remove(0).run();
++        assertEquals(1, went[0]);
++        assertTrue(later.isEmpty());
++        is[1] = true;
++        BitBrowserReports.outsideVr(() -> is[1], () -> is[0], (what, ms) -> later.add(what), () -> went[0]++);
++        assertEquals(1, went[0]);
++        assertTrue(later.isEmpty());
++    }
++
++    @Test public void vrStopsWhatStillWaits() {
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        for (int n = 1; n <= 3; n++) queue.add(body("loading", "2026-12-22", n));
++        queue.keep();
++        boolean[] inVr = {false};
++        List<String> sent = new ArrayList<>();
++        // VR begins while the first is on its way.
++        queue.send(java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); inVr[0] = true; return 204; }, () -> !inVr[0]);
++        assertEquals(1, sent.size());
++        assertEquals(2, queue.waiting().size());
++    }
++
+     @Test public void switchedOffNothingWaits() throws Exception {
+         SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
+         queue.add(body("loading", "2026-12-22", 1));
+-- 
+2.43.0
+
