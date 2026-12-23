@@ -37,6 +37,10 @@ anything typed or said, or a number for the headset or the person.
 - **`stretch`:** the picture's size, samples and backend, the parts of a frame as in [headset-load.md](headset-load.md),
   how many frames were held for 1, 2, 3 and 4 or more refreshes, the longest stop, which part was the slowest in the late
   frames, the age of hands and head, free and used memory, heat, charging, and roughly how long the visit to VR has been.
+  Last comes `keptPage` (wolvic 0150): whether the menu left a page open, hidden, beside the world: `none`, `kept`,
+  `sameProcess` (it shares the world's engine process, so its work can hold the world up), or `null` when that isn't
+  known or changed within the minute. Today it can only be Agents. **No web page may ever learn it:** it would tell any
+  site who uses Agents.
 - **`meter`:** only every fifth minute also reads the headset's own line a second (chip load, clocks, stale frames), which
   takes a helper program whose cost on a Quest isn't known. Comparing the two groups shows it.
 - **`loading`:** how it was opened, whether it arrived, and the times to the answer, the first picture, the end of
