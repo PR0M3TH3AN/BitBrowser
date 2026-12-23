@@ -1,0 +1,261 @@
+From d939129d8f44a18cbc12ab1be5db8c4fdd71ab44 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:36:00 -0500
+Subject: [PATCH 159/159] BitBrowser: Room layout's switch stands in the dock
+ while the room is showing
+
+The owner, 2026-12-23: "I don't see the adjustment to make Bitbrowser in my
+spacial environment". It was three levels down, in Settings, Quick settings.
+
+While passthrough is on, the dock has Fit room: one press puts the windows in
+the room, another makes them large again. While it is on, Put back stands
+beside it. Both stay as long as it is on, also without passthrough, so there
+is always a way back. Off at first, as before.
+
+The dock is wider only while the buttons stand in it; every button keeps its
+size. Its row in Quick settings stays.
+
+Not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 13 +++++++
+ .../igalia/wolvic/ui/widgets/TrayWidget.java  | 37 +++++++++++++++++++
+ .../wolvic/utils/BitBrowserRoomLayout.java    | 11 +++++-
+ .../main/res/drawable/bb_window_put_back.xml  |  3 ++
+ app/src/main/res/drawable/bb_window_room.xml  |  3 ++
+ app/src/main/res/layout/tray.xml              | 12 ++++++
+ app/src/main/res/values/bb_window.xml         |  5 +++
+ app/src/main/res/values/dimen.xml             |  1 +
+ .../utils/BitBrowserRoomLayoutTest.java       |  9 +++++
+ 9 files changed, 93 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/main/res/drawable/bb_window_put_back.xml
+ create mode 100644 app/src/main/res/drawable/bb_window_room.xml
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 45b2e2d..eafa5be 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -3032,6 +3032,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void togglePassthrough() {
+         mIsPassthroughEnabled = !mIsPassthroughEnabled;
+         queueRunnable(() -> togglePassthroughNative());
++        if (mTray != null) mTray.updateRoomButtons();
+     }
+ 
+     @Override
+@@ -3059,8 +3060,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void toggleRoomLayout() {
+         com.igalia.wolvic.utils.BitBrowserRoomLayout.setOn(this, !com.igalia.wolvic.utils.BitBrowserRoomLayout.isOn(this));
+         mWindows.onRoomLayoutChanged();
++        if (mTray != null) mTray.updateRoomButtons();
+     }
+ 
++    // From the dock: not under a question, and the menu goes first, as when its own row is pressed.
++    private boolean dockActs() {
++        if (mActiveDialog != null && mActiveDialog != mFlatMenu) return false;
++        if (mFlatMenu != null && mFlatMenu.isOpen()) mFlatMenu.close();
++        return true;
++    }
++
++    public void dockRoomLayout() { if (dockActs()) toggleRoomLayout(); }
++
++    public void dockPutBack() { if (dockActs()) resetRoomPlaces(); }
++
+     /** The first layout again, in front of where the wearer looks now. */
+     public void resetRoomPlaces() {
+         com.igalia.wolvic.utils.BitBrowserRoomLayout.forget(this);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+index c03c418..037c926 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+@@ -26,6 +26,7 @@ import android.util.Log;
+ import android.view.LayoutInflater;
+ import android.view.MotionEvent;
+ import android.view.View;
++import android.view.ViewGroup;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+@@ -52,6 +53,7 @@ import com.igalia.wolvic.ui.widgets.BitMenuState.Page;
+ import com.igalia.wolvic.ui.widgets.settings.SettingsView;
+ import com.igalia.wolvic.ui.widgets.settings.SettingsWidget;
+ import com.igalia.wolvic.utils.BitBrowserAgents;
++import com.igalia.wolvic.utils.BitBrowserRoomLayout;
+ import com.igalia.wolvic.utils.ConnectivityReceiver;
+ import com.igalia.wolvic.utils.DeviceType;
+ import com.igalia.wolvic.utils.LocaleUtils;
+@@ -154,8 +156,11 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mBinding.dockWallet.setOnClickListener(v -> openDock(Page.WALLET));
+         mBinding.dockPhone.setOnClickListener(v -> openDock(Page.PHONE));
+         mBinding.dockMenu.setOnClickListener(v -> openDock(Page.SETTINGS));
++        mBinding.dockRoom.setOnClickListener(v -> pressRoom(VRBrowserActivity::dockRoomLayout));
++        mBinding.dockPutBack.setOnClickListener(v -> pressRoom(VRBrowserActivity::dockPutBack));
+         mBinding.grip.setOnTouchListener(new NavigationBarWidget.MoveTouchListener(mWidgetManager));
+         updateDock(null);
++        updateRoomButtons();
+         updateBatteryText();
+ 
+         mBinding.wifi.setOnHoverListener((view, motionEvent) -> {
+@@ -280,6 +285,38 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         ((VRBrowserActivity) getContext()).openDockPage(page);
+     }
+ 
++    private void pressRoom(java.util.function.Consumer<VRBrowserActivity> action) {
++        if (isImmersive() || mAttachedWindow == null || mAttachedWindow != mWidgetManager.getFocusedWindow()
++                || mAttachedWindow.isKioskMode()) return;
++        hideNotifications();
++        if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
++        action.accept((VRBrowserActivity) getContext());
++    }
++
++    /** Room layout's two buttons. The dock is wider only while they stand in it. */
++    public void updateRoomButtons() {
++        boolean on = BitBrowserRoomLayout.isOn(getContext());
++        boolean shown = BitBrowserRoomLayout.inDock(mWidgetManager.isPassthroughEnabled(), on);
++        mBinding.dockRoom.setVisibility(shown ? VISIBLE : GONE);
++        mBinding.dockRoom.setSelected(on);
++        mBinding.dockRoom.setContentDescription(getContext().getString(
++                on ? R.string.bb_window_room_on : R.string.bb_window_room_off));
++        mBinding.dockPutBack.setVisibility(on ? VISIBLE : GONE);
++        mBinding.dockPutBack.setContentDescription(getContext().getString(R.string.bb_window_put_back_about));
++        int normal = WidgetPlacement.dpDimension(getContext(), R.dimen.tray_width);
++        int width = shown ? WidgetPlacement.dpDimension(getContext(), R.dimen.tray_width_room) : normal;
++        View root = mBinding.getRoot();
++        ViewGroup.LayoutParams params = root.getLayoutParams();
++        params.width = WidgetPlacement.convertDpToPixel(getContext(), width);
++        root.setLayoutParams(params);
++        if (mWidgetPlacement.width == width) return;
++        mWidgetPlacement.width = width;
++        // The same size for every button: only the dock's own width changes.
++        mWidgetPlacement.worldWidth = WidgetPlacement.floatDimension(getContext(), R.dimen.tray_world_width) * width / normal;
++        // Built before it has a window, it is added with this size.
++        if (mAttachedWindow != null) mWidgetManager.updateWidget(this);
++    }
++
+     void updateDock(@Nullable Page page) {
+         Page selected = BitMenuState.dockSelection(page);
+         boolean restricted = privateWindow();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
+index aba3b11..a9c5083 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
+@@ -28,10 +28,19 @@ public final class BitBrowserRoomLayout {
+     private BitBrowserRoomLayout() {}
+ 
+     public static boolean isOn(@NonNull Context context) {
+-        return prefs(context).getBoolean(PREF_ON, false);
++        return prefs(context).getBoolean(PREF_ON, false) && (sChosen || !StartGuard.isPlain());
+     }
+ 
++    /** Its buttons stand in the dock while the room is showing, and while it is on: always a way back. */
++    public static boolean inDock(boolean roomShowing, boolean on) {
++        return roomShowing || on;
++    }
++
++    // The switch was used in this start: then it counts, even in a plain one.
++    private static boolean sChosen;
++
+     public static void setOn(@NonNull Context context, boolean on) {
++        sChosen = true;
+         prefs(context).edit().putBoolean(PREF_ON, on).apply();
+     }
+ 
+diff --git a/app/src/main/res/drawable/bb_window_put_back.xml b/app/src/main/res/drawable/bb_window_put_back.xml
+new file mode 100644
+index 0000000..8220e2c
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_put_back.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="20dp" android:height="20dp" android:drawable="@drawable/bb_reload" />
++</layer-list>
+diff --git a/app/src/main/res/drawable/bb_window_room.xml b/app/src/main/res/drawable/bb_window_room.xml
+new file mode 100644
+index 0000000..18ea331
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_window_room.xml
+@@ -0,0 +1,3 @@
++<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:width="20dp" android:height="20dp" android:drawable="@drawable/bb_grid" />
++</layer-list>
+diff --git a/app/src/main/res/layout/tray.xml b/app/src/main/res/layout/tray.xml
+index ec69fe5..3077133 100644
+--- a/app/src/main/res/layout/tray.xml
++++ b/app/src/main/res/layout/tray.xml
+@@ -49,6 +49,18 @@
+                 style="@style/BitDockButton"
+                 android:drawableTop="@drawable/bb_window_phone"
+                 android:text="@string/bb_window_phone" />
++            <TextView
++                android:id="@+id/dock_room"
++                style="@style/BitDockButton"
++                android:visibility="gone"
++                android:drawableTop="@drawable/bb_window_room"
++                android:text="@string/bb_window_room" />
++            <TextView
++                android:id="@+id/dock_put_back"
++                style="@style/BitDockButton"
++                android:visibility="gone"
++                android:drawableTop="@drawable/bb_window_put_back"
++                android:text="@string/bb_window_put_back" />
+             <TextView
+                 android:id="@+id/dock_menu"
+                 style="@style/BitDockButton"
+diff --git a/app/src/main/res/values/bb_window.xml b/app/src/main/res/values/bb_window.xml
+index 6d3e486..6830fb3 100644
+--- a/app/src/main/res/values/bb_window.xml
++++ b/app/src/main/res/values/bb_window.xml
+@@ -26,6 +26,11 @@
+     <string name="bb_window_bitagents">BitAgents</string>
+     <string name="bb_window_wallet">Wallet</string>
+     <string name="bb_window_phone">Phone</string>
++    <string name="bb_window_room">Fit room</string>
++    <string name="bb_window_room_off">Windows are large. Press to fit them in your room</string>
++    <string name="bb_window_room_on">Windows are in your room. Press to make them large</string>
++    <string name="bb_window_put_back">Put back</string>
++    <string name="bb_window_put_back_about">Put windows back in front of you</string>
+     <string name="bb_window_menu">Menu</string>
+     <string name="bb_window_private">Private</string>
+     <string name="bb_window_all">All tabs</string>
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index 04d257c..f822b68 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -142,6 +142,7 @@
+     <item name="tray_world_z" format="float" type="dimen">-2.5</item>
+     <item name="tray_world_width" format="float" type="dimen">2.63</item>
+     <dimen name="tray_width">526dp</dimen>
++    <dimen name="tray_width_room">656dp</dimen>
+     <dimen name="tray_height">92dp</dimen>
+     <!-- The density of the tray tooltips is the default one. -->
+     <item name="tray_tooltip_density" format="float" type="dimen">1.0</item>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java
+index 07c8ecc..9169161 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java
+@@ -1,12 +1,21 @@
+ package com.igalia.wolvic.utils;
+ 
+ import static org.junit.Assert.assertArrayEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
+ 
+ import org.junit.Test;
+ 
+ public class BitBrowserRoomLayoutTest {
+     private static final float[] NONE = new float[BitBrowserRoomLayout.COUNT];
+ 
++    @Test public void itsButtonsStandInTheDockWithTheRoomAndWhileItIsOn() {
++        assertTrue(BitBrowserRoomLayout.inDock(true, false));
++        assertTrue(BitBrowserRoomLayout.inDock(true, true));
++        assertTrue(BitBrowserRoomLayout.inDock(false, true));
++        assertFalse(BitBrowserRoomLayout.inDock(false, false));
++    }
++
+     @Test
+     public void placesComeBackAsTheyWereKept() {
+         float[] places = new float[BitBrowserRoomLayout.COUNT];
+-- 
+2.43.0
+
