@@ -341,6 +341,9 @@ itself at the next start, once the visitor was told, with a switch in Settings, 
 how to turn them off, and the first start's notice opens it. Wolvic's privacy policy says in one line that it doesn't cover
 them. Under Do Not Track, "See what sites are told" opens our page that shows whether they are. Not tried on a Quest.
 
+**Ten minutes apart, after a restart too** (wolvic 0150): how many minutes and pages were measured today, and when the next
+minute may begin, are kept in one place that a restart doesn't clear. Each limit the page names has a test.
+
 **Nothing fetched from Igalia, heyVR or Mozilla at a start** (wolvic 0141). Wolvic asked for four files and the visitor's
 country every time it opened. The list of 44 surroundings and 12 keyboard dictionaries is now in the app
 (`res/raw/remote_props.json`). Their pictures and files still come from igalia.github.io: a surrounding when it is picked,
