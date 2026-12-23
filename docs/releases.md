@@ -11,8 +11,10 @@ checks passed. "Quest starts" counts starts on a headset that somebody saw and t
 
 | Build | Version code | Code of | Tests | Quest starts | State | Who, when, what |
 |---|---|---|---|---|---|---|
-| 2026-12-23-openback | 203571401 | 2026-12-22-handsback | pass | 0 | untried | On the download page since 23 December, not on the feed. Its code opened as handsback; this file itself hasn't been started |
-| 2026-12-23-safeback | 203571208 | 2026-12-22-noblack | pass | 0 | untried | On the feed since 23 December, as the way back from reports |
+| 2026-12-23-plainback | 203571518 | 2026-12-22-handsback | pass | 0 | untried | The way back from safeplain: on the download page since 23 December, not on the feed. Its code opened as handsback; this file itself hasn't been started |
+| 2026-12-23-safeplain | 203571503 | own | pass | 0 | untried | On the feed since 23 December: safeback with a safer start |
+| 2026-12-23-openback | 203571401 | 2026-12-22-handsback | pass | 0 | untried | On the download page on 23 December, until plainback took its place. Its code opened as handsback; this file itself hasn't been started |
+| 2026-12-23-safeback | 203571208 | 2026-12-22-noblack | pass | some | confirmed | The owner, Quest 3S, 23 December: "The main APK download worked on the Quest." On the feed that day, as the way back from reports |
 | 2026-12-23-reportsback | 203571149 | own | pass | 0 | untried | Never on the feed: too close to the build that crashed |
 | 2026-12-23-reports | 203571143 | own | pass | 0 | crashed | The owner, Quest 3S, 23 December: "crashes on startup". Cause not found yet |
 | 2026-12-23-room | 203570531 | own | pass | 0 | untried | |
