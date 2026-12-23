@@ -361,6 +361,11 @@ couldn't be read are left out. `OldDataTest` reads what earlier builds keep on t
 [docs/release-safety.md](../docs/release-safety.md)): where the app and the engine lay it out differently, pages are told
 that there is no VR, nothing is read or written, and Last crash says why. Not tried on a headset.
 
+**BitAgents over any world, one press away** (wolvic 0156; the name on every screen is wolvic 0155): if it was the last
+thing open in the menu and its page is still kept (30 minutes), the left Menu button opens it directly, with thread and
+draft. "BitBrowser" in its bar leads to World controls; Resume and Leave VR stand in the bar itself. The first time it is Menu, then BitAgents. A world's button may open its
+address ([docs/bridge.md](../docs/bridge.md)). Not tried on a headset.
+
 **Nothing fetched from Igalia, heyVR or Mozilla at a start** (wolvic 0141). Wolvic asked for four files and the visitor's
 country every time it opened. The list of 44 surroundings and 12 keyboard dictionaries is now in the app
 (`res/raw/remote_props.json`). Their pictures and files still come from igalia.github.io: a surrounding when it is picked,
