@@ -19,7 +19,12 @@ def dp(value):
 
 dock = views("tray")
 destinations = [key for key in dock if key.startswith("dock_")]
-assert destinations == ["dock_browser", "dock_agents", "dock_files", "dock_wallet", "dock_phone", "dock_menu"]
+assert destinations == ["dock_browser", "dock_agents", "dock_files", "dock_wallet", "dock_phone",
+                        "dock_room", "dock_put_back", "dock_menu"]
+# Room layout's two signs take a place, and widen the dock, only while the room is showing.
+room_signs = ["dock_room", "dock_put_back"]
+for name in room_signs:
+    assert dock[name].get(android + "visibility") == "gone"
 assert {"time", "wifi", "headset", "percent", "grip"} <= dock.keys()
 assert "WindowPlacement.FRONT" in dock["grip"].get(app + "visibleGone")
 style = ET.parse(res / "values/bb_window.xml").find("style[@name='BitDockButton']")
@@ -34,14 +39,20 @@ for name in destinations:
 dims = {node.get("name"): node.text for node in ET.parse(res / "values/dimen.xml").getroot()}
 row = ET.parse(res / "layout/tray.xml").find("./LinearLayout/LinearLayout")
 width = 2 * dp(row.get(android + "paddingHorizontal"))
+extra = 0
 for child in row:
+    if (child.get(android + "id") or "").split("/")[-1] in room_signs:
+        extra += dp(attrs["android:layout_width"]) + 2 * dp(attrs["android:layout_marginHorizontal"])
+        continue
     if child.get("style") == "@style/BitDockButton":
         width += dp(attrs["android:layout_width"]) + 2 * dp(attrs["android:layout_marginHorizontal"])
     else:
         width += dp(child.get(android + "layout_width")) + 2 * dp(child.get(android + "layout_marginHorizontal", "0dp"))
 assert width <= dp(dims["tray_width"])
+assert extra > 0 and width + extra <= dp(dims["tray_width_room"])
 assert dp(row.get(android + "layout_height")) + dp(dock["grip"].get(android + "layout_height")) <= dp(dims["tray_height"])
-print("Dock fits", width, "of", dims["tray_width"], "with all six destinations visible")
+print("Dock fits", width, "of", dims["tray_width"], "with all six destinations visible;",
+      width + extra, "of", dims["tray_width_room"], "with Room layout's two signs")
 
 tabs = views("tabs_bar_horizontal")
 assert {"brand", "tabsRecyclerView", "add_tab", "overview", "expand"} <= tabs.keys()
