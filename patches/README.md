@@ -384,6 +384,10 @@ minute of a world in VR at most every ten, and each page's loading times, under 
 pages can read it, and BitBrowser's own reports stop. Open pages learn of a change with their next request, workers when
 they next start. Sites may ignore it, and the row says so.
 
+**Files and Wallet inside the menu** (wolvic 0159, [docs/native-menu.md](../docs/native-menu.md)): BitLogin's own pages in
+the place BitAgents has, from one list of panels. A page is asked before it is closed, and one that is paying stays.
+Tests: `KeptPanelsTest`, `BitMenuStateTest`.
+
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the
 build. With wolvic 0145 the report says it too (`opened`). See [docs/last-exit.md](../docs/last-exit.md).
 
