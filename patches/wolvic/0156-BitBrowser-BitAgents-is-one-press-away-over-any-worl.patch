@@ -1,0 +1,289 @@
+From b7b8b61d4a160df8ee726eda0c9b2e5fb905e9e5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:18:53 -0500
+Subject: [PATCH 156/157] BitBrowser: BitAgents is one press away over any
+ world
+
+The owner, 2026-12-23: "why the heck is bitagents required to only work in my
+home room?!" It did open over any world, two presses into the left Menu button.
+
+If BitAgents was the last thing open in the menu and its page is still kept,
+Menu opens it directly, with the thread and the draft. "BitBrowser" in its bar
+leads to World controls. Resume and Leave VR stand in that bar too, so leaving
+costs no press more than before; over a world they take the place of the gear,
+the clock and the battery. A world's own button may open the BitAgents address:
+the menu's full workspace comes instead of the small page panel, and the
+world's window closes, so the world holds nothing of it.
+
+For 0.6 seconds after it comes up it takes no press, so one meant for the world
+doesn't land on a button of the page.
+
+Tested on a computer only in part; not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 17 +++++++-
+ .../wolvic/ui/widgets/AgentsSurface.java      | 10 +++++
+ .../wolvic/ui/widgets/BitMenuState.java       |  5 +++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 42 +++++++++++++------
+ .../ui/widgets/ImmersivePanelWidget.java      |  7 ++++
+ .../igalia/wolvic/ui/widgets/KeptPage.java    |  3 ++
+ .../wolvic/ui/widgets/VrMenuWidget.java       | 10 ++++-
+ .../ui/widgets/WidgetManagerDelegate.java     |  2 +
+ .../wolvic/ui/widgets/BitMenuStateTest.java   |  7 ++++
+ 9 files changed, 86 insertions(+), 17 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 7442b0e..67b06a0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2527,7 +2527,20 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mVrMenu.pageMenu(mImmersivePanel);
+     }
+ 
+-    private boolean showVrMenu() {
++    @Override
++    public boolean openAgentsMenu() {
++        if (!isWebXRPresenting() || mWindows == null || mWindows.isInPrivateMode() || mActiveDialog != null ||
++                mImmersivePanelDismiss != null || mBlobSave != null || (mVrMenu != null && mVrMenu.isOpen()) ||
++                (mVrQuestion != null && mVrQuestion.isOpen()) || (mAirlock != null && mAirlock.isOpen()) ||
++                (mDoorFailed != null && mDoorFailed.isOpen())) return false;
++        // Its own page has the visitor's thread and draft; the world's window goes, and with it any hold on it.
++        if (mImmersivePanel != null) mImmersivePanel.close();
++        return showVrMenu(true);
++    }
++
++    private boolean showVrMenu() { return showVrMenu(false); }
++
++    private boolean showVrMenu(boolean aAgents) {
+         if (mVrMenu != null && mVrMenu.isOpen()) {
+             mVrMenu.close();
+             return true;
+@@ -2554,7 +2567,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mVrMenu == null) {
+             mVrMenu = new com.igalia.wolvic.ui.widgets.VrMenuWidget(this);
+         }
+-        mVrMenu.open(back ? mWebXRInterstitial::goBack : null, this::leaveVr,
++        mVrMenu.open(aAgents, back ? mWebXRInterstitial::goBack : null, this::leaveVr,
+                 this::openTabsInVr,
+                 mic ? () -> com.igalia.wolvic.utils.BitBrowserWorldPermissions.micOff(this, world) : null,
+                 keepable ? () -> {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index f509e17..720287f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -73,6 +73,8 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         release(page);
+         return null;
+     }
++    /** Whether a page is kept, without taking it. */
++    static boolean hasKept() { return sKept.look(SystemClock.elapsedRealtime())!=null; }
+     /** Memory is short, private browsing begins, site data goes, or BitBrowser closes. */
+     public static void dropKept() { sKept.drop(); }
+ 
+@@ -147,6 +149,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(closed || showing!=null || !current() || !page.isMenuDocument(committed)) { fail(); return; }
+         address.accept(page==popup);
+         showing=page;
++        settled=SystemClock.elapsedRealtime()+SETTLE_MS;
+         display=page.acquireDisplay();
+         page.setActive(true);
+         page.setFocused(true);
+@@ -350,8 +353,15 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(done!=null) done.run();
+     }
+ 
++    // A press meant for the world must not land on a button of a page that came up under it.
++    private static final long SETTLE_MS=600;
++    private long settled;
++    private boolean ignoring;
++
+     @Override public void handleTouchEvent(MotionEvent event) {
+         if(chooser!=null || !owns(showing)) return;
++        if(event.getActionMasked()==MotionEvent.ACTION_DOWN) ignoring=SystemClock.elapsedRealtime()<settled;
++        if(ignoring) return;
+         if(event.getActionMasked()==MotionEvent.ACTION_DOWN) {
+             pressed=SystemClock.elapsedRealtime();
+             requestFocusFromTouch();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+index fb7d71a..a84c09b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+@@ -29,6 +29,11 @@ public final class BitMenuState {
+         return visible;
+     }
+ 
++    /** Over a world, Menu opens where the visitor works: BitAgents, if they were there last and its page is still open. */
++    static Page overWorld(boolean agentsLast, boolean agentsOpen, boolean privateMode) {
++        return agentsLast && agentsOpen && allowed(privateMode, Page.AGENTS) ? Page.AGENTS : Page.BROWSER;
++    }
++
+     static boolean dockOffers(Page target, boolean privateWindow, boolean agentsReady) {
+         return target != null && allowed(privateWindow, target)
+                 && (target != Page.AGENTS || agentsReady) && dockSelection(target) == target;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 3f75c46..adf64ce 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -158,7 +158,10 @@ final class BitMenuView extends LinearLayout {
+         b.setGravity(Gravity.CENTER);
+         int color=primary?0xff052038:TEXT;
+         if(ic!=0){add(b,icon(ic,color),24,24);gap(b,10);}
+-        add(b,label(name,20,color,true),WRAP_CONTENT,WRAP_CONTENT);
++        TextView words=label(name,20,color,true);
++        // The theme's soft shadow blurs dark letters on the bright button.
++        if(primary) words.setShadowLayer(0,0,0,0);
++        add(b,words,WRAP_CONTENT,WRAP_CONTENT);
+         return b;
+     }
+     private void action(int ic,String text,Runnable fn) {
+@@ -508,23 +511,36 @@ final class BitMenuView extends LinearLayout {
+         add(stage,bar,MATCH_PARENT,68);
+         TextView origin=label("BitAgents",18,AgentsStyle.INK,true);
+         fill(bar,origin);
++        if(vr) {
++            // Leave VR is in reach here too, but away from Resume: a slip mustn't end the visit.
++            add(bar,button(bb_exit,"Leave VR",false,()->host.runAction(host.leave)),WRAP_CONTENT,54);
++            gap(bar,26);
++        }
+         View quick=button(bb_chat,"Quick chat",false,()->select(Page.AGENTS,4));
+         add(bar,quick,WRAP_CONTENT,54);
+         gap(bar,10);
+-        View settings=icon(bb_gear,AgentsStyle.INK);
+-        settings.setContentDescription("BitAgents settings");
+-        click(settings,AgentsStyle.RAISED,0,()->select(Page.AGENTS,2));
+-        pad(settings,13,13,13,13);
+-        add(bar,settings,54,54);
+-        gap(bar,8);
++        if(!vr) { // In a world its place goes to Leave VR; Settings, Search & startup has it too.
++            View settings=icon(bb_gear,AgentsStyle.INK);
++            settings.setContentDescription("BitAgents settings");
++            click(settings,AgentsStyle.RAISED,0,()->select(Page.AGENTS,2));
++            pad(settings,13,13,13,13);
++            add(bar,settings,54,54);
++            gap(bar,8);
++        }
+         add(bar,button(bb_menu,"BitBrowser",false,()->select(Page.BROWSER,0)),WRAP_CONTENT,54);
+         gap(bar,10);
+-        systemStatus(bar);
+-        ImageView close=icon(bb_x,TEXT);
+-        click(close,AgentsStyle.RAISED,0,host::close);
+-        close.setContentDescription("Close BitBrowser menu");
+-        pad(close,14,14,14,14);
+-        add(bar,close,56,56);
++        if(vr) {
++            // Resume is this menu's close.
++            add(bar,button(bb_headset,"Resume",true,host::close),WRAP_CONTENT,54);
++            gap(bar,6);
++        } else {
++            systemStatus(bar);
++            ImageView close=icon(bb_x,TEXT);
++            click(close,AgentsStyle.RAISED,0,host::close);
++            close.setContentDescription("Close BitBrowser menu");
++            pad(close,14,14,14,14);
++            add(bar,close,56,56);
++        }
+         TextView message=label("Opening BitAgents…",21,AgentsStyle.QUIET,false);
+         message.setGravity(Gravity.CENTER);
+         fill(stage,message);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index b275fea..ea65b91 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -372,6 +372,13 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+             cancelDictation();
+             mAddress.setAddress(aUrl);
+             closeMenu();
++            // A window the world itself opened. Not from inside the page's own call.
++            if (!mArrival && mSession.getParentId() != null
++                    && com.igalia.wolvic.utils.BitBrowserAgents.PANEL_URL.equals(aUrl)) {
++                post(() -> {
++                    if (mSession != null && mSession.getWSession() == aSession) mWidgetManager.openAgentsMenu();
++                });
++            }
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+index 6b8d60f..a4143a7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+@@ -34,6 +34,9 @@ final class KeptPage<T> {
+         return found;
+     }
+ 
++    /** The page, which stays kept; null if there is none or its time is over. */
++    @Nullable T look(long now) { return now < until ? page : null; }
++
+     void expire(long now) { if (now >= until) drop(); }
+ 
+     void drop() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index ec8e4e5..441c788 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -77,7 +77,11 @@ public class VrMenuWidget extends UIWidget {
+ 
+     public boolean isOpen() { return content != null; }
+ 
+-    public void open(@Nullable Runnable back, Runnable exit, Runnable showTabs, @Nullable Runnable mute,
++    // BitBrowser: whether the menu, this one or the flat one, was closed on the BitAgents workspace.
++    private static boolean sAgentsLast;
++
++    /** {@code agents}: the visitor asked for BitAgents itself, from a world's own button. */
++    public void open(boolean agents, @Nullable Runnable back, Runnable exit, Runnable showTabs, @Nullable Runnable mute,
+                      @Nullable Runnable keep, boolean kept, @Nullable Runnable flag) {
+         goBack = back;
+         leave = exit;
+@@ -86,7 +90,8 @@ public class VrMenuWidget extends UIWidget {
+         save = keep;
+         saved = kept;
+         report = flag;
+-        present(Page.BROWSER);
++        present(agents ? Page.AGENTS : BitMenuState.overWorld(sAgentsLast, AgentsSurface.hasKept(),
++                activity().getWindows().isInPrivateMode()));
+     }
+ 
+     ImmersivePanelWidget panelSource;
+@@ -129,6 +134,7 @@ public class VrMenuWidget extends UIWidget {
+ 
+     public void close() {
+         if (!isOpen()) return;
++        if (panelSource == null) sAgentsLast = content.selectedPage() == Page.AGENTS && content.selectedSection() == 0;
+         content.dispose();
+         removeView(content);
+         content = null;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index aed7419..597e6be 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -179,6 +179,8 @@ public interface WidgetManagerDelegate {
+     void openNewTabForeground(@NonNull String uri);
+     /** BitBrowser (wolvic 0068): BitPortal's Agents page, as a window over what's in front. */
+     default void openAgents() {}
++    /** BitBrowser: a world's button opened the BitAgents page: the menu's own workspace instead. False if it can't. */
++    default boolean openAgentsMenu() { return false; }
+     /** wolvic 0089: Settings › BitLogin › Agents tab, turned on or off. */
+     default void setAgentsTab(boolean on) {}
+     /** BitBrowser (wolvic 0070): the menu on the address bar's profile picture. */
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+index bd6165f..c07016e 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+@@ -18,6 +18,13 @@ public class BitMenuStateTest {
+         }
+     }
+ 
++    @Test public void overAWorldMenuReturnsToBitAgentsOnlyWhileItsPageIsOpen() {
++        assertEquals(Page.AGENTS, BitMenuState.overWorld(true, true, false));
++        assertEquals(Page.BROWSER, BitMenuState.overWorld(true, false, false));
++        assertEquals(Page.BROWSER, BitMenuState.overWorld(false, true, false));
++        assertEquals(Page.BROWSER, BitMenuState.overWorld(true, true, true));
++    }
++
+     @Test public void guestCanUseBrowserControls() {
+         BitMenuState state = new BitMenuState(true, Page.BROWSER);
+         for (Page page : new Page[]{Page.BROWSER, Page.PHONE, Page.SETTINGS, Page.UPDATES}) {
+-- 
+2.43.0
+

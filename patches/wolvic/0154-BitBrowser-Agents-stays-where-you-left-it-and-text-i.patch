@@ -1,0 +1,409 @@
+From ab1b6936196ef899901c933717305c3e8f7ef458 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:13:39 -0500
+Subject: [PATCH 154/157] BitBrowser: Agents stays where you left it, and text
+ in it can be copied
+
+Closing the menu destroyed the Agents page. Each opening loaded it again, signed
+in, asked every computer for its threads, and had lost the open thread, the
+draft and an approval given for this visit. The page now stays, hidden, for up
+to 30 minutes. Shown again, it is where it was and catches up. It is closed when
+memory is short, private browsing begins, site data is cleared or BitBrowser
+closes, and after a sign-in left half done.
+
+Selected text in Agents gets the bar tabs have: Copy, Cut, Paste, Select all.
+
+Not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   4 +
+ .../wolvic/browser/engine/SessionStore.java   |   1 +
+ .../wolvic/ui/widgets/AgentsSurface.java      | 102 +++++++++++++++++-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |   4 +-
+ .../igalia/wolvic/ui/widgets/KeptPage.java    |  46 ++++++++
+ .../wolvic/ui/widgets/VrMenuWidget.java       |   2 +-
+ .../com/igalia/wolvic/ui/widgets/Windows.java |   1 +
+ .../dialogs/SelectionActionWidget.java        |  15 ++-
+ .../wolvic/ui/widgets/KeptPageTest.java       |  54 ++++++++++
+ 9 files changed, 223 insertions(+), 6 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 312d663..c22db45 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -877,6 +877,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mTray.removeListeners(mWindows);
+ 
+         // Remove all widget listeners
++        com.igalia.wolvic.ui.widgets.AgentsSurface.dropKept();
+         mWindows.onDestroy();
+ 
+         BitmapCache.getInstance(this).onDestroy();
+@@ -1232,6 +1233,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         super.onTrimMemory(level);
+ 
+         SessionStore.get().onTrimMemory(level);
++        // Not at TRIM_MEMORY_UI_HIDDEN: that is every time BitBrowser is left.
++        if (level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE)
++            com.igalia.wolvic.ui.widgets.AgentsSurface.dropKept();
+     }
+ 
+     private void showAppExitDialog() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index e58b20e..136b6e1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -490,6 +490,7 @@ public class SessionStore implements
+ 
+     private void clearAndReopen(@NonNull java.util.function.Predicate<Session> which,
+                                 @NonNull java.util.function.Supplier<WResult<Void>> clear) {
++        com.igalia.wolvic.ui.widgets.AgentsSurface.dropKept();
+         LinkedList<Session> activeSession = new LinkedList<>();
+         for (Session session: mSessions) {
+             if (session.getWSession() != null && which.test(session)) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index cf7546f..f509e17 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -21,7 +21,7 @@ import com.igalia.wolvic.utils.BitBrowserBitLogin;
+  * The menu owns the origin strip, close and fallback. No page actions port is opened.
+  */
+ public final class AgentsSurface extends UIWidget implements WSession.NavigationDelegate,
+-        WSession.ContentDelegate, WSession.ProgressDelegate, WSession.TextInputDelegate {
++        WSession.ContentDelegate, WSession.ProgressDelegate, WSession.TextInputDelegate, WSession.SelectionActionDelegate {
+     private final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
+     private final VrMenuWidget owner;
+     private final WSession source, portal;
+@@ -60,8 +60,42 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         p.translationZ=WidgetPlacement.unitFromMeters(0.003f);
+     }
+ 
++    // The page of a closed menu, on the main thread like everything here. Hidden, it stops its own
++    // microphone and sound, and its lists and messages catch up when it is shown again.
++    private static final KeptPage<WSession> sKept=new KeptPage<>(AgentsSurface::release);
++
++    /** The page as the menu last left it, or null: then a new one is loaded. */
++    static WSession kept() {
++        WSession page=sKept.take(SystemClock.elapsedRealtime());
++        if(page==null) return null;
++        page.setContentDelegate(null);
++        if(page.isMenuDocument(BitBrowserAgents.PANEL_URL)) return page;
++        release(page);
++        return null;
++    }
++    /** Memory is short, private browsing begins, site data goes, or BitBrowser closes. */
++    public static void dropKept() { sKept.drop(); }
++
++    private void keep() {
++        detach(portal);
++        portal.setContentDelegate(new WSession.ContentDelegate() {
++            @Override public void onCrash(WSession page) { gone(page); }
++            @Override public void onKill(WSession page) { gone(page); }
++            @Override public void onCloseRequest(WSession page) { gone(page); }
++            private void gone(WSession page) { ui.post(()->{ if(sKept.holds(page)) sKept.drop(); }); }
++        });
++        sKept.keep(portal,SystemClock.elapsedRealtime());
++        ui.postDelayed(()->sKept.expire(SystemClock.elapsedRealtime()),KeptPage.KEEP_MS);
++    }
++
+     void start() {
+         prepare(portal);
++        if(portal.isMenuDocument(BitBrowserAgents.PANEL_URL)) {
++            committed=BitBrowserAgents.PANEL_URL;
++            reveal(portal);
++            check();
++            return;
++        }
+         portal.setActive(true);
+         portal.loadUri(BitBrowserAgents.PANEL_URL);
+         check();
+@@ -71,6 +105,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         page.setProgressDelegate(this);
+         page.setContentDelegate(this);
+         page.getTextInput().setDelegate(this);
++        page.setSelectionActionDelegate(this);
+     }
+     private boolean current() {
+         if(closed || owner.workspace!=this || !owner.isOpen() || !source.isOpen() ||
+@@ -196,7 +231,60 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         }
+         return true;
+     }
++    private com.igalia.wolvic.ui.widgets.dialogs.SelectionActionWidget bar;
++    boolean ownsBar(Widget widget) { return bar!=null && bar==widget; }
++    private void hideBar() {
++        com.igalia.wolvic.ui.widgets.dialogs.SelectionActionWidget old=bar;
++        bar=null;
++        if(old==null) return;
++        old.hide(REMOVE_WIDGET);
++    }
++    /** Copy, Cut, Paste and Select all, as over a tab. No web search: that would open behind the menu. */
++    @Override public void onShowActionRequest(WSession page,Selection selection) {
++        if(!owns(page) || chooser!=null || width<=0) return;
++        java.util.Collection<String> actions=selection.availableActions();
++        if(actions.size()==1 && actions.contains(ACTION_HIDE)) { selection.hide(); return; }
++        hideBar();
++        com.igalia.wolvic.ui.widgets.dialogs.SelectionActionWidget next=
++                new com.igalia.wolvic.ui.widgets.dialogs.SelectionActionWidget(getContext());
++        WidgetPlacement p=next.getPlacement();
++        p.scene=owner.getPlacement().scene;
++        p.parentHandle=owner.getHandle();
++        p.cylinder=p.layer=false;
++        next.setActions(actions);
++        next.setPanel(mWidgetPlacement.worldWidth/mWidgetPlacement.width,WidgetPlacement.unitFromMeters(0.02f));
++        android.graphics.RectF rect=selection.clientRect();
++        if(rect!=null) {
++            // From the page's pixels to the menu's own units. The page fills the menu below its top strip.
++            float unit=WidgetPlacement.unitFromMeters(mWidgetPlacement.worldWidth)/width;
++            float strip=WidgetPlacement.unitFromMeters(mWidgetPlacement.worldWidth)/mWidgetPlacement.width
++                    *(owner.getPlacement().height-mWidgetPlacement.height);
++            next.setSelectionRect(new android.graphics.RectF(rect.left*unit,strip+rect.top*unit,
++                    rect.right*unit,strip+rect.bottom*unit));
++        }
++        next.setDelegate(new com.igalia.wolvic.ui.widgets.dialogs.SelectionActionWidget.Delegate() {
++            @Override public void onAction(String action) {
++                if(bar!=next) return;
++                hideBar();
++                if(!owns(page)) return;
++                if(selection.isActionAvailable(action)) selection.execute(action);
++                if(ACTION_COPY.equals(action) && selection.isActionAvailable(ACTION_UNSELECT)) selection.unselect();
++            }
++            @Override public void onDismiss() {
++                if(bar!=next) return;
++                hideBar();
++                if(!owns(page)) return;
++                if(selection.isActionAvailable(ACTION_UNSELECT)) selection.unselect();
++                selection.hide();
++            }
++        });
++        bar=next;
++        next.show(KEEP_FOCUS);
++    }
++    @Override public void onHideAction(WSession page,int reason) { if(page==showing) hideBar(); }
++
+     private void conceal() {
++        hideBar();
+         if(chooser!=null) chooser.cancelMenuChoice();
+         deadline=SystemClock.elapsedRealtime()+20000;
+         pressed=0;
+@@ -217,18 +305,26 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         clearSurface();
+     }
+     void dispose() {
++        // Not while it asks for approval, or if it isn't the page it should be: then it starts anew.
++        boolean keep=!closed && popup==null && showing==portal && portal.isMenuDocument(BitBrowserAgents.PANEL_URL)
++                && !mWidgetManager.getWindows().isInPrivateMode();
+         closed=true;
+         ui.removeCallbacks(timer);
+         conceal();
+         WSession child=popup;
+         popup=null;
+-        ui.post(()->{ if(child!=null) release(child); release(portal); });
++        if(keep) keep();
++        else ui.post(()->{ if(child!=null) release(child); release(portal); });
+     }
+-    private void release(WSession page) {
++    private static void detach(WSession page) {
+         page.getTextInput().setDelegate(null);
+         page.setNavigationDelegate(null);
+         page.setProgressDelegate(null);
+         page.setContentDelegate(null);
++        page.setSelectionActionDelegate(null);
++    }
++    private static void release(WSession page) {
++        detach(page);
+         page.close();
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 636900a..eaf5606 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -538,8 +538,10 @@ final class BitMenuView extends LinearLayout {
+             WindowWidget window=activity.getWindows().getFocusedWindow();
+             Session tab=window==null?null:window.getSession();
+             WSession source=tab==null || tab.isPrivateMode()?null:tab.getWSession();
+-            WSession page=source==null?null:source.newMenuClient(false);
++            WSession kept=source==null?null:AgentsSurface.kept();
++            WSession page=kept!=null || source==null?kept:source.newMenuClient(false);
+             if(page==null) { fallback.run(); return; }
++            if(kept!=null) message.setText("");
+             host.workspace=new AgentsSurface(host,source,page,login->{
+                 origin.setText(login?"BitLogin  ·  https://bitlogin.network":"Agents  ·  "+PageActions.origin(BitBrowserAgents.PANEL_URL));
+                 message.setText("");
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+new file mode 100644
+index 0000000..6b8d60f
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+@@ -0,0 +1,46 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.function.Consumer;
++
++/**
++ * BitBrowser: one page the menu closed over, kept hidden for a while. Opened again, it is where it
++ * was left and catches up, instead of loading, signing in and asking every computer anew.
++ */
++final class KeptPage<T> {
++    static final long KEEP_MS = 30 * 60 * 1000;
++
++    private final Consumer<T> close;
++    private T page;
++    private long until;
++
++    KeptPage(@NonNull Consumer<T> closing) { close = closing; }
++
++    /** Hands over {@code next}: it is this one's to close from now on. */
++    void keep(@NonNull T next, long now) {
++        if (page != next) drop();
++        page = next;
++        until = now + KEEP_MS;
++    }
++
++    /** The page, which is the caller's again; null if there is none or its time is over. */
++    @Nullable T take(long now) {
++        if (now >= until) drop();
++        T found = page;
++        page = null;
++        return found;
++    }
++
++    void expire(long now) { if (now >= until) drop(); }
++
++    void drop() {
++        T old = page;
++        page = null;
++        if (old != null) close.accept(old);
++    }
++
++    boolean holds(@Nullable T some) { return some != null && page == some; }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index beaedfc..ec8e4e5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -16,7 +16,7 @@ public class VrMenuWidget extends UIWidget {
+     public boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+         return workspace!=null && workspace.showChooser(chooser);
+     }
+-    public boolean ownsSurface(Widget widget) { return workspace!=null && workspace==widget; }
++    public boolean ownsSurface(Widget widget) { return workspace!=null && (workspace==widget || workspace.ownsBar(widget)); }
+     public boolean ownsWorkspace(com.igalia.wolvic.browser.api.WSession source) {
+         return workspace!=null && workspace.ownsPortal(source);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 92e8b0a..a9fb658 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -652,6 +652,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             return;
+         }
+         mPrivateMode = true;
++        AgentsSurface.dropKept();
+ 
+         if (mFocusedWindow != null) {
+             mRegularWindowPlacement = mFocusedWindow.getWindowPlacement();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/SelectionActionWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/SelectionActionWidget.java
+index efdcb8c..514906e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/SelectionActionWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/SelectionActionWidget.java
+@@ -84,6 +84,14 @@ public class SelectionActionWidget extends UIWidget implements WidgetManagerDele
+         aPlacement.visible = false;
+     }
+ 
++    private float mMetersPerUnit;
++
++    /** BitBrowser: over a menu near the wearer, at the menu's own scale instead of a far window's. */
++    public void setPanel(float aMetersPerUnit, float aTranslationZ) {
++        mMetersPerUnit = aMetersPerUnit;
++        mWidgetPlacement.translationZ = aTranslationZ;
++    }
++
+     public void setDelegate(Delegate aDelegate) {
+         mDelegate = aDelegate;
+     }
+@@ -97,7 +105,12 @@ public class SelectionActionWidget extends UIWidget implements WidgetManagerDele
+             mWidgetPlacement.parentAnchorY = 1.0f;
+             mWidgetPlacement.translationX = mPosition.x;
+             mWidgetPlacement.translationY = -mPosition.y;
+-            mWidgetPlacement.translationY += mWidgetPlacement.height * 0.5f;
++            mWidgetPlacement.translationY += mMetersPerUnit > 0
++                    ? WidgetPlacement.unitFromMeters(mWidgetPlacement.height * mMetersPerUnit) * 0.5f
++                    : mWidgetPlacement.height * 0.5f;
++        }
++        if (mMetersPerUnit > 0) {
++            mWidgetPlacement.worldWidth = mWidgetPlacement.width * mMetersPerUnit;
+         }
+         super.show(aShowFlags);
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
+new file mode 100644
+index 0000000..0ae525c
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
+@@ -0,0 +1,54 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++
++public class KeptPageTest {
++    private final List<String> closed = new ArrayList<>();
++    private final KeptPage<String> kept = new KeptPage<>(closed::add);
++
++    @Test public void theSamePageComesBackOnce() {
++        assertNull(kept.take(0));
++        kept.keep("agents", 1000);
++        assertTrue(kept.holds("agents"));
++        assertEquals("agents", kept.take(1000 + KeptPage.KEEP_MS - 1));
++        assertNull(kept.take(2000));
++        kept.drop();
++        assertEquals(Collections.emptyList(), closed);
++    }
++
++    @Test public void itsTimeEndsAndItIsClosedOnce() {
++        kept.keep("agents", 1000);
++        kept.expire(1000 + KeptPage.KEEP_MS - 1);
++        assertTrue(kept.holds("agents"));
++        assertNull(kept.take(1000 + KeptPage.KEEP_MS));
++        kept.expire(Long.MAX_VALUE);
++        assertEquals(Collections.singletonList("agents"), closed);
++    }
++
++    @Test public void anOlderTimerLeavesALaterVisitAlone() {
++        kept.keep("agents", 0);
++        assertEquals("agents", kept.take(KeptPage.KEEP_MS - 1000));
++        kept.keep("agents", KeptPage.KEEP_MS - 500);
++        kept.expire(KeptPage.KEEP_MS);
++        assertTrue(kept.holds("agents"));
++    }
++
++    @Test public void anotherPageOrDroppingClosesIt() {
++        kept.keep("first", 0);
++        kept.keep("second", 0);
++        kept.drop();
++        assertEquals(Arrays.asList("first", "second"), closed);
++        assertFalse(kept.holds(null));
++    }
++}
+-- 
+2.43.0
+
