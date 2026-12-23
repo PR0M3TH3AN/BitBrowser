@@ -5,6 +5,7 @@
 #include <pthread.h>
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 
@@ -17,6 +18,10 @@ static int slow = 0;           // how many times the shell wakes the engine for 
 static bool goesAway = false;  // the shell stops presenting instead of taking the frame
 
 intptr_t content::Java_VRManager_getExternalContext(JNIEnv*) { return reinterpret_cast<intptr_t>(&shared); }
+void content::Java_VRManager_onMemoryDiffers(JNIEnv*, int32_t, int32_t, int32_t, int32_t) {
+  std::puts("FAIL the engine takes the shared memory for another");
+  std::exit(1);
+}
 
 int seen_lock(pthread_mutex_t* mutex) {
   if (mutex == &shared.systemMutex) std::puts("look");
@@ -68,6 +73,8 @@ int seen_wait(pthread_cond_t*, pthread_mutex_t*) {
 }
 
 int main() {
+  shared.version = mozilla::gfx::kVRExternalVersion;
+  shared.size = sizeof(shared);
   shared.state.displayState.isConnected = false;
   wolvic::WvrApi api;
   std::mt19937 random(20261222);

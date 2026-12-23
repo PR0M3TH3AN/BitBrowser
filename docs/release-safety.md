@@ -36,12 +36,11 @@ made from `site/index.html.in`.
 
 The two share a piece of memory, laid out in `moz_external_vr.h`. Each has a copy of that file. A field added on one side
 only shifts everything behind it, and until chromium 0055 nothing noticed. So a change to that file always goes into both
-at once, and three things are to watch over it. Points 1 and 3 and the unit test come with chromium 0055 and its app half,
-which are written but not in yet; the script is here, and until then it names two controller types that one copy lacks:
+at once, and three things watch over it (chromium 0055, wolvic 0154):
 
 1. **While compiling:** each copy holds the size. Another field, and it doesn't compile until the numbers are raised.
 2. **Before a build:** `python3 tools/release-check.py memory <wolvic> <chromium>` compares the two copies, and a unit test,
-   `SharedMemoryTest`, compares the app's with the engine file it is built with.
+   `SharedMemoryTest`, compares the app's with the engine file it is built with. `tests/overlap` tries the engine's comparing.
 3. **On the headset:** the engine compares version and size as VR is set up. Where they differ, pages are told that there
    is no VR, nothing is read, and Last crash says why.
 
@@ -50,7 +49,7 @@ which are written but not in yet; the script is here, and until then it names tw
 | chromium 0052, when the headset side wakes | wolvic 0139, in the same build | Four fields more in the shared memory |
 | chromium 0053, timing a world | nothing | New calls that nobody has to use. wolvic 0142 uses them and can't go first |
 | chromium 0054, Do Not Track | nothing | A new call, off unless used. wolvic 0143 uses it and can't go first |
-| chromium 0055, the comparing | its app half, in the same build | The version number goes up in both |
+| chromium 0055, the comparing | wolvic 0154, in the same build | The version number goes up in both |
 
 ## What the tests now cover
 
