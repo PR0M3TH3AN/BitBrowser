@@ -337,6 +337,9 @@ Last crash has a line for each of the latest boxes. Not tried on a Quest.
 **Why it last stopped** (wolvic 0140, [docs/last-exit.md](../docs/last-exit.md)): one report goes by
 itself at the next start, once the visitor was told, with a switch in Settings, Privacy.
 
+**How a world's smoothing is done** (chromium 0055): `nswp.gpuTime` says in `resolve` whether the graphics chip makes one
+picture of the samples in place or the engine copies it. Not built or tried on a Quest.
+
 **What is shared** (wolvic 0149): the reports to BitBlocks are switched on, and Settings, Privacy says exactly what they
 hold, who gets them and how to turn them off. The first start's notice opens it. Wolvic's privacy policy says in one line
 that it doesn't cover them. Not tried on a Quest.

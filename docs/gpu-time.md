@@ -37,13 +37,14 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `route` | `"base"` or `"projection"`: the layer the world draws on |
 | `width`, `height` | one eye's drawn size |
 | `samples` | 1, 2 or 4; `null` on a projection layer, where the page chooses |
+| `resolve` | `"inPlace"`: the graphics chip makes one picture of the samples in its own tile memory; `"copy"`: a copy of the whole picture each frame; `null` without samples or on a projection layer (chromium 0055) |
 | `backend` | `"opengles"`, `"vulkan"` or `"other"` |
 | `readings` | each second in order: `{gpuMs, gpuPct, gpuMHz, stale}` |
 
 Each reading is itself an average over one second, so `gpuMsHigh` is a slow
 second, not a slow frame. Compare `gpuMs` only between runs at a like `gpuMHz`:
 the headset changes the clock, and the same work takes longer at a lower one.
-`route`, `width`, `height` and `samples` describe the last frame sent; with more
+`route`, `width`, `height`, `samples` and `resolve` describe the last frame sent; with more
 than one layer in a frame they are `null`.
 
 ## Where the figures come from
