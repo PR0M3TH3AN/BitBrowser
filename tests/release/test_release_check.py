@@ -50,6 +50,29 @@ class ReleaseCheck(unittest.TestCase):
         self.assertTrue(rc.mixed(["patches/chromium/1.patch", "patches/wolvic/2.patch"]))
         self.assertFalse(rc.mixed(["patches/wolvic/2.patch", "docs/a.md"]))
 
+    HEADER = """// a note
+static const int32_t kVRExternalVersion = 22;
+struct A {
+#if CHROMIUM
+  bool b;  // why
+#endif
+  int c;
+};
+static_assert(sizeof(VRExternalShmem) == 44720, "");
+"""
+    MANAGER = "int MEMORY_VERSION = 22;\nint MEMORY_SIZE = 44720;"
+
+    def test_shared_memory_alike_whatever_the_comments_say(self):
+        engine = self.HEADER.replace("#if CHROMIUM\n", "").replace("#endif\n", "").replace("// why", "")
+        self.assertEqual([], list(rc.memory(self.HEADER, engine, self.MANAGER)))
+
+    def test_a_field_on_one_side_only(self):
+        engine = self.HEADER.replace("  int c;", "  int64_t woke;\n  int c;")
+        self.assertIn("+int64_t woke;", list(rc.memory(self.HEADER, engine, self.MANAGER)))
+
+    def test_the_numbers_the_app_compares(self):
+        self.assertIn("MEMORY_SIZE", list(rc.memory(self.HEADER, self.HEADER, self.MANAGER.replace("44720", "1")))[0])
+
 
 if __name__ == "__main__":
     unittest.main()

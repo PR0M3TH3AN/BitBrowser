@@ -7,10 +7,14 @@
       May BUILD be offered? --first-try: it is offered to be tried, and the offer says that nobody
       has started it. --since: the commit of the build before it; engine and app changes together
       fail, unless --together says why they can't be apart.
+  release-check.py memory WOLVIC CHROMIUM
+      The two source trees lay out the memory they share alike (moz_external_vr.h), and the engine's
+      VRManager.java says the same numbers.
 
 It can't tell whether a build starts. Only a headset can.
 """
 import argparse
+import difflib
 import json
 import pathlib
 import re
@@ -89,6 +93,33 @@ def mixed(names):
     return len(kinds) == 2
 
 
+def layout(text):
+    """moz_external_vr.h without what doesn't change the layout: comments, pragmas, the engine's guards."""
+    text = re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+    out, guards = [], []
+    for line in (re.sub(r"\s+", " ", l).strip() for l in text.splitlines()):
+        if line.startswith("#if"):
+            guards.append(line in ("#if CHROMIUM", "#ifdef CHROMIUM", "#if defined(CHROMIUM)"))
+            if guards[-1]:
+                continue
+        elif line.startswith("#endif") and guards and guards.pop():
+            continue
+        if line and not line.startswith("#pragma"):
+            out.append(line.replace(" && defined(CHROMIUM)", ""))
+    return out
+
+
+def memory(app, engine, manager):
+    ours, theirs = layout(app), layout(engine)
+    for line in difflib.unified_diff(ours, theirs, "the app", "the engine", lineterm="", n=0):
+        yield line
+    for name, pattern in (("MEMORY_VERSION", r"kVRExternalVersion = (\d+);"),
+                          ("MEMORY_SIZE", r"sizeof\(VRExternalShmem\) == (\d+)")):
+        java, header = re.search(name + r" = (\d+);", manager), re.search(pattern, engine)
+        if not java or not header or java[1] != header[1]:
+            yield f"VRManager.java's {name} isn't the number in moz_external_vr.h"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command")
@@ -98,7 +129,19 @@ def main():
     o.add_argument("--first-try", action="store_true")
     o.add_argument("--since")
     o.add_argument("--together")
+    m = commands.add_parser("memory")
+    m.add_argument("wolvic", type=pathlib.Path)
+    m.add_argument("chromium", type=pathlib.Path)
     args = parser.parse_args()
+    if args.command == "memory":
+        try:
+            found = list(memory((args.wolvic / "app/src/main/cpp/moz_external_vr.h").read_text(),
+                                (args.chromium / "wolvic/browser/vr/moz_external_vr.h").read_text(),
+                                (args.chromium / "wolvic/java/org/chromium/wolvic/VRManager.java").read_text()))
+        except OSError as e:
+            found = [str(e)]
+        print("\n".join(found) or "The app and the engine lay out their shared memory alike.")
+        return 1 if found else 0
     root = pathlib.Path(__file__).resolve().parent.parent
     try:
         rows = table((root / "docs/releases.md").read_text())

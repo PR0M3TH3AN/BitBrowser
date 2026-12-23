@@ -34,14 +34,21 @@ Without arguments the script checks the table, and that the site doesn't offer a
 ## Which engine changes need their app half
 
 The two share a piece of memory, laid out in `moz_external_vr.h`. Each has a copy of that file. A field added on one side
-only shifts everything behind it, and nothing notices: the version number in the file is Wolvic's and stayed the same.
-So a change to that file always goes into both at once.
+only shifts everything behind it, and until chromium 0055 nothing noticed. So a change to that file always goes into both
+at once, and three things watch over it:
+
+1. **While compiling:** each copy holds the size. Another field, and it doesn't compile until the numbers are raised.
+2. **Before a build:** `python3 tools/release-check.py memory <wolvic> <chromium>` compares the two copies, and a unit test,
+   `SharedMemoryTest`, compares the app's with the engine file it is built with.
+3. **On the headset:** the engine compares version and size as VR is set up. Where they differ, pages are told that there
+   is no VR, nothing is read, and Last crash says why.
 
 | Engine change | Needs in the app | Why |
 |---|---|---|
 | chromium 0052, when the headset side wakes | wolvic 0139, in the same build | Four fields more in the shared memory |
 | chromium 0053, timing a world | nothing | New calls that nobody has to use. wolvic 0142 uses them and can't go first |
 | chromium 0054, Do Not Track | nothing | A new call, off unless used. wolvic 0143 uses it and can't go first |
+| chromium 0055, the comparing | its app half, in the same build | The version number goes up in both |
 
 ## What the tests now cover
 
