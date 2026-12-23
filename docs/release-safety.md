@@ -12,12 +12,12 @@ them on 23 December 2026).
 2. **The way back comes first.** It is built from the last confirmed build with a higher version code, because Android
    won't install an older build over a newer one. It is checked and waiting before the build is offered.
 3. **One group of changes in a build.** Engine and app changes go in separate builds. If an engine change needs its app
-   half, those two go together, with nothing else. A change to how native code is compiled goes alone
+   half, those two go together, with nothing else ([below](#which-engine-changes-need-their-app-half)). A change to how native code is compiled goes alone
    ([native-compile-settings.md](native-compile-settings.md)).
 4. **Every offer says in its first two sentences whether the build has ever been started.**
 5. **After two early stops BitBrowser opens without last time's tabs, Room layout or measuring** (wolvic 0152, in every
    build from the first that has it). It doesn't help if the app stops before its own code runs.
-6. **The download page names the last build known to open,** beside the newest if they differ.
+6. **The download page offers a build whose code is known to open,** beside the newest if they differ.
 7. **A build that keeps something new on the headset adds it to `OldDataTest`,** as it writes it.
 
 ## The steps
@@ -30,6 +30,18 @@ them on 23 December 2026).
 6. If it doesn't open: the way back goes out at once, and the line says `crashed`.
 
 Without arguments the script checks the table, and that the site doesn't offer a build that is known to crash.
+
+## Which engine changes need their app half
+
+The two share a piece of memory, laid out in `moz_external_vr.h`. Each has a copy of that file. A field added on one side
+only shifts everything behind it, and nothing notices: the version number in the file is Wolvic's and stayed the same.
+So a change to that file always goes into both at once.
+
+| Engine change | Needs in the app | Why |
+|---|---|---|
+| chromium 0052, when the headset side wakes | wolvic 0139, in the same build | Four fields more in the shared memory |
+| chromium 0053, timing a world | nothing | New calls that nobody has to use. wolvic 0142 uses them and can't go first |
+| chromium 0054, Do Not Track | nothing | A new call, off unless used. wolvic 0143 uses it and can't go first |
 
 ## What the tests now cover
 
@@ -57,9 +69,12 @@ have passed it.
 | Native code | Nothing found that holds the package name. To be confirmed by a start |
 | Signing | The same Dev key |
 | Updates | An address of its own on the site; it never offers the everyday app's file, nor the other way round |
-| Links | Android will ask which of the two opens a web link |
+| Links | It doesn't offer itself for web links, so Android never asks which of the two to use. Its own update page still opens in it |
 | The visitor | Signs in once more there, and sets it up once. About 180 MB, and its own site data |
 | Each release | Two APKs from the same commit, both checked |
+
+Only builds meant for the everyday app go there. Moving one on to the everyday app is done by hand, after the owner says it
+opened.
 
 What Preview can't show: it has other data than the everyday app, so a crash that needs the everyday app's tabs or
 settings can still happen there. Rule 5 and the way back stay needed.
