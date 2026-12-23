@@ -7,6 +7,11 @@ every value in it, whether it has gone, and its receipt.
 **It is on** since wolvic 0151: BitBlocks takes these reports. With `BitBrowserReports.OPEN` set to `false` there is no
 switch and no notice, and nothing is sent.
 
+**A stop as it starts** (wolvic 0152, `StartGuard`): the next start sends its report first, before the engine and the
+tabs, if the visitor has seen the notice. A build that stops before the notice has been up for its 20 seconds can't send:
+nothing goes before the visitor is told. Last crash on the headset shows it all the same, and after two such stops
+BitBrowser opens plainly, so that page can be reached.
+
 Settings › Privacy › **What is shared** (wolvic 0149) says what every report holds, who gets
 it and how to turn it off; pressing the first start's notice opens it. Whoever adds a value to a report adds it there and
 raises the notice's number. Its sentence on who can read the reports is BitPulse's, word for word; it changes only together
