@@ -1,0 +1,377 @@
+From d1e65368bb1b76ec56f3074c53076e04e38abf97 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:54:02 -0500
+Subject: [PATCH] BitBrowser: Room layout off is the old path, and it goes off
+ after a stop
+
+Until Room layout is on for the first time since BitBrowser started, none of its
+native code runs: no scale is worked out for each window in each picture, the
+native side isn't told of the windows, and its Java method isn't looked up at the
+start. Before, off, every window went through a few of its lines.
+
+If BitBrowser stops while windows stand in the room, Room layout is off at the
+next start and one line says so. The places stay kept. Put away or closed first,
+it stays on. Before, it took two early stops.
+
+Not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  3 ++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  1 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  5 +++
+ .../wolvic/utils/BitBrowserRoomLayout.java    | 34 ++++++++++++++-
+ .../com/igalia/wolvic/utils/LastCrash.java    |  1 +
+ .../com/igalia/wolvic/utils/StartGuard.java   | 17 ++++----
+ app/src/main/cpp/BrowserWorld.cpp             |  3 +-
+ app/src/main/cpp/RoomLayout.h                 |  4 ++
+ app/src/main/cpp/VRBrowser.cpp                |  5 ++-
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |  3 +-
+ app/src/openxr/cpp/OpenXRLayers.cpp           | 21 ++++++----
+ .../utils/BitBrowserRoomLayoutTest.java       | 42 +++++++++++++++++++
+ 12 files changed, 119 insertions(+), 20 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 7417ef5..1c03125 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -681,6 +681,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         com.igalia.wolvic.utils.BitBrowserPerf.endVisit(300);
+         com.igalia.wolvic.utils.SpeedReports.paused();
+         com.igalia.wolvic.utils.StartGuard.paused();
++        com.igalia.wolvic.utils.BitBrowserRoomLayout.inUse(this, false);
+         mCanOfferBlob = false;
+         if (mBlobSave != null) dismissBlob(mBlobSave);
+         mHandler.removeCallbacks(mPairingTick);
+@@ -754,6 +755,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         com.igalia.wolvic.utils.BitBrowserDevUpdate.checkSoon(this);
+         // BitBrowser (wolvic 0140): what goes to BitBlocks is told first, and goes from the next start.
+         com.igalia.wolvic.utils.BitBrowserReports.atStart(this);
++        com.igalia.wolvic.utils.BitBrowserRoomLayout.inUse(this, true);
+         com.igalia.wolvic.utils.StartGuard.resumed(this);
+         // BitBrowser (wolvic 0070): someone new signed in with BitLogin: say who, with their picture.
+         com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(this::confirmSignedIn);
+@@ -3066,6 +3068,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void setRoomLayout(boolean on, int front, int left, int right, float frontDrop, float leftDrop, float rightDrop) {
+         if (on && !mRoomPlacesGiven) {
+             mRoomPlacesGiven = true;
++            com.igalia.wolvic.utils.BitBrowserRoomLayout.inUse(this, true);
+             giveRoomPlaces();
+         }
+         queueRunnable(() -> setRoomLayoutNative(on, front, left, right, frontDrop, leftDrop, rightDrop));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 66682fb..c4a2504 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1579,6 +1579,7 @@ final class BitMenuView extends LinearLayout {
+                 if(!vr) {
+                     boolean room=com.igalia.wolvic.utils.BitBrowserRoomLayout.isOn(activity);
+                     item(bb_grid,"Room layout",room?"On · move by the bar, size by a corner"
++                            :com.igalia.wolvic.utils.BitBrowserRoomLayout.stopped()?"Off · BitBrowser stopped while it was on"
+                             :"Off · windows that fit your room",()->host.runAction(activity::toggleRoomLayout));
+                     if(room) item(bb_reload,"Put windows back","In front of you, side by side",
+                             ()->host.runAction(activity::resetRoomPlaces));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 623e491..c6721a0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -1176,7 +1176,12 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         updateCurvedMode(true);
+     }
+ 
++    private boolean mRoomTold;
++
+     private void updateRoomLayout() {
++        // Until it was on once in this start, the native side hears nothing of it.
++        if (!mRoomTold && !BitBrowserRoomLayout.isOn(mContext)) return;
++        mRoomTold = true;
+         WindowWidget[] all = {getFrontWindow(), getLeftWindow(), getRightWindow()};
+         int[] handles = new int[3];
+         float[] drops = new float[3];
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
+index a9c5083..9e6dc5d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
+@@ -18,6 +18,7 @@ import androidx.annotation.Nullable;
+  */
+ public final class BitBrowserRoomLayout {
+     static final String PREF_ON = "bitbrowser_room_layout";
++    static final String PREF_IN_USE = "bitbrowser_room_in_use";
+     static final String PREF_PLACES = "bitbrowser_room_places";
+     /** Three windows: front, left, right; set or not, place (3), yaw, pitch, scale. */
+     static final int COUNT = 21;
+@@ -41,7 +42,38 @@ public final class BitBrowserRoomLayout {
+ 
+     public static void setOn(@NonNull Context context, boolean on) {
+         sChosen = true;
+-        prefs(context).edit().putBoolean(PREF_ON, on).apply();
++        sStopped = false;
++        // At once: the first picture with it may be the one that stops BitBrowser.
++        prefs(context).edit().putBoolean(PREF_ON, on).putBoolean(PREF_IN_USE, on).commit();
++    }
++
++    // BitBrowser stopped last time while windows stood in the room.
++    private static boolean sStopped;
++
++    /** Before anything is laid out: if BitBrowser stopped with it on, it is off now. The places stay kept. */
++    static void begin(@NonNull Context context) {
++        sChosen = false;
++        sStopped = false;
++        try {
++            SharedPreferences prefs = prefs(context);
++            if (!prefs.getBoolean(PREF_IN_USE, false)) return;
++            sStopped = prefs.getBoolean(PREF_ON, false);
++            prefs.edit().putBoolean(PREF_ON, false).putBoolean(PREF_IN_USE, false).commit();
++        } catch (RuntimeException ignored) {
++            // A start never fails over this.
++        }
++    }
++
++    /** In front with it on, or put away. Off, nothing is written. */
++    public static void inUse(@NonNull Context context, boolean inFront) {
++        SharedPreferences prefs = prefs(context);
++        boolean now = inFront && isOn(context);
++        if (now != prefs.getBoolean(PREF_IN_USE, false)) prefs.edit().putBoolean(PREF_IN_USE, now).commit();
++    }
++
++    /** Whether it was turned off because BitBrowser stopped with it on. */
++    public static boolean stopped() {
++        return sStopped;
+     }
+ 
+     @NonNull
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 80b30e9..bba3af3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -88,6 +88,7 @@ public final class LastCrash {
+     public static void watch(@NonNull Context aContext) {
+         sSteps = new File(aContext.getFilesDir(), STEPS);
+         boolean stoppedEarly = StartGuard.begin(aContext);
++        BitBrowserRoomLayout.begin(aContext);
+         LastExit.started(aContext);
+         noteStart(aContext, STARTING);
+         final File file = new File(aContext.getFilesDir(), FILE);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java b/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
+index debdf96..146bea2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
+@@ -32,6 +32,7 @@ public final class StartGuard {
+     static final long HELD_MS = 35_000;
+ 
+     static final String TEXT = "BitBrowser stopped twice, so your last tabs are closed. Choose this note to open them.";
++    static final String ROOM_TEXT = "BitBrowser stopped while Fit room was on, so your windows are back in their usual places.";
+     private static final int NOTICE_ID = 9152, SAY_AFTER_MS = 5_000, SAID_MS = 25_000;
+ 
+     private static volatile StartGuard sGuard;
+@@ -68,7 +69,7 @@ public final class StartGuard {
+     public static void resumed(@NonNull VRBrowserActivity aActivity) {
+         if (sGuard == null) return;
+         sGuard.mark();
+-        if (isPlain() && !sSaid) {
++        if ((isPlain() || BitBrowserRoomLayout.stopped()) && !sSaid) {
+             sSaid = true;
+             sTimer.postDelayed(() -> say(aActivity), SAY_AFTER_MS);
+         }
+@@ -80,13 +81,15 @@ public final class StartGuard {
+     private static void say(VRBrowserActivity aActivity) {
+         WindowWidget window = aActivity.isFinishing() || aActivity.isDestroyed() || aActivity.isWebXRPresenting()
+                 ? null : aActivity.getFocusedWindow();
+-        if (window == null || !aActivity.getWindows().hasKeptTabs()) return;
+-        NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
+-                .withString(TEXT)
++        if (window == null) return;
++        boolean tabs = isPlain() && aActivity.getWindows().hasKeptTabs();
++        if (!tabs && !BitBrowserRoomLayout.stopped()) return;
++        NotificationManager.Builder note = new NotificationManager.Builder(window)
++                .withString(tabs ? TEXT : ROOM_TEXT)
+                 .withZTranslation(25.0f)
+-                .withDuration(SAID_MS)
+-                .withPress(aActivity.getWindows()::openKeptTabs)
+-                .build());
++                .withDuration(SAID_MS);
++        if (tabs) note.withPress(aActivity.getWindows()::openKeptTabs);
++        NotificationManager.show(NOTICE_ID, note.build());
+     }
+ 
+     /** Put away or closed by the visitor: no early stop. */
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index e65a7a1..0ab1a0b 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -1491,7 +1491,7 @@ BrowserWorld::StartFrame() {
+     createPassthroughLayerIfNeeded();
+     TickImmersive();
+   } else {
+-    bool relayoutWidgets = m.RoomUpdate();
++    bool relayoutWidgets = room::gUsed && m.RoomUpdate();
+     m.UpdateGazeModeState();
+     m.UpdateControllers(relayoutWidgets);
+     m.UpdateTrackedKeyboard();
+@@ -2255,6 +2255,7 @@ BrowserWorld::SetRoomLayout(const bool aOn, const int32_t (&aWindows)[3], const
+   if (!aOn && !m.roomOn) return;  // off, nothing here touches the windows
+   if (aOn != m.roomOn) VRB_LOG("BitBrowser room layout: %s", aOn ? "on" : "off");
+   m.roomOn = aOn;
++  room::gUsed = true;
+   for (int i = 0; i < room::kSlots; ++i) {
+     State::RoomSlot& slot = m.roomSlots[i];
+     if (slot.handle != aWindows[i] && m.roomHold.active() && m.roomHold.slot() == i) m.RoomLetGo();
+diff --git a/app/src/main/cpp/RoomLayout.h b/app/src/main/cpp/RoomLayout.h
+index 3aba0e0..30b7312 100644
+--- a/app/src/main/cpp/RoomLayout.h
++++ b/app/src/main/cpp/RoomLayout.h
+@@ -33,6 +33,10 @@ struct Place {
+   bool set = false;
+ };
+ 
++// Whether Room layout was on at any time since BitBrowser started. Until then none of its own code
++// runs and everything is drawn as before. Render thread only.
++inline bool gUsed = false;
++
+ constexpr int kSlots = 3;             // front, left, right
+ constexpr float kFirstWidth = 0.66f;  // a monitor's
+ constexpr float kFirstDistance = 1.2f;
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index c746943..fef7250 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -166,7 +166,6 @@ VRBrowser::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+   sOnWebXRRenderStateChange = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRRenderStateChangeName, kOnWebXRRenderStateChangeSignature);
+   sOnWebXRCrossing = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRCrossingName, kOnWebXRCrossingSignature);
+   sOnRoomWindowMoved = FindJNIMethodID(sEnv, sBrowserClass, kOnRoomWindowMovedName, kOnRoomWindowMovedSignature);
+-  sOnRoomPlaces = FindJNIMethodID(sEnv, sBrowserClass, kOnRoomPlacesName, kOnRoomPlacesSignature);
+   sRenderPointerLayer = FindJNIMethodID(sEnv, sBrowserClass, kRenderPointerLayerName, kRenderPointerLayerSignature);
+   sGetStorageAbsolutePath = FindJNIMethodID(sEnv, sBrowserClass, kGetStorageAbsolutePathName, kGetStorageAbsolutePathSignature);
+   sIsOverrideEnvPathEnabled = FindJNIMethodID(sEnv, sBrowserClass, kIsOverrideEnvPathEnabledName, kIsOverrideEnvPathEnabledSignature);
+@@ -349,6 +348,10 @@ void VRBrowser::HandleImmersivePanelDismiss() {
+ }
+ 
+ void VRBrowser::OnRoomPlaces(const float* aNumbers, const int aCount) {
++  // Looked up at its first use, not at the start: with Room layout off nothing of it runs.
++  if (!sOnRoomPlaces && sEnv && sBrowserClass) {
++    sOnRoomPlaces = FindJNIMethodID(sEnv, sBrowserClass, kOnRoomPlacesName, kOnRoomPlacesSignature);
++  }
+   if (!ValidateMethodID(sEnv, sActivity, sOnRoomPlaces, __FUNCTION__)) { return; }
+   jfloatArray numbers = sEnv->NewFloatArray(aCount);
+   if (!numbers) { return; }
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index a51db53..97bc40a 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "OverlapFrames.h"
+ #include "PositionAge.h"
++#include "RoomLayout.h"
+ #include "Surround.h"
+ #include "WakeStamps.h"
+ #include "DeviceDelegateOpenXR.h"
+@@ -1491,7 +1492,7 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+   // it gave stays, here and for the views below: the headset refuses a frame without one.
+   if (!(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) head = m.newestHead;
+   m.newestHead = head;
+-  m.roomAsk = m.renderMode == device::RenderMode::StandAlone && Placed(location);
++  m.roomAsk = room::gUsed && m.renderMode == device::RenderMode::StandAlone && Placed(location);
+   m.cameras[0]->SetHeadTransform(head);
+   m.cameras[1]->SetHeadTransform(head);
+ 
+diff --git a/app/src/openxr/cpp/OpenXRLayers.cpp b/app/src/openxr/cpp/OpenXRLayers.cpp
+index 15f1dfd..c0347b6 100644
+--- a/app/src/openxr/cpp/OpenXRLayers.cpp
++++ b/app/src/openxr/cpp/OpenXRLayers.cpp
+@@ -1,4 +1,5 @@
+ #include "OpenXRLayers.h"
++#include "RoomLayout.h"
+ #include "vrb/RenderContext.h"
+ 
+ namespace crow {
+@@ -49,15 +50,17 @@ OpenXRLayerQuad::Update(XrSpace aSpace, const XrPosef &aReorientPose, XrSwapchai
+     xrLayers[i].size.width = layer->GetWorldWidth();
+     xrLayers[i].size.height = layer->GetWorldHeight();
+     // BitBrowser (wolvic 0148): a window in the room layout is scaled. A pose can't hold that, so it
+-    // goes into the size. At the usual size nothing here changes.
+-    const vrb::Matrix& model = layer->GetModelTransform(eye);
+-    const float scale = model.MultiplyDirection(vrb::Vector(1.0f, 0.0f, 0.0f)).Magnitude();
+-    if (scale > 0.0001f && fabsf(scale - 1.0f) > 0.001f) {
+-      const float one = 1.0f / scale;
+-      const vrb::Matrix turned = model.PostMultiply(vrb::Matrix::Identity().Scale(vrb::Vector(one, one, one)));
+-      xrLayers[i].pose.orientation = MatrixToXrPose(turned).orientation;
+-      xrLayers[i].size.width *= scale;
+-      xrLayers[i].size.height *= scale;
++    // goes into the size.
++    if (room::gUsed) {
++      const vrb::Matrix& model = layer->GetModelTransform(eye);
++      const float scale = model.MultiplyDirection(vrb::Vector(1.0f, 0.0f, 0.0f)).Magnitude();
++      if (scale > 0.0001f && fabsf(scale - 1.0f) > 0.001f) {
++        const float one = 1.0f / scale;
++        const vrb::Matrix turned = model.PostMultiply(vrb::Matrix::Identity().Scale(vrb::Vector(one, one, one)));
++        xrLayers[i].pose.orientation = MatrixToXrPose(turned).orientation;
++        xrLayers[i].size.width *= scale;
++        xrLayers[i].size.height *= scale;
++      }
+     }
+     device::EyeRect rect = layer->GetTextureRect(eye);
+     xrLayers[i].subImage.swapchain = swapchain->SwapChain();
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java
+index 9169161..da9b68c 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java
+@@ -4,8 +4,15 @@ import static org.junit.Assert.assertArrayEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
++import android.content.Context;
++
++import androidx.test.core.app.ApplicationProvider;
++
+ import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
+ 
++@RunWith(RobolectricTestRunner.class)
+ public class BitBrowserRoomLayoutTest {
+     private static final float[] NONE = new float[BitBrowserRoomLayout.COUNT];
+ 
+@@ -31,4 +38,39 @@ public class BitBrowserRoomLayoutTest {
+             assertArrayEquals(NONE, BitBrowserRoomLayout.parse(bad), 0f);
+         }
+     }
++
++    private final Context context = ApplicationProvider.getApplicationContext();
++
++    @Test public void aStopWithItOnTurnsItOffAndKeepsThePlaces() {
++        float[] places = new float[BitBrowserRoomLayout.COUNT];
++        places[0] = 1f;
++        BitBrowserRoomLayout.keep(context, places);
++        BitBrowserRoomLayout.setOn(context, true);
++        assertTrue(BitBrowserRoomLayout.isOn(context));
++        BitBrowserRoomLayout.begin(context);
++        assertFalse(BitBrowserRoomLayout.isOn(context));
++        assertTrue(BitBrowserRoomLayout.stopped());
++        assertArrayEquals(places, BitBrowserRoomLayout.places(context), 0f);
++        BitBrowserRoomLayout.begin(context);
++        assertFalse("said once", BitBrowserRoomLayout.stopped());
++    }
++
++    @Test public void putAwayAndClosedItStaysOn() {
++        BitBrowserRoomLayout.setOn(context, true);
++        BitBrowserRoomLayout.inUse(context, false);
++        BitBrowserRoomLayout.begin(context);
++        assertTrue(BitBrowserRoomLayout.isOn(context));
++        assertFalse(BitBrowserRoomLayout.stopped());
++        BitBrowserRoomLayout.inUse(context, true);
++        BitBrowserRoomLayout.begin(context);
++        assertFalse(BitBrowserRoomLayout.isOn(context));
++    }
++
++    @Test public void aStopWithItOffIsNoneOfItsBusiness() {
++        BitBrowserRoomLayout.setOn(context, true);
++        BitBrowserRoomLayout.setOn(context, false);
++        BitBrowserRoomLayout.inUse(context, true);
++        BitBrowserRoomLayout.begin(context);
++        assertFalse(BitBrowserRoomLayout.stopped());
++    }
+ }
+-- 
+2.43.0
+

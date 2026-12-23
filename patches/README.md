@@ -321,7 +321,8 @@ a row. Test: `tests/hands`.
 start its next frame before the last one is shown. A switch in Developer Options, off by default.
 
 **Windows that fit your room** (wolvic 0148): Menu, Settings, Quick settings, Room layout; while passthrough is on, Fit room in the dock too, with
-Put back beside it (wolvic 0158). Off at first; off, every window is
+Put back beside it (wolvic 0158). If BitBrowser stops with it on, it is off at the next start and a line says so; the
+places stay kept (wolvic 0160). Off at first; until it was on once since the start none of its native code runs, and every window is
 laid out as before. On, each window stands at its own place and size in the headset's room space and is found there
 again. The sums are in `RoomLayout.h`, checked by `tests/room/test.sh <wolvic>`. See
 [docs/plans/room-layout.md](../docs/plans/room-layout.md). Not tried on a Quest.
