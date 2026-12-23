@@ -4,10 +4,10 @@ Menu › Settings › About & help › Last crash lists the latest stops from An
 With wolvic 0140 **one report**, for the latest stop, also goes to BitBlocks by itself at the next start. The page shows
 every value in it, whether it has gone, and its receipt.
 
-**It is off.** `BitBrowserReports.OPEN` is `false` until BitBlocks takes these reports: no switch, no notice, nothing
-sent, and the page looks as it did.
+**It is on** since wolvic 0151: BitBlocks takes these reports. With `BitBrowserReports.OPEN` set to `false` there is no
+switch and no notice, and nothing is sent.
 
-Settings › Privacy › **What is shared** (wolvic 0149, shown once the reports are on) says what every report holds, who gets
+Settings › Privacy › **What is shared** (wolvic 0149) says what every report holds, who gets
 it and how to turn it off; pressing the first start's notice opens it. Whoever adds a value to a report adds it there and
 raises the notice's number. Its sentence on who can read the reports is BitPulse's, word for word; it changes only together
 with BitPulse.
