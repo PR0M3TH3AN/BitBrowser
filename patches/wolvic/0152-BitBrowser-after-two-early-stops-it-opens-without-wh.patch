@@ -1,4 +1,4 @@
-From 0e02b8615095a8eb76b20ed89aa1a6507671c286 Mon Sep 17 00:00:00 2001
+From baf87566aa5cd1092ccd7567e651ef831c487fd7 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 13:49:41 -0500
 Subject: [PATCH] BitBrowser: after two early stops it opens without what it
@@ -8,7 +8,8 @@ A build that stopped as it started could neither be used nor say why. Now a
 mark is written before anything else, and goes once BitBrowser has been in front
 for 35 seconds or is put away. Two starts of a build in a row that left it, and
 the next one is plain: last time's tabs stay in their file, Room layout is off
-and nothing is measured. A line says so. After a plain start that lasted the
+and nothing is measured. A line says so, and a press on it opens the
+tabs in the list, none of them loading. After a plain start that lasted the
 next one is usual again.
 
 After an early stop its report is sent at once, before the engine and the tabs,
@@ -20,18 +21,18 @@ Tested on a computer; not tried on a headset.
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  .../com/igalia/wolvic/VRBrowserActivity.java  |   2 +
- .../com/igalia/wolvic/ui/widgets/Windows.java |   5 +-
- .../wolvic/utils/BitBrowserReports.java       |  29 ++++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  22 ++-
+ .../wolvic/utils/BitBrowserReports.java       |   9 +-
  .../wolvic/utils/BitBrowserRoomLayout.java    |   6 +-
  .../com/igalia/wolvic/utils/LastCrash.java    |   3 +
- .../com/igalia/wolvic/utils/StartGuard.java   | 111 ++++++++++++++++++
- .../igalia/wolvic/utils/StartGuardTest.java   |  84 +++++++++++++
- 7 files changed, 237 insertions(+), 3 deletions(-)
+ .../com/igalia/wolvic/utils/StartGuard.java   | 135 ++++++++++++++++++
+ .../igalia/wolvic/utils/StartGuardTest.java   |  84 +++++++++++
+ 7 files changed, 258 insertions(+), 3 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/StartGuardTest.java
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-index ae1a1ec..8161e4e 100644
+index ae1a1ec..57b5eea 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 @@ -680,6 +680,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
@@ -46,12 +47,12 @@ index ae1a1ec..8161e4e 100644
          com.igalia.wolvic.utils.BitBrowserDevUpdate.checkSoon(this);
          // BitBrowser (wolvic 0140): what goes to BitBlocks is told first, and goes from the next start.
          com.igalia.wolvic.utils.BitBrowserReports.atStart(this);
-+        com.igalia.wolvic.utils.StartGuard.resumed();
++        com.igalia.wolvic.utils.StartGuard.resumed(this);
          // BitBrowser (wolvic 0070): someone new signed in with BitLogin: say who, with their picture.
          com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(this::confirmSignedIn);
      }
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
-index 605d166..b527423 100644
+index 605d166..439c729 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
 @@ -197,7 +197,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
@@ -64,28 +65,41 @@ index 605d166..b527423 100644
          mStateStore = new WindowsStateStore(mContext);
          mWindowsState = mStateStore.read();
          restoreWindows();
-@@ -266,6 +267,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+@@ -266,10 +267,29 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
      }
  
      public void saveState() {
 +        // BitBrowser (wolvic 0152): a plain start leaves last time's tabs for the next usual one.
-+        if (com.igalia.wolvic.utils.StartGuard.isPlain()) return;
++        if (com.igalia.wolvic.utils.StartGuard.isPlain() && !mKeptTabsOpen) return;
          Executor diskIOExecutor = ((VRBrowserApplication)mContext.getApplicationContext()).getExecutors().diskIO();
          diskIOExecutor.execute(() -> mStateStore.write(createWindowsState()));
      }
+ 
++    private boolean mKeptTabsOpen;
++
++    /** A plain start left last time's tabs closed, and there are some. */
++    public boolean hasKeptTabs() {
++        return !mKeptTabsOpen && com.igalia.wolvic.utils.StartGuard.isPlain()
++                && SettingsStore.getInstance(mContext).isRestoreTabsEnabled()
++                && mWindowsState != null && mWindowsState.tabs != null && !mWindowsState.tabs.isEmpty();
++    }
++
++    /** Among the open tabs again, and the list of them. None of them loads before it is chosen: one may be what stopped it. */
++    public void openKeptTabs() {
++        if (!hasKeptTabs()) return;
++        mKeptTabsOpen = true;
++        mWindowsState.tabs.forEach(state -> SessionStore.get().createSuspendedSession(state));
++        onTabsClicked();
++    }
++
+     public void setDelegate(Delegate aDelegate) {
+         mDelegate = aDelegate;
+     }
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
-index 22c0cc8..a44c06a 100644
+index 22c0cc8..d1a441a 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
-@@ -42,6 +42,7 @@ public final class BitBrowserReports {
-     public static final String NOTICE_TEXT = "BitBrowser Dev shares how fast worlds run, how long pages take to load, and why it last stopped.\n"
-             + "It names our own worlds, never another site or you.\n"
-             + "Turn it off in Settings, Privacy. Choose this note to read exactly what is shared.";
-+    static final String PLAIN_TEXT = "BitBrowser stopped twice, so it opened without your last tabs. They are kept.";
-     private static final String PREF_ON = "bitbrowser_share_reports";
-     public static final String PREF_DO_NOT_TRACK = "bitbrowser_do_not_track";
-     public static final String DO_NOT_TRACK_PAGE = "https://browser.bitblocks.network/test/dnt/";
-@@ -115,12 +116,26 @@ public final class BitBrowserReports {
+@@ -115,9 +115,16 @@ public final class BitBrowserReports {
          return aOn && aTold >= NOTICE;
      }
  
@@ -99,39 +113,10 @@ index 22c0cc8..a44c06a 100644
      /** Once a start: tells the visitor, or sends what this start has to send. */
      public static void atStart(@NonNull VRBrowserActivity aActivity) {
 -        if (!OPEN || sStarted || BitBrowserLaptop.underUnitTest()) {
-+        if (sStarted || BitBrowserLaptop.underUnitTest()) {
++        if (!OPEN || sStarted || StartGuard.isPlain() || BitBrowserLaptop.underUnitTest()) {
              return;
          }
          sStarted = true;
-+        if (StartGuard.isPlain()) {
-+            later(() -> sayPlain(aActivity), TELL_AFTER_MS);
-+            return;
-+        }
-+        if (!OPEN) {
-+            return;
-+        }
-         if (may(aActivity)) {
-             // Measuring begins with the start after the notice, too.
-             SpeedReports.start(aActivity, sWork);
-@@ -130,6 +145,18 @@ public final class BitBrowserReports {
-         }
-     }
- 
-+    private static void sayPlain(VRBrowserActivity aActivity) {
-+        WindowWidget window = gone(aActivity) ? null : aActivity.getFocusedWindow();
-+        if (window == null || aActivity.isWebXRPresenting()) {
-+            return;
-+        }
-+        NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
-+                .withString(PLAIN_TEXT)
-+                .withZTranslation(25.0f)
-+                .withDuration(NOTICE_MS)
-+                .build());
-+    }
-+
-     private static void tell(VRBrowserActivity aActivity) {
-         if (gone(aActivity) || !isOn(aActivity)) {
-             return;
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
 index aba3b11..a92a899 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
@@ -175,10 +160,10 @@ index 99e10c4..c71589a 100644
      /**
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java b/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
 new file mode 100644
-index 0000000..3dcc484
+index 0000000..debdf96
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
-@@ -0,0 +1,111 @@
+@@ -0,0 +1,135 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
 + * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +package com.igalia.wolvic.utils;
@@ -190,6 +175,9 @@ index 0000000..3dcc484
 +import androidx.annotation.NonNull;
 +
 +import com.igalia.wolvic.BuildConfig;
++import com.igalia.wolvic.VRBrowserActivity;
++import com.igalia.wolvic.ui.widgets.NotificationManager;
++import com.igalia.wolvic.ui.widgets.WindowWidget;
 +
 +import java.io.File;
 +import java.io.IOException;
@@ -209,7 +197,11 @@ index 0000000..3dcc484
 +    /** Past the note about reports, which comes after 8 seconds and stays for 20. */
 +    static final long HELD_MS = 35_000;
 +
++    static final String TEXT = "BitBrowser stopped twice, so your last tabs are closed. Choose this note to open them.";
++    private static final int NOTICE_ID = 9152, SAY_AFTER_MS = 5_000, SAID_MS = 25_000;
++
 +    private static volatile StartGuard sGuard;
++    private static boolean sSaid;
 +    private static final Handler sTimer = new Handler(Looper.getMainLooper());
 +    private static final Runnable sHeld = () -> {
 +        if (sGuard != null) sGuard.held();
@@ -239,11 +231,28 @@ index 0000000..3dcc484
 +        return guard != null && guard.plain();
 +    }
 +
-+    public static void resumed() {
++    public static void resumed(@NonNull VRBrowserActivity aActivity) {
 +        if (sGuard == null) return;
 +        sGuard.mark();
++        if (isPlain() && !sSaid) {
++            sSaid = true;
++            sTimer.postDelayed(() -> say(aActivity), SAY_AFTER_MS);
++        }
 +        sTimer.removeCallbacks(sHeld);
 +        sTimer.postDelayed(sHeld, HELD_MS);
++    }
++
++    // One line in the look of Wolvic's own, not the note about reports: that may be what stopped it.
++    private static void say(VRBrowserActivity aActivity) {
++        WindowWidget window = aActivity.isFinishing() || aActivity.isDestroyed() || aActivity.isWebXRPresenting()
++                ? null : aActivity.getFocusedWindow();
++        if (window == null || !aActivity.getWindows().hasKeptTabs()) return;
++        NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
++                .withString(TEXT)
++                .withZTranslation(25.0f)
++                .withDuration(SAID_MS)
++                .withPress(aActivity.getWindows()::openKeptTabs)
++                .build());
 +    }
 +
 +    /** Put away or closed by the visitor: no early stop. */
