@@ -53,7 +53,7 @@ at once, and three things watch over it:
 
 ## What the tests now cover
 
-`OldDataTest` reads the files and notes that handsback, noblack, room and reports leave on a headset: as those builds
+`OldDataTest` reads the files and notes that handsback, noblack, room, reports and builds with the plain start leave on a headset: as those builds
 write them, and empty, cut off, filled with zeros or other bytes, or with a folder in their place. The contents are made
 by hand from each build's code, not copied from a headset. `WindowsStateStoreTest` covers the tab file. Writing them
 brought up one fault: a tab file that reads well but lacks parts would stop every start (mended in wolvic 0153). No build
