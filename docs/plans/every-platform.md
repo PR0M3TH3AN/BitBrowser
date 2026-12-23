@@ -86,8 +86,12 @@ The Steam Frame gets a trial of the Android build when somebody has one. Phone, 
   platform. GitHub keeps building nothing; `openness.yml` only checks rules.
 - **One GitHub release for each version,** one file a platform, each with its SHA-256. A platform that fails is left out and
   named. It never holds the Quest back.
-- **Each platform needs its own output folder,** perhaps the size of today's 46 GB each (a guess, not measured), and its own
-  full first build, which has never been timed here.
+- **Each platform needs its own output folder,** perhaps the size of today's 46 GB each (a guess, not measured).
+- **The first full engine build is a night run, and it is measured.** The build machine has only ever rebuilt an engine
+  from kept objects (2 to 10 minutes). The move to 162 starts from nothing: run it alone overnight, and write down the time,
+  the most memory used and the folder's size. The Linux and Windows builds are planned from those figures.
+- **Dev builds are built, signed and uploaded on the build machine,** each at a commit named beforehand, then downloaded
+  again and checked against the SHA-256 before the feed names them.
 - **The update feed:** `updates/dev.json` stays the Quest's alone, unchanged, because builds already installed read it and
   accept only an `.apk` there. Linux and Windows get files of their own beside it, so neither can be offered an APK.
 - **Signing:** test builds use the test key already on the build machine. The owner's release keys stay with the owner; no
@@ -100,11 +104,26 @@ The Steam Frame gets a trial of the Android build when somebody has one. Phone, 
 
 | When | What |
 |---|---|
-| Before Linux | Room on the build machine: about 150 GB free, by a drive chosen for it or by clearing old builds |
-| Before Linux | Install SteamVR there, and sign in to a Wayland session for the test; today it uses X11 |
+| Before Linux | Room on the build machine: say yes to the clean-up below, and choose a drive with about 150 GB free (a guess until the night run) |
+| Before Linux | Where to try it in a headset. My pick: a computer with AMD graphics and Steam, which needs no change of driver or desktop session. The build machine has NVIDIA graphics on X11 and no SteamVR, so it can build Linux but not try it as it stands |
 | Before Linux | Say which headset to test on: an Index, or the Quest through WiVRn |
 | Before Windows | Microsoft's build tools: a Windows computer to make the package on, and their licence |
 | Before Windows | A Windows computer with a headset to try it on |
 | Before others get Windows builds | A code-signing certificate, or accept Windows' warning at first start |
 | Before others get any build | Builds signed with the release key; and whether to ship the H.264 and AAC video parts, which have patent licences |
 | With the controllers | Pose the hands on an Index controller |
+
+### What may go from the build machine
+
+Nothing is deleted before the owner has seen the list with names and sizes.
+
+| What | Size | May it go? |
+|---|---|---|
+| APKs that are also on GitHub (39 releases on 2026-12-23) | About 7 GB | Yes, once each file's SHA-256 matches GitHub's |
+| APKs never published | The rest of 20 GB | Yes, except the ways back that are ready, the newest build and any build a fault is still being looked for in. They can be built again from their commit, but not to the same bytes |
+| 18 kept engines | 1.7 GB | Leave them. They take little room, and after the move an old one costs a full build |
+| Unstripped libraries of published builds | Small | No. A crash report can't be read without them |
+| The Android build folder | 46 GB | Not before 162 has proved itself on the Quest: the way back is built from it |
+
+**Clearing isn't enough.** All the APKs together free 20 GB at most, on a drive with 74 GB free. Linux and Windows need
+another drive.
