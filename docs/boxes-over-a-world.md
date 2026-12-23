@@ -17,7 +17,8 @@ for each eye, six times as wide and high, its edges drawn out (`Surround.h`). It
 once one is late: the headset goes on showing the last frame it was given, and that has to have it already. A turn of
 more than about 70 degrees within one hold would still reach black.
 
-It isn't drawn with no panel open, or in a session where the room shows through. What it costs hasn't been measured.
+It isn't drawn with no panel open, or in a session where the room shows through, and its memory is freed a few
+pictures after the panel closes. What it costs hasn't been measured.
 
 The other way was to let the held picture go along with the head, as it did before 0136. Then everything moves with
 every turn until the world comes back.

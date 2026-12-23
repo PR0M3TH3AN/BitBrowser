@@ -37,10 +37,10 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  app/src/main/cpp/ExternalBlitter.cpp          |  65 +++++++
  app/src/main/cpp/ExternalBlitter.h            |   2 +
  app/src/main/cpp/Surround.h                   |  34 ++++
- app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |  59 ++++++-
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |  64 ++++++-
  app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   2 +
  .../com/igalia/wolvic/utils/BoxNotesTest.java |  30 ++++
- 19 files changed, 520 insertions(+), 15 deletions(-)
+ 19 files changed, 525 insertions(+), 15 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
  create mode 100644 app/src/main/cpp/BoxWatch.h
  create mode 100644 app/src/main/cpp/Surround.h
@@ -843,7 +843,7 @@ index 0000000..74e2989
 +
 +#endif // VRBROWSER_SURROUND_H
 diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
-index 918fc37..e17de04 100644
+index 918fc37..223b3c3 100644
 --- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 +++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 @@ -5,6 +5,7 @@
@@ -854,17 +854,18 @@ index 918fc37..e17de04 100644
  #include "WakeStamps.h"
  #include "DeviceDelegateOpenXR.h"
  #include "BitBrowserPerf.h"
-@@ -142,6 +143,9 @@ struct DeviceDelegateOpenXR::State {
+@@ -142,6 +143,10 @@ struct DeviceDelegateOpenXR::State {
    vrb::Matrix newestHead = vrb::Matrix::Identity();
    bool pagePicture = false;    // this round draws the page's new picture
    bool drew = false;           // this round draws a picture of any kind
 +  OpenXRSwapChainPtr surround;  // Surround.h; made when the first box opens over a world
 +  bool surroundDrawn = false;  // this round draws it
 +  bool surrounded = false;     // the last picture drawn has it, and so when it is shown again
++  int withoutSurround = 0;     // pictures since the last one that had it
    Placed drawnFor;             // of the last picture drawn, which is shown again if none comes
    XrTime roundTime = 0;
    XrDuration roundPeriod = 0;
-@@ -1048,6 +1052,7 @@ struct DeviceDelegateOpenXR::State {
+@@ -1048,6 +1053,7 @@ struct DeviceDelegateOpenXR::State {
    void Shutdown() {
      // Release swapChains before destroying the instance. Note that layers are backed by swapchains.
      eyeSwapChains.clear();
@@ -872,15 +873,16 @@ index 918fc37..e17de04 100644
      uiLayers.clear();
      cubeLayer.reset();
      equirectLayer.reset();
-@@ -1158,6 +1163,7 @@ DeviceDelegateOpenXR::SetRenderMode(const device::RenderMode aMode) {
+@@ -1158,6 +1164,8 @@ DeviceDelegateOpenXR::SetRenderMode(const device::RenderMode aMode) {
    m.page.views.clear();
    m.pageTook = false;
    m.drawnFor.views.clear();
 +  m.surrounded = m.surroundDrawn = false;
++  m.surround.reset();
    vrb::RenderContextPtr render = m.context.lock();
    for (OpenXRSwapChainPtr& eyeSwapchain: m.eyeSwapChains) {
      XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo();
-@@ -1660,6 +1666,31 @@ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
+@@ -1660,6 +1668,31 @@ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
      layer->SetCurrentEye(aWhich);
  }
  
@@ -912,17 +914,20 @@ index 918fc37..e17de04 100644
  bool
  DeviceDelegateOpenXR::IsPassthroughEnabled() const {
      if (m.renderMode == device::RenderMode::StandAlone)
-@@ -1703,7 +1734,9 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+@@ -1703,7 +1736,12 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
    if (m.drew) {
      m.drawnFor.views = targetViews;
      m.drawnFor.origin = origin;
 +    m.surrounded = m.surroundDrawn;
++    // The panel has closed: the copy goes, once no frame the headset may still be showing has it.
++    m.withoutSurround = m.surrounded ? 0 : m.withoutSurround + 1;
++    if (m.surround && m.withoutSurround > 3) m.surround.reset();
    }
 +  m.surroundDrawn = false;
  
    std::vector<const XrCompositionLayerBaseHeader*>& layers = m.frameEndLayers;
    layers.clear();
-@@ -1797,11 +1830,35 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+@@ -1797,11 +1835,35 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
        return;
    }
  
