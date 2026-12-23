@@ -70,6 +70,7 @@ a payment, never learns what BitLogin is.
 
 - [x] **A window to the room while pairing.** 19j-a (wolvic 0077): on BitLogin's sign-in pages and during a scan, a head-locked passthrough window over everything, with hands and controllers hidden; Back or signing in closes it ([plans/room-window.md](plans/room-window.md)).
 - [x] **Grip and point moves the room window.** Wolvic 0082: it opens where it was left; the first two times, a notice says how. The BitPortal Orchestrator's choice for the owner, 2026-12-16.
+- [ ] **The room window opens only for a scan or a code.** The owner, 2026-12-23, on the Wallet page: "and why do they open the camera???" Built (wolvic 0157): never from the address alone, and it says what it is. BitLogin's page has to have the title "Code for your phone · BitLogin" while a code is on screen; until then a code to type shows without the window. Not tried on a headset.
 - [ ] **Later, if wanted: a drawn bar under the room window, with a drag handle and ✕.** Needs a widget that follows the head (Wolvic's head lock turns the whole UI), and a quad layer would trail the passthrough window by a frame; about a day.
 - [ ] **On hold: pairing through BitLogin's page in the trusted panel.** Nothing new in the browser; waits for item 1 working on the headset and the NSWP session's agreement, which unpauses BitLogin's phone pairing.
 
