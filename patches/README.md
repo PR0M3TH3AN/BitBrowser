@@ -347,6 +347,12 @@ minute may begin, are kept in one place that a restart doesn't clear. Each limit
 **The reports are on** (wolvic 0151), and a world's speed report ends with `keptPage`: whether Agents was left open beside
 it. The log says it as a world begins, and What is shared names it. Not tried on a Quest.
 
+**After two early stops, a plain start** (wolvic 0152): a mark (`start-mark.txt`) is written before anything else and
+goes once BitBrowser has been in front for 35 seconds, or is put away. Two starts of a build in a row that left it, and
+the next opens without last time's tabs (they stay in their file), Room layout or measuring, and a line says so. A plain
+start that lasted is followed by a usual one. The report of an early stop goes at once, before the engine and the tabs.
+Not tried on a headset.
+
 **Nothing fetched from Igalia, heyVR or Mozilla at a start** (wolvic 0141). Wolvic asked for four files and the visitor's
 country every time it opened. The list of 44 surroundings and 12 keyboard dictionaries is now in the app
 (`res/raw/remote_props.json`). Their pictures and files still come from igalia.github.io: a surrounding when it is picked,

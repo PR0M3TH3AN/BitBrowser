@@ -1,0 +1,385 @@
+From 0e02b8615095a8eb76b20ed89aa1a6507671c286 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:49:41 -0500
+Subject: [PATCH] BitBrowser: after two early stops it opens without what it
+ can do without
+
+A build that stopped as it started could neither be used nor say why. Now a
+mark is written before anything else, and goes once BitBrowser has been in front
+for 35 seconds or is put away. Two starts of a build in a row that left it, and
+the next one is plain: last time's tabs stay in their file, Room layout is off
+and nothing is measured. A line says so. After a plain start that lasted the
+next one is usual again.
+
+After an early stop its report is sent at once, before the engine and the tabs,
+if the visitor has been told of the reports. It was sent 20 seconds in.
+
+A stop before the app's own code runs, or in every plain start, isn't helped.
+Tested on a computer; not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   2 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java |   5 +-
+ .../wolvic/utils/BitBrowserReports.java       |  29 ++++-
+ .../wolvic/utils/BitBrowserRoomLayout.java    |   6 +-
+ .../com/igalia/wolvic/utils/LastCrash.java    |   3 +
+ .../com/igalia/wolvic/utils/StartGuard.java   | 111 ++++++++++++++++++
+ .../igalia/wolvic/utils/StartGuardTest.java   |  84 +++++++++++++
+ 7 files changed, 237 insertions(+), 3 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/StartGuardTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index ae1a1ec..8161e4e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -680,6 +680,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // closing, or the headset coming off.
+         com.igalia.wolvic.utils.BitBrowserPerf.endVisit(300);
+         com.igalia.wolvic.utils.SpeedReports.paused();
++        com.igalia.wolvic.utils.StartGuard.paused();
+         mCanOfferBlob = false;
+         if (mBlobSave != null) dismissBlob(mBlobSave);
+         mHandler.removeCallbacks(mPairingTick);
+@@ -753,6 +754,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         com.igalia.wolvic.utils.BitBrowserDevUpdate.checkSoon(this);
+         // BitBrowser (wolvic 0140): what goes to BitBlocks is told first, and goes from the next start.
+         com.igalia.wolvic.utils.BitBrowserReports.atStart(this);
++        com.igalia.wolvic.utils.StartGuard.resumed();
+         // BitBrowser (wolvic 0070): someone new signed in with BitLogin: say who, with their picture.
+         com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(this::confirmSignedIn);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 605d166..b527423 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -197,7 +197,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         mPrefs = PreferenceManager.getDefaultSharedPreferences(mContext);
+         mPrefs.registerOnSharedPreferenceChangeListener(mPreferencesListener);
+ 
+-        mIsRestoreEnabled = SettingsStore.getInstance(mContext).isRestoreTabsEnabled();
++        mIsRestoreEnabled = SettingsStore.getInstance(mContext).isRestoreTabsEnabled()
++                && !com.igalia.wolvic.utils.StartGuard.isPlain();
+         mStateStore = new WindowsStateStore(mContext);
+         mWindowsState = mStateStore.read();
+         restoreWindows();
+@@ -266,6 +267,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     }
+ 
+     public void saveState() {
++        // BitBrowser (wolvic 0152): a plain start leaves last time's tabs for the next usual one.
++        if (com.igalia.wolvic.utils.StartGuard.isPlain()) return;
+         Executor diskIOExecutor = ((VRBrowserApplication)mContext.getApplicationContext()).getExecutors().diskIO();
+         diskIOExecutor.execute(() -> mStateStore.write(createWindowsState()));
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+index 22c0cc8..a44c06a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -42,6 +42,7 @@ public final class BitBrowserReports {
+     public static final String NOTICE_TEXT = "BitBrowser Dev shares how fast worlds run, how long pages take to load, and why it last stopped.\n"
+             + "It names our own worlds, never another site or you.\n"
+             + "Turn it off in Settings, Privacy. Choose this note to read exactly what is shared.";
++    static final String PLAIN_TEXT = "BitBrowser stopped twice, so it opened without your last tabs. They are kept.";
+     private static final String PREF_ON = "bitbrowser_share_reports";
+     public static final String PREF_DO_NOT_TRACK = "bitbrowser_do_not_track";
+     public static final String DO_NOT_TRACK_PAGE = "https://browser.bitblocks.network/test/dnt/";
+@@ -115,12 +116,26 @@ public final class BitBrowserReports {
+         return aOn && aTold >= NOTICE;
+     }
+ 
++    /** The last stop, now: the start before this one stopped too early to say anything. */
++    static void sendStop(@NonNull Context aContext) {
++        if (OPEN && !BitBrowserLaptop.underUnitTest()) {
++            sWork.execute(() -> LastExit.send(aContext));
++        }
++    }
++
+     /** Once a start: tells the visitor, or sends what this start has to send. */
+     public static void atStart(@NonNull VRBrowserActivity aActivity) {
+-        if (!OPEN || sStarted || BitBrowserLaptop.underUnitTest()) {
++        if (sStarted || BitBrowserLaptop.underUnitTest()) {
+             return;
+         }
+         sStarted = true;
++        if (StartGuard.isPlain()) {
++            later(() -> sayPlain(aActivity), TELL_AFTER_MS);
++            return;
++        }
++        if (!OPEN) {
++            return;
++        }
+         if (may(aActivity)) {
+             // Measuring begins with the start after the notice, too.
+             SpeedReports.start(aActivity, sWork);
+@@ -130,6 +145,18 @@ public final class BitBrowserReports {
+         }
+     }
+ 
++    private static void sayPlain(VRBrowserActivity aActivity) {
++        WindowWidget window = gone(aActivity) ? null : aActivity.getFocusedWindow();
++        if (window == null || aActivity.isWebXRPresenting()) {
++            return;
++        }
++        NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
++                .withString(PLAIN_TEXT)
++                .withZTranslation(25.0f)
++                .withDuration(NOTICE_MS)
++                .build());
++    }
++
+     private static void tell(VRBrowserActivity aActivity) {
+         if (gone(aActivity) || !isOn(aActivity)) {
+             return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
+index aba3b11..a92a899 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
+@@ -28,10 +28,14 @@ public final class BitBrowserRoomLayout {
+     private BitBrowserRoomLayout() {}
+ 
+     public static boolean isOn(@NonNull Context context) {
+-        return prefs(context).getBoolean(PREF_ON, false);
++        return prefs(context).getBoolean(PREF_ON, false) && (sChosen || !StartGuard.isPlain());
+     }
+ 
++    // The switch was used in this start: then it counts, even in a plain one.
++    private static boolean sChosen;
++
+     public static void setOn(@NonNull Context context, boolean on) {
++        sChosen = true;
+         prefs(context).edit().putBoolean(PREF_ON, on).apply();
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 99e10c4..c71589a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -75,6 +75,7 @@ public final class LastCrash {
+     /** Keeps where an uncaught exception came from: Android's own record leaves that out. */
+     public static void watch(@NonNull Context aContext) {
+         sSteps = new File(aContext.getFilesDir(), STEPS);
++        boolean stoppedEarly = StartGuard.begin(aContext);
+         LastExit.started(aContext);
+         noteStart(aContext, STARTING);
+         final File file = new File(aContext.getFilesDir(), FILE);
+@@ -90,6 +91,8 @@ public final class LastCrash {
+                 next.uncaughtException(thread, error);
+             }
+         });
++        // Before the engine, the tabs or anything new: this start may stop early too.
++        if (stoppedEarly) BitBrowserReports.sendStop(aContext);
+     }
+ 
+     /**
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java b/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
+new file mode 100644
+index 0000000..3dcc484
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/StartGuard.java
+@@ -0,0 +1,111 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.os.Handler;
++import android.os.Looper;
++
++import androidx.annotation.NonNull;
++
++import com.igalia.wolvic.BuildConfig;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++
++/**
++ * BitBrowser: a build that stops as it starts still lets the visitor in. A mark is written before
++ * anything else and goes once BitBrowser has been in front for a while. Two starts of a build in a
++ * row that left their mark, and the next one is plain: last time's tabs stay in their file, Room
++ * layout is off, and nothing is measured. A plain start that lasts is followed by a usual one; if
++ * that stops early too, by a plain one again. Another build begins afresh.
++ */
++public final class StartGuard {
++    private static final String FILE = "start-mark.txt";
++    static final int EARLY_STOPS = 2;
++    /** Past the note about reports, which comes after 8 seconds and stays for 20. */
++    static final long HELD_MS = 35_000;
++
++    private static volatile StartGuard sGuard;
++    private static final Handler sTimer = new Handler(Looper.getMainLooper());
++    private static final Runnable sHeld = () -> {
++        if (sGuard != null) sGuard.held();
++    };
++
++    private final File mFile;
++    private final String mBuild;
++    private final int mBefore;
++    private boolean mDone;
++
++    StartGuard(@NonNull File aFolder, @NonNull String aBuild) {
++        mFile = new File(aFolder, FILE);
++        mBuild = aBuild;
++        mBefore = read();
++        mark();
++    }
++
++    /** First thing in the app's own process. True: the last start of this build stopped early. */
++    static boolean begin(@NonNull Context aContext) {
++        sGuard = new StartGuard(aContext.getFilesDir(), BuildConfig.VERSION_NAME);
++        return sGuard.stoppedEarly();
++    }
++
++    /** This start does without what isn't needed to browse. */
++    public static boolean isPlain() {
++        StartGuard guard = sGuard;
++        return guard != null && guard.plain();
++    }
++
++    public static void resumed() {
++        if (sGuard == null) return;
++        sGuard.mark();
++        sTimer.removeCallbacks(sHeld);
++        sTimer.postDelayed(sHeld, HELD_MS);
++    }
++
++    /** Put away or closed by the visitor: no early stop. */
++    public static void paused() {
++        if (sGuard == null) return;
++        sTimer.removeCallbacks(sHeld);
++        sGuard.away();
++    }
++
++    boolean stoppedEarly() { return mBefore > 0; }
++
++    boolean plain() { return mBefore >= EARLY_STOPS; }
++
++    void mark() {
++        if (!mDone) write(mBefore + 1);
++    }
++
++    void away() {
++        if (!mDone) write(mBefore);
++    }
++
++    void held() {
++        if (mDone) return;
++        mDone = true;
++        // After a plain start one early stop is enough for the next plain one.
++        write(plain() ? EARLY_STOPS - 1 : 0);
++    }
++
++    private int read() {
++        try {
++            String[] kept = new String(Files.readAllBytes(mFile.toPath()), StandardCharsets.UTF_8).split("\n");
++            return kept.length == 2 && kept[0].equals(mBuild) ? Math.max(0, Integer.parseInt(kept[1])) : 0;
++        } catch (IOException | RuntimeException e) {
++            return 0;
++        }
++    }
++
++    // At once and not on another thread: a stop may follow within the second.
++    private void write(int aStops) {
++        try {
++            Files.write(mFile.toPath(), (mBuild + "\n" + aStops).getBytes(StandardCharsets.UTF_8));
++        } catch (IOException | RuntimeException ignored) {
++            // Then every start is a usual one.
++        }
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/StartGuardTest.java b/app/src/test/java/com/igalia/wolvic/utils/StartGuardTest.java
+new file mode 100644
+index 0000000..6eda3ef
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/StartGuardTest.java
+@@ -0,0 +1,84 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.rules.TemporaryFolder;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++
++import java.nio.file.Files;
++
++@RunWith(RobolectricTestRunner.class)
++public class StartGuardTest {
++    @Rule public final TemporaryFolder folder = new TemporaryFolder();
++
++    /** A start that says nothing more is one that stopped. */
++    private StartGuard start(String build) { return new StartGuard(folder.getRoot(), build); }
++
++    @Test public void theThirdStartIsPlain() {
++        assertFalse(start("a").stoppedEarly());
++        StartGuard second = start("a");
++        assertTrue(second.stoppedEarly());
++        assertFalse(second.plain());
++        assertTrue(start("a").plain());
++        assertTrue(start("a").plain());
++    }
++
++    @Test public void aStartThatLastsClearsIt() {
++        start("a");
++        start("a").held();
++        assertFalse(start("a").stoppedEarly());
++    }
++
++    @Test public void afterAPlainStartAUsualOneThenPlainAtOnce() {
++        start("a");
++        start("a");
++        StartGuard plain = start("a");
++        plain.held();
++        assertTrue("for all of this start", plain.plain());
++        assertFalse(start("a").plain());
++        assertTrue(start("a").plain());
++    }
++
++    @Test public void puttingItAwayIsNoStop() {
++        for (int i = 0; i < 5; i++) {
++            StartGuard one = start("a");
++            assertFalse(one.stoppedEarly());
++            one.away();
++            one.mark();
++            one.away();
++        }
++    }
++
++    @Test public void awayKeepsTheStopsBefore() {
++        start("a");
++        start("a").away();
++        assertTrue(start("a").stoppedEarly());
++    }
++
++    @Test public void aStopLongAfterTheStartDoesNotCount() {
++        StartGuard one = start("a");
++        one.held();
++        one.mark();
++        assertFalse(start("a").stoppedEarly());
++    }
++
++    @Test public void anotherBuildBeginsAfresh() {
++        start("a");
++        start("a");
++        assertFalse(start("b").stoppedEarly());
++    }
++
++    @Test public void aDamagedMarkIsAUsualStart() throws Exception {
++        for (String bad : new String[] {"", "a", "a\nx", "a\n-4", "a\n2\n3"}) {
++            Files.write(folder.getRoot().toPath().resolve("start-mark.txt"), bad.getBytes());
++            assertFalse(bad, start("a").stoppedEarly());
++        }
++        assertEquals(1, folder.getRoot().list().length);
++    }
++}
+-- 
+2.43.0
+
