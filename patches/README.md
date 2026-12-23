@@ -335,11 +335,14 @@ a soft, wide copy lies behind a world's picture while one of our panels is open,
 Last crash has a line for each of the latest boxes. Not tried on a Quest.
 
 **Why it last stopped** (wolvic 0140, [docs/last-exit.md](../docs/last-exit.md)): one report goes by
-itself at the next start, once the visitor was told, with a switch in Settings, Privacy. Off until BitBlocks takes them.
+itself at the next start, once the visitor was told, with a switch in Settings, Privacy.
 
-**What is shared** (wolvic 0149): once the reports are on, Settings, Privacy says exactly what they hold, who gets them and
+**What is shared** (wolvic 0149): Settings, Privacy says exactly what they hold, who gets them and
 how to turn them off, and the first start's notice opens it. Wolvic's privacy policy says in one line that it doesn't cover
 them. Under Do Not Track, "See what sites are told" opens our page that shows whether they are. Not tried on a Quest.
+
+**The reports are on** (wolvic 0150), and a world's speed report ends with `keptPage`: whether Agents was left open beside
+it. The log says it as a world begins, and What is shared names it. Not tried on a Quest.
 
 **Nothing fetched from Igalia, heyVR or Mozilla at a start** (wolvic 0141). Wolvic asked for four files and the visitor's
 country every time it opened. The list of 44 surroundings and 12 keyboard dictionaries is now in the app

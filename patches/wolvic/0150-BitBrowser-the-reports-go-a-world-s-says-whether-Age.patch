@@ -1,0 +1,335 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 06:04:48 -0500
+Subject: [PATCH 150/150] BitBrowser: the reports go; a world's says whether
+ Agents was left open
+
+BitBlocks takes the reports, so they are switched on: everyone is told first, and
+nothing goes before the start after that.
+
+The menu keeps Agents' page hidden for a while (0147). If it shares the world's
+engine process, a message arriving there can hold the world's main thread. So
+a minute's report ends with keptPage: none, kept, sameProcess, or null when not
+known or when it changed within the minute. The log says it as a world begins.
+Only BitBrowser's own report holds it; no page can ask for it. "What is shared"
+names it, and everyone is told before the first such report.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java       | 14 ++++++++++++++
+ .../com/igalia/wolvic/VRBrowserActivity.java       |  7 +++++++
+ .../com/igalia/wolvic/browser/api/WSession.java    |  2 ++
+ .../igalia/wolvic/ui/widgets/AgentsSurface.java    | 14 ++++++++++++++
+ .../com/igalia/wolvic/ui/widgets/BitMenuView.java  |  5 +++--
+ .../com/igalia/wolvic/ui/widgets/KeptPage.java     |  3 +++
+ .../com/igalia/wolvic/ui/widgets/Windows.java      |  3 +++
+ .../com/igalia/wolvic/utils/BitBrowserReports.java | 10 +++++-----
+ .../com/igalia/wolvic/utils/SpeedReport.java       |  8 +++++++-
+ .../com/igalia/wolvic/utils/SpeedReports.java      |  7 +++++++
+ .../com/igalia/wolvic/ui/widgets/KeptPageTest.java |  9 +++++++++
+ .../java/com/igalia/wolvic/utils/LastExitTest.java |  4 +++-
+ .../com/igalia/wolvic/utils/SpeedReportsTest.java  |  3 ++-
+ 13 files changed, 79 insertions(+), 10 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 41ff096..8a0d61a 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -195,6 +195,20 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+                 address.equals(page.getLastCommittedUrl().getSpec()) && address.equals(page.getVisibleUrl().getSpec());
+     }
+ 
++    @Override @Nullable public Boolean sharesProcessWith(@Nullable WSession other) {
++        Integer mine = process(this);
++        Integer theirs = other instanceof SessionImpl ? process((SessionImpl) other) : null;
++        return mine == null || theirs == null ? null : mine.equals(theirs);
++    }
++
++    // The engine's own number for the process of the page's main frame, not the system's.
++    @Nullable private static Integer process(SessionImpl session) {
++        WebContents page = session.isOpen() && session.mTab != null ? session.mTab.getActiveWebContents() : null;
++        if (page == null || page.isDestroyed()) return null;
++        org.chromium.content_public.browser.RenderFrameHost frame = page.getMainFrame();
++        return frame == null ? null : frame.getGlobalRenderFrameHostId().childId();
++    }
++
+     SessionImpl(@Nullable WSessionSettings settings, boolean menu) {
+         mMenuClient=menu;
+         mSettings = settings != null ? (SettingsImpl) settings : new SettingsImpl(false);
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index ba2029d..ae1a1ec 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1625,6 +1625,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onEnterWebXR();
+             }
++            // A moment later: a menu that was open closes by itself first, and Agents is kept by that.
++            mHandler.postDelayed(() -> {
++                if (!isWebXRPresenting()) return;
++                Session world = mWindows.worldSession();
++                com.igalia.wolvic.utils.BitBrowserDebugLog.record("kept page",
++                        "" + com.igalia.wolvic.ui.widgets.AgentsSurface.keptBeside(world == null ? null : world.getWSession()));
++            }, 1000);
+         });
+         mImmersiveStartMs = SystemClock.elapsedRealtime();
+         // On the render thread already, before the page's first frame.
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index eb8047d..37a8bda 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -32,6 +32,8 @@ public interface WSession {
+     /** Unlisted foreground child. Implementations without this facility use native conversations. */
+     default @Nullable WSession newMenuClient(boolean popup) { return null; }
+     default boolean isMenuDocument(String address) { return false; }
++    /** BitBrowser: whether both pages run in one engine process, and so on one main thread. Null: not known. */
++    @Nullable default Boolean sharesProcessWith(@Nullable WSession other) { return null; }
+ 
+     interface Conversation {
+         boolean current();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index f509e17..10eec2b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -9,6 +9,8 @@ import android.view.Surface;
+ import android.view.inputmethod.EditorInfo;
+ import android.view.inputmethod.InputConnection;
+ 
++import androidx.annotation.Nullable;
++
+ import com.igalia.wolvic.browser.api.WDisplay;
+ import com.igalia.wolvic.browser.api.WResult;
+ import com.igalia.wolvic.browser.api.WSession;
+@@ -76,6 +78,18 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     /** Memory is short, private browsing begins, site data goes, or BitBrowser closes. */
+     public static void dropKept() { sKept.drop(); }
+ 
++    /**
++     * Whether the menu left a page open, hidden, and could its work hold this world up: "none", "kept",
++     * "sameProcess" (one main thread for both), or null when the engine can't tell. For BitBrowser's own log
++     * and speed report only: a web page must never learn it, or it could tell who uses Agents.
++     */
++    @Nullable public static String keptBeside(@Nullable WSession world) {
++        WSession page=sKept.look(SystemClock.elapsedRealtime());
++        if(page==null) return "none";
++        Boolean same=page.sharesProcessWith(world);
++        return same==null ? null : same ? "sameProcess" : "kept";
++    }
++
+     private void keep() {
+         detach(portal);
+         portal.setContentDelegate(new WSession.ContentDelegate() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 0a96e4e..c2c9c7a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1734,8 +1734,9 @@ final class BitMenuView extends LinearLayout {
+                 +"the Android version, how much memory it used, and up to ten places in the code where it stopped.");
+         part("How a world ran");
+         note("One minute in VR, at most every ten minutes and six a day: how long pictures took and how many were late, "
+-                +"how old the hand and head positions were, how busy, warm and full the headset was, whether it was charging, its settings "
+-                +"for drawing, and about how long you had been in VR.");
++                +"how old the hand and head positions were, and how busy, warm and full the headset was.");
++        note("Also whether it was charging, its settings for drawing, whether a page such as Agents was left open in the "
++                +"background, and about how long you had been in VR.");
+         part("How a page loaded");
+         note("Up to 20 pages a day: how it was opened, whether it arrived, how long each part took, and how smoothly VR began if "
+                 +"you went in.");
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+index 6b8d60f..a4143a7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+@@ -34,6 +34,9 @@ final class KeptPage<T> {
+         return found;
+     }
+ 
++    /** The page, which stays kept; null if there is none or its time is over. */
++    @Nullable T look(long now) { return now < until ? page : null; }
++
+     void expire(long now) { if (now >= until) drop(); }
+ 
+     void drop() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 0348fe7..605d166 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -587,6 +587,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     // BitBrowser (wolvic 0051): the window whose page opened the world, while it's open.
+     private WindowWidget mWorldOwner;
+ 
++    /** The page whose world is on, or null. */
++    @Nullable public Session worldSession() { return mWorldOwner == null ? null : mWorldOwner.getSession(); }
++
+     public void enterImmersiveMode() {
+         // BitBrowser (wolvic 0051): Wolvic paused every window but the focused one. Now the
+         // window whose page opened the world keeps running (the pointer may have moved focus off
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+index 5a2fcda..33832b9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -30,15 +30,15 @@ import java.util.concurrent.Executors;
+  * The visitor's Do Not Track switch (Settings, Privacy) is kept here; the engine tells sites of it.
+  */
+ public final class BitBrowserReports {
+-    /** Off until BitBlocks takes the reports: no switch, no notice, and nothing goes. */
+-    public static final boolean OPEN = false;
++    /** BitBlocks takes the reports since 2026-12-23. False: no switch, no notice, and nothing goes. */
++    public static final boolean OPEN = true;
+     /** What a new install starts with. Dev builds: on (the owner, 2026-12-22). Others: decided later. */
+     static final boolean ON_AT_FIRST = BuildConfig.DEBUG;
+ 
+     /** One more than before whenever something new goes: everyone is then told again first. */
+-    static final int NOTICE = 2;
+-    public static final String NOTICE_TEXT = "BitBrowser Dev now shares how fast worlds run, how long pages take to load, and why it last "
+-            + "stopped. It says which of our own worlds you were in, never any other address, and never who you are. "
++    static final int NOTICE = 3;
++    public static final String NOTICE_TEXT = "BitBrowser Dev shares how fast worlds run, how long pages take to load, and why it last stopped.\n"
++            + "It names our own worlds, never another site or you.\n"
+             + "Turn it off in Settings, Privacy. Choose this note to read exactly what is shared.";
+     private static final String PREF_ON = "bitbrowser_share_reports";
+     public static final String PREF_DO_NOT_TRACK = "bitbrowser_do_not_track";
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReport.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReport.java
+index 50a67a5..5cc4076 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReport.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReport.java
+@@ -43,6 +43,8 @@ final class SpeedReport {
+         boolean meter;
+         @Nullable Integer hz, ramFreeMiB, ramUsedMiB, heatRoom;
+         @Nullable String heat, positionAge;
++        /** A page the menu left open, hidden: none, kept, or sameProcess as the world. */
++        @Nullable String keptPage;
+         /** The headset's own line a second, as its part of the report, all null without. */
+         @NonNull Lines lines = new Lines();
+     }
+@@ -107,6 +109,7 @@ final class SpeedReport {
+                 .append(",\"heat\":").append(text(a.heat))
+                 .append(",\"heatRoom\":").append(a.heatRoom)
+                 .append(",\"charging\":").append(a.charging)
++                .append(",\"keptPage\":").append(text(a.keptPage))
+                 .append('}').toString();
+     }
+ 
+@@ -176,7 +179,7 @@ final class SpeedReport {
+             {"cpuPct", "Processor busy", "%"}, {"busiestCorePct", "Busiest core", "%"}, {"gpuMHz", "Graphics clock", "MHz"},
+             {"cpuMHz", "Processor clock", "MHz"}, {"gpuLevel", "Graphics level"}, {"cpuLevel", "Processor level"},
+             {"ramFreeMiB", "Memory free", "MB"}, {"ramUsedMiB", "Memory used", "MB"}, {"heat", "Heat"},
+-            {"heatRoom", "Towards too hot", "%"}, {"charging", "Charging"},
++            {"heatRoom", "Towards too hot", "%"}, {"charging", "Charging"}, {"keptPage", "Agents in the background"},
+             {"how", "Opened"}, {"result", "Result"}, {"answerMs", "The site answered", "ms"},
+             {"pictureMs", "First picture", "ms"}, {"readyMs", "Loaded", "ms"}, {"vrMs", "VR after the press", "ms"},
+             {"vrWorst", "VR's longest stop", "ms"}, {"vrLate", "VR's late pictures"}};
+@@ -251,6 +254,9 @@ final class SpeedReport {
+             case "under30": return "15 to 30 minutes";
+             case "under60": return "30 to 60 minutes";
+             case "over60": return "An hour or more";
++            case "none": return "No";
++            case "kept": return "Yes";
++            case "sameProcess": return "Yes, in the world's process";
+             case "opengles": return "OpenGL ES";
+             case "door": return "Through a door";
+             case "start": return "First since the start";
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+index af3f697..a79f7be 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+@@ -18,6 +18,7 @@ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.engine.Session;
+ import com.igalia.wolvic.browser.engine.SessionStore;
++import com.igalia.wolvic.ui.widgets.AgentsSurface;
+ import com.igalia.wolvic.ui.widgets.WindowWidget;
+ 
+ import java.io.IOException;
+@@ -48,6 +49,8 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     // The day, its stretches and loadings, and all whole minutes ever: written with the reports.
+     private final long[] mCounts = new long[4];
+     private volatile boolean mInVr;
++    // Of the stretch that runs, at its start.
++    private @Nullable String mKeptPage;
+ 
+     private SpeedReports(@NonNull VRBrowserActivity aActivity, @NonNull ExecutorService aWork) {
+         mActivity = aActivity;
+@@ -291,6 +294,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+                 || LastExit.isPosting() || BitBrowserLoad.isBusy() || !tab.stretchStart()) {
+             return false;
+         }
++        mKeptPage = AgentsSurface.keptBeside(tab);
+         BitBrowserLoad.stretchStart(meter);
+         return true;
+     }
+@@ -326,6 +330,8 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+         SpeedReport.Head head = head(place, 1);
+         // Each process says what it uses, after the minute: some may be slow, or not answer.
+         Integer[] used = {null};
++        // Kept for a part of the minute only: then the minute can't say.
++        String keptPage = java.util.Objects.equals(mKeptPage, AgentsSurface.keptBeside(tab)) ? mKeptPage : null;
+         boolean[] done = {false};
+         Runnable finish = () -> {
+             if (done[0]) return;
+@@ -345,6 +351,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+                 SpeedReport.Around around = ended.around(mActivity);
+                 around.inVrMs = inVrMs;
+                 around.ramUsedMiB = usedMiB;
++                around.keptPage = keptPage;
+                 around.heatRoom = heatRoom(mActivity);
+                 String body = SpeedReport.stretch(head, engine, around);
+                 if (body != null) mQueue.add(body);
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
+index 0ae525c..580ea34 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
+@@ -51,4 +51,13 @@ public class KeptPageTest {
+         assertEquals(Arrays.asList("first", "second"), closed);
+         assertFalse(kept.holds(null));
+     }
++
++    @Test public void lookingLeavesItKept() {
++        assertNull(kept.look(0));
++        kept.keep("agents", 1000);
++        assertEquals("agents", kept.look(2000));
++        assertNull(kept.look(1000 + KeptPage.KEEP_MS));
++        assertTrue(kept.holds("agents"));
++        assertEquals(Collections.emptyList(), closed);
++    }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+index d842eea..89e8baa 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+@@ -156,9 +156,11 @@ public class LastExitTest {
+ 
+     @Test public void nothingGoesBeforeTheVisitorIsTold() {
+         assertFalse(BitBrowserReports.may(true, 0));
++        assertFalse("told of less than goes now", BitBrowserReports.may(true, BitBrowserReports.NOTICE - 1));
+         assertFalse(BitBrowserReports.may(false, BitBrowserReports.NOTICE));
+         assertTrue(BitBrowserReports.may(true, BitBrowserReports.NOTICE));
+-        assertTrue(BitBrowserReports.NOTICE_TEXT.contains("never who you are")
++        assertTrue(BitBrowserReports.NOTICE_TEXT.contains("never another site or you")
++                && BitBrowserReports.NOTICE_TEXT.contains("names our own worlds")
+                 && BitBrowserReports.NOTICE_TEXT.contains("Turn it off"));
+     }
+ 
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+index a9d7cb4..66d63b0 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+@@ -71,6 +71,7 @@ public class SpeedReportsTest {
+         a.ramUsedMiB = SpeedReport.usedMiB("browser=310/420 gpu=205/300 page=890/960");
+         a.heat = "light";
+         a.heatRoom = 81;
++        a.keptPage = "sameProcess";
+         a.positionAge = "[2100,3000,2200]";
+         assertEquals("{\"v\":1,\"project\":\"bitbrowser\",\"kind\":\"stretch\",\"synthetic\":false,\"nonce\":\"0123456789abcdef0123456789abcdef\","
+                 + "\"day\":\"2026-12-22\",\"browserVersion\":\"1.5\",\"browserBuild\":\"2026-12-22-wakes\",\"device\":\"quest_3s\",\"android\":14,"
+@@ -79,7 +80,7 @@ public class SpeedReportsTest {
+                 + "\"frameMs\":[1389,2778],\"pageMs\":[400,700],\"commandsMs\":[200,300],\"copyMs\":[100,150],\"askMs\":[20,40],\"waitMs\":[600,900],"
+                 + "\"wakesMs\":[80,200],\"paceMs\":[500,700],\"slowest\":[60,20,10,5,5],\"positionAgeMs\":[2100,3000,2200],"
+                 + "\"gpuMs\":null,\"gpuPct\":null,\"cpuPct\":null,\"busiestCorePct\":null,\"gpuMHz\":null,\"cpuMHz\":null,\"gpuLevel\":null,\"cpuLevel\":null,"
+-                + "\"ramFreeMiB\":1230,\"ramUsedMiB\":1400,\"heat\":\"light\",\"heatRoom\":81,\"charging\":true}",
++                + "\"ramFreeMiB\":1230,\"ramUsedMiB\":1400,\"heat\":\"light\",\"heatRoom\":81,\"charging\":true,\"keptPage\":\"sameProcess\"}",
+                 SpeedReport.stretch(head("forge"), ENGINE, a));
+         a.hz = null;
+         String without = SpeedReport.stretch(head("forge"), ENGINE, a);
+-- 
+2.43.0
+

@@ -4,7 +4,7 @@ With chromium 0053 and wolvic 0142 BitBrowser measures two things by itself and 
 (`stretch`) and **a page that loaded** (`loading`). Menu › Settings › About & help › Last speed reports shows the newest
 of each, every value in it, and whether it has gone.
 
-**It is off.** Nothing is measured, written or sent while `BitBrowserReports.OPEN` is `false`. The switch, the notice and
+**It is on** since wolvic 0150. Nothing is measured, written or sent while `BitBrowserReports.OPEN` is `false`. The switch, the notice and
 what other builds start with are those of [last-exit.md](last-exit.md). Measuring begins with the start after the notice.
 
 ## When
@@ -51,6 +51,10 @@ anything typed or said, or a number for the headset or the person.
 - **`stretch`:** the picture's size, samples and backend, the parts of a frame as in [headset-load.md](headset-load.md),
   how many frames were held for 1, 2, 3 and 4 or more refreshes, the longest stop, which part was the slowest in the late
   frames, the age of hands and head, free and used memory, heat, charging, and roughly how long the visit to VR has been.
+  Last comes `keptPage` (wolvic 0150): whether the menu left a page open, hidden, beside the world: `none`, `kept`,
+  `sameProcess` (it shares the world's engine process, so its work can hold the world up), or `null` when that isn't
+  known or changed within the minute. Today it can only be Agents. **No web page may ever learn it:** it would tell any
+  site who uses Agents.
 - **`meter`:** only every fifth minute also reads the headset's own line a second (chip load, clocks, stale frames), which
   takes a helper program whose cost on a Quest isn't known. Comparing the two groups shows it.
 - **`loading`:** how it was opened, whether it arrived, and the times to the answer, the first picture, the end of
