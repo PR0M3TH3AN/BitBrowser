@@ -34,7 +34,10 @@ for attribution in ("Wolvic", "Igalia", "Mozilla Public License 2.0", "Chromium"
 assert "github.com/PR0M3TH3AN/BitBrowser" in copy[2]
 assert "no warranty" in copy[3]
 policy = [node.get(android + "text") for node in layout("privacy_policy_content").iter("TextView")]
-assert policy[:2] == ["@string/bb_policy_provider", "@string/privacy_policy_title"]
+# Wolvic's policy says first that it doesn't cover the reports BitBrowser sends.
+assert policy[:3] == ["@string/bb_policy_provider", "@string/bb_policy_not_reports",
+                      "@string/privacy_policy_title"]
+assert "BitBrowser sends to BitBlocks" in strings["bb_policy_not_reports"]
 assert "Igalia" in strings["bb_policy_provider"] and "Wolvic" in strings["bb_policy_provider"]
 dialog = layout("legal_document_dialog")
 assert by_id(dialog, "optionsLayout").get(android + "background") == "@drawable/bb_settings_panel"
