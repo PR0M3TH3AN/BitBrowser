@@ -1,0 +1,82 @@
+#include "RoomLayout.h"
+#include <cstdio>
+#include <cstdlib>
+using namespace crow::room;
+static void check(bool ok, const char* what) { if (!ok) { std::printf("FAILED: %s\n", what); std::exit(1); } }
+static bool near(float a, float b, float e = 0.01f) { return std::fabs(a - b) < e; }
+static V3 toward(const V3& a, const V3& b) { const V3 d = b - a; return d * (1.0f / d.length()); }
+int main() {
+  const V3 head{1.0f, 1.2f, 2.0f};
+  // The first layout: monitor sized, in front, side by side, each facing the wearer.
+  Place p[3];
+  for (int i = 0; i < 3; ++i) {
+    p[i] = First(i, head, 0.3f, 4.0f);
+    check(Sane(p[i]) && InReach(p[i], head), "first place is a sane one");
+    check(near(p[i].scale * 4.0f, 0.66f), "first width");
+    const V3 n = Turn(p[i], {0, 0, 1});
+    check(near(n.dot(toward(p[i].at, head)), 1.0f), "it faces the wearer");
+    const V3 back = TurnBack(p[i], Turn(p[i], {0.3f, -0.2f, 0.7f}));
+    check(near(back.x, 0.3f) && near(back.y, -0.2f) && near(back.z, 0.7f), "turn and back");
+  }
+  check(near(p[0].at.x, head.x - std::sin(0.3f) * 1.2f) && near(p[0].at.y, 1.14f), "front is straight ahead");
+  V3 l; float d;
+  check(Meet(p[0], head, toward(head, p[1].at), l, d) && l.x < 0, "left is on the left");
+  check(Meet(p[0], head, toward(head, p[2].at), l, d) && l.x > 0, "right is on the right");
+  check((p[1].at - p[0].at).length() > 0.66f, "side by side, not on one another");
+  // The ray meets the middle, and never from behind.
+  check(Meet(p[0], head, toward(head, p[0].at), l, d) && l.length() < 0.01f && near(d, 1.2f, 0.02f), "ray to the middle");
+  check(!Meet(p[0], head, toward(p[0].at, head), l, d), "ray away");
+  check(!Meet(p[0], p[0].at + toward(head, p[0].at) * 1.0f, toward(p[0].at, head) , l, d), "from behind");
+  // What is held.
+  const float w = 4.0f, h = 2.0f;
+  check(Touched({0, -1.0f - 1.06f, 0}, w, h, 1.06f) == Part::Bar, "bar");
+  check(Touched({-2.06f, -1.06f, 0}, w, h, 1.06f) == Part::Left && Touched({2.1f, -1.1f, 0}, w, h, 1.06f) == Part::Right, "corners");
+  check(Touched({0, 0, 0}, w, h, 1.06f) == Part::None && Touched({1.9f, -0.9f, 0}, w, h, 1.06f) == Part::None, "the page itself is never a handle");
+  check(Touched({2.06f, 0.8f, 0}, w, h, 1.06f) == Part::None, "nor its side");
+  // Taking the bar moves nothing, then it follows the ray and faces the wearer.
+  auto point = [&](const Place& q, const V3& local) { return q.at + Turn(q, local * q.scale); };
+  Place q = p[0];
+  const V3 hand{1.2f, 0.9f, 1.8f};
+  V3 dir = toward(hand, point(q, {0, -2.06f, 0}));
+  check(Meet(q, hand, dir, l, d) && Touched(l, w, h, 1.06f) == Part::Bar, "the hand meets the bar");
+  Hold hold; hold.take(0, 1, Part::Bar, q, l, d, hand);
+  hold.move(q, hand, dir, head, w, 0, false);
+  check((q.at - p[0].at).length() < 0.02f, "taking it moves nothing");
+  dir = toward(hand, hand + V3{1.0f, 0.1f, -0.4f});
+  for (int i = 0; i < 80; ++i) hold.move(q, hand, dir, head, w, 0, false);
+  check((point(q, l) - (hand + dir * d)).length() < 0.03f, "the bar is where the ray points");
+  check(near(Turn(q, {0, 0, 1}).dot(toward(q.at, head)), 1.0f), "and it faces the wearer");
+  check(near(q.scale, p[0].scale, 1e-6f), "moving never sizes");
+  // Pushing and pulling stay in reach, and come back at once.
+  for (int i = 0; i < 2000; ++i) hold.move(q, hand, dir, head, w, 0.014f, false);
+  check((q.at - hand).length() < 4.6f && InReach(q, hand), "not out of reach");
+  const float far = (q.at - hand).length();
+  for (int i = 0; i < 20; ++i) hold.move(q, hand, dir, head, w, -0.014f, false);
+  check((q.at - hand).length() < far - 0.5f, "pulling answers at once");
+  for (int i = 0; i < 2000; ++i) hold.move(q, hand, dir, head, w, -0.014f, false);
+  check((q.at - hand).length() > 0.2f, "nor into the hand");
+  // A hand: reaching out pushes, pulling back pulls.
+  Place r = p[0]; Hold reach; dir = toward(hand, r.at);
+  check(Meet(r, hand, dir, l, d), "hand"); reach.take(0, 2, Part::Bar, r, l, d, hand);
+  for (int i = 0; i < 60; ++i) reach.move(r, hand + dir * 0.2f, dir, head, w, 0, true);
+  check((r.at - hand).length() > d * 1.5f, "reaching out pushes");
+  // A corner sizes about the middle, within limits.
+  Place s = p[0]; Hold size;
+  const V3 corner{2.06f, -1.06f, 0};
+  dir = toward(hand, point(s, corner));
+  check(Meet(s, hand, dir, l, d), "corner"); size.take(0, 1, Part::Right, s, l, d, hand);
+  size.move(s, hand, dir, head, w, 0, false);
+  check(near(s.scale, p[0].scale, 0.001f), "taking it sizes nothing");
+  dir = toward(hand, point(p[0], corner * 1.5f));
+  size.move(s, hand, dir, head, w, 0, false);
+  check(near(s.scale, p[0].scale * 1.5f, 0.002f) && near((s.at - p[0].at).length(), 0), "half as large again");
+  dir = toward(hand, point(p[0], corner * 9.0f));
+  if (Meet(s, hand, dir, l, d)) { size.move(s, hand, dir, head, w, 0, false); check(s.scale * w <= 2.51f, "largest"); }
+  dir = toward(hand, point(p[0], corner * 0.01f));
+  size.move(s, hand, dir, head, w, 0, false); check(near(s.scale * w, 0.3f), "smallest");
+  // What storage may hold.
+  Place bad = p[0]; bad.at.x = NAN; check(!Sane(bad), "not a number");
+  bad = p[0]; bad.scale = 0; check(!Sane(bad), "no size"); check(!Sane(Place{}), "never set");
+  bad = p[0]; bad.at.x += 6; check(!InReach(bad, head), "another room");
+  std::puts("Room tests passed");
+}
