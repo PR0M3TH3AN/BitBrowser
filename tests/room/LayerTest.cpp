@@ -1,8 +1,10 @@
 // A flat layer at its usual size is handed to the headset exactly as before Room layout (wolvic
-// 0148): the same bits in pose and size. One that is scaled gets the scale in its size.
+// 0148): the same bits in pose and size. One that is scaled gets the scale in its size,
+// but only once Room layout was on (wolvic 0160): until then no line of it runs.
 #include <cstdio>
 #include <cstring>
 #include "OpenXRLayers.h"
+#include "RoomLayout.h"
 #include "vrb/Matrix.h"
 #include "vrb/Vector.h"
 
@@ -51,6 +53,13 @@ int main() {
         const vrb::Matrix model = usual.PostMultiply(vrb::Matrix::Identity().Scale(vrb::Vector(scale, scale, scale)));
         layer->SetModelTransform(device::Eye::Left, model);
         layer->SetModelTransform(device::Eye::Right, model);
+        room::gUsed = false;
+        quad.Update(XR_NULL_HANDLE, none, XR_NULL_HANDLE);
+        shown = quad.Shown(0);
+        const XrPosef old = MatrixToXrPose(model);
+        Check(!memcmp(&shown.pose, &old, sizeof(old)) && shown.size.width == 4.0f && shown.size.height == 2.25f,
+              "Room layout never on, and yet its code ran");
+        room::gUsed = true;
         quad.Update(XR_NULL_HANDLE, none, XR_NULL_HANDLE);
         shown = quad.Shown(0);
         const XrQuaternionf &a = shown.pose.orientation, &b = before.orientation;
