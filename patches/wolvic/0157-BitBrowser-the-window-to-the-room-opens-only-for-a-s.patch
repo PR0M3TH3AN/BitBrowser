@@ -1,0 +1,302 @@
+From 71d956c625fa06321b0ce878e09b77b23157dcbe Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:24:07 -0500
+Subject: [PATCH] BitBrowser: the window to the room opens only for a scan or a
+ code
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The owner, 2026-12-23, with the Wallet page open: "and why do they open the
+camera???" It was the window to the room, which came up on every /connect/
+page, and that address is also the account, the wallet and the files.
+
+BitLogin's word that someone is signed in did close it, but the closing was
+kept for the exact address: going on to #wallet or #files opened it again.
+
+Now it opens while a scan runs, or while BitLogin's page has the title "Code
+for your phone · BitLogin", and never from the address alone. A closing holds
+until that code is gone. It says what it is as it opens. Back ends a scan
+also when the window opened after it.
+
+BitLogin doesn't use that title yet: until it does, a code to type shows
+without the window. Phone in the dock opens it by hand.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 24 ++++---
+ .../igalia/wolvic/utils/BitBrowserQrScan.java |  3 +-
+ .../wolvic/utils/BitBrowserRoomWindow.java    | 59 ++++++++++-------
+ .../utils/BitBrowserRoomWindowTest.java       | 64 ++++++++++++++-----
+ 4 files changed, 99 insertions(+), 51 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index bcf24c5..4b7c23d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -726,7 +726,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mFragmentController.dispatchResume();
+         mWindows.onResume();
+         com.igalia.wolvic.utils.BitBrowserBitLogin.setRoomClose(() -> runOnUiThread(() -> {
+-            com.igalia.wolvic.utils.BitBrowserRoomWindow.close(focusedUrl());
++            com.igalia.wolvic.utils.BitBrowserRoomWindow.close();
+             updatePairingView();
+         }));
+         mHandler.removeCallbacks(mPairingTick);
+@@ -3110,7 +3110,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             setPhonePreview(false);
+             return;
+         }
+-        com.igalia.wolvic.utils.BitBrowserRoomWindow.close(focusedUrl());
++        // The window opens after the scan has begun, so its Back is asked first: Back ends the scan.
++        com.igalia.wolvic.utils.BitBrowserQrScan.cancel("Back");
++        com.igalia.wolvic.utils.BitBrowserRoomWindow.close();
+         updatePairingView();
+     };
+     private final Runnable mPairingTick = new Runnable() {
+@@ -3121,17 +3123,19 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+     };
+ 
+-    private @Nullable String focusedUrl() {
++    private @Nullable Session focusedSession() {
+         WindowWidget window = mWindows != null ? mWindows.getFocusedWindow() : null;
+-        Session session = window != null ? window.getSession() : null;
+-        return session != null ? session.getCurrentUri() : null;
++        return window != null ? window.getSession() : null;
+     }
+ 
+     private void updatePairingView() {
+         boolean scanning = com.igalia.wolvic.utils.BitBrowserQrScan.isScanning();
+         boolean immersive = isWebXRPresenting();
++        final Session page = focusedSession();
+         boolean show = mPhonePreview || (scanning && immersive && supportsRoomWindow())
+-                || com.igalia.wolvic.utils.BitBrowserRoomWindow.shouldShow(focusedUrl(), scanning, immersive);
++                || com.igalia.wolvic.utils.BitBrowserRoomWindow.shouldShow(
++                        page != null ? page.getCurrentUri() : null,
++                        page != null ? page.getCurrentTitle() : null, scanning, immersive);
+         if (show == mPairingView) {
+             return;
+         }
+@@ -3142,16 +3146,16 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             popBackHandler(mPairingBack);
+         }
+         final boolean window = isPassthroughSupported();
+-        // wolvic 0082: where the visitor left it, and the first two times, how to move it.
++        // wolvic 0082: where the visitor left it. It says what it is and, the first two times, how to
++        // move it. A scan has its own notice, in the same place.
+         final float[] place = com.igalia.wolvic.utils.BitBrowserRoomWindow.place(this);
+         queueRunnable(() -> setPairingViewNative(show, window, place[0], place[1]));
+-        if (show && window && supportsRoomWindow()
+-                && com.igalia.wolvic.utils.BitBrowserRoomWindow.takeHint(this)) {
++        if (show && !scanning && window && supportsRoomWindow()) {
+             WindowWidget focused = mWindows != null ? mWindows.getFocusedWindow() : null;
+             if (focused != null) {
+                 com.igalia.wolvic.ui.widgets.NotificationManager.show(0x524F,
+                         new com.igalia.wolvic.ui.widgets.NotificationManager.Builder(focused)
+-                                .withString(com.igalia.wolvic.utils.BitBrowserRoomWindow.HINT)
++                                .withString(com.igalia.wolvic.utils.BitBrowserRoomWindow.notice(this))
+                                 .withPosition(com.igalia.wolvic.ui.widgets.NotificationManager.Notification.MIDDLE)
+                                 .withDuration(6000)
+                                 .build());
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+index 785cb84..1c38f74 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserQrScan.java
+@@ -349,7 +349,8 @@ public final class BitBrowserQrScan {
+         WindowWidget window = widgets.getFocusedWindow();
+         if (window != null) {
+             NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
+-                    .withString("Hold your phone's code in front of you. Back to cancel.")
++                    .withString((widgets.supportsRoomWindow() ? BitBrowserRoomWindow.WHAT + " " : "")
++                            + "Hold your phone's code in front of you. Back to cancel.")
+                     .withPosition(NotificationManager.Notification.MIDDLE)
+                     .withDuration((int) TIMEOUT_MS)
+                     .build());
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
+index c823a21..deb2344 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomWindow.java
+@@ -13,9 +13,10 @@ import androidx.preference.PreferenceManager;
+  * head-locked window of live passthrough is drawn over everything, 28 by 21 degrees, 15 degrees
+  * below the eye line, about 0.45 m away, where a hand holds a phone.
+  *
+- * Up while BitLogin's /headset/, /device/ or /connect/ page is the focused tab, or a scan is running. Closed
+- * by Back, or when BitLogin's page says someone is signed in; it stays closed on that page until
+- * another page is shown. Grip and point moves it (wolvic 0082); it opens where it was left. The rules are here; VRBrowserActivity asks them twice a second.
++ * Up only while a scan runs, or while BitLogin's page says a code is on screen (its title is
++ * {@link #CODE_TITLE}). Never from the address alone: /connect/ is also the account, wallet and
++ * files page. Closed by Back, or when BitLogin's page says someone is signed in; it stays closed
++ * until that code is gone. Grip and point moves it (wolvic 0082); it opens where it was left. The rules are here; VRBrowserActivity asks them twice a second.
+  */
+ public final class BitBrowserRoomWindow {
+     /** Degrees: straight ahead, and below the eye line. */
+@@ -33,33 +34,45 @@ public final class BitBrowserRoomWindow {
+     static final int HINTS = 2;
+     public static final String HINT = "Hold grip and point to move this window";
+ 
+-    private static @Nullable String sClosedOn;
++    /** What the window is, said each time it opens. A scan's own notice begins with it. */
++    public static final String WHAT = "Your room, so you can see your phone. Nothing is recorded.";
++    /** BitLogin's page has this title while a code to type or scan is on screen, and at no other time. */
++    public static final String CODE_TITLE = "Code for your phone · BitLogin";
++
++    private static boolean sClosed;
+ 
+     private BitBrowserRoomWindow() {}
+ 
+-    /** Whether the pairing view is up for this page, scan and closing. */
+-    public static boolean shouldShow(@Nullable String url, boolean scanning, @Nullable String closedOn,
+-                                     boolean immersive) {
+-        if (immersive) {
+-            return false;
+-        }
+-        if (scanning) {
+-            return true;
+-        }
+-        return BitBrowserQrScan.isScanPage(url) && (closedOn == null || !closedOn.equals(url));
++    /** Whether BitLogin's own page says a code is on screen. The address alone says nothing. */
++    static boolean codeUp(@Nullable String url, @Nullable String title) {
++        return CODE_TITLE.equals(title) && BitBrowserQrScan.isScanPage(url);
+     }
+ 
+-    /** The same with this app's state: the page it was closed on is forgotten once it's left. */
+-    public static synchronized boolean shouldShow(@Nullable String url, boolean scanning, boolean immersive) {
+-        if (sClosedOn != null && !sClosedOn.equals(url)) {
+-            sClosedOn = null;
++    /** Whether the pairing view is up for this page and scan. A closing is forgotten with its code. */
++    public static synchronized boolean shouldShow(@Nullable String url, @Nullable String title,
++                                                  boolean scanning, boolean immersive) {
++        boolean code = codeUp(url, title);
++        if (!code) {
++            sClosed = false;
+         }
+-        return shouldShow(url, scanning, sClosedOn, immersive);
++        return !immersive && (scanning || (code && !sClosed));
++    }
++
++    /** Back, or someone signed in: closed for the code on screen. A scan still opens it. */
++    public static synchronized void close() {
++        sClosed = true;
+     }
+ 
+-    /** Back, or someone signed in: closed on this page. A scan still opens it. */
+-    public static synchronized void close(@Nullable String url) {
+-        sClosedOn = url;
++    /** The notice as it opens; {@code hint}: also how to move it. */
++    @NonNull
++    static String notice(boolean hint) {
++        return hint ? WHAT + " " + HINT + "." : WHAT;
++    }
++
++    /** The same, counting the hint. */
++    @NonNull
++    public static String notice(@NonNull Context context) {
++        return notice(takeHint(context));
+     }
+ 
+     /** {yaw, pitch} kept within the window's limits; NaN or infinite is the default. */
+@@ -102,7 +115,7 @@ public final class BitBrowserRoomWindow {
+ 
+     /** For tests. */
+     static synchronized void reset() {
+-        sClosedOn = null;
++        sClosed = false;
+     }
+ 
+     /** Full passthrough while scanning only where there's no window to the room. */
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
+index 0fccfc9..bffb0f9 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomWindowTest.java
+@@ -1,6 +1,7 @@
+ package com.igalia.wolvic.utils;
+ 
+ import static org.junit.Assert.assertArrayEquals;
++import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertTrue;
+ 
+@@ -23,33 +24,62 @@ import org.robolectric.annotation.Config;
+ public class BitBrowserRoomWindowTest {
+     private static final String HEADSET = "https://bitlogin.network/headset/";
+     private static final String CONNECT = "https://bitlogin.network/connect/";
++    private static final String CODE = BitBrowserRoomWindow.CODE_TITLE;
+ 
+     @Before
+     public void setUp() {
+         BitBrowserRoomWindow.reset();
+     }
+ 
++    private static boolean shown(String url, String title, boolean scanning) {
++        return BitBrowserRoomWindow.shouldShow(url, title, scanning, false);
++    }
++
++    @Test
++    public void neverFromTheAddressAlone() {
++        for (String title : new String[] {null, "", "BitLogin", "My account · BitLogin"}) {
++            for (String url : new String[] {HEADSET, CONNECT, CONNECT + "#wallet", CONNECT + "#files",
++                    CONNECT + "#profile", CONNECT + "#purchases", "https://bitlogin.network/device/", null}) {
++                assertFalse(url + " " + title, shown(url, title, false));
++            }
++        }
++    }
++
++    @Test
++    public void upWhileBitLoginSaysACodeIsOnScreen() {
++        assertTrue(shown(HEADSET, CODE, false));
++        assertTrue(shown(CONNECT, CODE, false));
++        // Another site's title opens nothing.
++        assertFalse(shown("https://example.com/", CODE, false));
++        assertFalse(shown("http://bitlogin.network/headset/", CODE, false));
++        assertFalse(shown("https://bitlogin.network/", CODE, false));
++        assertFalse(shown(null, CODE, false));
++    }
++
++    @Test
++    public void upWhileAScanRunsAndNeverInAWorld() {
++        assertTrue(shown(CONNECT, "BitLogin", true));
++        assertFalse(shown(CONNECT, "BitLogin", false));
++        assertFalse(BitBrowserRoomWindow.shouldShow(HEADSET, CODE, true, true));
++    }
++
+     @Test
+-    public void upOnBitLoginsPairingPagesAndWhileScanning() {
+-        assertTrue(BitBrowserRoomWindow.shouldShow(HEADSET, false, false));
+-        assertTrue(BitBrowserRoomWindow.shouldShow(CONNECT, false, false));
+-        assertTrue(BitBrowserRoomWindow.shouldShow("https://example.com/", true, false));
+-        assertFalse(BitBrowserRoomWindow.shouldShow("https://example.com/", false, false));
+-        assertFalse(BitBrowserRoomWindow.shouldShow("https://bitlogin.network/", false, false));
+-        assertFalse(BitBrowserRoomWindow.shouldShow("http://bitlogin.network/headset/", false, false));
+-        assertFalse(BitBrowserRoomWindow.shouldShow(null, false, false));
+-        // Never in a world.
+-        assertFalse(BitBrowserRoomWindow.shouldShow(HEADSET, true, true));
++    public void closedStaysClosedUntilThatCodeIsGone() {
++        assertTrue(shown(CONNECT, CODE, false));
++        BitBrowserRoomWindow.close();
++        assertFalse(shown(CONNECT, CODE, false));
++        // Another part of the same page doesn't open it again; a scan does.
++        assertFalse(shown(CONNECT + "#wallet", CODE, false));
++        assertTrue(shown(CONNECT, CODE, true));
++        assertFalse(shown(CONNECT, "BitLogin", false));
++        assertTrue(shown(CONNECT, CODE, false));
+     }
+ 
+     @Test
+-    public void closedStaysClosedOnThatPageUntilItsLeft() {
+-        BitBrowserRoomWindow.close(HEADSET);
+-        assertFalse(BitBrowserRoomWindow.shouldShow(HEADSET, false, false));
+-        // A scan opens it anyway.
+-        assertTrue(BitBrowserRoomWindow.shouldShow(HEADSET, true, false));
+-        assertFalse(BitBrowserRoomWindow.shouldShow("https://example.com/", false, false));
+-        assertTrue(BitBrowserRoomWindow.shouldShow(HEADSET, false, false));
++    public void itSaysWhatItIs() {
++        assertEquals("Your room, so you can see your phone. Nothing is recorded.", BitBrowserRoomWindow.notice(false));
++        assertEquals("Your room, so you can see your phone. Nothing is recorded. "
++                + "Hold grip and point to move this window.", BitBrowserRoomWindow.notice(true));
+     }
+ 
+     @Test
+-- 
+2.43.0
+
