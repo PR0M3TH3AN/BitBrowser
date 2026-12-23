@@ -1,0 +1,134 @@
+From bff1227de203efa4dd610fe18ddd9fa3ac038815 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:56:45 -0500
+Subject: [PATCH] BitBrowser: a kept tab file that lacks parts no longer stops
+ the start
+
+Only for a build of safeback's code, not for main: wolvic 0153 without
+OldDataTest, which reads files that this code doesn't keep.
+
+Tested on a computer; not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/engine/SessionStore.java   |  4 +++
+ .../persistence/WindowsStateStore.java        | 29 ++++++++++++++++++
+ .../persistence/WindowsStateStoreTest.java    | 30 +++++++++++++++++++
+ 3 files changed, 63 insertions(+)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 6d2240c..e58b20e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -251,6 +251,10 @@ public class SessionStore implements
+ 
+     @NonNull
+     public Session createSuspendedSession(SessionState aRestoreState) {
++        if (aRestoreState.mSettings == null) {
++            // BitBrowser: a kept tab that lost its settings gets the usual ones. A session needs some.
++            aRestoreState.mSettings = new SessionSettings(new SessionSettings.Builder().withDefaultSettings(mContext));
++        }
+         Session session = Session.createSuspendedSession(mContext, mRuntime, aRestoreState, this);
+         return addSession(session);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowsStateStore.java b/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowsStateStore.java
+index 9a401c7..9f4b989 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowsStateStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowsStateStore.java
+@@ -10,9 +10,11 @@ import androidx.annotation.WorkerThread;
+ 
+ import com.google.gson.Gson;
+ import com.google.gson.GsonBuilder;
++import com.igalia.wolvic.browser.engine.SessionState;
+ import com.igalia.wolvic.utils.SystemUtils;
+ 
+ import java.io.File;
++import java.util.ArrayList;
+ 
+ import mozilla.components.support.ktx.util.AtomicFileKt;
+ 
+@@ -35,6 +37,7 @@ public class WindowsStateStore {
+             WindowsState state = AtomicFileKt.readAndDeserialize(mFile, json -> mGson.fromJson(json, WindowsState.class));
+ 
+             if (state != null) {
++                complete(state);
+                 Log.d(LOGTAG, "Windows state restored");
+             }
+ 
+@@ -48,6 +51,32 @@ public class WindowsStateStore {
+         }
+     }
+ 
++    /**
++     * BitBrowser: a file that reads well may still lack parts, and the start uses them all: it would
++     * stop there, at every start. A window without its place and a tab that couldn't be read are left
++     * out, and the other windows keep their tabs.
++     */
++    private void complete(@NonNull WindowsState aState) {
++        ArrayList<SessionState> tabs = new ArrayList<>();
++        ArrayList<Integer> from = new ArrayList<>();
++        for (int i = 0; aState.tabs != null && i < aState.tabs.size(); i++) {
++            SessionState tab = aState.tabs.get(i);
++            if (tab == null) continue;
++            tabs.add(tab);
++            from.add(i);
++        }
++        ArrayList<WindowState> windows = new ArrayList<>();
++        if (aState.regularWindowsState != null) {
++            for (WindowState window : aState.regularWindowsState) {
++                if (window == null || window.placement == null) continue;
++                window.tabIndex = from.indexOf(window.tabIndex);
++                windows.add(window);
++            }
++        }
++        aState.tabs = tabs;
++        aState.regularWindowsState = windows;
++    }
++
+     @WorkerThread
+     public void write(@NonNull WindowsState aState) {
+         String json = mGson.toJson(aState);
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/persistence/WindowsStateStoreTest.java b/app/src/test/java/com/igalia/wolvic/browser/persistence/WindowsStateStoreTest.java
+index 385fe9e..8315623 100644
+--- a/app/src/test/java/com/igalia/wolvic/browser/persistence/WindowsStateStoreTest.java
++++ b/app/src/test/java/com/igalia/wolvic/browser/persistence/WindowsStateStoreTest.java
+@@ -121,6 +121,36 @@ public class WindowsStateStoreTest {
+         assertFalse(mFile.exists());
+     }
+ 
++    /** BitBrowser: these read well, but would stop the start in Windows, every time. */
++    @Test
++    public void aStateThatLacksPartsIsCompleted() throws IOException {
++        String tab = "{\"mUri\":\"https://example.com/\"}";
++        for (String json : new String[] {
++                "{}", "{\"tabs\":null,\"regularWindowsState\":null}",
++                "{\"tabs\":[null," + tab + "],\"regularWindowsState\":[null,{\"tabIndex\":0},"
++                        + "{\"placement\":\"NOWHERE\",\"tabIndex\":1}]}"}) {
++            Files.write(mFile.toPath(), json.getBytes(StandardCharsets.UTF_8));
++            WindowsState restored = new WindowsStateStore(mContext).read();
++            assertNotNull(json, restored);
++            assertEquals(json, 0, restored.regularWindowsState.size());
++            assertFalse(json, restored.tabs.contains(null));
++        }
++    }
++
++    @Test
++    public void theOtherWindowsKeepTheirTabs() throws IOException {
++        Files.write(mFile.toPath(), ("{\"tabs\":[{\"mUri\":\"https://a.example/\"},null,{\"mUri\":\"https://c.example/\"}],"
++                + "\"regularWindowsState\":[{\"placement\":\"FRONT\",\"tabIndex\":2},{\"placement\":\"LEFT\",\"tabIndex\":1},"
++                + "{\"placement\":\"RIGHT\",\"tabIndex\":0}]}").getBytes(StandardCharsets.UTF_8));
++
++        WindowsState restored = new WindowsStateStore(mContext).read();
++
++        assertEquals(2, restored.tabs.size());
++        assertEquals("https://c.example/", restored.tabs.get(restored.regularWindowsState.get(0).tabIndex).mUri);
++        assertEquals(-1, restored.regularWindowsState.get(1).tabIndex);
++        assertEquals("https://a.example/", restored.tabs.get(restored.regularWindowsState.get(2).tabIndex).mUri);
++    }
++
+     private static WindowsState createState(String aUri) {
+         SessionState tab = new SessionState();
+         tab.mUri = aUri;
+-- 
+2.43.0
+
