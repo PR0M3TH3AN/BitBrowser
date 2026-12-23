@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""BitBrowser's release rules that a computer can check (docs/release-safety.md).
+
+  release-check.py
+      The table in docs/releases.md is sound, and what the site offers isn't known to crash.
+  release-check.py offer BUILD --way-back BUILD [--first-try] [--since COMMIT] [--together WHY]
+      May BUILD be offered? --first-try: it is offered to be tried, and the offer says that nobody
+      has started it. --since: the commit of the build before it; engine and app changes together
+      fail, unless --together says why they can't be apart.
+
+It can't tell whether a build starts. Only a headset can.
+"""
+import argparse
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+COLUMNS = ["build", "code", "of", "tests", "starts", "state", "who"]
+STATES = {"confirmed", "untried", "crashed"}
+
+
+def table(text):
+    rows = {}
+    for line in text.splitlines():
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if not line.startswith("| 20"):
+            continue
+        if len(cells) != len(COLUMNS):
+            raise ValueError(f"a line needs {len(COLUMNS)} cells: {line}")
+        row = dict(zip(COLUMNS, cells))
+        if row["build"] in rows:
+            raise ValueError(f"{row['build']} is there twice")
+        rows[row["build"]] = row
+    if not rows:
+        raise ValueError("no builds in the table")
+    return rows
+
+
+def sound(rows):
+    for name, r in rows.items():
+        if not r["code"].isdigit():
+            yield f"{name}: the version code isn't a number"
+        if r["state"] not in STATES:
+            yield f"{name}: the state is one of {', '.join(sorted(STATES))}"
+        if not re.fullmatch(r"some|\d+", r["starts"]):
+            yield f"{name}: Quest starts is a number or 'some'"
+        elif r["state"] == "confirmed" and r["starts"] in ("0", "1"):
+            yield f"{name}: confirmed needs two starts"
+        if r["state"] != "untried" and not r["who"]:
+            yield f"{name}: who saw it, and when?"
+        if r["of"] != "own" and r["of"] not in rows:
+            yield f"{name}: the build it is made from isn't in the table"
+
+
+def site(rows, feed, page):
+    name = re.sub(r"^bitbrowser-dev-|\.apk$", "", feed["name"])
+    if name not in rows:
+        yield f"the feed offers {name}, which isn't in the table"
+    elif rows[name]["state"] == "crashed":
+        yield f"the feed offers {name}, which crashes at startup"
+    if feed["url"] not in page:
+        yield "the download page and the feed don't offer the same file"
+
+
+def offer(rows, build, back, first_try):
+    for name in (build, back):
+        if name not in rows:
+            yield f"{name} isn't in the table"
+            return
+    b, w = rows[build], rows[back]
+    if b["tests"] != "pass":
+        yield f"{build}: its tests haven't passed"
+    if b["state"] == "crashed":
+        yield f"{build} crashes at startup"
+    if b["state"] == "untried" and not first_try:
+        yield f"{build} hasn't been started twice on a headset"
+    if w["tests"] != "pass":
+        yield f"{back}: the way back's tests haven't passed"
+    if int(w["code"]) <= int(b["code"]):
+        yield f"{back} can't be installed over {build}: its version code isn't higher"
+    if w["state"] != "confirmed" and rows.get(w["of"], {}).get("state") != "confirmed":
+        yield f"{back} isn't a build that is known to start, nor made from one"
+
+
+def mixed(names):
+    kinds = {k for n in names for k in ("chromium", "wolvic") if n.startswith(f"patches/{k}/")}
+    return len(kinds) == 2
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command")
+    o = commands.add_parser("offer")
+    o.add_argument("build")
+    o.add_argument("--way-back", required=True)
+    o.add_argument("--first-try", action="store_true")
+    o.add_argument("--since")
+    o.add_argument("--together")
+    args = parser.parse_args()
+    root = pathlib.Path(__file__).resolve().parent.parent
+    try:
+        rows = table((root / "docs/releases.md").read_text())
+        found = list(sound(rows))
+        if not found and args.command == "offer":
+            found += offer(rows, args.build, args.way_back, args.first_try)
+            if args.since:
+                names = subprocess.run(["git", "-C", root, "diff", "--name-only", args.since, "HEAD"],
+                                       check=True, capture_output=True, text=True).stdout.splitlines()
+                if mixed(names) and not args.together:
+                    found.append(f"engine and app both changed since {args.since}: one of them at a time")
+        elif not found:
+            found += site(rows, json.loads((root / "site/updates/dev.json").read_text()),
+                          (root / "site/index.html").read_text())
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
+        found = [str(e)]
+    for one in found:
+        print(one)
+    if found:
+        return 1
+    print(f"Release rules: {len(rows)} builds in the table, nothing found.")
+    if args.command == "offer":
+        print("Say in the first two sentences of the offer whether this build has ever been started.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

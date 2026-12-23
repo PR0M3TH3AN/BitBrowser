@@ -347,6 +347,10 @@ minute may begin, are kept in one place that a restart doesn't clear. Each limit
 **The reports are on** (wolvic 0151), and a world's speed report ends with `keptPage`: whether Agents was left open beside
 it. The log says it as a world begins, and What is shared names it. Not tried on a Quest.
 
+**A kept tab file that lacks parts** (wolvic 0153) no longer stops the start: windows without a place and tabs that
+couldn't be read are left out. `OldDataTest` reads what earlier builds keep on the headset, whole and damaged
+([release-safety.md](../docs/release-safety.md)). 0152 is the plain start, in its own PR.
+
 **Nothing fetched from Igalia, heyVR or Mozilla at a start** (wolvic 0141). Wolvic asked for four files and the visitor's
 country every time it opened. The list of 44 surroundings and 12 keyboard dictionaries is now in the app
 (`res/raw/remote_props.json`). Their pictures and files still come from igalia.github.io: a surrounding when it is picked,

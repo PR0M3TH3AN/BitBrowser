@@ -1,0 +1,301 @@
+From c3a80fdda7bfd826b0112e68043f58ebc1e53c09 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:56:45 -0500
+Subject: [PATCH] BitBrowser: a kept tab file that lacks parts no longer stops
+ the start
+
+A file that reads well but has a window without its place, a tab that couldn't
+be read or a missing list was used as it was, and the start stopped on it, every
+time. Such windows and tabs are now left out, the other windows keep their tabs,
+and a tab without settings gets the usual ones. No build is known to have
+written such a file: found by reading, while looking for what a start can trip
+over.
+
+OldDataTest reads what earlier builds keep on the headset (handsback, noblack,
+room and reports), as they wrote it and damaged in seven ways, with each file's
+place taken by a folder too.
+
+Tested on a computer; not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/engine/SessionStore.java   |   4 +
+ .../persistence/WindowsStateStore.java        |  29 ++++
+ .../persistence/WindowsStateStoreTest.java    |  30 ++++
+ .../com/igalia/wolvic/utils/OldDataTest.java  | 151 ++++++++++++++++++
+ 4 files changed, 214 insertions(+)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/OldDataTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index eb81a7b..136b6e1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -251,6 +251,10 @@ public class SessionStore implements
+ 
+     @NonNull
+     public Session createSuspendedSession(SessionState aRestoreState) {
++        if (aRestoreState.mSettings == null) {
++            // BitBrowser: a kept tab that lost its settings gets the usual ones. A session needs some.
++            aRestoreState.mSettings = new SessionSettings(new SessionSettings.Builder().withDefaultSettings(mContext));
++        }
+         Session session = Session.createSuspendedSession(mContext, mRuntime, aRestoreState, this);
+         return addSession(session);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowsStateStore.java b/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowsStateStore.java
+index 9a401c7..9f4b989 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowsStateStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/persistence/WindowsStateStore.java
+@@ -10,9 +10,11 @@ import androidx.annotation.WorkerThread;
+ 
+ import com.google.gson.Gson;
+ import com.google.gson.GsonBuilder;
++import com.igalia.wolvic.browser.engine.SessionState;
+ import com.igalia.wolvic.utils.SystemUtils;
+ 
+ import java.io.File;
++import java.util.ArrayList;
+ 
+ import mozilla.components.support.ktx.util.AtomicFileKt;
+ 
+@@ -35,6 +37,7 @@ public class WindowsStateStore {
+             WindowsState state = AtomicFileKt.readAndDeserialize(mFile, json -> mGson.fromJson(json, WindowsState.class));
+ 
+             if (state != null) {
++                complete(state);
+                 Log.d(LOGTAG, "Windows state restored");
+             }
+ 
+@@ -48,6 +51,32 @@ public class WindowsStateStore {
+         }
+     }
+ 
++    /**
++     * BitBrowser: a file that reads well may still lack parts, and the start uses them all: it would
++     * stop there, at every start. A window without its place and a tab that couldn't be read are left
++     * out, and the other windows keep their tabs.
++     */
++    private void complete(@NonNull WindowsState aState) {
++        ArrayList<SessionState> tabs = new ArrayList<>();
++        ArrayList<Integer> from = new ArrayList<>();
++        for (int i = 0; aState.tabs != null && i < aState.tabs.size(); i++) {
++            SessionState tab = aState.tabs.get(i);
++            if (tab == null) continue;
++            tabs.add(tab);
++            from.add(i);
++        }
++        ArrayList<WindowState> windows = new ArrayList<>();
++        if (aState.regularWindowsState != null) {
++            for (WindowState window : aState.regularWindowsState) {
++                if (window == null || window.placement == null) continue;
++                window.tabIndex = from.indexOf(window.tabIndex);
++                windows.add(window);
++            }
++        }
++        aState.tabs = tabs;
++        aState.regularWindowsState = windows;
++    }
++
+     @WorkerThread
+     public void write(@NonNull WindowsState aState) {
+         String json = mGson.toJson(aState);
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/persistence/WindowsStateStoreTest.java b/app/src/test/java/com/igalia/wolvic/browser/persistence/WindowsStateStoreTest.java
+index 385fe9e..8315623 100644
+--- a/app/src/test/java/com/igalia/wolvic/browser/persistence/WindowsStateStoreTest.java
++++ b/app/src/test/java/com/igalia/wolvic/browser/persistence/WindowsStateStoreTest.java
+@@ -121,6 +121,36 @@ public class WindowsStateStoreTest {
+         assertFalse(mFile.exists());
+     }
+ 
++    /** BitBrowser: these read well, but would stop the start in Windows, every time. */
++    @Test
++    public void aStateThatLacksPartsIsCompleted() throws IOException {
++        String tab = "{\"mUri\":\"https://example.com/\"}";
++        for (String json : new String[] {
++                "{}", "{\"tabs\":null,\"regularWindowsState\":null}",
++                "{\"tabs\":[null," + tab + "],\"regularWindowsState\":[null,{\"tabIndex\":0},"
++                        + "{\"placement\":\"NOWHERE\",\"tabIndex\":1}]}"}) {
++            Files.write(mFile.toPath(), json.getBytes(StandardCharsets.UTF_8));
++            WindowsState restored = new WindowsStateStore(mContext).read();
++            assertNotNull(json, restored);
++            assertEquals(json, 0, restored.regularWindowsState.size());
++            assertFalse(json, restored.tabs.contains(null));
++        }
++    }
++
++    @Test
++    public void theOtherWindowsKeepTheirTabs() throws IOException {
++        Files.write(mFile.toPath(), ("{\"tabs\":[{\"mUri\":\"https://a.example/\"},null,{\"mUri\":\"https://c.example/\"}],"
++                + "\"regularWindowsState\":[{\"placement\":\"FRONT\",\"tabIndex\":2},{\"placement\":\"LEFT\",\"tabIndex\":1},"
++                + "{\"placement\":\"RIGHT\",\"tabIndex\":0}]}").getBytes(StandardCharsets.UTF_8));
++
++        WindowsState restored = new WindowsStateStore(mContext).read();
++
++        assertEquals(2, restored.tabs.size());
++        assertEquals("https://c.example/", restored.tabs.get(restored.regularWindowsState.get(0).tabIndex).mUri);
++        assertEquals(-1, restored.regularWindowsState.get(1).tabIndex);
++        assertEquals("https://a.example/", restored.tabs.get(restored.regularWindowsState.get(2).tabIndex).mUri);
++    }
++
+     private static WindowsState createState(String aUri) {
+         SessionState tab = new SessionState();
+         tab.mUri = aUri;
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/OldDataTest.java b/app/src/test/java/com/igalia/wolvic/utils/OldDataTest.java
+new file mode 100644
+index 0000000..774efef
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/OldDataTest.java
+@@ -0,0 +1,151 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertTrue;
++
++import android.content.Context;
++import android.preference.PreferenceManager;
++
++import androidx.test.core.app.ApplicationProvider;
++
++import com.igalia.wolvic.BuildConfig;
++import com.igalia.wolvic.TestApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.util.Arrays;
++import java.util.LinkedHashMap;
++import java.util.Map;
++
++/**
++ * BitBrowser (docs/release-safety.md): what an earlier build left on the headset is read as this
++ * one starts. Every file is tried as those builds wrote it and damaged in each way. A build that
++ * keeps a new file or note adds it here.
++ */
++@RunWith(RobolectricTestRunner.class)
++@Config(manifest = Config.NONE, application = TestApplication.class)
++public class OldDataTest {
++    private static final long DAY = java.time.LocalDate.of(2026, 12, 23).toEpochDay();
++    private static final String STRETCH = "{\"v\":1,\"kind\":\"stretch\",\"day\":\"2026-12-23\"}";
++    private static final String LOADING = "{\"v\":1,\"kind\":\"loading\",\"day\":\"2026-12-22\"}";
++    private static final String PLACES = "1.0,0.1,1.2,-1.0,0.0,0.0,0.5" + ",0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0";
++
++    private final Context mContext = ApplicationProvider.getApplicationContext();
++
++    /** The files each build on the feed since 22 December keeps, as it writes them. */
++    private static Map<String, Map<String, String>> builds() {
++        Map<String, String> handsback = new LinkedHashMap<>();
++        handsback.put("last-crash.txt", "22 Dec 02:14\nIllegalStateException\n  Windows.placeWindow:1056");
++        handsback.put("last-microphone.txt", "21 Dec 23:51:08.112  keyboard microphone pressed");
++        Map<String, String> noblack = new LinkedHashMap<>(handsback);
++        noblack.put("last-boxes.txt", "22 Dec 20:14:08  1.5-2026-12-22-noblack  Dictation, open 4.0 s. Menus stood still at most 0.1 s.");
++        noblack.put("last-starts.txt", "1797905640000 1.5-2026-12-21-voice 14\n1797965640000 1.5-2026-12-22-noblack 14");
++        noblack.put("last-exit-sent.txt", "1797905640000 graphics 0123456789abcdef0123456789abcdef new");
++        Map<String, String> reports = new LinkedHashMap<>(noblack);
++        reports.put("speed-waiting.txt", STRETCH + "\n" + LOADING + "\n");
++        reports.put("speed-last.txt", "waits " + STRETCH + "\nsent " + LOADING + "\n");
++        Map<String, Map<String, String>> all = new LinkedHashMap<>();
++        all.put("nothing", new LinkedHashMap<>());
++        all.put("handsback", handsback);
++        all.put("noblack and room", noblack);
++        all.put("reports", reports);
++        return all;
++    }
++
++    private void keep(Map<String, String> aFiles) throws IOException {
++        for (String name : builds().get("reports").keySet()) {
++            Files.deleteIfExists(file(name).toPath());
++        }
++        for (Map.Entry<String, String> one : aFiles.entrySet()) {
++            Files.write(file(one.getKey()).toPath(), one.getValue().getBytes(StandardCharsets.UTF_8));
++        }
++    }
++
++    private File file(String aName) {
++        return new File(mContext.getFilesDir(), aName);
++    }
++
++    /** Everything a start, the Last crash page and the first sending read. */
++    private void start() throws IOException {
++        LastExit.started(mContext);
++        assertNotNull(LastCrash.read(mContext));
++        assertNotNull(BoxNotes.read(mContext));
++        SpeedQueue queue = new SpeedQueue(mContext.getFilesDir());
++        queue.last(SpeedReport.STRETCH);
++        queue.last(SpeedReport.LOADING);
++        queue.send(DAY, body -> 204, () -> true);
++        queue.add(STRETCH);
++        queue.keep();
++        LastExit.forgetWaiting(mContext);
++        queue.forget();
++    }
++
++    @Test public void everyEarlierBuildsFiles() throws IOException {
++        for (Map.Entry<String, Map<String, String>> build : builds().entrySet()) {
++            keep(build.getValue());
++            start();
++            String starts = new String(Files.readAllBytes(file("last-starts.txt").toPath()), StandardCharsets.UTF_8);
++            assertTrue(build.getKey(), starts.contains(" " + BuildConfig.VERSION_NAME.replaceAll("\\s", "_") + " "));
++            assertEquals(build.getKey(), 0, new SpeedQueue(mContext.getFilesDir()).waiting().size());
++        }
++    }
++
++    @Test public void whatTheReportsBuildLeftStillGoes() throws IOException {
++        keep(builds().get("reports"));
++        StringBuilder sent = new StringBuilder();
++        new SpeedQueue(mContext.getFilesDir()).send(DAY, body -> {
++            sent.append(body).append("\n");
++            return 204;
++        }, () -> true);
++        assertEquals(STRETCH + "\n" + LOADING + "\n", sent.toString());
++    }
++
++    @Test public void everyFileDamagedInEachWay() throws IOException {
++        Map<String, String> whole = builds().get("reports");
++        for (String name : whole.keySet()) {
++            byte[] good = whole.get(name).getBytes(StandardCharsets.UTF_8);
++            byte[] noText = new byte[300];
++            Arrays.fill(noText, (byte) 0xff);
++            byte[] longLine = new byte[200_000];
++            Arrays.fill(longLine, (byte) '9');
++            byte[][] damaged = {{}, {'\n', '\n', ' '}, new byte[64], noText, longLine,
++                    Arrays.copyOf(good, good.length / 2), Arrays.copyOf(good, good.length - 1)};
++            for (byte[] bytes : damaged) {
++                keep(whole);
++                Files.write(file(name).toPath(), bytes);
++                start();
++            }
++            // Something else in its place, which can't be written either.
++            keep(whole);
++            Files.delete(file(name).toPath());
++            Files.createDirectory(file(name).toPath());
++            start();
++        }
++    }
++
++    @Test public void countsAndPlacesFromEarlierOrDamaged() {
++        for (String kept : new String[] {"", " ", "20445 2 5 7 1797905640000", "20445 2 5", "a b c d e",
++                "-1 -1 -1 -1 -1", "9223372036854775807 9223372036854775807 0 9223372036854775807 9223372036854775807",
++                "99999999999999999999 0 0 0 0"}) {
++            SpeedDay day = new SpeedDay(kept);
++            day.full(0, DAY);
++            long wait = day.untilNextMs(System.currentTimeMillis());
++            assertTrue(kept, wait >= 0 && wait <= SpeedStretch.EVERY_MS);
++            assertNotNull(day.toString());
++        }
++        for (String kept : new String[] {null, "", ",", PLACES, PLACES.substring(4), PLACES + ",1", "NaN" + PLACES.substring(3)}) {
++            PreferenceManager.getDefaultSharedPreferences(mContext).edit()
++                    .putString(BitBrowserRoomLayout.PREF_PLACES, kept).commit();
++            assertEquals(kept, BitBrowserRoomLayout.COUNT, BitBrowserRoomLayout.places(mContext).length);
++        }
++    }
++}
+-- 
+2.43.0
+

@@ -1,0 +1,24 @@
+# Builds, and whether they start
+
+One line for each build that was on the update feed or waits as a way back, newest first. "Tests" says the desktop's
+checks passed. "Quest starts" counts starts on a headset that somebody saw and told us of. They are two things:
+2026-12-23-reports passed every test and crashed at startup. The rules are in [release-safety.md](release-safety.md), and
+`python3 tools/release-check.py` reads this table.
+
+- **Quest starts:** a number, `some` (it opened, nobody counted) or `0` (nobody told us).
+- **State:** `confirmed` (at least two starts seen, or the owner said it works), `untried`, `crashed`.
+- **Code of:** the build whose code it is, for a build made again with a higher number. Otherwise `own`.
+
+| Build | Version code | Code of | Tests | Quest starts | State | Who, when, what |
+|---|---|---|---|---|---|---|
+| 2026-12-23-safeback | 203571208 | 2026-12-22-noblack | pass | 0 | untried | On the feed since 23 December, as the way back from reports |
+| 2026-12-23-reportsback | 203571149 | own | pass | 0 | untried | Never on the feed: too close to the build that crashed |
+| 2026-12-23-reports | 203571143 | own | pass | 0 | crashed | The owner, Quest 3S, 23 December: "crashes on startup". Cause not found yet |
+| 2026-12-23-room | 203570531 | own | pass | 0 | untried | |
+| 2026-12-23-agents | 203570405 | own | pass | 0 | untried | |
+| 2026-12-22-noblack | 203562306 | own | pass | 0 | untried | |
+| 2026-12-22-overlap2 | 203561329 | own | pass | 0 | untried | |
+| 2026-12-22-handsback | 203560246 | own | pass | some | confirmed | The owner, Quest 3S, 22 December: "yes it works" |
+| 2026-12-22-hands | 203560232 | own | pass | 0 | crashed | The owner, Quest 3S, 22 December: "crashes and wont open". See [native-compile-settings.md](native-compile-settings.md) |
+
+Earlier builds aren't listed: nobody noted their starts at the time.
