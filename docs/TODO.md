@@ -44,6 +44,7 @@ a payment, never learns what BitLogin is.
 - [x] **An Agents tab.** 2026-12-16, wolvic 0089: Settings › BitLogin › Agents tab, off by default. On, BitPortal's Agents page is a tab of its own beside the window in front, and opens again at each start where it was left (the owner's ask, NSWP backlog agents-panel-in-bitbrowser).
 - [x] **Agents from every world.** Left Menu › Agents opens over a world (Wolvic 0090). The separate startup tab is optional.
 - [x] **Share the full Agents workspace with BitPortal.** Dev [2026-12-21-agents](https://github.com/PR0M3TH3AN/BitBrowser/releases/tag/dev-2026-12-21-agents) shipped the dedicated menu surface (Wolvic 0112–0113, source `d33ae13`). The dock opens the workspace without creating a browser tab. Quick chat remains available. [BitPortal #610](https://github.com/PR0M3TH3AN/bitportal/pull/610) aligned the website and panel styles.
+- [ ] **Agents keeps up.** The owner, 2026-12-23: threads don't sync and features are missing. Closing the menu destroyed the page, so each opening signed in and asked every computer anew. Built (wolvic 0147): the page is kept for 30 minutes, and selected text can be copied. Not tried on a headset. Still open, with BitAgents: a first opening shows nothing until a computer answers.
 - [ ] **Agents, on the headset.** Check controller focus, project selection, keyboard, dictation, read-aloud support, downloads and reopening in a world on Quest 3S.
 - [ ] **Check sign-in after closing BitBrowser.** Verify BitLogin approval returns to the original Agents session. With Stay signed in selected, quit the whole app, reopen it and try another message. Record whether approval repeats.
 - [ ] **Sharper panel text, if needed.** A separate OpenXR layer is sharper but would sit over the hands; only if the headset shows the text is too soft.
@@ -95,6 +96,7 @@ a payment, never learns what BitLogin is.
 - [x] **Find the `/shell/` endless reload.** A renderer killed over on-device speech recognition, then reloaded without end; fixed in chromium 0004, reloads capped in wolvic 0008.
 - [x] **Confirm the `/shell/` fix on the headset.** Confirmed 2026-12-08 with the log: it loads once, no renderer killed (APK `bitbrowser-speechfix-2026-12-08.apk`).
 - [ ] **Check the icon tile under Unknown Sources.** The first run showed no icon; sideloaded apps may only ever get a plain tile.
+- [ ] **Windows that fit your room.** The owner, 2026-12-23: scale them, bring them closer, arrange them, and have them remembered. Built (wolvic 0148), off at first, not tried on a headset ([plans/room-layout.md](plans/room-layout.md)).
 - [ ] **Check the responsive home page on a headset.** With two and six saved places, confirm all rows clear the address bar after resizing, the keyboard leaves Search visible and the door opens Cyberspace. Wolvic 0108 is emulated only.
 - [ ] **Check the cyberspace room.** Door ahead and the right way up, seams lining up; which face is "ahead" was a guess.
 - [ ] **BitPortal checks in BitBrowser (roadmap piece 2).** The room and a door, the `/xr-test/` baseline, rooms with voice, the Foundry, text sharpness, a sign-in window finishing.

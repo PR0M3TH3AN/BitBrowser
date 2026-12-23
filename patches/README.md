@@ -320,6 +320,16 @@ a row. Test: `tests/hands`.
 **Overlapped frames** (chromium 0049, wolvic 0135, [docs/overlap-frames.md](../docs/overlap-frames.md)): a world may
 start its next frame before the last one is shown. A switch in Developer Options, off by default.
 
+**Windows that fit your room** (wolvic 0148): Menu, Settings, Quick settings, Room layout. Off at first; off, every window is
+laid out as before. On, each window stands at its own place and size in the headset's room space and is found there
+again. The sums are in `RoomLayout.h`, checked by `tests/room/test.sh <wolvic>`. See
+[docs/plans/room-layout.md](../docs/plans/room-layout.md). Not tried on a Quest.
+
+**Agents stays where you left it** (wolvic 0147): closing the menu keeps the Agents page, hidden, for up to 30 minutes
+instead of destroying it, so it opens at the same thread, with the draft, and catches up. It is closed when memory is
+short, private browsing begins, site data is cleared or BitBrowser closes. Selected text has Copy, Cut, Paste and
+Select all. Not tried on a Quest.
+
 **No black beside a world while attaching or dictating** (wolvic 0146, [docs/boxes-over-a-world.md](../docs/boxes-over-a-world.md)):
 a soft, wide copy lies behind a world's picture while one of our panels is open, the boxes' heavy work gives way, and
 Last crash has a line for each of the latest boxes. Not tried on a Quest.
