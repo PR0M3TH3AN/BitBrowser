@@ -28,11 +28,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  app/src/main/cpp/RoomLayout.h                 | 173 ++++++++++
  app/src/main/cpp/VRBrowser.cpp                |  15 +
  app/src/main/cpp/VRBrowser.h                  |   2 +
- app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |  23 ++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |  22 ++
  app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   1 +
  app/src/openxr/cpp/OpenXRLayers.cpp           |  11 +
  .../utils/BitBrowserRoomLayoutTest.java       |  25 ++
- 15 files changed, 737 insertions(+), 9 deletions(-)
+ 15 files changed, 736 insertions(+), 9 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserRoomLayout.java
  create mode 100644 app/src/main/cpp/RoomLayout.h
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/BitBrowserRoomLayoutTest.java
@@ -340,7 +340,7 @@ index 0000000..aba3b11
 +    }
 +}
 diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
-index 15c3cb3..131638d 100644
+index 15c3cb3..e65a7a1 100644
 --- a/app/src/main/cpp/BrowserWorld.cpp
 +++ b/app/src/main/cpp/BrowserWorld.cpp
 @@ -14,6 +14,7 @@
@@ -444,10 +444,10 @@ index 15c3cb3..131638d 100644
    widget->SetTransform(parent ? parent->GetTransform().PostMultiply(transform) : transform);
  
    if (!widget->GetCylinder()) {
-@@ -1992,6 +2040,251 @@ BrowserWorld::SetControllersVisible(const bool aVisible) {
- // BitBrowser (wolvic 0082): grip and point moves the room window. Where the ray points, seen
- // from the head, is where the window goes, within 30 degrees either side and 40 below to 10
- // above the eye line; the place is told to the app when the grip is let go, to be kept.
+@@ -1989,6 +2037,251 @@ BrowserWorld::SetControllersVisible(const bool aVisible) {
+   m.controllers->SetVisible(aVisible);
+ }
+ 
 +// BitBrowser (wolvic 0148): windows in the room. The sums are in RoomLayout.h.
 +static room::V3
 +ToRoom(const vrb::Vector& aVector) {
@@ -693,9 +693,9 @@ index 15c3cb3..131638d 100644
 +  m.roomActive = false;  // looked at afresh, also whether they are in this room
 +}
 +
- void
- BrowserWorld::State::MoveRoomWindow(Controller& aController) {
-   const bool grip = (aController.buttonState & ControllerDelegate::BUTTON_SQUEEZE) != 0;
+ // BitBrowser (wolvic 0082): grip and point moves the room window. Where the ray points, seen
+ // from the head, is where the window goes, within 30 degrees either side and 40 below to 10
+ // above the eye line; the place is told to the app when the grip is let go, to be kept.
 @@ -2769,6 +3062,19 @@ JNI_METHOD(void, setPairingViewNative)
    crow::BrowserWorld::Instance().SetPairingView(aOn, aRoomWindow, aYaw, aPitch);
  }
@@ -732,19 +732,19 @@ index 6582f6e..d5d922e 100644
    void RecenterUIYaw(const YawTarget aTarget);
    // BitBrowser: turn every window together, to the right by aRadians from straight ahead.
 diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
-index 13598e8..d9887f0 100644
+index 13598e8..cf3fa51 100644
 --- a/app/src/main/cpp/DeviceDelegate.h
 +++ b/app/src/main/cpp/DeviceDelegate.h
-@@ -143,6 +143,9 @@ public:
+@@ -141,6 +141,9 @@ public:
+   virtual void UpdateHandMesh(const uint32_t aControllerIndex, const std::vector<vrb::Matrix>& handJointTransforms,
+                               const vrb::GroupPtr& aRoot, const bool aEnabled, const bool leftHanded) {};
    virtual void DrawHandMesh(const uint32_t aControllerIndex, const vrb::Camera&) {};
-   // BitBrowser (wolvic 0077): a window of the room, head-locked and over everything; aYaw and
-   // aPitch in degrees from straight ahead. Whether this runtime can show one.
 +  // BitBrowser (wolvic 0148): from the browser's own space to the headset's room space, which stays put
 +  // when the view is recentred. False while the headset knows no place.
 +  virtual bool GetRoomFromWorld(vrb::Matrix& aResult) const { return false; }
+   // BitBrowser (wolvic 0077): a window of the room, head-locked and over everything; aYaw and
+   // aPitch in degrees from straight ahead. Whether this runtime can show one.
    virtual void SetRoomWindow(const bool aShow, const float aYaw, const float aPitch) {}
-   virtual bool SupportsRoomWindow() const { return false; }
-   virtual void SetHitDistance(const float) {};
 diff --git a/app/src/main/cpp/RoomLayout.h b/app/src/main/cpp/RoomLayout.h
 new file mode 100644
 index 0000000..3aba0e0
@@ -992,50 +992,49 @@ index a1c773a..9e51cdb 100644
  std::string GetStorageAbsolutePath(const std::string& aRelativePath);
  bool isOverrideEnvPathEnabled();
 diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
-index 223b3c3..e7254b2 100644
+index 223b3c3..5577c20 100644
 --- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 +++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
-@@ -141,6 +141,8 @@ struct DeviceDelegateOpenXR::State {
+@@ -141,6 +141,7 @@ struct DeviceDelegateOpenXR::State {
    Placed page;                 // the position the page holds, and draws its next picture for
    bool pageTook = false;       // the newest position is the one the page goes on with
    vrb::Matrix newestHead = vrb::Matrix::Identity();
-+  bool roomKnown = false;  // this round, see GetRoomFromWorld
-+  vrb::Matrix roomFromWorld = vrb::Matrix::Identity();
++  bool roomAsk = false;        // this round the headset knows its place, see GetRoomFromWorld
    bool pagePicture = false;    // this round draws the page's new picture
    bool drew = false;           // this round draws a picture of any kind
    OpenXRSwapChainPtr surround;  // Surround.h; made when the first box opens over a world
-@@ -1207,6 +1209,13 @@ DeviceDelegateOpenXR::GetHeadTransform() const {
+@@ -1207,6 +1208,26 @@ DeviceDelegateOpenXR::GetHeadTransform() const {
    return m.cameras[0]->GetHeadTransform();
  }
  
++static bool
++Placed(const XrSpaceLocation& aLocation) {
++  const XrSpaceLocationFlags both = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
++  return (aLocation.locationFlags & both) == both;
++}
++
 +bool
 +DeviceDelegateOpenXR::GetRoomFromWorld(vrb::Matrix& aResult) const {
-+  if (!m.roomKnown) return false;
-+  aResult = m.roomFromWorld;
++  if (!m.roomAsk) return false;
++  vrb::Matrix room = vrb::Matrix::Identity();
++  if (m.stageSpace != XR_NULL_HANDLE) {
++    // Asked here, so that nobody asks with Room layout off.
++    XrSpaceLocation stage{XR_TYPE_SPACE_LOCATION};
++    if (XR_FAILED(xrLocateSpace(m.localSpace, m.stageSpace, m.predictedDisplayTime, &stage)) || !Placed(stage)) return false;
++    room = XrPoseToMatrix(stage.pose);
++  }
++  aResult = room.PostMultiply(vrb::Matrix::Translation(-kAverageHeight));
 +  return true;
 +}
 +
  const vrb::Matrix&
  DeviceDelegateOpenXR::GetReorientTransform() const {
    return m.reorientMatrix;
-@@ -1469,6 +1478,20 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+@@ -1469,6 +1490,7 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
    // it gave stays, here and for the views below: the headset refuses a frame without one.
    if (!(location.locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT)) head = m.newestHead;
    m.newestHead = head;
-+  const auto placed = [](const XrSpaceLocation& l) {
-+    const XrSpaceLocationFlags both = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-+    return (l.locationFlags & both) == both;
-+  };
-+  m.roomKnown = m.renderMode == device::RenderMode::StandAlone && placed(location);
-+  if (m.roomKnown) {
-+    vrb::Matrix room = vrb::Matrix::Identity();
-+    if (m.stageSpace != XR_NULL_HANDLE) {
-+      XrSpaceLocation stage{XR_TYPE_SPACE_LOCATION};
-+      m.roomKnown = XR_SUCCEEDED(xrLocateSpace(m.localSpace, m.stageSpace, m.predictedDisplayTime, &stage)) && placed(stage);
-+      if (m.roomKnown) room = XrPoseToMatrix(stage.pose);
-+    }
-+    if (m.roomKnown) m.roomFromWorld = room.PostMultiply(vrb::Matrix::Translation(-kAverageHeight));
-+  }
++  m.roomAsk = m.renderMode == device::RenderMode::StandAlone && Placed(location);
    m.cameras[0]->SetHeadTransform(head);
    m.cameras[1]->SetHeadTransform(head);
  
