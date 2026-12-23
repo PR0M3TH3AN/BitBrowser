@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 04:25:18 -0500
+Subject: [PATCH 153/153] BitBrowser: short of memory, a kept Agents page goes
+ as a world begins, unless it holds something
+
+Android 14 no longer sends apps the memory warnings that closed it. The page
+is asked through a one-shot port, as page actions are. Only "" closes it; any
+word, no answer within a second, or a page that doesn't know the question
+leaves it open.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  | 21 ++++++++++++++++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  1 +
+ .../igalia/wolvic/browser/api/WSession.java   |  5 ++++
+ .../wolvic/ui/widgets/AgentsSurface.java      | 24 +++++++++++++++++++
+ 4 files changed, 51 insertions(+)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 8a0d61a..55ec4ef 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -195,6 +195,27 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+                 address.equals(page.getLastCommittedUrl().getSpec()) && address.equals(page.getVisibleUrl().getSpec());
+     }
+ 
++    @Override public void askWhatItHolds(String address, java.util.function.Consumer<String> answer) {
++        String origin = PageActions.origin(address);
++        if (origin == null || !isMenuDocument(address)) return;
++        WebContents page = mTab.getActiveWebContents();
++        MessagePort[] ports = page.createMessageChannel();
++        try {
++            ports[0].setMessageCallback((payload, extra) -> {
++                if (extra != null) for (MessagePort p : extra) if (!p.isClosed()) p.close();
++                if (ports[0].isClosed()) return;
++                ports[0].close();
++                if (payload == null || payload.getType() != MessagePayloadType.STRING
++                        || mTab == null || mTab.getActiveWebContents() != page || !isMenuDocument(address)) return;
++                answer.accept(payload.getAsString());
++            }, new android.os.Handler(android.os.Looper.getMainLooper()));
++            page.postMessageToMainFrame(new MessagePayload("agents-holds/1"), PageActions.SOURCE,
++                    origin, new MessagePort[]{ports[1]});
++        } catch (IllegalStateException gone) {
++            for (MessagePort p : ports) if (!p.isTransferred() && !p.isClosed()) p.close();
++        }
++    }
++
+     @Override @Nullable public Boolean sharesProcessWith(@Nullable WSession other) {
+         Integer mine = process(this);
+         Integer theirs = other instanceof SessionImpl ? process((SessionImpl) other) : null;
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index e2033a5..4b90691 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1631,6 +1631,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 Session world = mWindows.worldSession();
+                 com.igalia.wolvic.utils.BitBrowserDebugLog.record("kept page",
+                         "" + com.igalia.wolvic.ui.widgets.AgentsSurface.keptBeside(world == null ? null : world.getWSession()));
++                com.igalia.wolvic.ui.widgets.AgentsSurface.makeRoom(this);
+             }, 1000);
+         });
+         mImmersiveStartMs = SystemClock.elapsedRealtime();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 37a8bda..4309e08 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -32,6 +32,11 @@ public interface WSession {
+     /** Unlisted foreground child. Implementations without this facility use native conversations. */
+     default @Nullable WSession newMenuClient(boolean popup) { return null; }
+     default boolean isMenuDocument(String address) { return false; }
++    /**
++     * BitBrowser: asks our own Agents page what closing it now would lose. The answer comes once, on the
++     * main thread: "" for nothing, or a word. A page that doesn't know the question never answers.
++     */
++    default void askWhatItHolds(String address, java.util.function.Consumer<String> answer) {}
+     /** BitBrowser: whether both pages run in one engine process, and so on one main thread. Null: not known. */
+     @Nullable default Boolean sharesProcessWith(@Nullable WSession other) { return null; }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 10eec2b..d702c1f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -90,6 +90,30 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         return same==null ? null : same ? "sameProcess" : "kept";
+     }
+ 
++    private static final long ANSWER_MS=1000, AGAIN_MS=5000;
++
++    /**
++     * A world runs. When the headset is short of memory the kept page goes, but only if it says itself that
++     * nothing unsent would be lost. Asked again once: it saves what was typed as it is asked.
++     */
++    public static void makeRoom(android.content.Context context) { makeRoom(context,1); }
++    private static void makeRoom(android.content.Context context,int more) {
++        long asked=SystemClock.elapsedRealtime();
++        WSession page=sKept.look(asked);
++        android.app.ActivityManager manager=context.getSystemService(android.app.ActivityManager.class);
++        if(page==null || manager==null) return;
++        android.app.ActivityManager.MemoryInfo memory=new android.app.ActivityManager.MemoryInfo();
++        manager.getMemoryInfo(memory);
++        if(!memory.lowMemory) return;
++        page.askWhatItHolds(BitBrowserAgents.PANEL_URL,answer->{
++            // Opened meanwhile, or answered so late that it may hold something new.
++            if(!sKept.holds(page) || SystemClock.elapsedRealtime()-asked>ANSWER_MS) return;
++            if(answer.isEmpty()) sKept.drop();
++            else if(more>0) new android.os.Handler(android.os.Looper.getMainLooper())
++                    .postDelayed(()->makeRoom(context,more-1),AGAIN_MS);
++        });
++    }
++
+     private void keep() {
+         detach(portal);
+         portal.setContentDelegate(new WSession.ContentDelegate() {
+-- 
+2.43.0
+
