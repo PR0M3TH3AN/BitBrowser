@@ -23,7 +23,7 @@ sent, and the page looks as it did.
 ## What is in it
 
 Which part stopped (the app, graphics or a page), why, Android's code
-for it and the signal, the day in UTC, BitBrowser's version and build, the headset's model, Android's version, the
+for it and the signal, whether BitBrowser had opened, the day in UTC, BitBrowser's version and build, the headset's model, Android's version, the
 memory used to the nearest 10 MiB, up to ten places in code, a random number and the kind of report. A value that
 isn't known is sent as `null`.
 
@@ -54,6 +54,8 @@ Last crash also says whether BitBrowser itself stopped before or after it had op
 its first window has something to show and three more seconds have passed. Android keeps the last note beside its
 record of the stop. A stop of an older build has no note, and the page then says nothing about it.
 
-**This isn't in the report.** Adding it there waits for the owner's yes.
+With wolvic 0145 the report has it too, as `opened`: `true`, `false` or `null`. `false` means BitBrowser stopped before
+its first window had been open for 3 seconds. `null` means it isn't known, and it is always `null` for graphics or a page.
+BitBlocks takes a report only with this field in it.
 
 Tests: `LastExitTest`, `LastCrashTest`. Android's own records have not been read on a Quest with this yet.
