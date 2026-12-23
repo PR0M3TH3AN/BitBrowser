@@ -19,6 +19,20 @@ what other builds start with are those of [last-exit.md](last-exit.md). Measurin
   seconds after VR or 20 seconds after a start, never in VR. After three days without an answer they are deleted.
 - **Off** means nothing is measured, and what waits is deleted.
 
+## What it costs
+
+Read from the code, not measured on a Quest. **With reports off, or on with no minute running,** each frame of a world does:
+
+- in the page's process, one copy of three numbers and a comparison of them, of a flag and of the time, which was read there
+  before too (`FrameDone`);
+- in the app, one load and comparison of the screen's rate (`SetPeriod`);
+- at the engine's marks, the one flag that was read there before (`WvrFrameSteps`).
+
+No lock, no memory, no message, no file. As a world begins, or its size or samples change, one small message goes from the
+page's process to the browser's, also with reports off; it stays in memory.
+
+**While a minute runs,** the marks also take a lock and write numbers into room made beforehand.
+
 ## Where
 
 `SpeedPlace` turns the address into one word and the address goes no further. Our own worlds have a name, by exact https

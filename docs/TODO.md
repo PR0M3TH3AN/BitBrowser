@@ -198,3 +198,4 @@ a payment, never learns what BitLogin is.
 - [x] **Photos in the picker and typing into a page** (wolvic 0023): seen working on the headset 2026-12-09 (25 photos listed; notes typed and sent from the drop page).
 - [ ] **The left Menu button's "Where to?" card**: the owner found it annoying. Open: go back at once on a press, with Where to? on a hold? Waiting on his word.
 - [ ] **Check Ladybird again** (next: 2027-12, or when it ships WebGL 2, WebRTC and Android): [platforms.md](platforms.md), "A second engine later".
+- [ ] **Keyboard dictionaries from our own address.** 12 dictionaries and 44 surroundings still come from igalia.github.io when chosen or needed; if that address goes, English suggestions go too. Host the dictionaries ourselves, their licences checked first. The pictures can wait: several are for non-commercial use only.
