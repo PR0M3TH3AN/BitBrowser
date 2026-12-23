@@ -1,0 +1,325 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:48:20 -0500
+Subject: [PATCH 149/150] BitBrowser: What is shared, opened from the notice
+ and Settings, Privacy
+
+The page says only what the code does. It shows once the reports are switched on.
+Wolvic's policy says in one line that it doesn't cover them.
+
+Under Do Not Track, a row opens our page that shows whether sites are told.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  6 ++
+ .../wolvic/ui/widgets/BitMenuState.java       |  2 +
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 65 +++++++++++++++++--
+ .../ui/widgets/NotificationManager.java       | 15 +++++
+ .../wolvic/ui/widgets/TooltipWidget.java      |  5 ++
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  5 ++
+ .../wolvic/utils/BitBrowserReports.java       |  5 +-
+ .../res/layout/privacy_policy_content.xml     |  5 ++
+ app/src/main/res/values/bb_documents.xml      |  1 +
+ 9 files changed, 104 insertions(+), 5 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index a0ad66d..ba2029d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -778,6 +778,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mFlatMenu.open(mWindows.getFocusedWindow(), page);
+     }
+ 
++    /** BitBrowser: the menu at one part of a page, open already or not. */
++    public void openBrowserMenu(Page page, int section) {
++        if (mFlatMenu == null || !mFlatMenu.isOpen()) openBrowserMenu(page);
++        if (mFlatMenu != null) mFlatMenu.select(page, section);
++    }
++
+     public void openMenuPage(String url) {
+         if (mWindows == null || mWindows.isInPrivateMode()) return;
+         if (isWebXRPresenting()) openInVr(url, ImmersivePanelSize.DEFAULT);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+index fb7d71a..5917eb6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+@@ -4,6 +4,8 @@ package com.igalia.wolvic.ui.widgets;
+ /** No identity or file contents survive a menu close. */
+ public final class BitMenuState {
+     public enum Page { PROFILE, AGENTS, FILES, WALLET, BROWSER, PHONE, SETTINGS, UPDATES }
++    /** The part of Settings that says what the reports to BitBlocks hold. */
++    public static final int SHARED = 11;
+     private final boolean privateMode;
+     private Page page;
+     private int section, revision;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 08a4774..0a96e4e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -209,7 +209,8 @@ final class BitMenuView extends LinearLayout {
+     private void nav(LinearLayout parent,int ic,String name,Page page,int sub) {
+         if (!state.allows(page)) return;
+         // What opens from About & help has no name of its own in the list.
+-        int shown=state.page()==Page.SETTINGS && state.section()>6 ? 6 : state.section();
++        int shown=state.page()!=Page.SETTINGS || state.section()<=6 ? state.section()
++                : state.section()==BitMenuState.SHARED ? 1 : 6;
+         boolean selected=state.page()==page && (parent==rail || shown==sub);
+         int color=selected ? ICE : 0xffd6e5f6;
+         LinearLayout r=group(false);
+@@ -1065,6 +1066,10 @@ final class BitMenuView extends LinearLayout {
+ 
+     private void openAccountSection(String section) {
+         String url=BitBrowserBitLogin.ACCOUNT_URL+"#"+section;
++        openPage(url);
++    }
++
++    private void openPage(String url) {
+         resumeOrOpen(serviceTab(url),url,()->activity.openMenuPage(url));
+     }
+ 
+@@ -1556,6 +1561,9 @@ final class BitMenuView extends LinearLayout {
+                     BitBrowserReports.setDoNotTrack(activity,!ask);
+                     select(Page.SETTINGS,1);
+                 });
++                // Our own page: it shows what one request, one opened page and its script got.
++                if(!activity.getWindows().isInPrivateMode()) item(bb_globe,"See what sites are told",
++                        "Opens a page that shows if Do Not Track is on",()->openPage(BitBrowserReports.DO_NOT_TRACK_PAGE));
+                 if(BitBrowserReports.OPEN) {
+                     boolean share=BitBrowserReports.isOn(activity);
+                     item(bb_info,"Share speed and crash reports",BitBrowserReports.state(activity)
+@@ -1563,6 +1571,7 @@ final class BitMenuView extends LinearLayout {
+                         if(!ask) BitBrowserReports.setOn(activity,!share);
+                         select(Page.SETTINGS,1);
+                     });
++                    item(bb_file,"What is shared","Exactly what the reports hold, and who gets them",()->select(Page.SETTINGS,BitMenuState.SHARED));
+                     // The second sentence is BitPulse's own, word for word.
+                     note("What BitBrowser shares goes to BitPulse, BitBlocks' own service. "
+                             +"BitPulse's operator and the operator's own AI assistants can read it.");
+@@ -1631,6 +1640,9 @@ final class BitMenuView extends LinearLayout {
+             case 10:
+                 speedReports();
+                 break;
++            case BitMenuState.SHARED:
++                shared();
++                break;
+             default:
+                 title("BitBrowser");
+                 note("Version "+BuildConfig.VERSION_NAME+"  ·  "+BuildConfig.VERSION_CODE);
+@@ -1640,7 +1652,7 @@ final class BitMenuView extends LinearLayout {
+                 if(BitBrowserReports.OPEN)
+                     item(bb_info,"Last speed reports","How a world ran, and how a page loaded",()->select(Page.SETTINGS,10));
+                 item(bb_headset,"VR steps","If VR didn't start, see where it stopped",()->select(Page.SETTINGS,8));
+-                setting(bb_shield,"Privacy policy","Read the policy",SettingViewType.PRIVACY_POLICY);
++                setting(bb_shield,"Privacy policy","Wolvic's policy. What BitBlocks gets is in Privacy, What is shared",SettingViewType.PRIVACY_POLICY);
+                 setting(bb_file,"Terms of service","Read the terms",SettingViewType.TERMS_OF_SERVICE);
+         }
+     }
+@@ -1710,12 +1722,57 @@ final class BitMenuView extends LinearLayout {
+         gap(body,16);
+     }
+ 
++    // BitBrowser (wolvic 0149): only what the code does; docs/last-exit.md and docs/speed-reports.md
++    // have the same lists. Whoever adds a field to a report adds it here.
++    private void shared() {
++        title("What is shared");
++        nothingGoes();
++        note("BitBrowser sends three kinds of report to BitBlocks by itself: soon after a start or after you leave VR, never while "
++                +"you are in VR. It tells you before the first one.");
++        part("Why BitBrowser last stopped");
++        note("What stopped, the day and the reason, whether its first window had been open for 3 seconds, the build, the headset model, "
++                +"the Android version, how much memory it used, and up to ten places in the code where it stopped.");
++        part("How a world ran");
++        note("One minute in VR, at most every ten minutes and six a day: how long pictures took and how many were late, "
++                +"how old the hand and head positions were, how busy, warm and full the headset was, whether it was charging, its settings "
++                +"for drawing, and about how long you had been in VR.");
++        part("How a page loaded");
++        note("Up to 20 pages a day: how it was opened, whether it arrived, how long each part took, and how smoothly VR began if "
++                +"you went in.");
++        note("The last two also hold the day, whether it was the first that day, the build, the headset model, the Android version, "
++                +"and which of BitBlocks' own worlds it was. Any other site is only \"other\". Every report has a random "
++                +"number, new each time.");
++        part("Never in a report");
++        note("A page address, your name or account, anything you typed or said, the time of day, or a number that stays with "
++                +"your headset. Speed is not measured in private windows, on BitLogin's pages, or on your account, Agents and computers "
++                +"pages in BitPortal.");
++        part("Who gets them");
++        // The second sentence is BitPulse's own, word for word: nobody else may read them before it is here.
++        note("What BitBrowser shares goes to BitPulse, BitBlocks' own service, and is stored there encrypted. "
++                +"BitPulse's operator and the operator's own AI assistants can read it.");
++        note("Reports are deleted after 90 days, and backups can hold them for up to 30 more. Cloudflare handles the "
++                +"connection, including your IP. BitBlocks doesn't store it.");
++        part("Turning it off");
++        note("Turn off Share speed and crash reports, or turn on Do Not Track. Then BitBrowser measures nothing by itself and "
++                +"sends no reports, and what was waiting is deleted. A speed test you start yourself in Forge is separate. A "
++                +"speed report that can't be sent is deleted after three days.");
++        item(bb_shield,"Share speed and crash reports",BitBrowserReports.state(activity)
++                        +(BitBrowserReports.isDoNotTrack(activity)?"":". Change it in Privacy"),()->select(Page.SETTINGS,1));
++        item(bb_reload,"Last crash","The last report on a stop, whole",()->select(Page.SETTINGS,9));
++        item(bb_info,"Last speed reports","The last report on a world and on a page, whole",()->select(Page.SETTINGS,10));
++    }
++
++    private void part(String name) {
++        add(body,label(name,21,TEXT,true),MATCH_PARENT,WRAP_CONTENT);
++        gap(body,6);
++    }
++
+     /** Why no report goes, if none does. */
+     private void nothingGoes() {
+         if(BitBrowserReports.isDoNotTrack(activity))
+-            note("Do Not Track is on, so BitBrowser measures nothing for BitBlocks and sends no reports.");
++            note("Do Not Track is on, so BitBrowser measures nothing by itself and sends no reports.");
+         else if(!BitBrowserReports.isOn(activity))
+-            note("Sharing is off, so BitBrowser measures nothing for BitBlocks and sends no reports.");
++            note("Sharing is off, so BitBrowser measures nothing by itself and sends no reports.");
+     }
+ 
+     // BitBrowser (wolvic 0142): the newest of each, whole.
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
+index 99d78db..b6600f3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
+@@ -58,6 +58,7 @@ public class NotificationManager {
+         private int mDuration;
+         private boolean mCurved;
+         private boolean mAutoHide;
++        private Runnable mPress;
+ 
+         public Notification(@NonNull Builder builder) {
+             mParent = builder.parent;
+@@ -71,6 +72,7 @@ public class NotificationManager {
+             mDuration = builder.duration;
+             mCurved = builder.curved;
+             mAutoHide = builder.autoHide;
++            mPress = builder.press;
+         }
+     }
+ 
+@@ -87,6 +89,7 @@ public class NotificationManager {
+         private int duration = DEFAULT_DURATION;
+         private boolean curved = false;
+         private boolean autoHide = true;
++        private Runnable press;
+ 
+         public Builder(@NonNull UIWidget parent) {
+             this.parent = parent;
+@@ -149,6 +152,12 @@ public class NotificationManager {
+             return this;
+         }
+ 
++        /** BitBrowser: a press on the notification closes it and does this. */
++        public Builder withPress(Runnable press) {
++            this.press = press;
++            return this;
++        }
++
+         public Notification build(){
+             return new Notification(this);
+         }
+@@ -167,6 +176,12 @@ public class NotificationManager {
+ 
+         notificationView.setText(notification.mString);
+         notificationView.setCurvedMode(false);
++        if (notification.mPress != null) {
++            notificationView.setPress(() -> {
++                hide(notificationId);
++                notification.mPress.run();
++            });
++        }
+         notificationView.show(UIWidget.KEEP_FOCUS);
+ 
+         if (notification.mView instanceof UIButton) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TooltipWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TooltipWidget.java
+index 6bb5615..e5b363a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TooltipWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TooltipWidget.java
+@@ -93,6 +93,11 @@ public class TooltipWidget extends UIWidget {
+         mText.setText(stringRes);
+     }
+ 
++    /** BitBrowser: what a press on it does. */
++    public void setPress(Runnable press) {
++        mLayout.setOnClickListener(view -> press.run());
++    }
++
+     public void setText(String text) {
+         mText.setText(text);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index ec8e4e5..0124b8c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -96,6 +96,11 @@ public class VrMenuWidget extends UIWidget {
+         present(Page.BROWSER);
+     }
+ 
++    /** BitBrowser: one part of a page, if the menu is open. */
++    public void select(Page page, int section) {
++        if (content != null) content.select(page, section);
++    }
++
+     void present(Page page) {
+         content = new BitMenuView(this, page);
+         addView(content, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+index f467002..5a2fcda 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -14,6 +14,7 @@ import androidx.annotation.VisibleForTesting;
+ import com.igalia.wolvic.BuildConfig;
+ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
++import com.igalia.wolvic.ui.widgets.BitMenuState;
+ import com.igalia.wolvic.ui.widgets.NotificationManager;
+ import com.igalia.wolvic.ui.widgets.WindowWidget;
+ 
+@@ -38,9 +39,10 @@ public final class BitBrowserReports {
+     static final int NOTICE = 2;
+     public static final String NOTICE_TEXT = "BitBrowser Dev now shares how fast worlds run, how long pages take to load, and why it last "
+             + "stopped. It says which of our own worlds you were in, never any other address, and never who you are. "
+-            + "Turn it off in Settings, Privacy.";
++            + "Turn it off in Settings, Privacy. Choose this note to read exactly what is shared.";
+     private static final String PREF_ON = "bitbrowser_share_reports";
+     public static final String PREF_DO_NOT_TRACK = "bitbrowser_do_not_track";
++    public static final String DO_NOT_TRACK_PAGE = "https://browser.bitblocks.network/test/dnt/";
+     private static final String PREF_TOLD = "bitbrowser_share_reports_told";
+     private static final String PREF_SINCE = "bitbrowser_share_reports_since";
+     private static final int NOTICE_ID = 9140, NOTICE_MS = 20_000;
+@@ -141,6 +143,7 @@ public final class BitBrowserReports {
+                 .withPosition(NotificationManager.Notification.MIDDLE)
+                 .withZTranslation(25.0f)
+                 .withDuration(NOTICE_MS)
++                .withPress(() -> aActivity.openBrowserMenu(BitMenuState.Page.SETTINGS, BitMenuState.SHARED))
+                 .build());
+         // Told once it has been up for all its time, still flat.
+         later(() -> {
+diff --git a/app/src/main/res/layout/privacy_policy_content.xml b/app/src/main/res/layout/privacy_policy_content.xml
+index 53497b2..f938927 100644
+--- a/app/src/main/res/layout/privacy_policy_content.xml
++++ b/app/src/main/res/layout/privacy_policy_content.xml
+@@ -12,6 +12,11 @@
+             android:drawableStart="@drawable/bb_shield"
+             android:text="@string/bb_policy_provider" />
+ 
++        <TextView
++            style="@style/policyBody"
++            android:layout_marginTop="8dp"
++            android:text="@string/bb_policy_not_reports" />
++
+         <TextView
+             android:id="@+id/privacyPolicyTitle"
+             style="@style/policyTitle"
+diff --git a/app/src/main/res/values/bb_documents.xml b/app/src/main/res/values/bb_documents.xml
+index 6b8e8aa..883116c 100644
+--- a/app/src/main/res/values/bb_documents.xml
++++ b/app/src/main/res/values/bb_documents.xml
+@@ -4,6 +4,7 @@
+     <string name="bb_licence_source">Source code</string>
+     <string name="bb_licence_warranty">Warranty</string>
+     <string name="bb_policy_provider" translatable="false">Igalia · Wolvic</string>
++    <string name="bb_policy_not_reports">This is Wolvic’s policy. It doesn’t cover the reports BitBrowser sends to BitBlocks. For those, see Menu, Settings, Privacy, What is shared.</string>
+     <string name="bb_close_browser">Close BitBrowser</string>
+ 
+     <style name="BitDocumentHeading" parent="policySubtitle">
+-- 
+2.43.0
+

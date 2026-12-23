@@ -7,6 +7,11 @@ every value in it, whether it has gone, and its receipt.
 **It is off.** `BitBrowserReports.OPEN` is `false` until BitBlocks takes these reports: no switch, no notice, nothing
 sent, and the page looks as it did.
 
+Settings › Privacy › **What is shared** (wolvic 0149, shown once the reports are on) says what every report holds, who gets
+it and how to turn it off; pressing the first start's notice opens it. Whoever adds a value to a report adds it there and
+raises the notice's number. Its sentence on who can read the reports is BitPulse's, word for word; it changes only together
+with BitPulse.
+
 ## The switch, and being told
 
 - **"Share speed and crash reports"** in Settings › Privacy. On at first in Dev builds, by the owner's decision of
