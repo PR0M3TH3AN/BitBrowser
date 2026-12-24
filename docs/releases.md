@@ -11,9 +11,11 @@ checks passed. "Quest starts" counts starts on a headset that somebody saw and t
 
 | Build | Version code | Code of | Tests | Quest starts | State | Who, when, what |
 |---|---|---|---|---|---|---|
+| 2026-12-24-outofroom | 203580441 | 2026-12-23-safeback | pass | 0 | untried | The way back from inroom: safeback's code again with a higher number. It opened as safeback; this file itself hasn't been started |
+| 2026-12-24-inroom | 203580435 | own | pass | 0 | untried | On the feed since 24 December: handy with Room layout, off until Fit room is pressed |
 | 2026-12-24-safeagain | 203580203 | 2026-12-23-safeback | pass | 0 | untried | The way back from handy: safeback's code again with a higher number. It opened as safeback; this file itself hasn't been started |
 | 2026-12-23-plainagain | 203571843 | 2026-12-23-safeplain | pass | 0 | untried | safeplain's code again with a higher number, meant as the way back from handy, but on GitHub only: safeplain isn't known to open. This file itself hasn't been started |
-| 2026-12-23-handy | 203571805 | own | pass | 0 | untried | On the feed since 24 December: safeplain with BitAgents kept as it was left and one press away, and the room window only for a scan or a code |
+| 2026-12-23-handy | 203571805 | own | pass | 2 | confirmed | The owner, Quest 3S, 24 December: "opened. closed and opened again. and it seems to work." On the feed since 24 December: safeplain with BitAgents kept as it was left and one press away, and the room window only for a scan or a code |
 | 2026-12-23-plainback | 203571518 | 2026-12-22-handsback | pass | 0 | untried | The way back from safeplain: on the download page since 23 December, not on the feed. Its code opened as handsback; this file itself hasn't been started |
 | 2026-12-23-safeplain | 203571503 | own | pass | 0 | untried | On the feed since 23 December: safeback with a safer start |
 | 2026-12-23-openback | 203571401 | 2026-12-22-handsback | pass | 0 | untried | On the download page on 23 December, until plainback took its place. Its code opened as handsback; this file itself hasn't been started |
