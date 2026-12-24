@@ -112,6 +112,24 @@ int main() {
     Together back = t;
     for (int i = 0; i < 4000; ++i) back.move(0.014f, 0);
     check(near(back.size(), cinema), "back out in the same hold they are as large as before");
+    // Side by side, each 4 m: how much larger one at the side looks than the front one.
+    for (float push: {0.003f, -0.003f}) {
+      Together c; c.setUsual(usual);
+      check(c.density(4680.0f) == 4680.0f, "the usual curve stays to the bit");
+      float last = 4680.0f / 1256.637f;
+      c.move(push, 0);
+      for (int i = 0; i < 2000; ++i) {
+        const float seen = c.away() / c.size(), radius = c.density(4680.0f) / 1256.637f, turn = 4.03f / radius;
+        check(std::fabs(radius - last) < 0.06f, "the curve never jumps"); last = radius;
+        const float x = radius * std::sin(turn), z = seen - radius + radius * std::cos(turn);
+        const float larger = seen / std::sqrt(x * x + z * z) - 1.0f;
+        const float today = usual > 5.0f ? 0.135f : 0.105f;  // at 5.2 m it is 13% with the old curve
+        check(larger < today && larger > -0.105f && z > 0.0f, "a side window looks as large as the front one, and stays ahead");
+        if (seen > 7.9f) check(std::fabs(larger) < 0.04f, "far off by a few percent at most");
+        check(c.density(0.0f) == 0.0f && c.density(8400.0f) == 8400.0f, "flat stays flat, a single curved window as it is");
+        c.move(push, 0);
+      }
+    }
     t.settle(); const float kept = t.size();
     for (int i = 0; i < 4000; ++i) t.move(0.014f, 0);
     check(near(t.size(), kept), "let go, that size is kept");

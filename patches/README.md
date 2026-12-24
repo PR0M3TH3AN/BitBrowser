@@ -403,6 +403,8 @@ together what it does for one in Room layout, bars, keyboard and menu included. 
 as far as the menu stays before the eyes and the side windows ahead: at the usual 4.2 m up to 1.5 times. Nearer than their size allows
 they become smaller too. Kept until the next start; Put back, in the dock once something was moved, brings the usual layout. Until the
 line is used no line of it touches the drawing. Tests: `tests/room`, `WindowsTogetherTest`.
+The curve they stand on follows the distance (wolvic 0166): by calculation a side window looks at most 3% larger than the front one at 8 m, and
+up to 10% smaller at the nearest.
 
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the
 build. With wolvic 0145 the report says it too (`opened`). See [docs/last-exit.md](../docs/last-exit.md).
