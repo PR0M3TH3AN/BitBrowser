@@ -28,5 +28,27 @@ int main() {
   door.left(20 * s);
   door.reset();
   assert(!door.arrived(21 * s));
+  // The longest without a new picture: on the way, and in the two seconds after.
+  DoorTimer still;
+  still.picture(1 * s);
+  still.picture(9 * s); // nobody is at a door: not counted
+  still.left(9 * s + 20 * ms);
+  still.picture(9 * s + 300 * ms); // the stars
+  still.picture(9 * s + 314 * ms);
+  assert(!still.done(20 * s)); // still on the way
+  still.picture(10 * s);
+  assert(still.arrived(10 * s));
+  still.picture(10 * s + 400 * ms);
+  still.picture(11 * s);
+  assert(!still.done(11 * s) && still.done(12 * s) && !still.done(13 * s));
+  assert(still.stillMs == 686 && still.stillAfterMs == 600);
+  still.picture(20 * s);
+  assert(still.stillAfterMs == 600);
+  // The next door starts anew.
+  still.left(20 * s + 10 * ms);
+  still.picture(20 * s + 50 * ms);
+  assert(still.stillMs == 50 && still.stillAfterMs == 0);
+  still.reset();
+  assert(!still.done(40 * s));
   std::puts("DoorTimer tests passed");
 }
