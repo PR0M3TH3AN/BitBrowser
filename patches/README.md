@@ -394,6 +394,9 @@ Tests: `KeptPanelsTest`, `BitMenuStateTest`.
 **Windows side by side** (wolvic 0162): a new window takes the size of the one in use, and "Same size" in the menu evens out
 windows that differ. Nothing changes a window's size by itself.
 
+**Room layout: the stick sets distance and size** (wolvic 0163): while a window is held by its bar, forward and back move it
+away and nearer, right and left make it larger and smaller. Only the way the stick leans further counts. Test: `tests/room`.
+
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the
 build. With wolvic 0145 the report says it too (`opened`). See [docs/last-exit.md](../docs/last-exit.md).
 

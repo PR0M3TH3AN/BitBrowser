@@ -40,40 +40,52 @@ int main() {
   V3 dir = toward(hand, point(q, {0, -2.06f, 0}));
   check(Meet(q, hand, dir, l, d) && Touched(l, w, h, 1.06f) == Part::Bar, "the hand meets the bar");
   Hold hold; hold.take(0, 1, Part::Bar, q, l, d, hand);
-  hold.move(q, hand, dir, head, w, 0, false);
+  hold.move(q, hand, dir, head, w, 0, 0, false);
   check((q.at - p[0].at).length() < 0.02f, "taking it moves nothing");
   dir = toward(hand, hand + V3{1.0f, 0.1f, -0.4f});
-  for (int i = 0; i < 80; ++i) hold.move(q, hand, dir, head, w, 0, false);
+  for (int i = 0; i < 80; ++i) hold.move(q, hand, dir, head, w, 0, 0, false);
   check((point(q, l) - (hand + dir * d)).length() < 0.03f, "the bar is where the ray points");
   check(near(Turn(q, {0, 0, 1}).dot(toward(q.at, head)), 1.0f), "and it faces the wearer");
   check(near(q.scale, p[0].scale, 1e-6f), "moving never sizes");
   // Pushing and pulling stay in reach, and come back at once.
-  for (int i = 0; i < 2000; ++i) hold.move(q, hand, dir, head, w, 0.014f, false);
+  for (int i = 0; i < 2000; ++i) hold.move(q, hand, dir, head, w, 0.014f, 0, false);
   check((q.at - hand).length() < 4.6f && InReach(q, hand), "not out of reach");
   const float far = (q.at - hand).length();
-  for (int i = 0; i < 20; ++i) hold.move(q, hand, dir, head, w, -0.014f, false);
+  for (int i = 0; i < 20; ++i) hold.move(q, hand, dir, head, w, -0.014f, 0, false);
   check((q.at - hand).length() < far - 0.5f, "pulling answers at once");
-  for (int i = 0; i < 2000; ++i) hold.move(q, hand, dir, head, w, -0.014f, false);
+  for (int i = 0; i < 2000; ++i) hold.move(q, hand, dir, head, w, -0.014f, 0, false);
   check((q.at - hand).length() > 0.2f, "nor into the hand");
+  // The stick to the side sizes, and the bar stays where the ray points; forward and back size nothing.
+  const float before = q.scale;
+  for (int i = 0; i < 30; ++i) hold.move(q, hand, dir, head, w, 0.004f, 0.014f, false);
+  check(q.scale > before * 1.3f, "to the right is larger");
+  check((point(q, l) - (hand + dir * kNearest)).length() < 0.05f, "and the bar stays where the ray points");
+  for (int i = 0; i < 2000; ++i) hold.move(q, hand, dir, head, w, 0, 0.014f, false);
+  check(near(q.scale * w, 2.5f, 0.01f), "largest by the stick");
+  for (int i = 0; i < 4000; ++i) hold.move(q, hand, dir, head, w, 0, -0.014f, false);
+  check(near(q.scale * w, 0.3f, 0.01f), "smallest by the stick");
+  const float least = q.scale;
+  for (int i = 0; i < 20; ++i) hold.move(q, hand, dir, head, w, 0.014f, 0.004f, false);
+  check(near(q.scale, least, 1e-6f), "forward sizes nothing");
   // A hand: reaching out pushes, pulling back pulls.
   Place r = p[0]; Hold reach; dir = toward(hand, r.at);
   check(Meet(r, hand, dir, l, d), "hand"); reach.take(0, 2, Part::Bar, r, l, d, hand);
-  for (int i = 0; i < 60; ++i) reach.move(r, hand + dir * 0.2f, dir, head, w, 0, true);
+  for (int i = 0; i < 60; ++i) reach.move(r, hand + dir * 0.2f, dir, head, w, 0, 0, true);
   check((r.at - hand).length() > d * 1.5f, "reaching out pushes");
   // A corner sizes about the middle, within limits.
   Place s = p[0]; Hold size;
   const V3 corner{2.06f, -1.06f, 0};
   dir = toward(hand, point(s, corner));
   check(Meet(s, hand, dir, l, d), "corner"); size.take(0, 1, Part::Right, s, l, d, hand);
-  size.move(s, hand, dir, head, w, 0, false);
+  size.move(s, hand, dir, head, w, 0, 0, false);
   check(near(s.scale, p[0].scale, 0.001f), "taking it sizes nothing");
   dir = toward(hand, point(p[0], corner * 1.5f));
-  size.move(s, hand, dir, head, w, 0, false);
+  size.move(s, hand, dir, head, w, 0, 0, false);
   check(near(s.scale, p[0].scale * 1.5f, 0.002f) && near((s.at - p[0].at).length(), 0), "half as large again");
   dir = toward(hand, point(p[0], corner * 9.0f));
-  if (Meet(s, hand, dir, l, d)) { size.move(s, hand, dir, head, w, 0, false); check(s.scale * w <= 2.51f, "largest"); }
+  if (Meet(s, hand, dir, l, d)) { size.move(s, hand, dir, head, w, 0, 0, false); check(s.scale * w <= 2.51f, "largest"); }
   dir = toward(hand, point(p[0], corner * 0.01f));
-  size.move(s, hand, dir, head, w, 0, false); check(near(s.scale * w, 0.3f), "smallest");
+  size.move(s, hand, dir, head, w, 0, 0, false); check(near(s.scale * w, 0.3f), "smallest");
   // What storage may hold.
   Place bad = p[0]; bad.at.x = NAN; check(!Sane(bad), "not a number");
   bad = p[0]; bad.scale = 0; check(!Sane(bad), "no size"); check(!Sane(Place{}), "never set");

@@ -1,0 +1,73 @@
+From b2b506707464cbf75b6d6258a5d35dd4e43cb849 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:42:57 -0500
+Subject: [PATCH] BitBrowser: in Room layout the stick sets a held window's
+ distance and size
+
+The owner, 2026-12-23: "it would be nice if i could adjust the distance of the
+tabs and size with this little handel atthe bottom.. maybe with the joysticks?"
+
+Holding a window by its bar, the stick already moved it away and nearer. Now
+right and left make it larger and smaller too, about the point that is held.
+Only the way the stick leans further counts. The corners still size as before.
+
+Room layout off, nothing of this runs. Not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/ui/widgets/BitMenuView.java     |  2 +-
+ app/src/main/cpp/BrowserWorld.cpp                     |  1 +
+ app/src/main/cpp/RoomLayout.h                         | 11 ++++++++---
+ 3 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 1e536cd..771376b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1602,7 +1602,7 @@ final class BitMenuView extends LinearLayout {
+                 }
+                 if(!vr) {
+                     boolean room=com.igalia.wolvic.utils.BitBrowserRoomLayout.isOn(activity);
+-                    item(bb_grid,"Room layout",room?"On · move by the bar, size by a corner"
++                    item(bb_grid,"Room layout",room?"On · hold the bar: stick moves and sizes"
+                             :com.igalia.wolvic.utils.BitBrowserRoomLayout.stopped()?"Off · BitBrowser stopped while it was on"
+                             :"Off · windows that fit your room",()->host.runAction(activity::toggleRoomLayout));
+                     if(room) item(bb_reload,"Put windows back","In front of you, side by side",
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 0ab1a0b..4f78e31 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -2198,6 +2198,7 @@ BrowserWorld::State::RoomInput(Controller& aController, const vrb::Vector& aStar
+     const float seconds = std::clamp(float(now - roomLast), 0.0f, 0.1f);
+     roomLast = now;
+     roomHold.move(slot.place, start, direction, RoomHead(), RoomWidth(slot), aController.scrollDeltaY * seconds,
++                  -aController.scrollDeltaX * seconds,  // left is positive there
+                   aController.mode == ControllerMode::Hand);
+     aRelayout = true;
+     return true;
+diff --git a/app/src/main/cpp/RoomLayout.h b/app/src/main/cpp/RoomLayout.h
+index 30b7312..d095029 100644
+--- a/app/src/main/cpp/RoomLayout.h
++++ b/app/src/main/cpp/RoomLayout.h
+@@ -138,10 +138,15 @@ public:
+     mEase = false;
+   }
+ 
+-  // One round. aPush: the thumbstick, forward positive, times seconds. aReach: a hand has no
+-  // thumbstick; reaching out or pulling back does the same.
+-  void move(Place& p, const V3& start, const V3& dir, const V3& head, float width, float push, bool reach) {
++  // One round. push and grow: the thumbstick, forward and right positive, times seconds: distance and
++  // size. Only the way it leans further counts, so that one doesn't creep in with the other. reach: a
++  // hand has no thumbstick; reaching out or pulling back sets the distance, a corner the size.
++  void move(Place& p, const V3& start, const V3& dir, const V3& head, float width, float push, float grow, bool reach) {
+     if (mPart == Part::Bar) {
++      if (std::fabs(grow) > std::fabs(push)) {
++        p.scale = ClampScale(p.scale * std::exp(grow * 1.2f), width);
++        push = 0.0f;
++      }
+       mDistance *= std::exp(push * 1.5f);
+       float far = mDistance;
+       if (reach) far *= std::exp((start - mStart).dot(dir) * 3.0f);
+-- 
+2.43.0
+
