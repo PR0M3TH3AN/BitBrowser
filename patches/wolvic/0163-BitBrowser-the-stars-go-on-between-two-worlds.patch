@@ -1,0 +1,937 @@
+From b2cb7e0499d7ade661b3f9bbc8d4f57561265d8e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 12:39:53 -0500
+Subject: [PATCH] BitBrowser: the stars go on between two worlds
+
+Between two worlds the loading door stood on a dark floor. It now stands
+among the stars that the NSWP kit draws in the world before and the world
+after: the same pattern, pace and colours, kept together by the clock of
+the day alone. Address, progress and the way back are on a card in front.
+Still for a visitor who wants less motion (the headset's setting, or the
+one a world hands over). Without the program the ground is the stars' own
+blue, never dark.
+
+"VR steps" and the debug log say the longest time without a new picture at
+each door: on the way, and in the next world's first two seconds.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/CMakeLists.txt                            |   1 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  10 ++
+ .../ui/widgets/WebXRInterstitialWidget.java   |  11 +-
+ .../com/igalia/wolvic/utils/LessMotion.java   |  33 ++++
+ .../com/igalia/wolvic/utils/VrSteps.java      |  16 +-
+ app/src/main/cpp/BrowserWorld.cpp             |  77 ++++++++-
+ app/src/main/cpp/BrowserWorld.h               |   1 +
+ app/src/main/cpp/DoorTimer.h                  |  31 +++-
+ app/src/main/cpp/StarFlight.h                 |  63 +++++++
+ app/src/main/cpp/Stars.cpp                    | 159 ++++++++++++++++++
+ app/src/main/cpp/Stars.h                      |  38 +++++
+ app/src/main/cpp/VRBrowser.cpp                |  14 ++
+ app/src/main/cpp/VRBrowser.h                  |   1 +
+ app/src/main/res/drawable/bb_world_door.xml   |   7 +
+ app/src/main/res/drawable/bb_world_start.xml  |   5 +
+ .../main/res/layout/webxr_interstitial.xml    |   8 +-
+ .../igalia/wolvic/utils/LessMotionTest.java   |  37 ++++
+ .../com/igalia/wolvic/utils/VrStepsTest.java  |   7 +
+ 18 files changed, 505 insertions(+), 14 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/LessMotion.java
+ create mode 100644 app/src/main/cpp/StarFlight.h
+ create mode 100644 app/src/main/cpp/Stars.cpp
+ create mode 100644 app/src/main/cpp/Stars.h
+ create mode 100644 app/src/main/res/drawable/bb_world_door.xml
+ create mode 100644 app/src/main/res/drawable/bb_world_start.xml
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/LessMotionTest.java
+
+diff --git a/app/CMakeLists.txt b/app/CMakeLists.txt
+index 86dea87..69b20b5 100644
+--- a/app/CMakeLists.txt
++++ b/app/CMakeLists.txt
+@@ -40,6 +40,7 @@ add_library( # Sets the name of the library.
+              src/main/cpp/Pointer.cpp
+              src/main/cpp/Skybox.cpp
+              src/main/cpp/SplashAnimation.cpp
++             src/main/cpp/Stars.cpp
+              src/main/cpp/TrackedKeyboardRenderer.cpp
+              src/main/cpp/VRBrowser.cpp
+              src/main/cpp/VRVideo.cpp
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 0aa0323..40ac8d1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1627,6 +1627,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // On the render thread already, before the page's first frame.
+         final boolean overlap = com.igalia.wolvic.utils.BitBrowserPerf.overlapsFrames(this);
+         setOverlapFramesNative(overlap);
++        setStarsStillNative(com.igalia.wolvic.utils.LessMotion.wanted(this, null));
+         com.igalia.wolvic.utils.BitBrowserLoad.inVr(overlap);
+         com.igalia.wolvic.utils.BitBrowserCameraSpike.onEnterWorld(this);
+         com.igalia.wolvic.utils.BitBrowserPerf.logRoute();
+@@ -1741,6 +1742,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    // BitBrowser: two seconds into the next world: how long the view stood still on the way there, and since.
++    @Keep
++    @SuppressWarnings("unused")
++    void onDoorDone(float aStillMs, float aStillAfterMs) {
++        com.igalia.wolvic.utils.VrSteps.door(aStillMs, aStillAfterMs);
++    }
++
+     // BitBrowser (wolvic 0123): the loading door covers the world, on the way to another.
+     @Keep
+     @SuppressWarnings("unused")
+@@ -2335,6 +2343,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mAirlock == null) {
+             mAirlock = new com.igalia.wolvic.ui.widgets.AirlockWidget(this);
+         }
++        setStarsStillNative(com.igalia.wolvic.utils.LessMotion.wanted(this, aDoor.carried));
+         mAirlock.open(aDoor);
+         return true;
+     }
+@@ -3459,5 +3468,6 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void setPointerModeNative(@PointerMode int aMode);
+     private native void setHandTrackingEnabledNative(boolean value);
+     private native void setOverlapFramesNative(boolean value);
++    private native void setStarsStillNative(boolean value);
+ 
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
+index e666d60..4b1ee9f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
+@@ -65,6 +65,14 @@ public class WebXRInterstitialWidget extends UIWidget implements WidgetManagerDe
+ 
+     }
+ 
++    /** While a world is drawn, so that the card is ready when a door covers it. */
++    private void setAmongStars(boolean aStars) {
++        if (mBinding.getAmongStars() == aStars) return;
++        mBinding.setAmongStars(aStars);
++        setHowToVisible(false);
++        mWidgetManager.updateWidget(this);
++    }
++
+     private void setHowToVisible(boolean aShow) {
+         mBinding.setShowHowTo(aShow);
+         mBinding.executePendingBindings();
+@@ -335,6 +343,7 @@ public class WebXRInterstitialWidget extends UIWidget implements WidgetManagerDe
+     public void onEnterWebXR() {
+         mWebXRRendering = false;
+         mCrossing = false;
++        setAmongStars(false);
+         watchWorld();
+         startAnimation();
+         if (firstEnterXR) {
+@@ -377,6 +386,7 @@ public class WebXRInterstitialWidget extends UIWidget implements WidgetManagerDe
+             removeCallbacks(mShowHint);
+             mCrossing = false;
+             mDoor.drawn();
++            setAmongStars(true);
+             if (mInterstitialDismissed) {
+                 stopAnimation();
+             }
+@@ -391,7 +401,6 @@ public class WebXRInterstitialWidget extends UIWidget implements WidgetManagerDe
+             mWebXRRendering = false;
+             follow();
+             mDoor.cross();
+-            startAnimation();
+             waitForHint();
+         }
+         mDoor.oldWorldLive(aOldWorldLive);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LessMotion.java b/app/src/common/shared/com/igalia/wolvic/utils/LessMotion.java
+new file mode 100644
+index 0000000..2983604
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LessMotion.java
+@@ -0,0 +1,33 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.provider.Settings;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++/** BitBrowser: whether what the browser draws between two worlds stands still for this visitor. */
++public final class LessMotion {
++    private LessMotion() {}
++
++    /** The headset asks for it, as web pages hear it too, or the visitor's own setting that a world hands over. */
++    public static boolean wanted(@NonNull Context context, @Nullable String carried) {
++        return Settings.Global.getFloat(context.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
++                || saidBy(carried);
++    }
++
++    /** {@code settings.motion} is false in what the visitor carries. Anything else says nothing. */
++    static boolean saidBy(@Nullable String carried) {
++        if (carried == null || carried.isEmpty()) return false;
++        try {
++            JSONObject settings = new JSONObject(carried).optJSONObject("settings");
++            return settings != null && Boolean.FALSE.equals(settings.opt("motion"));
++        } catch (JSONException e) {
++            return false;
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java b/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
+index dddf629..035709b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
+@@ -43,14 +43,28 @@ public final class VrSteps {
+         return sSteps.text();
+     }
+ 
++    /** A door has been passed: the longest time without a new picture, on the way and just after. */
++    public static void door(float stillMs, float stillAfterMs) {
++        sSteps.addDoor(stillMs, stillAfterMs, System.nanoTime() / 1_000_000);
++    }
++
++    synchronized void addDoor(float stillMs, float stillAfterMs, long nowMs) {
++        write(String.format(Locale.ROOT, "At a door. Longest standstill: %.2f s on the way, %.2f s after",
++                stillMs / 1000, stillAfterMs / 1000), nowMs);
++    }
++
+     synchronized void add(@NonNull Step step, long nowMs) {
+         // Pages come and go without VR: only a change after some step of VR says anything.
+         if (step == Step.PAGE && (mLines.isEmpty() || mLines.getLast().endsWith(Step.PAGE.words))) {
+             return;
+         }
++        write(step.words, nowMs);
++    }
++
++    private void write(String words, long nowMs) {
+         String after = mLast < 0 ? "" : String.format(Locale.ROOT, "+%.1f s  ", (nowMs - mLast) / 1000.0);
+         mLast = nowMs;
+-        mLines.add(after + step.words);
++        mLines.add(after + words);
+         if (mLines.size() > MAX) {
+             mLines.removeFirst();
+         }
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 0ab1a0b..5bce683 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -19,6 +19,8 @@
+ #include "DoorTimer.h"
+ #include "ExternalVR.h"
+ #include "Skybox.h"
++#include "StarFlight.h"
++#include "Stars.h"
+ #include "SplashAnimation.h"
+ #include "TrackedKeyboardRenderer.h"
+ #include "Pointer.h"
+@@ -67,6 +69,8 @@
+ 
+ #include <android/asset_manager_jni.h>
+ #include <array>
++#include <atomic>
++#include <chrono>
+ #include <functional>
+ #include <algorithm>
+ #include <cmath>
+@@ -94,6 +98,8 @@ const int GestureSwipeRight = 1;
+ 
+ const float kScrollFactor = 20.0f; // Just picked what fell right.
+ const double kHoverRate = 1.0 / 10.0;
++// BitBrowser: the card with the next world's address, under the eyes' height, in metres; it is 2.5 m away.
++const float kDoorBelow = -0.6f;
+ 
+ // 'azure' color, for active pinch gesture while on hand mode
+ const vrb::Color kPointerColorSelected = vrb::Color(0.32f, 0.56f, 0.88f);
+@@ -204,6 +210,12 @@ struct BrowserWorld::State {
+   GestureDelegateConstPtr gestures;
+   ExternalVRPtr externalVR;
+   ExternalBlitterPtr blitter;
++  // BitBrowser: the stars between two worlds. Whether they stand still is said from the UI thread.
++  StarsPtr stars;
++  StarFlight flight;
++  std::atomic<bool> starsStill{false};
++  vrb::Matrix doorAnchor = vrb::Matrix::Identity();
++  void SayDoor();
+   bool windowsInitialized;
+   SkyboxPtr skybox;
+   FadeAnimationPtr fadeAnimation;
+@@ -310,6 +322,7 @@ struct BrowserWorld::State {
+     controllers = ControllerContainer::Create(create, rootTransparent, loader);
+     externalVR = ExternalVR::Create();
+     blitter = ExternalBlitter::Create(create);
++    stars = Stars::Create(create);
+     fadeAnimation = FadeAnimation::Create(create);
+     splashAnimation = SplashAnimation::Create(create);
+     monitor = PerformanceMonitor::Create(create);
+@@ -1461,6 +1474,7 @@ BrowserWorld::StartFrame() {
+   if (!m.externalVR->IsPresenting()) {
+     m.carry.reset();
+     m.door.reset();
++    m.flight.end();
+     m.crossingSaid = -1;
+     m.wasWebXRRendering = false;
+   } else if (BitBrowserPerf::Wanted()) {
+@@ -2417,6 +2431,11 @@ BrowserWorld::SetPointerMode(crow::DeviceDelegate::PointerMode pointerMode) {
+   m.device->SetPointerMode(pointerMode);
+ }
+ 
++void
++BrowserWorld::SetStarsStill(bool value) {
++  m.starsStill = value;
++}
++
+ void
+ BrowserWorld::SetOverlapFrames(bool value) {
+   m.overlapFrames = value;
+@@ -2602,6 +2621,8 @@ BrowserWorld::TickOverlapped() {
+   if (const uint64_t wish = m.externalVR->WaitingWish()) answer(wish);
+   const bool show = fetched && m.device->ShowOverlapped(number);
+   if (show) {
++    m.door.picture(BitBrowserPerf::Now());
++    m.SayDoor();
+     if (!m.wasWebXRRendering) {
+       VRBrowser::OnWebXRRenderStateChange(true);
+       m.wasWebXRRendering = true;
+@@ -2675,6 +2696,7 @@ BrowserWorld::TickImmersive() {
+     }
+   } else {
+     m.crossingSaid = -1;
++    m.flight.end();
+   }
+   m.externalVR->GetFrameResult(surfaceHandle, textureWidth, textureHeight, leftEye, rightEye);
+   ExternalVR::VRState state = m.externalVR->GetVRState();
+@@ -2720,10 +2742,16 @@ BrowserWorld::TickImmersive() {
+                             (!covering || m.externalVR->StillPresentingFrame());
+       if (covering) {
+         m.carry.acquired(acquired, m.context->GetTimestamp());
++        const int64_t now = BitBrowserPerf::Now();
++        if (acquired) {
++          m.door.picture(now);
++          m.flight.end();  // here too: overlapped frames never come past the other place
++        }
++        const bool through = acquired && m.door.arrived(now);
+         if (acquired && BitBrowserPerf::Wanted()) {
+           VRB_LOG("BitBrowser carry: acquired %u, incomplete %u, stale %u, last %.1f ms",
+                   m.carry.accepted, m.carry.incomplete, m.carry.rejected, m.carry.lastMs);
+-          if (m.door.arrived(BitBrowserPerf::Now())) {
++          if (through) {
+             if (m.door.hadPress) {
+               VRB_LOG("BitBrowser door: press to first frame %.0f ms (press to leaving %.0f, leaving to first frame %.0f)",
+                       m.door.pressToLeaveMs + m.door.leaveToFrameMs, m.door.pressToLeaveMs, m.door.leaveToFrameMs);
+@@ -2736,6 +2764,8 @@ BrowserWorld::TickImmersive() {
+       if (!acquired || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+         TickWebXRInterstitial();
+       } else {
++        if (!covering) m.door.picture(BitBrowserPerf::Now());
++        m.SayDoor();
+         if (!m.wasWebXRRendering) {
+           // Disable Spinner animation in Java to avoid triggering superfluous Android Draw calls.
+           VRBrowser::OnWebXRRenderStateChange(true);
+@@ -2811,12 +2841,39 @@ BrowserWorld::DrawImmersiveWithPanel(device::Eye aEye) {
+   VRB_GL_CHECK(glDepthMask(GL_TRUE));
+ }
+ 
++// A door has been passed: how long the view stood still on the way, for the log and for "VR steps".
++void
++BrowserWorld::State::SayDoor() {
++  if (!door.done(BitBrowserPerf::Now())) return;
++  if (BitBrowserPerf::Wanted()) {
++    VRB_LOG("BitBrowser door: longest without a new picture %.0f ms on the way, %.0f ms in the next world's first two seconds",
++            door.stillMs, door.stillAfterMs);
++  }
++  VRBrowser::OnDoorDone((float) door.stillMs, (float) door.stillAfterMs);
++}
++
+ void
+ BrowserWorld::TickWebXRInterstitial() {
+   if (!m.device->ShouldRender())
+     return;
++  const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
++  if (covering) {
++    const double day = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
++    if (!m.flight.flying()) {
++      const vrb::Matrix head = m.device->GetHeadTransform();
++      const vrb::Vector at = head.GetTranslation(), look = head.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f));
++      m.flight.begin(at.x(), at.y(), at.z(), look.x(), look.z(), day, m.context->GetTimestamp());
++      // Where they are going stands in the way they fly, below the stars' far end.
++      m.doorAnchor = vrb::Matrix::Translation(at)
++          .PostMultiply(vrb::Matrix::Rotation(vrb::Vector(0.0f, 1.0f, 0.0f), m.flight.yaw()))
++          .PostMultiply(vrb::Matrix::Translation(vrb::Vector(0.0f, kDoorBelow, 0.0f)));
++    } else {
++      m.flight.step(day, m.context->GetTimestamp());
++    }
++    m.door.picture(BitBrowserPerf::Now());
++  }
+   m.rootWebXRInterstitial->SetTransform(m.immersivePanelHandle ? m.immersivePanelAnchor
+-                                                                : m.device->GetReorientTransform());
++                                        : covering ? m.doorAnchor : m.device->GetReorientTransform());
+   m.drawHandler = [=](device::Eye eye) {
+       DrawWebXRInterstitial(eye);
+   };
+@@ -2826,12 +2883,15 @@ void
+ BrowserWorld::DrawWebXRInterstitial(crow::device::Eye aEye) {
+   ASSERT(m.device->ShouldRender());
+   const CameraPtr camera = aEye == device::Eye::Left ? m.leftCamera : m.rightCamera;
+-  // BindEye already clears the whole OpenXR swapchain. Reuse that clear
+-  // with opaque #050d20 instead of a shader or another full-screen pass.
++  // BindEye clears the whole OpenXR swapchain: with the stars' own ground, so that nothing is dark
++  // even without them.
+   const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
+-  if (covering) m.device->SetClearColor(vrb::Color(5.f/255, 13.f/255, 32.f/255, 1.f));
++  if (covering) m.device->SetClearColor(vrb::Color(Stars::kGround[0], Stars::kGround[1], Stars::kGround[2], 1.f));
+   m.device->BindEye(aEye);
+-  if (covering) m.device->SetClearColor(vrb::Color(0, 0, 0, 0));
++  if (covering) {
++    m.device->SetClearColor(vrb::Color(0, 0, 0, 0));
++    m.stars->Draw(*camera, m.flight, m.starsStill);
++  }
+   VRB_GL_CHECK(glDepthMask(GL_FALSE));
+   m.drawList->Reset();
+   m.rootWebXRInterstitial->Cull(*m.cullVisitor, *m.drawList);
+@@ -3194,6 +3254,11 @@ JNI_METHOD(void, setPointerModeNative)
+     crow::BrowserWorld::Instance().SetPointerMode(pointerMode);
+ }
+ 
++JNI_METHOD(void, setStarsStillNative)
++(JNIEnv*, jobject, jboolean value) {
++    crow::BrowserWorld::Instance().SetStarsStill(value);
++}
++
+ JNI_METHOD(void, setOverlapFramesNative)
+ (JNIEnv*, jobject, jboolean value) {
+     crow::BrowserWorld::Instance().SetOverlapFrames(value);
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index d5d922e..7532a21 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -96,6 +96,7 @@ public:
+   void SetHandTrackingEnabled(bool);
+   // BitBrowser: read as each VR session starts (OverlapFrames.h).
+   void SetOverlapFrames(bool);
++  void SetStarsStill(bool);
+   JNIEnv* GetJNIEnv() const;
+   void OnReorient() override;
+ #if HVR
+diff --git a/app/src/main/cpp/DoorTimer.h b/app/src/main/cpp/DoorTimer.h
+index 2beb85b..77649fb 100644
+--- a/app/src/main/cpp/DoorTimer.h
++++ b/app/src/main/cpp/DoorTimer.h
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: MIT
+ // Render-thread state only, for the debug log: how long a door takes, from the trigger press to
+-// the first frame of the next world, on one clock. No address, page or user data.
++// the first frame of the next world, and how long nothing new was to be seen on the way, on one clock.
++// No address, page or user data.
+ #pragma once
+ #include <cstdint>
+ 
+@@ -9,15 +10,34 @@ class DoorTimer {
+ public:
+   // A press longer ago than this didn't open the door (a door can also be walked through).
+   static constexpr int64_t kPressCountsNs = 10000000000LL;
++  static constexpr int64_t kAfterNs = 2000000000LL;
+ 
+   // Every frame in VR: whether any trigger is down now.
+   void trigger(bool aDown, int64_t aNow) {
+     if (aDown && !down) pressed = aNow;
+     down = aDown;
+   }
++  // Something new to see: a world's picture, or the stars between two.
++  void picture(int64_t aNow) {
++    if (watching && last > 0) {
++      double& longest = arrivedAt ? stillAfterMs : stillMs;
++      const double gap = double(aNow - last) / 1e6;
++      if (gap > longest) longest = gap;
++    }
++    last = aNow;
++  }
++  // True once, kAfterNs into the next world: both standstills are known.
++  bool done(int64_t aNow) {
++    if (!watching || !arrivedAt || aNow - arrivedAt < kAfterNs) return false;
++    watching = false;
++    return true;
++  }
+   // The page is on its way out: the shell's cover took over.
+   void left(int64_t aNow) {
+     leaving = aNow;
++    watching = true;
++    arrivedAt = 0;
++    stillMs = stillAfterMs = 0;
+     hadPress = pressed > 0 && aNow >= pressed && aNow - pressed <= kPressCountsNs;
+     pressToLeaveMs = hadPress ? double(aNow - pressed) / 1e6 : 0;
+     pressed = 0; // one press opens one door
+@@ -27,14 +47,17 @@ public:
+     if (leaving == 0) return false;
+     leaveToFrameMs = double(aNow - leaving) / 1e6;
+     leaving = 0;
++    arrivedAt = aNow;
+     return true;
+   }
+-  void reset() { leaving = pressed = 0; down = false; }
++  void reset() { leaving = pressed = last = arrivedAt = 0; down = watching = false; }
+ 
+   bool hadPress = false;
+   double pressToLeaveMs = 0, leaveToFrameMs = 0;
++  // The longest without a new picture: up to the next world's first, and in the two seconds after it.
++  double stillMs = 0, stillAfterMs = 0;
+ private:
+-  bool down = false;
+-  int64_t pressed = 0, leaving = 0;
++  bool down = false, watching = false;
++  int64_t pressed = 0, leaving = 0, last = 0, arrivedAt = 0;
+ };
+ } // namespace crow
+diff --git a/app/src/main/cpp/StarFlight.h b/app/src/main/cpp/StarFlight.h
+new file mode 100644
+index 0000000..a137353
+--- /dev/null
++++ b/app/src/main/cpp/StarFlight.h
+@@ -0,0 +1,63 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_STARFLIGHT_H
++#define VRBROWSER_STARFLIGHT_H
++
++#include <cmath>
++
++namespace crow {
++
++// BitBrowser: when and where the stars between two worlds are, the same as the NSWP kit draws them in the
++// world before and the world after. Nothing passes between the three: they agree by the clock of the day.
++// Render thread only.
++class StarFlight {
++public:
++  static constexpr double kPace = 0.5;
++  static constexpr double kRound = 2048.0;  // the pattern's time starts again here, for a float's sake
++  static constexpr double kPull = 0.05, kFar = 0.05;
++
++  static double OfDay(double aEpochSeconds) { return std::fmod(aEpochSeconds * kPace, kRound); }
++
++  bool flying() const { return mFlying; }
++
++  // The first frame: the middle is where the eyes are, and the way they face, level, is the way it runs.
++  void begin(float aX, float aY, float aZ, float aLookX, float aLookZ, double aEpochSeconds, double aNow) {
++    mFlying = true;
++    middle[0] = aX; middle[1] = aY; middle[2] = aZ;
++    const float level = std::sqrt(aLookX * aLookX + aLookZ * aLookZ);
++    front[0] = level > 1e-3f ? aLookX / level : 0.0f;
++    front[1] = level > 1e-3f ? aLookZ / level : -1.0f;
++    mTime = OfDay(aEpochSeconds);
++    mLast = aNow;
++    mStep = 1.0 / 72;
++  }
++  void end() { mFlying = false; }
++
++  // One more frame. The seconds between two rounds of our loop tremble; what the headset shows is even.
++  void step(double aEpochSeconds, double aNow) {
++    const double passed = std::fmax(0.0, aNow - mLast);
++    mLast = aNow;
++    if (passed < 2.5 * mStep) mStep += (passed - mStep) * 0.1;
++    mTime = std::fmod(mTime + (passed < 2.5 * mStep ? mStep : passed) * kPace, kRound);
++    double off = OfDay(aEpochSeconds) - mTime;
++    if (off > kRound / 2) off -= kRound;
++    if (off < -kRound / 2) off += kRound;
++    mTime += std::fabs(off) > kFar ? off : off * kPull;
++    if (mTime < 0) mTime += kRound;
++    if (mTime >= kRound) mTime -= kRound;
++  }
++
++  // Someone who wants less motion sees them stand still, at the same moment everywhere.
++  float time(bool aStill) const { return aStill ? 0.0f : float(mTime); }
++  float yaw() const { return std::atan2(-front[0], -front[1]); }
++
++  float middle[3] = {0, 0, 0};
++  float front[2] = {0, -1};  // x and z; it is level
++private:
++  bool mFlying = false;
++  double mTime = 0, mLast = 0, mStep = 1.0 / 72;
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_STARFLIGHT_H
+diff --git a/app/src/main/cpp/Stars.cpp b/app/src/main/cpp/Stars.cpp
+new file mode 100644
+index 0000000..8262862
+--- /dev/null
++++ b/app/src/main/cpp/Stars.cpp
+@@ -0,0 +1,159 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++#include "Stars.h"
++#include "StarFlight.h"
++#include "vrb/Camera.h"
++#include "vrb/ConcreteClass.h"
++#include "vrb/GLError.h"
++#include "vrb/Logger.h"
++#include "vrb/Matrix.h"
++#include "vrb/ShaderUtil.h"
++#include "vrb/Vector.h"
++#include "vrb/gl.h"
++#include "vrb/private/ResourceGLState.h"
++
++namespace {
++
++// Both shaders are the NSWP kit's own (packages/sdk/src/hyperspace.ts, MIT), kept word for word, so that
++// the stars don't change where one page ends and the next begins.
++const char* sVertexShader = R"SHADER(#version 300 es
++in vec2 corner;
++uniform mat4 proj, view;
++out vec3 ray;
++void main() {
++  ray = (inverse(proj) * vec4(corner * 2.0, -1.0, 1.0)).xyz * mat3(view);
++  gl_Position = vec4(corner * 2.0, 0.0, 1.0);
++}
++)SHADER";
++
++const char* sFragmentShader = R"SHADER(#version 300 es
++precision highp float;
++in vec3 ray;
++uniform vec3 front, eye, uBlue;
++uniform float uTime, uLayers;
++out vec4 colour;
++      float hash(float n){ return fract(sin(n * 12.9898) * 43758.5453); }
++      vec3 hyperspace(vec3 D, vec2 o, float axial, bool surrounding){
++        float into = abs(D.z) + 1e-4;
++        vec2 dxy = D.xy;
++        vec3 c = uBlue * 0.05;
++        float a = dot(dxy, dxy) + 1e-6;
++        for (int i = 0; i < 3; i++) {
++          if (float(i) >= uLayers) break;
++          float fi = float(i);
++          float R = 1.5 + fi * 0.75;
++          float b = dot(o, dxy);
++          float cc = dot(o, o) - R * R;
++          float t = (-b + sqrt(max(b * b - a * cc, 0.0))) / a;
++          vec2 q = o + dxy * t;
++          // Signed distance keeps the same particles continuous through the side view.
++          float w = surrounding ? axial + t * D.z : t * into;
++          float ang = atan(q.y, q.x) / 6.2831853 + 0.5;
++          float N = 70.0 + fi * 40.0;
++          float cell = floor(ang * N);
++          float h = hash(cell + fi * 101.0);
++          float across = abs(fract(ang * N) - 0.5);
++          float line = 1.0 - smoothstep(0.0, 0.18, across);
++          float seg = fract(w * (0.07 + 0.05 * h) + uTime * (0.55 + 0.6 * h) + h * 9.0);
++          float streak = (1.0 - smoothstep(0.0, 0.42, seg)) * smoothstep(0.0, 0.03, seg) * step(0.35, h);
++          float fade = exp(-abs(w) * 0.045);
++          if (!surrounding) fade *= smoothstep(0.0, 1.2, w);
++          vec3 tint = mix(uBlue * 1.25, vec3(0.85, 0.94, 1.0), streak * streak * 0.6 + 0.1 * h);
++          c += tint * line * streak * fade * (1.1 - fi * 0.22);
++          // Diffuse blue light only. No opaque surface at the particle radii.
++          c += uBlue * 0.05 * fade * (1.0 - fi * 0.3);
++        }
++        // Far away, down the axis: a dark heart with a few still stars.
++        float far = 1.0 - smoothstep(0.0, 0.35, length(dxy) / into);
++        vec2 sp = D.xy / into * 45.0;
++        vec2 sc = floor(sp);
++        float star = step(0.9, hash(sc.x + sc.y * 57.0)) * (1.0 - smoothstep(0.0, 0.12, length(fract(sp) - 0.5)));
++        c = mix(c, vec3(0.0, 0.005, 0.02) + star * vec3(0.55, 0.7, 1.0) * 0.5, far * 0.85);
++        return c;
++      }
++void main() {
++  vec3 v = normalize(ray);
++  vec3 right = vec3(-front.z, 0.0, front.x);
++  vec3 D = vec3(dot(v, right), v.y, dot(v, front));
++  vec3 c = hyperspace(D, vec2(dot(eye, right), eye.y), dot(eye, front), true);
++  colour = vec4(mix(c * 12.92, 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c)), 1.0);
++}
++)SHADER";
++
++const GLfloat sCorners[] = {-0.5f, 0.5f, -0.5f, -0.5f, 0.5f, 0.5f, 0.5f, -0.5f};
++
++}
++
++namespace crow {
++
++struct Stars::State : public vrb::ResourceGL::State {
++  GLuint vertexShader = 0, fragmentShader = 0, program = 0;
++  GLint corner = -1, proj = -1, view = -1, front = -1, eye = -1, blue = -1, time = -1, layers = -1;
++};
++
++StarsPtr
++Stars::Create(vrb::CreationContextPtr& aContext) {
++  return std::make_shared<vrb::ConcreteClass<Stars, Stars::State> >(aContext);
++}
++
++void
++Stars::Draw(const vrb::Camera& aCamera, const StarFlight& aFlight, bool aStill) {
++  if (!m.program) return;  // the ground was cleared already
++  const GLboolean depth = glIsEnabled(GL_DEPTH_TEST), blend = glIsEnabled(GL_BLEND), cull = glIsEnabled(GL_CULL_FACE);
++  if (depth) { VRB_GL_CHECK(glDisable(GL_DEPTH_TEST)); }
++  if (blend) { VRB_GL_CHECK(glDisable(GL_BLEND)); }
++  if (cull) { VRB_GL_CHECK(glDisable(GL_CULL_FACE)); }
++  vrb::Matrix proj = aCamera.GetPerspective(), view = aCamera.GetView();
++  const vrb::Vector at = aCamera.GetTransform().GetTranslation();
++  VRB_GL_CHECK(glUseProgram(m.program));
++  VRB_GL_CHECK(glUniformMatrix4fv(m.proj, 1, GL_FALSE, proj.Data()));
++  VRB_GL_CHECK(glUniformMatrix4fv(m.view, 1, GL_FALSE, view.Data()));
++  VRB_GL_CHECK(glUniform3f(m.front, aFlight.front[0], 0.0f, aFlight.front[1]));
++  VRB_GL_CHECK(glUniform3f(m.eye, at.x() - aFlight.middle[0], at.y() - aFlight.middle[1], at.z() - aFlight.middle[2]));
++  VRB_GL_CHECK(glUniform3f(m.blue, 0.1022f, 0.3916f, 1.0f));  // #5aa8ff as linear light
++  VRB_GL_CHECK(glUniform1f(m.time, aFlight.time(aStill)));
++  VRB_GL_CHECK(glUniform1f(m.layers, 2.0f));
++  VRB_GL_CHECK(glBindBuffer(GL_ARRAY_BUFFER, 0));
++  VRB_GL_CHECK(glVertexAttribPointer((GLuint) m.corner, 2, GL_FLOAT, GL_FALSE, 0, sCorners));
++  VRB_GL_CHECK(glEnableVertexAttribArray((GLuint) m.corner));
++  VRB_GL_CHECK(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
++  VRB_GL_CHECK(glDisableVertexAttribArray((GLuint) m.corner));
++  if (depth) { VRB_GL_CHECK(glEnable(GL_DEPTH_TEST)); }
++  if (blend) { VRB_GL_CHECK(glEnable(GL_BLEND)); }
++  if (cull) { VRB_GL_CHECK(glEnable(GL_CULL_FACE)); }
++}
++
++Stars::Stars(State& aState, vrb::CreationContextPtr& aContext)
++    : vrb::ResourceGL(aState, aContext)
++    , m(aState)
++{}
++
++void
++Stars::InitializeGL() {
++  m.vertexShader = vrb::LoadShader(GL_VERTEX_SHADER, sVertexShader);
++  m.fragmentShader = vrb::LoadShader(GL_FRAGMENT_SHADER, sFragmentShader);
++  if (m.vertexShader && m.fragmentShader) m.program = vrb::CreateProgram(m.vertexShader, m.fragmentShader);
++  if (!m.program) {
++    VRB_ERROR("BitBrowser stars: no program; the ground between two worlds stays plain");
++    return;
++  }
++  m.corner = vrb::GetAttributeLocation(m.program, "corner");
++  m.proj = vrb::GetUniformLocation(m.program, "proj");
++  m.view = vrb::GetUniformLocation(m.program, "view");
++  m.front = vrb::GetUniformLocation(m.program, "front");
++  m.eye = vrb::GetUniformLocation(m.program, "eye");
++  m.blue = vrb::GetUniformLocation(m.program, "uBlue");
++  m.time = vrb::GetUniformLocation(m.program, "uTime");
++  m.layers = vrb::GetUniformLocation(m.program, "uLayers");
++}
++
++void
++Stars::ShutdownGL() {
++  if (m.program) { VRB_GL_CHECK(glDeleteProgram(m.program)); }
++  if (m.vertexShader) { VRB_GL_CHECK(glDeleteShader(m.vertexShader)); }
++  if (m.fragmentShader) { VRB_GL_CHECK(glDeleteShader(m.fragmentShader)); }
++  m.program = m.vertexShader = m.fragmentShader = 0;
++}
++
++} // namespace crow
+diff --git a/app/src/main/cpp/Stars.h b/app/src/main/cpp/Stars.h
+new file mode 100644
+index 0000000..d8387fd
+--- /dev/null
++++ b/app/src/main/cpp/Stars.h
+@@ -0,0 +1,38 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_STARS_H
++#define VRBROWSER_STARS_H
++
++#include "vrb/MacroUtils.h"
++#include "vrb/Forward.h"
++#include "vrb/ResourceGL.h"
++#include <memory>
++
++namespace crow {
++
++class StarFlight;
++class Stars;
++typedef std::shared_ptr<Stars> StarsPtr;
++
++// BitBrowser: draws the stars between two worlds over the whole of the eye that is bound.
++class Stars : protected vrb::ResourceGL {
++public:
++  // The pattern's own ground, as the target takes it (sRGB): shown while there is no program.
++  static constexpr float kGround[3] = {30.f / 255, 64.f / 255, 100.f / 255};
++  static StarsPtr Create(vrb::CreationContextPtr& aContext);
++  void Draw(const vrb::Camera& aCamera, const StarFlight& aFlight, bool aStill);
++protected:
++  struct State;
++  Stars(State& aState, vrb::CreationContextPtr& aContext);
++  ~Stars() = default;
++  void InitializeGL() override;
++  void ShutdownGL() override;
++private:
++  State& m;
++  Stars() = delete;
++  VRB_NO_DEFAULTS(Stars)
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_STARS_H
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index fef7250..704c1c1 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -43,6 +43,8 @@ const char* const kOnRoomWindowMovedName = "onRoomWindowMoved";
+ const char* const kOnRoomWindowMovedSignature = "(FF)V";
+ const char* const kOnRoomPlacesName = "onRoomPlaces";
+ const char* const kOnRoomPlacesSignature = "([F)V";
++const char* const kOnDoorDoneName = "onDoorDone";
++const char* const kOnDoorDoneSignature = "(FF)V";
+ const char* const kOnWebXRRenderStateChangeName = "onWebXRRenderStateChange";
+ const char* const kOnWebXRRenderStateChangeSignature = "(Z)V";
+ const char* const kOnWebXRCrossingName = "onWebXRCrossing";
+@@ -109,6 +111,7 @@ jmethodID sOnWebXRRenderStateChange = nullptr;
+ jmethodID sOnWebXRCrossing = nullptr;
+ jmethodID sOnRoomWindowMoved = nullptr;
+ jmethodID sOnRoomPlaces = nullptr;
++jmethodID sOnDoorDone = nullptr;
+ jmethodID sRenderPointerLayer = nullptr;
+ jmethodID sGetStorageAbsolutePath = nullptr;
+ jmethodID sIsOverrideEnvPathEnabled = nullptr;
+@@ -224,6 +227,7 @@ VRBrowser::ShutdownJava() {
+   sOnWebXRCrossing = nullptr;
+   sOnRoomWindowMoved = nullptr;
+   sOnRoomPlaces = nullptr;
++  sOnDoorDone = nullptr;
+   sRenderPointerLayer = nullptr;
+   sGetStorageAbsolutePath = nullptr;
+   sIsOverrideEnvPathEnabled = nullptr;
+@@ -361,6 +365,16 @@ void VRBrowser::OnRoomPlaces(const float* aNumbers, const int aCount) {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::OnDoorDone(const float aStillMs, const float aStillAfterMs) {
++  // Looked up at its first use, as OnRoomPlaces.
++  if (!sOnDoorDone && sEnv && sBrowserClass) {
++    sOnDoorDone = FindJNIMethodID(sEnv, sBrowserClass, kOnDoorDoneName, kOnDoorDoneSignature);
++  }
++  if (!ValidateMethodID(sEnv, sActivity, sOnDoorDone, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sOnDoorDone, (jfloat) aStillMs, (jfloat) aStillAfterMs);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void VRBrowser::OnRoomWindowMoved(const float aYaw, const float aPitch) {
+   if (!ValidateMethodID(sEnv, sActivity, sOnRoomWindowMoved, __FUNCTION__)) { return; }
+   sEnv->CallVoidMethod(sActivity, sOnRoomWindowMoved, (jfloat) aYaw, (jfloat) aPitch);
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index 9e51cdb..70ce8cb 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -38,6 +38,7 @@ void OnWebXRCrossing(const bool aOldWorldLive);
+ void OnRoomWindowMoved(const float aYaw, const float aPitch);
+ // BitBrowser (wolvic 0148): where the wearer left the windows, 7 numbers for each of the three.
+ void OnRoomPlaces(const float* aNumbers, const int aCount);
++void OnDoorDone(const float aStillMs, const float aStillAfterMs);
+ void RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback);
+ std::string GetStorageAbsolutePath(const std::string& aRelativePath);
+ bool isOverrideEnvPathEnabled();
+diff --git a/app/src/main/res/drawable/bb_world_door.xml b/app/src/main/res/drawable/bb_world_door.xml
+new file mode 100644
+index 0000000..57df9d0
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_world_door.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- BitBrowser: the card among the stars, on the way to another world. Ink, so the stars never stand behind the words. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <solid android:color="#101E34" />
++    <stroke android:width="1dp" android:color="#6784A5" />
++    <corners android:radius="15dp" />
++</shape>
+diff --git a/app/src/main/res/drawable/bb_world_start.xml b/app/src/main/res/drawable/bb_world_start.xml
+new file mode 100644
+index 0000000..5d55b61
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_world_start.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- BitBrowser: behind the neon door while the first world of a visit starts: the black around it. -->
++<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
++    <solid android:color="#000000" />
++</shape>
+diff --git a/app/src/main/res/layout/webxr_interstitial.xml b/app/src/main/res/layout/webxr_interstitial.xml
+index e358701..daab7cd 100644
+--- a/app/src/main/res/layout/webxr_interstitial.xml
++++ b/app/src/main/res/layout/webxr_interstitial.xml
+@@ -7,6 +7,10 @@
+         <variable
+             name="showHowTo"
+             type="boolean" />
++        <!-- Between two worlds: a card among the stars, without the neon door of the first start. -->
++        <variable
++            name="amongStars"
++            type="boolean" />
+     </data>
+ 
+     <!-- BitBrowser (wolvic 0071, docs/plans/ecosystem-ux.md item 5): the neon door, and under it
+@@ -17,11 +21,11 @@
+         android:padding="5dp"
+         android:gravity="center_horizontal"
+         android:orientation="vertical"
+-        android:background="#000000"
++        android:background="@{amongStars ? @drawable/bb_world_door : @drawable/bb_world_start}"
+         >
+         <ImageView
+             android:id="@+id/webxrSpinner"
+-            app:visibleGone="@{!showHowTo}"
++            app:visibleGone="@{!showHowTo &amp;&amp; !amongStars}"
+             tools:visibility="gone"
+             android:layout_width="@dimen/webxr_interstitial_width"
+             android:layout_height="@dimen/webxr_interstitial_height"
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LessMotionTest.java b/app/src/test/java/com/igalia/wolvic/utils/LessMotionTest.java
+new file mode 100644
+index 0000000..4bda06c
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/LessMotionTest.java
+@@ -0,0 +1,37 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import android.app.Application;
++import android.provider.Settings;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(application = Application.class)
++public class LessMotionTest {
++    @Test public void onlyAPlainNoCounts() {
++        assertTrue(LessMotion.saidBy("{\"settings\":{\"motion\":false}}"));
++        assertFalse(LessMotion.saidBy("{\"settings\":{\"motion\":true}}"));
++        assertFalse(LessMotion.saidBy("{\"settings\":{\"motion\":\"false\"}}"));
++        assertFalse(LessMotion.saidBy("{\"settings\":{}}"));
++        assertFalse(LessMotion.saidBy("{\"motion\":false}"));
++        assertFalse(LessMotion.saidBy("not json"));
++        assertFalse(LessMotion.saidBy(""));
++        assertFalse(LessMotion.saidBy(null));
++    }
++
++    @Test public void theHeadsetsOwnSettingIsFollowed() {
++        Application app = RuntimeEnvironment.getApplication();
++        assertFalse(LessMotion.wanted(app, null));
++        assertTrue(LessMotion.wanted(app, "{\"settings\":{\"motion\":false}}"));
++        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
++        assertTrue(LessMotion.wanted(app, "{\"settings\":{\"motion\":true}}"));
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/VrStepsTest.java b/app/src/test/java/com/igalia/wolvic/utils/VrStepsTest.java
+index 1b96ad1..5127db9 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/VrStepsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/VrStepsTest.java
+@@ -24,6 +24,13 @@ public class VrStepsTest {
+         assertEquals("The page offered VR\n+1.0 s  The page changed", s.text());
+     }
+ 
++    @Test public void aDoorSaysHowLongTheViewStoodStill() {
++        VrSteps s = new VrSteps();
++        s.add(VrSteps.Step.DREW, 0);
++        s.addDoor(1240f, 85f, 9000);
++        assertEquals("The world's first picture\n+9.0 s  At a door. Longest standstill: 1.24 s on the way, 0.09 s after", s.text());
++    }
++
+     @Test public void keepsTheNewest() {
+         VrSteps s = new VrSteps();
+         for (int i = 0; i < 100; i++) s.add(VrSteps.Step.ENDED, i * 1000);
+-- 
+2.43.0
+
