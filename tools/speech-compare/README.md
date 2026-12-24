@@ -27,7 +27,7 @@ $C table *.json
 
 - **Made-up speech shows that everything runs.** A model that is bad at a machine's voice may be good at a person's, so it
   picks no winner.
-- **A person's recording decides which hears better:** the twelve sentences of the kit's try page, 16 kHz, one channel, in a folder
-  as `01.wav` to `12.wav` with a `sentences.json` that holds only those twelve.
+- **A person's recording decides which hears better:** the first twelve sentences, read once with a pause of two seconds after each.
+  `$C cut recording.webm VOICE` makes `01.wav` to `12.wav` of it. A recording stays out of this repository.
 - **Speed and memory are the desktop's.** Only a headset shows whether a model is quick enough beside a running world.
 - A time written in figures ("7:30") counts as mistakes against "half past seven". Look at the words before judging a small difference.

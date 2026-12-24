@@ -2,6 +2,7 @@
 """Which speech model gets the words right: every model hears the same recordings, at the pace they were spoken.
 
   say     DIR                              made-up speech with espeak-ng, to see that everything runs
+  cut     RECORDING DIR                    one recording of the first twelve sentences, a pause after each, cut into files (needs ffmpeg)
   files   DIR                              check the models' files against files.json (needs google-crc32c)
   hear    DIR --model NAME --at PATH --out FILE [--names] [--threads N]
   table   FILE...                          one line per model
@@ -235,6 +236,39 @@ def say(a):
         print(d)
 
 
+def cut(a):
+    """Cuts at each quiet of a second or more, and only if that gives exactly twelve: a sentence must not slip by one."""
+    pcm = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", a.recording, "-map", "0:a:0", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"],
+                         check=True, stdout=subprocess.PIPE).stdout
+    n = len(pcm) // 2
+    v = struct.unpack(f"<{n}h", pcm[: n * 2])
+    step = RATE // 20
+    loud = [sum(map(abs, v[i : i + step])) / step for i in range(0, n - step + 1, step)]
+    limit = max(120, sorted(loud)[len(loud) // 10] * 3) if loud else 0  # the room: as loud as the quietest tenth
+    parts = []
+    for i, x in enumerate(loud):
+        if x > limit:
+            if parts and i - parts[-1][1] <= a.pause * 20:
+                parts[-1][1] = i
+            else:
+                parts.append([i, i])
+    parts = [(b, e + 1) for b, e in parts if e - b >= 7]  # a click or a knock is no sentence
+    print("  ".join(f"{b / 20:.1f}-{e / 20:.1f}" for b, e in parts))
+    if len(parts) != 12:
+        sys.exit(f"{len(parts)} pieces, not twelve. Nothing was written. Try another --pause than {a.pause}.")
+    d = Path(a.dir)
+    d.mkdir(parents=True, exist_ok=True)
+    for k, (b, e) in enumerate(parts, 1):
+        # As the try page keeps it: 0.3 s before and 1.1 s after, but never into the neighbour.
+        lo = max(b - 6, parts[k - 2][1] if k > 1 else 0)
+        hi = min(e + 22, parts[k][0] if k < 12 else len(loud))
+        with wave.open(str(d / f"{k:02}.wav"), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(RATE)
+            w.writeframes(pcm[lo * step * 2 : hi * step * 2])
+    all_ = json.loads((HERE / "sentences.json").read_text())
+    (d / "sentences.json").write_text(json.dumps({**all_, "sentences": all_["sentences"][:12]}, indent=1, ensure_ascii=False))
+
+
 def files(a):
     import google_crc32c
     bad = 0
@@ -260,6 +294,11 @@ def main():
     q.add_argument("--out", required=True)
     q.add_argument("--names", action="store_true")
     q.add_argument("--threads", type=int, default=0, help="processor cores it may use; 0 = all")
+    q = s.add_parser("cut")
+    q.add_argument("recording")
+    q.add_argument("dir")
+    q.add_argument("--pause", type=float, default=1.0)
+    q.set_defaults(do=cut)
     q = s.add_parser("table")
     q.add_argument("files", nargs="+")
     q.set_defaults(do=table)
