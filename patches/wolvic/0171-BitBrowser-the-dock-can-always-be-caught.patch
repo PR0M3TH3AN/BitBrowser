@@ -1,0 +1,131 @@
+From 5c5d72528d37ce7bb0c4e409e1b8bb01bf642742 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:58:33 -0500
+Subject: [PATCH 171/173] BitBrowser: the dock can always be caught
+
+The line on the dock is the way back for windows it moved. Wherever they stand,
+the dock is never seen smaller than usual, and at most 1.3 times as large. It
+grows from its upper edge and stays clear of the bars above it.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java      |  5 +++--
+ app/src/main/cpp/BrowserWorld.cpp                 | 15 ++++++++++++---
+ app/src/main/cpp/BrowserWorld.h                   |  2 +-
+ app/src/main/cpp/RoomLayout.h                     |  9 +++++++++
+ 4 files changed, 25 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 228a818..798c640 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -3106,7 +3106,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private void giveWindowsTogether(boolean all) {
+         final float usual = Math.abs(WidgetPlacement.getWindowWorldZ(this));
+         final float[] now = com.igalia.wolvic.utils.WindowsTogether.get(this);
+-        queueRunnable(() -> setWindowsTogetherNative(usual, now[0], all ? now[1] : 0f));
++        final int dock = mTray != null ? mTray.getHandle() : 0;
++        queueRunnable(() -> setWindowsTogetherNative(dock, usual, now[0], all ? now[1] : 0f));
+     }
+ 
+     // The line was let go after the stick moved them.
+@@ -3479,7 +3480,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native boolean supportsRoomWindowNative();
+     private native void setRoomLayoutNative(boolean aOn, int aFront, int aLeft, int aRight, float aFrontDrop, float aLeftDrop, float aRightDrop);
+     private native void setRoomPlacesNative(float[] aPlaces);
+-    private native void setWindowsTogetherNative(float aUsual, float aFarther, float aSize);
++    private native void setWindowsTogetherNative(int aDock, float aUsual, float aFarther, float aSize);
+     private native void setLockEnabledNative(@LockMode int aLockMode);
+     private native void recenterUIYawNative(@YawTarget int aTarget);
+     private native void setUIYawNative(float aRadians);
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 1926546..71fe8f6 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -259,6 +259,7 @@ struct BrowserWorld::State {
+   // BitBrowser (wolvic 0165): how far away and how large all windows are in the usual layout.
+   room::Together together;
+   bool togetherMoved = false;
++  int32_t dockHandle = 0;
+   double togetherLast = 0.0;
+   vrb::Matrix TogetherTransform() const;
+   void LineStick(Controller& aController);
+@@ -1985,6 +1986,13 @@ BrowserWorld::LayoutWidget(int32_t aHandle) {
+     widget->LayoutQuadWithCylinderParent(nullptr);
+     return;
+   }
++  if (aHandle == m.dockHandle && !m.together.usual() && !m.roomActive) {
++    // BitBrowser (wolvic 0168): about its upper edge, so that it stays clear of the bars above it.
++    const float size = m.together.dock();
++    transform = transform.PostMultiply(vrb::Matrix::Translation(vrb::Vector(0.0f, worldHeight * 0.5f, 0.0f)))
++        .PostMultiply(vrb::Matrix::Identity().Scale(vrb::Vector(size, size, size)))
++        .PostMultiply(vrb::Matrix::Translation(vrb::Vector(0.0f, -worldHeight * 0.5f, 0.0f)));
++  }
+   widget->SetTransform(parent ? parent->GetTransform().PostMultiply(transform) : transform);
+ 
+   if (!widget->GetCylinder()) {
+@@ -2371,8 +2379,9 @@ BrowserWorld::SetRoomLayout(const bool aOn, const int32_t (&aWindows)[3], const
+ }
+ 
+ void
+-BrowserWorld::SetWindowsTogether(const float aUsual, const float aMore, const float aSize) {
++BrowserWorld::SetWindowsTogether(const int32_t aDock, const float aUsual, const float aMore, const float aSize) {
+   ASSERT_ON_RENDER_THREAD();
++  m.dockHandle = aDock;
+   m.together.setUsual(aUsual);
+   if (aSize > 0.0f) {  // else only the setting changed
+     m.togetherMoved = false;
+@@ -3188,8 +3197,8 @@ JNI_METHOD(void, setRoomLayoutNative)
+ }
+ 
+ JNI_METHOD(void, setWindowsTogetherNative)
+-(JNIEnv*, jobject, jfloat aUsual, jfloat aMore, jfloat aSize) {
+-  crow::BrowserWorld::Instance().SetWindowsTogether(aUsual, aMore, aSize);
++(JNIEnv*, jobject, jint aDock, jfloat aUsual, jfloat aMore, jfloat aSize) {
++  crow::BrowserWorld::Instance().SetWindowsTogether(aDock, aUsual, aMore, aSize);
+ }
+ 
+ JNI_METHOD(void, setRoomPlacesNative)
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index f3253ed..5cc625a 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -79,7 +79,7 @@ public:
+   // BitBrowser (wolvic 0148): RoomLayout.h. The windows in front, left and right (0 for none), and how
+   // far below each its bar is; then the places kept from before, 7 numbers for each.
+   void SetRoomLayout(const bool aOn, const int32_t (&aWindows)[3], const float (&aDrops)[3]);
+-  void SetWindowsTogether(const float aUsual, const float aMore, const float aSize);
++  void SetWindowsTogether(const int32_t aDock, const float aUsual, const float aMore, const float aSize);
+   void SetRoomPlaces(const float* aNumbers, const int aCount);
+   enum class YawTarget { ALL, WIDGETS };
+   void RecenterUIYaw(const YawTarget aTarget);
+diff --git a/app/src/main/cpp/RoomLayout.h b/app/src/main/cpp/RoomLayout.h
+index 5f54798..4f7d80f 100644
+--- a/app/src/main/cpp/RoomLayout.h
++++ b/app/src/main/cpp/RoomLayout.h
+@@ -188,6 +188,7 @@ constexpr float kLargest = 2.8f;
+ constexpr float kMenuStands = 2.0f; // the menu, in front of the windows, from the eyes (dimen settings_world_z)
+ constexpr float kMenuNearest = 0.5f;
+ constexpr float kApart = 1.0f;      // what stands further than this before its window is placed from the eyes
++constexpr float kDockMost = 1.3f;   // the dock, times its usual size to the eye; never less than that size
+ constexpr float kBarsEnd = -0.2f;   // height at which a window's lowest bar ends in the usual layout
+ constexpr float kInside = 1.4f;     // so near, at the usual size, the wearer isn't between the side windows yet
+ 
+@@ -212,6 +213,14 @@ public:
+   // ever; it only comes nearer when the windows do, to stay before them.
+   float apart() const { return std::min(1.0f, away() / mUsual); }
+ 
++  // The dock hangs under a window and grows with it, times this: the line on it is the way back, so it
++  // is never seen smaller than usual, and at most kDockMost times as large.
++  float dock() const {
++    if (usual()) return 1.0f;
++    const float seen = mUsual * size() / away();
++    return std::clamp(seen, 1.0f, kDockMost) / seen;
++  }
++
+   // How much further to the right (radians) its window is seen than in the usual layout. x: where the
+   // window hangs, in metres along the curve; radius: the usual curve's.
+   float turned(float x, float radius) const {
+-- 
+2.43.0
+

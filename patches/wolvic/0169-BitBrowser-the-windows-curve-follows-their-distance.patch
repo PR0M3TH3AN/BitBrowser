@@ -1,0 +1,118 @@
+From 7fa1d225d577dbafe5a87c7cef5ae5611d699be9 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:53:27 -0500
+Subject: [PATCH 169/173] BitBrowser: the windows' curve follows their distance
+
+Moved by the line under the dock, windows side by side stay about equally far
+from the wearer: at 8 m a side window looked 17% larger than the front one, now
+3% at most. Nearer, the curve closes less, so that they stay ahead. At the
+usual place it is the same curve as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp | 29 +++++++++++++++++++++++------
+ app/src/main/cpp/RoomLayout.h     | 13 +++++++++++++
+ 2 files changed, 36 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 5eb7b60..324e63f 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -262,6 +262,7 @@ struct BrowserWorld::State {
+   double togetherLast = 0.0;
+   vrb::Matrix TogetherTransform() const;
+   void LineStick(Controller& aController);
++  void CurveTogether();
+   bool RoomUpdate();
+   RoomSlot* RoomSlotOf(int32_t aHandle);
+   float RoomWidth(const RoomSlot& aSlot) const;
+@@ -1749,7 +1750,7 @@ BrowserWorld::UpdateWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement
+   }
+ 
+   widget->SetPlacement(aPlacement);
+-  m.UpdateWidgetCylinder(widget, m.cylinderDensity);
++  m.UpdateWidgetCylinder(widget, m.together.density(m.cylinderDensity));
+   widget->ToggleWidget(aPlacement->visible);
+   widget->SetSurfaceTextureSize(aPlacement->GetTextureWidth(), aPlacement->GetTextureHeight());
+ 
+@@ -2110,6 +2111,20 @@ BrowserWorld::State::LineStick(Controller& aController) {
+   if (!together.move(aController.scrollDeltaY * seconds, -aController.scrollDeltaX * seconds)) return;
+   room::gUsed = true;
+   togetherMoved = true;
++  CurveTogether();
++}
++
++// The curve after the distance changed; the side windows' places come from it, so all are laid out again.
++void
++BrowserWorld::State::CurveTogether() {
++  const float density = together.density(cylinderDensity);
++  bool changed = false;
++  for (WidgetPtr& widget: widgets) {
++    if (!widget->GetCylinder() || widget->GetCylinderDensity() == density) continue;
++    widget->SetCylinderDensity(density);
++    changed = true;
++  }
++  if (changed) reorientRequested = true;
+ }
+ 
+ // Each round before the controllers. True: the windows have to be laid out again.
+@@ -2308,10 +2323,12 @@ void
+ BrowserWorld::SetWindowsTogether(const float aUsual, const float aMore, const float aSize) {
+   ASSERT_ON_RENDER_THREAD();
+   m.together.setUsual(aUsual);
+-  if (aSize <= 0.0f) return;  // only the setting changed
+-  m.togetherMoved = false;
+-  m.together.set(aMore, aSize);
+-  if (!m.together.usual()) room::gUsed = true;
++  if (aSize > 0.0f) {  // else only the setting changed
++    m.togetherMoved = false;
++    m.together.set(aMore, aSize);
++    if (!m.together.usual()) room::gUsed = true;
++  }
++  if (room::gUsed && m.cylinderDensity > 0.0f) m.CurveTogether();
+ }
+ 
+ void
+@@ -2404,7 +2421,7 @@ void
+ BrowserWorld::SetCylinderDensity(const float aDensity) {
+   m.cylinderDensity = aDensity;
+   for (WidgetPtr& widget: m.widgets) {
+-    m.UpdateWidgetCylinder(widget, aDensity);
++    m.UpdateWidgetCylinder(widget, m.together.density(aDensity));
+   }
+ }
+ 
+diff --git a/app/src/main/cpp/RoomLayout.h b/app/src/main/cpp/RoomLayout.h
+index cfe09bd..562e602 100644
+--- a/app/src/main/cpp/RoomLayout.h
++++ b/app/src/main/cpp/RoomLayout.h
+@@ -188,6 +188,8 @@ constexpr float kMenuStands = 2.0f; // the menu, in front of the windows, from t
+ constexpr float kMenuNearest = 0.5f;
+ constexpr float kInside = 1.4f;     // so near, at the usual size, the wearer isn't between the side windows yet
+ 
++constexpr float kSideBySide = 4680.0f;  // SettingsStore.CYLINDER_DENSITY_MULTIPLE
++
+ class Together {
+ public:
+   // How large they may be at this distance: the menu and the keyboard, which stand before the
+@@ -203,6 +205,17 @@ public:
+   float size() const { return usual() ? 1.0f : std::min(mSize, MostAt(away(), mUsual)); }
+   float away() const { return usual() ? mUsual : std::clamp(mUsual + mMore, kNear, kFar); }
+ 
++  // The curve windows side by side stand on, as cylinder density (4680 is a radius of 3.72 m at the
++  // usual size). It follows the distance, so that they stay about equally far from the wearer; nearer
++  // it closes less than that, or the side windows would stand beside them. Any other curve stays.
++  float density(float wanted) const {
++    if (usual() || wanted != kSideBySide) return wanted;
++    const float metre = 2.0f * 3.14159265f * 200.0f;  // Cylinder::kWorldDensityRatio
++    const float radius = wanted / metre;
++    const float seen = away() / size();  // the distance, in metres of the usual layout
++    return metre * (seen >= mUsual ? radius + seen - mUsual : std::min(radius, seen + 0.4f));
++  }
++
+   void setUsual(float metres) { if (std::isfinite(metres) && metres > 0.5f && metres < 20.0f) mUsual = metres; }
+ 
+   // From storage or Put back. Anything that isn't a layout is the usual one.
+-- 
+2.43.0
+

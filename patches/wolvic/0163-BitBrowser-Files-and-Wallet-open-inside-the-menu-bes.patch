@@ -1,0 +1,1467 @@
+From 7bde8cf1471fa200e346555d91f1863ddc37fe0c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:48:58 -0500
+Subject: [PATCH 163/173] BitBrowser: Files and Wallet open inside the menu,
+ beside BitAgents
+
+The owner, 2026-12-23: "it opens a browser tab. i hate that. it should be built
+into the browser." From the dock and over any world, Files and Wallet are now
+BitLogin's own pages in the place BitAgents has, with the same bar and no tab.
+The three come from one list (MenuPanel).
+
+BitLogin's pages decide, sign and pay. BitBrowser gets no key, amount or file
+name, and draws none.
+
+A closed menu keeps each page hidden, Files and Wallet for ten minutes. Before
+BitBrowser closes one it asks "agents-holds/1". A page that is paying is never
+closed by the menu, by time, by memory or by private browsing. The engine
+freezes a hidden page after a minute, so each question wakes it. Without that a
+payment would have stopped, and the question to BitAgents would have had no
+answer.
+
+Back goes back in Files and Wallet first. Menu over a world returns to the
+panel used last. If a page doesn't open: Try again, in the same place.
+
+Not tried on a headset. Needs BitLogin's page for ?in=menu to look built in.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  54 +++++-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  26 ++-
+ .../igalia/wolvic/browser/api/WSession.java   |  10 +-
+ .../wolvic/browser/engine/SessionStore.java   |   2 +-
+ .../wolvic/ui/widgets/AgentsSurface.java      | 140 ++++++++++++----
+ .../wolvic/ui/widgets/BitMenuState.java       |  14 +-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 106 +++++++-----
+ .../ui/widgets/ImmersivePanelWidget.java      |   6 +-
+ .../igalia/wolvic/ui/widgets/KeptPage.java    |  49 ------
+ .../igalia/wolvic/ui/widgets/KeptPanels.java  | 155 ++++++++++++++++++
+ .../igalia/wolvic/ui/widgets/MenuPanel.java   |  71 ++++++++
+ .../wolvic/ui/widgets/ServicePanel.java       |   1 +
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  17 +-
+ .../ui/widgets/WidgetManagerDelegate.java     |   4 +-
+ .../com/igalia/wolvic/ui/widgets/Windows.java |   2 +-
+ .../wolvic/ui/widgets/BitMenuStateTest.java   |  13 +-
+ .../wolvic/ui/widgets/KeptPageTest.java       |  54 ------
+ .../wolvic/ui/widgets/KeptPanelsTest.java     | 151 +++++++++++++++++
+ .../wolvic/ui/widgets/MenuLibraryTest.java    |   4 +-
+ .../wolvic/ui/widgets/ServicePanelTest.java   |   2 +
+ 20 files changed, 662 insertions(+), 219 deletions(-)
+ delete mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPanels.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+ delete mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 3c43b9e..29b7295 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -178,12 +178,55 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+ 
+     boolean menuClient() { return mMenuClient; }
+ 
+-    @Override public boolean isMenuDocument(String address) {
+-        if (!mMenuClient || !isOpen() || address==null) return false;
++    @Override @Nullable public String menuAddress() {
++        if (!mMenuClient || !isOpen() || mTab == null) return null;
+         WebContents page=mTab.getActiveWebContents();
+-        return page!=null && !page.isDestroyed() && !page.isIncognito() &&
+-                !page.hasUncommittedNavigationInPrimaryMainFrame() &&
+-                address.equals(page.getLastCommittedUrl().getSpec()) && address.equals(page.getVisibleUrl().getSpec());
++        if (page==null || page.isDestroyed() || page.isIncognito() || page.hasUncommittedNavigationInPrimaryMainFrame())
++            return null;
++        String at=page.getLastCommittedUrl().getSpec();
++        return at.equals(page.getVisibleUrl().getSpec()) ? at : null;
++    }
++
++    @Override public boolean menuCanGoBack() {
++        return menuAddress() != null && mTab.getActiveWebContents().getNavigationController().canGoBack();
++    }
++
++    // Whether the menu shows this page. A question may wake it only while it doesn't.
++    private boolean mShown;
++    private int mWaking;
++
++    @Override public void askWhatItHolds(long ms, java.util.function.Consumer<String> answer) {
++        String address = menuAddress();
++        String origin = PageActions.origin(address);
++        if (origin == null) return;
++        WebContents page = mTab.getActiveWebContents();
++        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
++        int waking = ++mWaking;
++        Runnable sleep = () -> {
++            if (waking != mWaking || mShown || page.isDestroyed()) return;
++            mWaking++;
++            page.updateWebContentsVisibility(Visibility.HIDDEN);
++        };
++        if (!mShown) page.updateWebContentsVisibility(Visibility.VISIBLE);
++        main.postDelayed(sleep, ms);
++        MessagePort[] ports = page.createMessageChannel();
++        try {
++            ports[0].setMessageCallback((payload, extra) -> {
++                if (extra != null) for (MessagePort p : extra) if (!p.isClosed()) p.close();
++                if (ports[0].isClosed()) return;
++                ports[0].close();
++                sleep.run();
++                if (payload == null || payload.getType() != MessagePayloadType.STRING
++                        || mTab == null || mTab.getActiveWebContents() != page
++                        || !origin.equals(PageActions.origin(menuAddress()))) return;
++                answer.accept(payload.getAsString());
++            }, main);
++            page.postMessageToMainFrame(new MessagePayload("agents-holds/1"), PageActions.SOURCE,
++                    origin, new MessagePort[]{ports[1]});
++        } catch (IllegalStateException gone) {
++            for (MessagePort p : ports) if (!p.isTransferred() && !p.isClosed()) p.close();
++            sleep.run();
++        }
+     }
+ 
+     SessionImpl(@Nullable WSessionSettings settings, boolean menu) {
+@@ -318,6 +361,7 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         if (mTab == null)
+             return;
+ 
++        mShown = active;
+         assert mTab.getActiveWebContents() != null;
+         WebContents webContents = mTab.getActiveWebContents();
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("visibility", (active ? "shown: " : "hidden: ")
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 0aa0323..b83223d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -770,7 +770,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mActiveDialog != null && mActiveDialog != mFlatMenu) return;
+         if (mFlatMenu != null && mFlatMenu.isOpen()) {
+             if (page == Page.BROWSER) mFlatMenu.close();
+-            else mFlatMenu.restore(page, 0);
++            else mFlatMenu.open(page);
+             return;
+         }
+         openBrowserMenu(page);
+@@ -1237,7 +1237,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         SessionStore.get().onTrimMemory(level);
+         // Not at TRIM_MEMORY_UI_HIDDEN: that is every time BitBrowser is left.
+         if (level == TRIM_MEMORY_RUNNING_LOW || level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE)
+-            com.igalia.wolvic.ui.widgets.AgentsSurface.dropKept();
++            com.igalia.wolvic.ui.widgets.AgentsSurface.shrinkKept();
+     }
+ 
+     private void showAppExitDialog() {
+@@ -1622,6 +1622,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onEnterWebXR();
+             }
++            // A moment later: a menu that was open closes by itself first, and Agents is kept by that.
++            mHandler.postDelayed(() -> {
++                if (!isWebXRPresenting()) return;
++                com.igalia.wolvic.ui.widgets.AgentsSurface.makeRoom(this);
++            }, 1000);
+         });
+         mImmersiveStartMs = SystemClock.elapsedRealtime();
+         // On the render thread already, before the page's first frame.
+@@ -2532,19 +2537,19 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     }
+ 
+     @Override
+-    public boolean openAgentsMenu() {
++    public boolean openPanelMenu(com.igalia.wolvic.ui.widgets.MenuPanel aPanel) {
+         if (!isWebXRPresenting() || mWindows == null || mWindows.isInPrivateMode() || mActiveDialog != null ||
+                 mImmersivePanelDismiss != null || mBlobSave != null || (mVrMenu != null && mVrMenu.isOpen()) ||
+                 (mVrQuestion != null && mVrQuestion.isOpen()) || (mAirlock != null && mAirlock.isOpen()) ||
+                 (mDoorFailed != null && mDoorFailed.isOpen())) return false;
+         // Its own page has the visitor's thread and draft; the world's window goes, and with it any hold on it.
+         if (mImmersivePanel != null) mImmersivePanel.close();
+-        return showVrMenu(true);
++        return showVrMenu(aPanel);
+     }
+ 
+-    private boolean showVrMenu() { return showVrMenu(false); }
++    private boolean showVrMenu() { return showVrMenu(null); }
+ 
+-    private boolean showVrMenu(boolean aAgents) {
++    private boolean showVrMenu(@Nullable com.igalia.wolvic.ui.widgets.MenuPanel aPanel) {
+         if (mVrMenu != null && mVrMenu.isOpen()) {
+             mVrMenu.close();
+             return true;
+@@ -2571,7 +2576,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mVrMenu == null) {
+             mVrMenu = new com.igalia.wolvic.ui.widgets.VrMenuWidget(this);
+         }
+-        mVrMenu.open(aAgents, back ? mWebXRInterstitial::goBack : null, this::leaveVr,
++        mVrMenu.open(aPanel, back ? mWebXRInterstitial::goBack : null, this::leaveVr,
+                 this::openTabsInVr,
+                 mic ? () -> com.igalia.wolvic.utils.BitBrowserWorldPermissions.micOff(this, world) : null,
+                 keepable ? () -> {
+@@ -3130,10 +3135,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         boolean scanning = com.igalia.wolvic.utils.BitBrowserQrScan.isScanning();
+         boolean immersive = isWebXRPresenting();
+         final Session page = focusedSession();
++        // Signing in may also happen in a panel of the menu, in front of the window.
++        String[] panel = mFlatMenu != null ? mFlatMenu.panelInFront() : new String[2];
++        boolean inPanel = panel[0] != null;
+         boolean show = mPhonePreview || (scanning && immersive && supportsRoomWindow())
+                 || com.igalia.wolvic.utils.BitBrowserRoomWindow.shouldShow(
+-                        page != null ? page.getCurrentUri() : null,
+-                        page != null ? page.getCurrentTitle() : null, scanning, immersive);
++                        inPanel ? panel[0] : page != null ? page.getCurrentUri() : null,
++                        inPanel ? panel[1] : page != null ? page.getCurrentTitle() : null, scanning, immersive);
+         if (show == mPairingView) {
+             return;
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index ab9029e..b9c601a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -31,7 +31,15 @@ import java.util.List;
+ public interface WSession {
+     /** Unlisted foreground child. Implementations without this facility use native conversations. */
+     default @Nullable WSession newMenuClient(boolean popup) { return null; }
+-    default boolean isMenuDocument(String address) { return false; }
++    /** BitBrowser: where a menu's page is, or null: not a menu's page, or on its way somewhere. */
++    @Nullable default String menuAddress() { return null; }
++    default boolean menuCanGoBack() { return false; }
++    /**
++     * BitBrowser: asks a menu's page, one of our own, what closing it now would lose. The answer comes once,
++     * on the main thread: "" for nothing, or a word. A page that doesn't know the question never answers. A
++     * hidden page is awake until it has answered, for {@code ms} at most: the engine freezes it otherwise.
++     */
++    default void askWhatItHolds(long ms, java.util.function.Consumer<String> answer) {}
+ 
+     interface Conversation {
+         boolean current();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 136b6e1..7d1b415 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -490,7 +490,7 @@ public class SessionStore implements
+ 
+     private void clearAndReopen(@NonNull java.util.function.Predicate<Session> which,
+                                 @NonNull java.util.function.Supplier<WResult<Void>> clear) {
+-        com.igalia.wolvic.ui.widgets.AgentsSurface.dropKept();
++        com.igalia.wolvic.ui.widgets.AgentsSurface.leaveKept();
+         LinkedList<Session> activeSession = new LinkedList<>();
+         for (Session session: mSessions) {
+             if (session.getWSession() != null && which.test(session)) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 720287f..974bf3e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -9,22 +9,24 @@ import android.view.Surface;
+ import android.view.inputmethod.EditorInfo;
+ import android.view.inputmethod.InputConnection;
+ 
++import androidx.annotation.Nullable;
++
+ import com.igalia.wolvic.browser.api.WDisplay;
+ import com.igalia.wolvic.browser.api.WResult;
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.engine.Session;
+-import com.igalia.wolvic.utils.BitBrowserAgents;
+ import com.igalia.wolvic.utils.BitBrowserBitLogin;
+ 
+ /**
+  * A top-level compositor belonging to the foreground menu. Never joins SessionStore.
+- * The menu owns the origin strip, close and fallback. No page actions port is opened.
++ * One of the {@link MenuPanel}s: BitAgents, Files or Wallet. The menu owns the origin strip, close and fallback. No page actions port is opened.
+  */
+ public final class AgentsSurface extends UIWidget implements WSession.NavigationDelegate,
+         WSession.ContentDelegate, WSession.ProgressDelegate, WSession.TextInputDelegate, WSession.SelectionActionDelegate {
+     private final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
+     private final VrMenuWidget owner;
+     private final WSession source, portal;
++    private final MenuPanel panel;
+     private final KeyboardWidget keyboard;
+     private final java.util.function.Consumer<Boolean> address;
+     private final Runnable fallback;
+@@ -37,10 +39,11 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private String committed;
+     private final Runnable timer=this::check;
+ 
+-    AgentsSurface(VrMenuWidget host,WSession parent,WSession page,
++    AgentsSurface(VrMenuWidget host,MenuPanel shown,WSession parent,WSession page,
+                   java.util.function.Consumer<Boolean> origin,Runnable failed) {
+         super(host.getContext());
+         owner=host;
++        panel=shown;
+         source=parent;
+         portal=page;
+         address=origin;
+@@ -60,23 +63,44 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         p.translationZ=WidgetPlacement.unitFromMeters(0.003f);
+     }
+ 
+-    // The page of a closed menu, on the main thread like everything here. Hidden, it stops its own
+-    // microphone and sound, and its lists and messages catch up when it is shown again.
+-    private static final KeptPage<WSession> sKept=new KeptPage<>(AgentsSurface::release);
++    // The pages of a closed menu, on the main thread like everything here. Hidden, they stop their own
++    // microphone and sound, and their lists and messages catch up when they are shown again.
++    private static final android.os.Handler sUi=new android.os.Handler(android.os.Looper.getMainLooper());
++    private static final KeptPanels<WSession> sKept=new KeptPanels<>(new KeptPanels.Pages<WSession>() {
++        @Override public void close(WSession page) { release(page); }
++        @Override public void ask(WSession page,java.util.function.Consumer<String> answer) {
++            page.askWhatItHolds(KeptPanels.ANSWER,answer);
++        }
++        @Override public void later(Runnable run,long ms) { sUi.postDelayed(run,ms); }
++        @Override public long now() { return SystemClock.elapsedRealtime(); }
++    });
+ 
+     /** The page as the menu last left it, or null: then a new one is loaded. */
+-    static WSession kept() {
+-        WSession page=sKept.take(SystemClock.elapsedRealtime());
++    static WSession kept(MenuPanel panel) {
++        WSession page=sKept.take(panel);
+         if(page==null) return null;
+         page.setContentDelegate(null);
+-        if(page.isMenuDocument(BitBrowserAgents.PANEL_URL)) return page;
+-        release(page);
++        if(panel.accepts(page.menuAddress())) return page;
++        sKept.leave(panel,page);
+         return null;
+     }
+-    /** Whether a page is kept, without taking it. */
+-    static boolean hasKept() { return sKept.look(SystemClock.elapsedRealtime())!=null; }
+-    /** Memory is short, private browsing begins, site data goes, or BitBrowser closes. */
++    /** Whether this panel's page is kept, without taking it. */
++    static boolean hasKept(@Nullable MenuPanel panel) { return sKept.has(panel); }
++    /** BitBrowser closes. */
+     public static void dropKept() { sKept.drop(); }
++    /** Private browsing begins or site data goes. A payment under way is finished first, out of sight. */
++    public static void leaveKept() { sKept.letGo(KeptPanels.Why.LEAVE); }
++    /** Memory is short: the pages with nothing to lose go. */
++    public static void shrinkKept() { sKept.letGo(KeptPanels.Why.MEMORY); }
++
++    /** A world runs. Android no longer tells an app that memory is short, so it is looked at here. */
++    public static void makeRoom(android.content.Context context) {
++        android.app.ActivityManager manager=context.getSystemService(android.app.ActivityManager.class);
++        if(manager==null) return;
++        android.app.ActivityManager.MemoryInfo memory=new android.app.ActivityManager.MemoryInfo();
++        manager.getMemoryInfo(memory);
++        if(memory.lowMemory) shrinkKept();
++    }
+ 
+     private void keep() {
+         detach(portal);
+@@ -84,22 +108,23 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+             @Override public void onCrash(WSession page) { gone(page); }
+             @Override public void onKill(WSession page) { gone(page); }
+             @Override public void onCloseRequest(WSession page) { gone(page); }
+-            private void gone(WSession page) { ui.post(()->{ if(sKept.holds(page)) sKept.drop(); }); }
++            private void gone(WSession page) { sUi.post(()->sKept.gone(page)); }
+         });
+-        sKept.keep(portal,SystemClock.elapsedRealtime());
+-        ui.postDelayed(()->sKept.expire(SystemClock.elapsedRealtime()),KeptPage.KEEP_MS);
++        if(broken) sKept.leave(panel,portal);
++        else sKept.keep(panel,portal);
++        if(mWidgetManager.getWindows().isInPrivateMode()) leaveKept();
+     }
+ 
+     void start() {
+         prepare(portal);
+-        if(portal.isMenuDocument(BitBrowserAgents.PANEL_URL)) {
+-            committed=BitBrowserAgents.PANEL_URL;
++        if(panel.accepts(portal.menuAddress())) {
++            committed=portal.menuAddress();
+             reveal(portal);
+             check();
+             return;
+         }
+         portal.setActive(true);
+-        portal.loadUri(BitBrowserAgents.PANEL_URL);
++        portal.loadUri(panel.address);
+         check();
+     }
+     private void prepare(WSession page) {
+@@ -117,9 +142,30 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         Session tab=window==null?null:window.getSession();
+         return tab!=null && !tab.isPrivateMode() && tab.getWSession()==source;
+     }
++    // The page's address as it is now: it makes steps of its own, so a remembered one would be late.
++    private boolean accepts(WSession page) {
++        String at=page.menuAddress();
++        return page==portal ? panel.accepts(at) : WorkspacePolicy.approval(at,BitBrowserBitLogin.ACCOUNT_URL);
++    }
+     boolean owns(WSession client) {
+-        return client!=null && client==showing && current() && client.isMenuDocument(committed);
++        return client!=null && client==showing && current() && accepts(client);
++    }
++    private String title;
++    /** The page in front, for the window to the room: its address and title, or nulls. */
++    String[] inFront() { return showing==null ? new String[2] : new String[]{showing.menuAddress(),title}; }
++    @Override public void onTitleChange(WSession page,String now) {
++        if(!closed && page==(popup!=null?popup:portal)) title=now;
++    }
++    /** Back: out of an approval, then out of a folder or a form in the page. */
++    boolean back() {
++        if(dismissApproval()) return true;
++        if(closed || chooser!=null || !panel.stepsBack() || !owns(portal) || !portal.menuCanGoBack()) return false;
++        portal.goBack();
++        return true;
+     }
++    // A step within the page takes the engine a moment. Until it is done nothing can be pressed.
++    private static final int STEPS=14;
++    private int stepping;
+     boolean ownsPortal(WSession client) {
+         return client==portal && popup==null && owns(client);
+     }
+@@ -127,28 +173,34 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private void check() {
+         if(closed) return;
+         if(!current()) { owner.close(); return; }
+-        if(showing==null && SystemClock.elapsedRealtime()>deadline) { fail(); return; }
+-        if(showing!=null && !owns(showing)) { fail(); return; }
++        if(showing==null && SystemClock.elapsedRealtime()>deadline) fail();
++        if(showing==null || owns(showing)) stepping=0;
++        else if(!panel.stepsBack() || showing.menuAddress()!=null || ++stepping>STEPS) fail();
++        if(closed) return;
+         ui.postDelayed(timer,350);
+     }
+ 
+     @Override public void onLocationChange(WSession page,String url) {
+         if(closed || (page!=portal && page!=popup)) return;
+         if((url==null || url.isEmpty() || "about:blank".equals(url)) && showing!=page) return;
+-        boolean accepted=page==portal ? BitBrowserAgents.PANEL_URL.equals(url)
++        boolean accepted=page==portal ? panel.accepts(url)
+                 : WorkspacePolicy.approval(url,BitBrowserBitLogin.ACCOUNT_URL);
+-        if(!accepted) { fail(); return; }
++        if(!accepted) { lost|=page==portal; fail(); return; }
+         if(page==(popup!=null?popup:portal)) committed=url;
+     }
+     @Override public void onPageStop(WSession page,boolean success) {
+         if(closed || page!=(popup!=null?popup:portal)) return;
++        // A page on screen may be paying: a failed load ends its stay, but doesn't throw it away.
++        if(!success && showing==portal && panel.stepsBack()) { broken=true; return; }
+         if(!success) { fail(); return; }
+         if(committed!=null && showing==null) reveal(page);
+     }
++    private boolean broken;
+     private void reveal(WSession page) {
+-        if(closed || showing!=null || !current() || !page.isMenuDocument(committed)) { fail(); return; }
++        if(closed || showing!=null || !current() || !accepts(page)) { fail(); return; }
+         address.accept(page==popup);
+         showing=page;
++        shown|=page==portal;
+         settled=SystemClock.elapsedRealtime()+SETTLE_MS;
+         display=page.acquireDisplay();
+         page.setActive(true);
+@@ -169,7 +221,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         prepare(next);
+         callback.onNewSession(next);
+         next.setActive(true);
+-        if(WorkspacePolicy.approval(url,BitBrowserBitLogin.ACCOUNT_URL) && next.isMenuDocument(url)) {
++        if(WorkspacePolicy.approval(url,BitBrowserBitLogin.ACCOUNT_URL) && url.equals(next.menuAddress())) {
+             committed=url;
+             reveal(next);
+         }
+@@ -181,7 +233,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         WSession old=popup;
+         popup=null;
+         release(old);
+-        committed=BitBrowserAgents.PANEL_URL;
++        committed=panel.address;
+         reveal(portal);
+         return true;
+     }
+@@ -191,14 +243,23 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+             else if(!closed && page==portal) owner.close();
+         });
+     }
+-    @Override public void onCrash(WSession page) { fail(); }
+-    @Override public void onKill(WSession page) { fail(); }
++    @Override public void onCrash(WSession page) { lost|=page==portal; fail(); }
++    @Override public void onKill(WSession page) { lost|=page==portal; fail(); }
+     @Override protected void onDismiss() {
+-        if(!dismissApproval()) owner.close();
++        if(!back()) owner.close();
+     }
+ 
++    // The page itself is gone: there is nothing left to keep.
++    private boolean lost, shown;
++
+     private void fail() {
+         if(closed) return;
++        if(popup!=null && !lost && panel.stepsBack()) {
++            // Only the approval failed. The page under it may be in the middle of a payment.
++            WSession failed=popup;
++            ui.post(()->{ if(!closed && popup==failed) dismissApproval(); });
++            return;
++        }
+         // Invalidate input and hide pixels now. Tear down WebContents outside its callback.
+         closed=true;
+         if(isVisible()) hide(REMOVE_WIDGET);
+@@ -308,16 +369,25 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         clearSurface();
+     }
+     void dispose() {
+-        // Not while it asks for approval, or if it isn't the page it should be: then it starts anew.
+-        boolean keep=!closed && popup==null && showing==portal && portal.isMenuDocument(BitBrowserAgents.PANEL_URL)
+-                && !mWidgetManager.getWindows().isInPrivateMode();
++        // BitAgents: not while it asks for approval, or if it isn't the page it should be: then it starts anew.
++        // BitLogin's pages always: the approval may be a payment's, and it is asked before it is closed.
++        boolean keep=!closed && (panel.stepsBack() ? showing!=null || popup!=null
++                : popup==null && showing==portal && accepts(portal) && !mWidgetManager.getWindows().isInPrivateMode());
+         closed=true;
+         ui.removeCallbacks(timer);
+         conceal();
+         WSession child=popup;
+         popup=null;
+-        if(keep) keep();
+-        else ui.post(()->{ if(child!=null) release(child); release(portal); });
++        if(keep) {
++            if(child!=null) ui.post(()->release(child));
++            keep();
++        } else ui.post(()->{
++            if(child!=null) release(child);
++            detach(portal);
++            // It failed on screen, but it is still there: it is asked before it is closed.
++            if(shown && !lost && panel.stepsBack()) sKept.leave(panel,portal);
++            else release(portal);
++        });
+     }
+     private static void detach(WSession page) {
+         page.getTextInput().setDelegate(null);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+index a84c09b..d24c7da 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuState.java
+@@ -10,7 +10,7 @@ public final class BitMenuState {
+ 
+     BitMenuState(boolean privateMode, Page first) {
+         this.privateMode = privateMode;
+-        select(first, 0);
++        select(first, start(first));
+     }
+ 
+     boolean matches(boolean currentPrivateMode) { return privateMode == currentPrivateMode; }
+@@ -29,9 +29,15 @@ public final class BitMenuState {
+         return visible;
+     }
+ 
+-    /** Over a world, Menu opens where the visitor works: BitAgents, if they were there last and its page is still open. */
+-    static Page overWorld(boolean agentsLast, boolean agentsOpen, boolean privateMode) {
+-        return agentsLast && agentsOpen && allowed(privateMode, Page.AGENTS) ? Page.AGENTS : Page.BROWSER;
++    /** The part a page of the menu opens on: our own panel, if it has one. */
++    static int start(Page target) {
++        MenuPanel panel = MenuPanel.of(target);
++        return panel == null ? 0 : panel.section;
++    }
++
++    /** Over a world, Menu opens where the visitor works: the panel they had last, if its page is still open. */
++    static Page overWorld(@androidx.annotation.Nullable MenuPanel last, boolean open, boolean privateMode) {
++        return last != null && open && allowed(privateMode, last.page) ? last.page : Page.BROWSER;
+     }
+ 
+     static boolean dockOffers(Page target, boolean privateWindow, boolean agentsReady) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index f44d303..1cbd402 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -64,7 +64,7 @@ final class BitMenuView extends LinearLayout {
+         ServicePanel service = currentService();
+         if (host.panelSource != null) first = service.page;
+         if (first == Page.FILES && service == ServicePanel.FILES) state.select(first, MenuLibrary.CLOUD);
+-        else if (first != state.page()) state.select(first, 0);
++        else if (first != state.page()) state.select(first, BitMenuState.start(first));
+         prefs = SettingsStore.getInstance(activity);
+         font = getResources().getFont(R.font.bb_ubuntu);
+         setBackground(box(INK, 34, 0xff6784a5));
+@@ -246,8 +246,9 @@ final class BitMenuView extends LinearLayout {
+     private void render() {
+         removeAllViews();
+         if (!vr) activity.getTray().updateDock(state.page());
+-        if(state.page()==Page.AGENTS && state.section()==0 && host.panelSource==null) {
+-            agentsWorkspace();
++        MenuPanel panel=host.panelSource==null ? MenuPanel.at(state.page(),state.section()) : null;
++        if(panel!=null) {
++            panel(panel);
+             return;
+         }
+         if(state.page()==Page.AGENTS && state.section()==4 && host.panelSource==null) {
+@@ -270,9 +271,8 @@ final class BitMenuView extends LinearLayout {
+         gap(rail,24);
+         boolean known=state.allows(Page.PROFILE) && BitBrowserBitLogin.npub(activity)!=null;
+         nav(rail,bb_user,known?"Profile":"Sign in",Page.PROFILE,0);
+-        if (BitBrowserAgents.isReady()) nav(rail,bb_bot,"BitAgents",Page.AGENTS,0);
+-        nav(rail,bb_folder,"Files",Page.FILES,MenuLibrary.ALL);
+-        nav(rail,bb_wallet,"Wallet",Page.WALLET,0);
++        for (MenuPanel ours : MenuPanel.values())
++            if (ours!=MenuPanel.AGENTS || BitBrowserAgents.isReady()) nav(rail,ours.icon,ours.name,ours.page,ours.section);
+         nav(rail,bb_globe,"Browser",Page.BROWSER,0);
+         nav(rail,bb_phone,"Phone",Page.PHONE,0);
+         fill(rail,new View(activity));
+@@ -499,27 +499,31 @@ final class BitMenuView extends LinearLayout {
+                 ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#profile"));
+     }
+ 
+-    // Enter the shared workspace directly. Engines without a dedicated surface keep native chat.
+-    private void agentsWorkspace() {
++    // One of our own apps, inside the menu. BitAgents has native chat for engines without a surface for it.
++    private void panel(MenuPanel panel) {
+         int revision=state.revision();
++        boolean agents=panel==MenuPanel.AGENTS;
+         LinearLayout stage=group(true);
+-        stage.setBackgroundColor(AgentsStyle.PAPER);
++        stage.setBackgroundColor(agents?AgentsStyle.PAPER:INK);
+         add(this,stage,MATCH_PARENT,MATCH_PARENT);
+         LinearLayout bar=group(false);
+-        bar.setBackgroundColor(AgentsStyle.RAISED);
++        bar.setBackgroundColor(agents?AgentsStyle.RAISED:RAIL);
+         pad(bar,18,0,10,0);
+         add(stage,bar,MATCH_PARENT,68);
+-        TextView origin=label("BitAgents",18,AgentsStyle.INK,true);
++        TextView origin=label(panel.name,18,agents?AgentsStyle.INK:TEXT,true);
+         fill(bar,origin);
+         if(vr) {
+             // Leave VR is in reach here too, but away from Resume: a slip mustn't end the visit.
+             add(bar,button(bb_exit,"Leave VR",false,()->host.runAction(host.leave)),WRAP_CONTENT,54);
+             gap(bar,26);
+         }
+-        View quick=button(bb_chat,"Quick chat",false,()->select(Page.AGENTS,4));
+-        add(bar,quick,WRAP_CONTENT,54);
+-        gap(bar,10);
+-        if(!vr) { // In a world its place goes to Leave VR; Settings, Search & startup has it too.
++        View beside=panel==MenuPanel.AGENTS ? button(bb_chat,"Quick chat",false,()->select(Page.AGENTS,4))
++                : panel==MenuPanel.FILES ? button(bb_download,"On this headset",false,()->select(Page.FILES,MenuLibrary.ALL)) : null;
++        if(beside!=null) {
++            add(bar,beside,WRAP_CONTENT,54);
++            gap(bar,10);
++        }
++        if(!vr && agents) { // In a world its place goes to Leave VR; Settings, Search & startup has it too.
+             View settings=icon(bb_gear,AgentsStyle.INK);
+             settings.setContentDescription("BitAgents settings");
+             click(settings,AgentsStyle.RAISED,0,()->select(Page.AGENTS,2));
+@@ -536,17 +540,24 @@ final class BitMenuView extends LinearLayout {
+         } else {
+             systemStatus(bar);
+             ImageView close=icon(bb_x,TEXT);
+-            click(close,AgentsStyle.RAISED,0,host::close);
++            click(close,agents?AgentsStyle.RAISED:RAIL,0,host::close);
+             close.setContentDescription("Close BitBrowser menu");
+             pad(close,14,14,14,14);
+             add(bar,close,56,56);
+         }
+-        TextView message=label("Opening BitAgents…",21,AgentsStyle.QUIET,false);
++        TextView message=label("Opening "+panel.name+"…",21,agents?AgentsStyle.QUIET:SOFT,false);
+         message.setGravity(Gravity.CENTER);
+         fill(stage,message);
+         Runnable fallback=()->{
+             if(!state.current(revision) || !host.isOpen()) return;
+-            select(Page.AGENTS,4);
++            if(agents) { select(Page.AGENTS,4); return; }
++            if(host.workspace!=null) {
++                AgentsSurface failed=host.workspace;
++                host.workspace=null;
++                failed.dispose();
++            }
++            stage.removeView(message);
++            stage.addView(couldNotOpen(panel),new LayoutParams(MATCH_PARENT,0,1));
+         };
+         post(()->{
+             if(!state.current(revision) || !host.isOpen() || !isAttachedToWindow()) return;
+@@ -554,19 +565,40 @@ final class BitMenuView extends LinearLayout {
+             WindowWidget window=activity.getWindows().getFocusedWindow();
+             Session tab=window==null?null:window.getSession();
+             WSession source=tab==null || tab.isPrivateMode()?null:tab.getWSession();
+-            WSession kept=source==null?null:AgentsSurface.kept();
++            WSession kept=source==null?null:AgentsSurface.kept(panel);
+             WSession page=kept!=null || source==null?kept:source.newMenuClient(false);
+             if(page==null) { fallback.run(); return; }
+             if(kept!=null) message.setText("");
+-            host.workspace=new AgentsSurface(host,source,page,login->{
+-                origin.setText(login?"BitLogin  ·  https://bitlogin.network":"BitAgents  ·  "+PageActions.origin(BitBrowserAgents.PANEL_URL));
++            host.workspace=new AgentsSurface(host,panel,source,page,login->{
++                origin.setText((login?"BitLogin":panel.name)+"  ·  "
++                        +PageActions.origin(login?BitBrowserBitLogin.ACCOUNT_URL:panel.address));
+                 message.setText("");
+-                quick.setVisibility(login?GONE:VISIBLE);
++                if(beside!=null) beside.setVisibility(login?GONE:VISIBLE);
+             },fallback);
+             host.workspace.start();
+         });
+     }
+ 
++    /** The page didn't come. Never a tab by itself. */
++    private View couldNotOpen(MenuPanel panel) {
++        LinearLayout box=group(true);
++        box.setGravity(Gravity.CENTER);
++        TextView what=label(panel.name+" didn’t open",27,TEXT,true);
++        what.setGravity(Gravity.CENTER);
++        add(box,what,560,WRAP_CONTENT);
++        gap(box,10);
++        TextView why=label("Check the headset’s Wi-Fi, then try again.",19,SOFT,false);
++        why.setGravity(Gravity.CENTER);
++        add(box,why,560,WRAP_CONTENT);
++        gap(box,24);
++        add(box,button(bb_reload,"Try again",true,()->select(panel.page,panel.section)),360,55);
++        if(!vr) {
++            gap(box,12);
++            add(box,button(bb_tabs,"Open in a tab",false,()->openPage(panel.address.replace(MenuPanel.IN_MENU,""))),360,55);
++        }
++        return box;
++    }
++
+     private ConversationPane conversation;
+ 
+     // The dock opens the native workspace. An existing VR page keeps its navigation-only chooser.
+@@ -1035,7 +1067,7 @@ final class BitMenuView extends LinearLayout {
+             if(host.panelSource==null) item(bb_gear,"Voice settings","Choose the dictation language",()->host.settings(SettingViewType.LANGUAGE_VOICE));
+         } else if (state.section()==1) {
+             title("Computers");
+-            note("Sign in and pair a computer in BitPortal. Then return to Conversations. Approvals stay on the computer.");
++            note("Sign in and pair a computer in BitAgents. Then return to Conversations. Approvals stay on the computer.");
+         } else {
+             pagePanel();
+             return;
+@@ -1046,7 +1078,8 @@ final class BitMenuView extends LinearLayout {
+         }
+         if(state.section()!=1) return;
+         Session existing=serviceTab(BitBrowserAgents.PANEL_URL);
+-        action(bb_bot,existing!=null?"Resume BitPortal setup":"Set up in BitPortal",
++        action(bb_bot,"Set up in BitAgents",()->select(Page.AGENTS,0));
++        if(!vr) item(bb_tabs,"Open in a tab","BitAgents beside your other pages",
+                 ()->resumeOrOpen(existing,BitBrowserAgents.PANEL_URL,activity::openAgents));
+     }
+ 
+@@ -1076,6 +1109,10 @@ final class BitMenuView extends LinearLayout {
+ 
+     private void openAccountSection(String section) {
+         String url=BitBrowserBitLogin.ACCOUNT_URL+"#"+section;
++        openPage(url);
++    }
++
++    private void openPage(String url) {
+         resumeOrOpen(serviceTab(url),url,()->activity.openMenuPage(url));
+     }
+ 
+@@ -1084,7 +1121,7 @@ final class BitMenuView extends LinearLayout {
+ 
+     boolean back() {
+         if (!state.matches(activity.getWindows().isInPrivateMode())) return false;
+-        if(host.workspace!=null && host.workspace.dismissApproval()) return true;
++        if(host.workspace!=null && host.workspace.back()) return true;
+         if (backToList != null) {
+             backToList.run();
+             return true;
+@@ -1106,9 +1143,7 @@ final class BitMenuView extends LinearLayout {
+         int section=state.section();
+         if (section==MenuLibrary.CLOUD) {
+             title("BitLogin Files");
+-            if (currentService()==ServicePanel.FILES) { pagePanel(); return; }
+-            note("Open your account to view encrypted files or manage public links. Headset downloads stay separate.");
+-            action(bb_folder,"Open BitLogin Files",this::openFiles);
++            pagePanel(); // Over a page of a world. Otherwise the panel itself opens.
+             return;
+         }
+         int ticket=state.revision();
+@@ -1185,11 +1220,8 @@ final class BitMenuView extends LinearLayout {
+         if(!vr) action(bb_folder,"Manage downloads",()->host.runAction(activity.getWindows()::onDownloadsClicked));
+     }
+ 
+-    private void openFiles() { openAccountSection("files"); }
+-
+     private void wallet() {
+         section(bb_wallet,"Wallet",0);
+-        if (host.panelSource==null) section(bb_history,"Purchases",1);
+         section(bb_shield,"Privacy",2);
+         if (state.section()==2) {
+             title("What stays in BitLogin");
+@@ -1197,17 +1229,7 @@ final class BitMenuView extends LinearLayout {
+             note("Check the address and review each request in BitLogin before confirming.");
+             return;
+         }
+-        if (state.section()==1) {
+-            title("Purchases");
+-            item(bb_history,"View in BitLogin","bitlogin.network",() -> openAccountSection("purchases"));
+-            return;
+-        }
+-        if (currentService()==ServicePanel.WALLET) { pagePanel(); return; }
+-        title("BitLogin wallet");
+-        note("Open your wallet to view your balance. BitLogin asks you to confirm any payment.");
+-        item(bb_wallet,"Continue in BitLogin","bitlogin.network",() -> openAccountSection("wallet"));
+-        if (BitBrowserBitLogin.npub(activity)==null)
+-            item(bb_user,"Sign in","Choose phone or headset",()->select(Page.PROFILE,0));
++        pagePanel(); // Over a page of a world. Otherwise the panel itself opens.
+     }
+ 
+     private PageActions.Channel pageChannel;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index ea65b91..840ea9c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -373,10 +373,10 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+             mAddress.setAddress(aUrl);
+             closeMenu();
+             // A window the world itself opened. Not from inside the page's own call.
+-            if (!mArrival && mSession.getParentId() != null
+-                    && com.igalia.wolvic.utils.BitBrowserAgents.PANEL_URL.equals(aUrl)) {
++            MenuPanel panel = MenuPanel.forAddress(aUrl);
++            if (!mArrival && mSession.getParentId() != null && panel != null) {
+                 post(() -> {
+-                    if (mSession != null && mSession.getWSession() == aSession) mWidgetManager.openAgentsMenu();
++                    if (mSession != null && mSession.getWSession() == aSession) mWidgetManager.openPanelMenu(panel);
+                 });
+             }
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
+deleted file mode 100644
+index a4143a7..0000000
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPage.java
++++ /dev/null
+@@ -1,49 +0,0 @@
+-/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
+-package com.igalia.wolvic.ui.widgets;
+-
+-import androidx.annotation.NonNull;
+-import androidx.annotation.Nullable;
+-
+-import java.util.function.Consumer;
+-
+-/**
+- * BitBrowser: one page the menu closed over, kept hidden for a while. Opened again, it is where it
+- * was left and catches up, instead of loading, signing in and asking every computer anew.
+- */
+-final class KeptPage<T> {
+-    static final long KEEP_MS = 30 * 60 * 1000;
+-
+-    private final Consumer<T> close;
+-    private T page;
+-    private long until;
+-
+-    KeptPage(@NonNull Consumer<T> closing) { close = closing; }
+-
+-    /** Hands over {@code next}: it is this one's to close from now on. */
+-    void keep(@NonNull T next, long now) {
+-        if (page != next) drop();
+-        page = next;
+-        until = now + KEEP_MS;
+-    }
+-
+-    /** The page, which is the caller's again; null if there is none or its time is over. */
+-    @Nullable T take(long now) {
+-        if (now >= until) drop();
+-        T found = page;
+-        page = null;
+-        return found;
+-    }
+-
+-    /** The page, which stays kept; null if there is none or its time is over. */
+-    @Nullable T look(long now) { return now < until ? page : null; }
+-
+-    void expire(long now) { if (now >= until) drop(); }
+-
+-    void drop() {
+-        T old = page;
+-        page = null;
+-        if (old != null) close.accept(old);
+-    }
+-
+-    boolean holds(@Nullable T some) { return some != null && page == some; }
+-}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPanels.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPanels.java
+new file mode 100644
+index 0000000..efaa307
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPanels.java
+@@ -0,0 +1,155 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.ArrayList;
++import java.util.List;
++import java.util.function.Consumer;
++
++/**
++ * BitBrowser: the pages of a closed menu, hidden for a while, so that each is where it was left. All on the
++ * main thread.
++ *
++ * Before one is closed it is asked what that would lose. A payment under way is never thrown away: its page
++ * stays until it says the payment is done. The engine freezes a page after a minute out of sight, so the
++ * first question comes before that, and each question wakes the page: asked again and again, it keeps running.
++ */
++final class KeptPanels<T> {
++    /** What the engine does for this class. */
++    interface Pages<T> {
++        void close(T page);
++        /** Wakes the page and asks. Whoever doesn't know the question never answers. */
++        void ask(T page, Consumer<String> answer);
++        void later(Runnable run, long ms);
++        long now();
++    }
++    enum Why {
++        /** Its time is over. */ TIME,
++        /** The headset is short of memory. */ MEMORY,
++        /** Private browsing begins or site data goes: nobody may come back to it. */ LEAVE
++    }
++
++    static final long MINUTE = 60_000, FIRST = 45_000, AGAIN = 30_000, ANSWER = 2_000;
++    /** A payment ends within five minutes of the press. A page silent for longer isn't paying. */
++    static final long LONGEST_PAYMENT = 5 * MINUTE;
++    static final long SILENT = 30 * MINUTE, LONGEST = 120 * MINUTE;
++
++    private final class Held {
++        final MenuPanel panel;
++        final T page;
++        final long since = pages.now();
++        Why why = Why.TIME;
++        int turn;
++        Held(MenuPanel panel, T page) { this.panel = panel; this.page = page; }
++    }
++
++    private final Pages<T> pages;
++    private final List<Held> kept = new ArrayList<>(), leaving = new ArrayList<>();
++
++    KeptPanels(@NonNull Pages<T> engine) { pages = engine; }
++
++    /** How long until the page is asked again; 0 closes it. {@code answer} is null for none. */
++    static long next(@Nullable String answer, Why why, long hidden, long keep) {
++        if ("paying".equals(answer)) return AGAIN;
++        if (answer == null) {
++            if (hidden >= (why == Why.LEAVE ? LONGEST_PAYMENT : Math.max(SILENT, keep))) return 0;
++            return why == Why.LEAVE ? AGAIN : hidden < keep ? keep - hidden : 5 * MINUTE;
++        }
++        if (hidden >= LONGEST) return 0;
++        if (answer.isEmpty()) return why != Why.TIME || hidden >= keep ? 0 : keep - hidden;
++        if ("sending".equals(answer) || "file".equals(answer) || "voice".equals(answer)) return AGAIN;
++        if (why == Why.LEAVE) return 0;
++        return hidden < keep ? keep - hidden : 5 * MINUTE;
++    }
++
++    /** Hands over the page: it is this one's to close from now on. */
++    void keep(MenuPanel panel, @NonNull T page) {
++        Held old = find(panel);
++        if (old != null) { kept.remove(old); leave(old); }
++        Held held = new Held(panel, page);
++        kept.add(held);
++        askIn(held, FIRST);
++    }
++
++    /** The page, which is the caller's again; null if there is none. */
++    @Nullable T take(MenuPanel panel) {
++        Held held = find(panel);
++        if (held == null) return null;
++        kept.remove(held);
++        return held.page;
++    }
++
++    boolean has(@Nullable MenuPanel panel) { return find(panel) != null; }
++
++    /** Every page still open, also those nobody can come back to. */
++    List<T> open() {
++        List<T> all = new ArrayList<>();
++        for (Held held : kept) all.add(held.page);
++        for (Held held : leaving) all.add(held.page);
++        return all;
++    }
++
++    void letGo(Why why) {
++        for (Held held : new ArrayList<>(kept)) {
++            if (why == Why.LEAVE) { kept.remove(held); leave(held); }
++            else { held.why = why; ask(held); }
++        }
++    }
++
++    /** A page the menu can't show again, but which may still hold something. */
++    void leave(MenuPanel panel, @NonNull T page) { leave(new Held(panel, page)); }
++
++    private void leave(Held held) {
++        // Only BitLogin's pages can be in the middle of a payment.
++        if (held.panel == MenuPanel.AGENTS) { pages.close(held.page); return; }
++        held.why = Why.LEAVE;
++        leaving.add(held);
++        ask(held);
++    }
++
++    /** BitBrowser closes: nothing can wait. */
++    void drop() {
++        List<T> all = open();
++        kept.clear();
++        leaving.clear();
++        for (T page : all) pages.close(page);
++    }
++
++    /** It crashed, or closed itself. */
++    void gone(T page) {
++        for (List<Held> list : List.of(kept, leaving))
++            for (Held held : new ArrayList<>(list)) if (held.page == page) { list.remove(held); pages.close(page); }
++    }
++
++    private Held find(@Nullable MenuPanel panel) {
++        for (Held held : kept) if (held.panel == panel) return held;
++        return null;
++    }
++
++    private boolean holds(Held held, int turn) {
++        return held.turn == turn && (kept.contains(held) || leaving.contains(held));
++    }
++
++    private void askIn(Held held, long ms) {
++        int turn = ++held.turn;
++        pages.later(() -> { if (holds(held, turn)) ask(held); }, ms);
++    }
++
++    private void ask(Held held) {
++        int turn = ++held.turn;
++        pages.later(() -> answered(held, turn, null), ANSWER);
++        pages.ask(held.page, answer -> answered(held, turn, answer));
++    }
++
++    private void answered(Held held, int turn, @Nullable String answer) {
++        if (!holds(held, turn)) return;
++        long wait = next(answer, held.why, pages.now() - held.since, held.panel.keepMs);
++        if (held.why == Why.MEMORY) held.why = Why.TIME;
++        if (wait > 0) { askIn(held, wait); return; }
++        kept.remove(held);
++        leaving.remove(held);
++        pages.close(held.page);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+new file mode 100644
+index 0000000..b36de27
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+@@ -0,0 +1,71 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import androidx.annotation.DrawableRes;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.R;
++import com.igalia.wolvic.ui.widgets.BitMenuState.Page;
++import com.igalia.wolvic.utils.BitBrowserAgents;
++import com.igalia.wolvic.utils.BitBrowserBitLogin;
++
++/**
++ * BitBrowser: our own apps that open inside the menu, in a tab's place and over any world. One list, so
++ * that they stay one family: same bar, same place, same rules. Another one is another line here, a page in
++ * {@link BitMenuState} and a button in the dock.
++ */
++public enum MenuPanel {
++    AGENTS(Page.AGENTS, 0, "BitAgents", R.drawable.bb_bot, BitBrowserAgents.PANEL_URL, null, 30),
++    FILES(Page.FILES, MenuLibrary.CLOUD, "Files", R.drawable.bb_folder,
++            BitBrowserBitLogin.ACCOUNT_URL + MenuPanel.IN_MENU + "#files", BitBrowserBitLogin.ACCOUNT_URL, 10),
++    WALLET(Page.WALLET, 0, "Wallet", R.drawable.bb_wallet,
++            BitBrowserBitLogin.ACCOUNT_URL + MenuPanel.IN_MENU + "#wallet", BitBrowserBitLogin.ACCOUNT_URL, 10);
++
++    /** Asks BitLogin's page for its layout without a site header. It gives the page no right. */
++    static final String IN_MENU = "?in=menu";
++
++    final Page page;
++    final int section;
++    final String name;
++    @DrawableRes final int icon;
++    final String address;
++    /** The page this one moves within, or null: then only its exact address is it. */
++    @Nullable private final String within;
++    /** How long its page stays open, hidden, after the menu closes. */
++    final long keepMs;
++
++    MenuPanel(Page page, int section, String name, int icon, String address, @Nullable String within, int minutes) {
++        this.page = page;
++        this.section = section;
++        this.name = name;
++        this.icon = icon;
++        this.address = address;
++        this.within = within;
++        keepMs = minutes * 60_000L;
++    }
++
++    /** Whether a page at {@code url} is still this panel's own. */
++    boolean accepts(@Nullable String url) {
++        return within == null ? address.equals(url) : WorkspacePolicy.approval(url, within);
++    }
++
++    /** Whether Back goes back in the page first: it makes a step for each folder and form. */
++    boolean stepsBack() { return within != null; }
++
++    /** The panel that fills this part of the menu, or null. */
++    @Nullable static MenuPanel at(Page page, int section) {
++        for (MenuPanel panel : values()) if (panel.page == page && panel.section == section) return panel;
++        return null;
++    }
++
++    @Nullable static MenuPanel of(Page page) {
++        for (MenuPanel panel : values()) if (panel.page == page) return panel;
++        return null;
++    }
++
++    /** The panel a world's own button asked for, by its exact address. */
++    @Nullable static MenuPanel forAddress(@Nullable String url) {
++        for (MenuPanel panel : values()) if (panel.address.equals(url)) return panel;
++        return null;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ServicePanel.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ServicePanel.java
+index ca52a12..3d7af77 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ServicePanel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ServicePanel.java
+@@ -32,6 +32,7 @@ enum ServicePanel {
+     static ServicePanel forAddress(String url, String account, String agents) {
+         if (url == null || url.isEmpty()) return OTHER;
+         if (url.equals(agents)) return AGENTS;
++        if (url.startsWith(account+MenuPanel.IN_MENU)) url = account+url.substring(account.length()+MenuPanel.IN_MENU.length());
+         if (url.equals(account)) return ACCOUNT;
+         if (url.equals(account+"#wallet")) return WALLET;
+         if (url.equals(account+"#files")) return FILES;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 441c788..e7e8745 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -20,6 +20,8 @@ public class VrMenuWidget extends UIWidget {
+     public boolean ownsWorkspace(com.igalia.wolvic.browser.api.WSession source) {
+         return workspace!=null && workspace.ownsPortal(source);
+     }
++    /** The page of a panel in front, for the window to the room: its address and title, or nulls. */
++    public String[] panelInFront() { return hasWorkspace() ? workspace.inFront() : new String[2]; }
+     Runnable goBack, leave, tabs, micOff, save, report;
+     boolean saved;
+ 
+@@ -77,11 +79,11 @@ public class VrMenuWidget extends UIWidget {
+ 
+     public boolean isOpen() { return content != null; }
+ 
+-    // BitBrowser: whether the menu, this one or the flat one, was closed on the BitAgents workspace.
+-    private static boolean sAgentsLast;
++    // BitBrowser: whether the menu, this one or the flat one, was closed on one of our panels.
++    @Nullable private static MenuPanel sLast;
+ 
+-    /** {@code agents}: the visitor asked for BitAgents itself, from a world's own button. */
+-    public void open(boolean agents, @Nullable Runnable back, Runnable exit, Runnable showTabs, @Nullable Runnable mute,
++    /** {@code asked}: the panel the visitor asked for, from a world's own button. */
++    public void open(@Nullable MenuPanel asked, @Nullable Runnable back, Runnable exit, Runnable showTabs, @Nullable Runnable mute,
+                      @Nullable Runnable keep, boolean kept, @Nullable Runnable flag) {
+         goBack = back;
+         leave = exit;
+@@ -90,7 +92,7 @@ public class VrMenuWidget extends UIWidget {
+         save = keep;
+         saved = kept;
+         report = flag;
+-        present(agents ? Page.AGENTS : BitMenuState.overWorld(sAgentsLast, AgentsSurface.hasKept(),
++        present(asked != null ? asked.page : BitMenuState.overWorld(sLast, AgentsSurface.hasKept(sLast),
+                 activity().getWindows().isInPrivateMode()));
+     }
+ 
+@@ -120,6 +122,9 @@ public class VrMenuWidget extends UIWidget {
+         runAction(() -> activity().openMenuSettings(type, page, section));
+     }
+ 
++    /** From the dock while the menu is open. */
++    public void open(Page page) { restore(page, BitMenuState.start(page)); }
++
+     public void restore(Page page, int section) {
+         if (content != null) content.select(page, section);
+     }
+@@ -134,7 +139,7 @@ public class VrMenuWidget extends UIWidget {
+ 
+     public void close() {
+         if (!isOpen()) return;
+-        if (panelSource == null) sAgentsLast = content.selectedPage() == Page.AGENTS && content.selectedSection() == 0;
++        if (panelSource == null) sLast = MenuPanel.at(content.selectedPage(), content.selectedSection());
+         content.dispose();
+         removeView(content);
+         content = null;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 4dca865..98fb8ac 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -179,8 +179,8 @@ public interface WidgetManagerDelegate {
+     void openNewTabForeground(@NonNull String uri);
+     /** BitBrowser (wolvic 0068): BitPortal's Agents page, as a window over what's in front. */
+     default void openAgents() {}
+-    /** BitBrowser: a world's button opened the BitAgents page: the menu's own workspace instead. False if it can't. */
+-    default boolean openAgentsMenu() { return false; }
++    /** BitBrowser: a world's button opened the page of one of our panels: the menu's own instead. False if it can't. */
++    default boolean openPanelMenu(MenuPanel panel) { return false; }
+     /** wolvic 0089: Settings › BitLogin › Agents tab, turned on or off. */
+     default void setAgentsTab(boolean on) {}
+     /** BitBrowser (wolvic 0070): the menu on the address bar's profile picture. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index c5414f3..52bd42d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -654,7 +654,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+             return;
+         }
+         mPrivateMode = true;
+-        AgentsSurface.dropKept();
++        AgentsSurface.leaveKept();
+ 
+         if (mFocusedWindow != null) {
+             mRegularWindowPlacement = mFocusedWindow.getWindowPlacement();
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+index c07016e..0a73b1c 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+@@ -18,11 +18,14 @@ public class BitMenuStateTest {
+         }
+     }
+ 
+-    @Test public void overAWorldMenuReturnsToBitAgentsOnlyWhileItsPageIsOpen() {
+-        assertEquals(Page.AGENTS, BitMenuState.overWorld(true, true, false));
+-        assertEquals(Page.BROWSER, BitMenuState.overWorld(true, false, false));
+-        assertEquals(Page.BROWSER, BitMenuState.overWorld(false, true, false));
+-        assertEquals(Page.BROWSER, BitMenuState.overWorld(true, true, true));
++    @Test public void overAWorldMenuReturnsToTheLastPanelOnlyWhileItsPageIsOpen() {
++        for (MenuPanel panel : MenuPanel.values()) {
++            assertEquals(panel.page, BitMenuState.overWorld(panel, true, false));
++            assertEquals(Page.BROWSER, BitMenuState.overWorld(panel, false, false));
++            assertEquals(Page.BROWSER, BitMenuState.overWorld(panel, true, true));
++            assertEquals(panel, MenuPanel.at(panel.page, new BitMenuState(false, panel.page).section()));
++        }
++        assertEquals(Page.BROWSER, BitMenuState.overWorld(null, true, false));
+     }
+ 
+     @Test public void guestCanUseBrowserControls() {
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
+deleted file mode 100644
+index 0ae525c..0000000
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPageTest.java
++++ /dev/null
+@@ -1,54 +0,0 @@
+-/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
+-package com.igalia.wolvic.ui.widgets;
+-
+-import static org.junit.Assert.assertEquals;
+-import static org.junit.Assert.assertFalse;
+-import static org.junit.Assert.assertNull;
+-import static org.junit.Assert.assertTrue;
+-
+-import org.junit.Test;
+-
+-import java.util.ArrayList;
+-import java.util.Arrays;
+-import java.util.Collections;
+-import java.util.List;
+-
+-public class KeptPageTest {
+-    private final List<String> closed = new ArrayList<>();
+-    private final KeptPage<String> kept = new KeptPage<>(closed::add);
+-
+-    @Test public void theSamePageComesBackOnce() {
+-        assertNull(kept.take(0));
+-        kept.keep("agents", 1000);
+-        assertTrue(kept.holds("agents"));
+-        assertEquals("agents", kept.take(1000 + KeptPage.KEEP_MS - 1));
+-        assertNull(kept.take(2000));
+-        kept.drop();
+-        assertEquals(Collections.emptyList(), closed);
+-    }
+-
+-    @Test public void itsTimeEndsAndItIsClosedOnce() {
+-        kept.keep("agents", 1000);
+-        kept.expire(1000 + KeptPage.KEEP_MS - 1);
+-        assertTrue(kept.holds("agents"));
+-        assertNull(kept.take(1000 + KeptPage.KEEP_MS));
+-        kept.expire(Long.MAX_VALUE);
+-        assertEquals(Collections.singletonList("agents"), closed);
+-    }
+-
+-    @Test public void anOlderTimerLeavesALaterVisitAlone() {
+-        kept.keep("agents", 0);
+-        assertEquals("agents", kept.take(KeptPage.KEEP_MS - 1000));
+-        kept.keep("agents", KeptPage.KEEP_MS - 500);
+-        kept.expire(KeptPage.KEEP_MS);
+-        assertTrue(kept.holds("agents"));
+-    }
+-
+-    @Test public void anotherPageOrDroppingClosesIt() {
+-        kept.keep("first", 0);
+-        kept.keep("second", 0);
+-        kept.drop();
+-        assertEquals(Arrays.asList("first", "second"), closed);
+-        assertFalse(kept.holds(null));
+-    }
+-}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+new file mode 100644
+index 0000000..c767ba1
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+@@ -0,0 +1,151 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import static com.igalia.wolvic.ui.widgets.KeptPanels.*;
++import static org.junit.Assert.*;
++
++import org.junit.Test;
++
++import java.util.ArrayList;
++import java.util.HashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.function.Consumer;
++
++public class KeptPanelsTest {
++    private long now;
++    private final List<String> closed = new ArrayList<>();
++    private final Map<String, String> says = new HashMap<>();
++    private final Map<String, Long> lastAwake = new HashMap<>();
++    private long longestAsleep;
++    private final List<Object[]> timers = new ArrayList<>();
++    private final KeptPanels<String> kept = new KeptPanels<>(new Pages<String>() {
++        @Override public void close(String page) { closed.add(page); }
++        @Override public void ask(String page, Consumer<String> answer) {
++            longestAsleep = Math.max(longestAsleep, now - lastAwake.getOrDefault(page, now));
++            lastAwake.put(page, now);
++            if (says.get(page) != null) answer.accept(says.get(page));
++        }
++        @Override public void later(Runnable run, long ms) { timers.add(new Object[]{now + ms, run}); }
++        @Override public long now() { return now; }
++    });
++
++    private void waitFor(long ms) {
++        long end = now + ms;
++        while (true) {
++            Object[] first = null;
++            for (Object[] t : timers) if ((long) t[0] <= end && (first == null || (long) t[0] < (long) first[0])) first = t;
++            if (first == null) break;
++            timers.remove(first);
++            now = (long) first[0];
++            ((Runnable) first[1]).run();
++        }
++        now = end;
++    }
++    private void keep(MenuPanel panel, String page, String answer) {
++        says.put(page, answer);
++        lastAwake.put(page, now);
++        kept.keep(panel, page);
++    }
++
++    @Test public void aPageComesBackOnceWhereItWasLeft() {
++        keep(MenuPanel.FILES, "files", "");
++        keep(MenuPanel.AGENTS, "agents", "");
++        waitFor(9 * MINUTE);
++        assertEquals("files", kept.take(MenuPanel.FILES));
++        assertNull(kept.take(MenuPanel.FILES));
++        waitFor(20 * MINUTE);
++        assertTrue(kept.has(MenuPanel.AGENTS));
++        waitFor(2 * MINUTE);
++        assertEquals(List.of("agents"), closed);
++    }
++
++    @Test public void aPaymentIsNeverThrownAwayAndItsPageNeverSleepsAMinute() {
++        for (Why why : Why.values()) {
++            closed.clear();
++            longestAsleep = 0;
++            keep(MenuPanel.WALLET, "pay " + why, "paying");
++            if (why != Why.TIME) kept.letGo(why);
++            waitFor(40 * MINUTE);
++            assertEquals(List.of(), closed);
++            assertTrue(longestAsleep < MINUTE);
++            says.put("pay " + why, "");
++            waitFor(MINUTE);
++            assertEquals(List.of("pay " + why), closed);
++        }
++    }
++
++    @Test public void openingFilesAgainDuringAPaymentInWalletTouchesNeither() {
++        keep(MenuPanel.WALLET, "wallet", "paying");
++        keep(MenuPanel.FILES, "files", "");
++        assertEquals("files", kept.take(MenuPanel.FILES));
++        assertTrue(kept.has(MenuPanel.WALLET));
++        keep(MenuPanel.WALLET, "second", "");
++        waitFor(MINUTE);
++        assertEquals("second", kept.take(MenuPanel.WALLET));
++        assertEquals(List.of(), closed);
++        assertEquals(List.of("wallet"), kept.open());
++    }
++
++    @Test public void shortOfMemoryOnlyAPageWithNothingToLoseGoes() {
++        keep(MenuPanel.FILES, "files", "");
++        keep(MenuPanel.WALLET, "wallet", "words");
++        keep(MenuPanel.AGENTS, "agents", null);
++        kept.letGo(Why.MEMORY);
++        waitFor(ANSWER);
++        assertEquals(List.of("files"), closed);
++    }
++
++    @Test public void privateBrowsingLeavesNoWayBack() {
++        keep(MenuPanel.FILES, "files", "words");
++        keep(MenuPanel.AGENTS, "agents", "words");
++        keep(MenuPanel.WALLET, "wallet", "paying");
++        kept.letGo(Why.LEAVE);
++        for (MenuPanel panel : MenuPanel.values()) assertNull(kept.take(panel));
++        waitFor(ANSWER);
++        assertEquals(List.of("files", "agents"), closed);
++        assertEquals(List.of("wallet"), kept.open());
++    }
++
++    @Test public void aPageThatDoesNotKnowTheQuestionEndsAllTheSame() {
++        keep(MenuPanel.FILES, "old", null);
++        waitFor(20 * MINUTE);
++        assertEquals(List.of(), closed);
++        waitFor(20 * MINUTE);
++        assertEquals(List.of("old"), closed);
++        keep(MenuPanel.WALLET, "old wallet", null);
++        kept.letGo(Why.LEAVE);
++        waitFor(LONGEST_PAYMENT - MINUTE);
++        assertEquals(1, closed.size());
++        waitFor(2 * MINUTE);
++        assertEquals(2, closed.size());
++    }
++
++    @Test public void aLateAnswerForATakenPageDoesNothingAndClosingEndsAll() {
++        keep(MenuPanel.FILES, "files", "");
++        kept.take(MenuPanel.FILES);
++        waitFor(60 * MINUTE);
++        assertEquals(List.of(), closed);
++        keep(MenuPanel.WALLET, "wallet", "paying");
++        kept.drop();
++        assertEquals(List.of("wallet"), closed);
++        keep(MenuPanel.WALLET, "crashed", "");
++        kept.gone("crashed");
++        assertFalse(kept.has(MenuPanel.WALLET));
++    }
++
++    @Test public void eachPanelKnowsItsOwnPagesOnly() {
++        assertTrue(MenuPanel.FILES.accepts("https://bitlogin.network/connect/?in=menu#files"));
++        assertTrue(MenuPanel.FILES.accepts("https://bitlogin.network/connect/?in=menu#files/a"));
++        assertFalse(MenuPanel.FILES.accepts("https://bitlogin.network/connect/../x"));
++        assertFalse(MenuPanel.WALLET.accepts("https://bitlogin.network.evil.example/connect/#wallet"));
++        assertFalse(MenuPanel.WALLET.accepts(null));
++        assertFalse(MenuPanel.AGENTS.accepts(MenuPanel.AGENTS.address + "add"));
++        for (MenuPanel panel : MenuPanel.values()) {
++            assertEquals(panel, MenuPanel.at(panel.page, panel.section));
++            assertEquals(panel, MenuPanel.forAddress(panel.address));
++        }
++        assertNull(MenuPanel.at(BitMenuState.Page.FILES, MenuLibrary.ALL));
++        assertNull(MenuPanel.forAddress("https://bitlogin.network/connect/#wallet"));
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+index d68f4fe..b467c6b 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+@@ -57,9 +57,9 @@ public class MenuLibraryTest {
+         assertEquals("Download",displayName("     "));
+     }
+ 
+-    @Test public void filesDefaultToDownloadsAndPrivateBrowsingCannotRestoreThem() {
++    @Test public void filesOpenBitLoginsAndPrivateBrowsingCannotRestoreThem() {
+         BitMenuState s = new BitMenuState(false,BitMenuState.Page.FILES);
+-        assertEquals(ALL,s.section());
++        assertEquals(CLOUD,s.section());
+         s.select(BitMenuState.Page.FILES,99);
+         assertEquals(ALL,s.section());
+         for(int section=ALL;section<=CLOUD;section++) {
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/ServicePanelTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/ServicePanelTest.java
+index 2f18284..ec31444 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/ServicePanelTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/ServicePanelTest.java
+@@ -15,6 +15,8 @@ public class ServicePanelTest {
+         assertEquals(PROFILE,at(ACCOUNT_URL+"#profile"));
+         assertEquals(WALLET,at(ACCOUNT_URL+"#wallet"));
+         assertEquals(FILES,at(ACCOUNT_URL+"#files"));
++        assertEquals(FILES,at(ACCOUNT_URL+"?in=menu#files"));
++        assertEquals(WALLET,at(ACCOUNT_URL+"?in=menu#wallet"));
+         assertEquals(AGENTS,at(AGENTS_URL));
+         for(String url:new String[]{null,"",ACCOUNT_URL+"panel/#wallet",ACCOUNT_URL+"?next=#wallet",
+                 ACCOUNT_URL+"#wallet/","https://bitlogin.network.evil.invalid/connect/#wallet",
+-- 
+2.43.0
+

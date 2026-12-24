@@ -1,0 +1,605 @@
+From 8a1db912028bd01379ea4df4b1813f82dfe56dbf Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:51:42 -0500
+Subject: [PATCH 168/173] BitBrowser: the line under the dock sets distance and
+ size
+
+While it is held, the stick forward and back moves all windows farther and
+nearer, right and left makes them larger and smaller, with their bars, the
+keyboard and the menu. 1.2 to 8 m, 0.2 to 2.8 times the usual size, and never
+so large that the menu comes to the eyes or the side windows go behind them.
+Kept until the next start; Put back brings the usual layout. A plain start has
+the usual one. Until the line is used, everything is drawn as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 31 ++++++-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  2 +-
+ .../igalia/wolvic/ui/widgets/TrayWidget.java  | 24 +++++-
+ .../igalia/wolvic/utils/WindowsTogether.java  | 67 ++++++++++++++++
+ app/src/main/cpp/BrowserWorld.cpp             | 58 +++++++++++++-
+ app/src/main/cpp/BrowserWorld.h               |  1 +
+ app/src/main/cpp/RoomLayout.h                 | 80 ++++++++++++++++++-
+ app/src/main/cpp/VRBrowser.cpp                | 14 ++++
+ app/src/main/cpp/VRBrowser.h                  |  1 +
+ app/src/main/res/values/bb_window.xml         |  1 +
+ app/src/openxr/cpp/OpenXRLayers.cpp           |  5 ++
+ .../wolvic/utils/WindowsTogetherTest.java     | 39 +++++++++
+ 12 files changed, 315 insertions(+), 8 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/WindowsTogether.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/WindowsTogetherTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index d9b82f1..228a818 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -387,6 +387,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mPoorPerformanceAllowList = new HashSet<>();
+ 
+         setLockMode(mSettings.isHeadLockEnabled() ? WidgetManagerDelegate.HEAD_LOCK : WidgetManagerDelegate.NO_LOCK);
++        giveWindowsTogether(true);
+         if (mSettings.getPointerMode() == WidgetManagerDelegate.TRACKED_EYE)
+             checkEyeTrackingPermissions(aPermissionGranted -> setPointerMode(aPermissionGranted ? WidgetManagerDelegate.TRACKED_EYE : WidgetManagerDelegate.TRACKED_POINTER));
+         else
+@@ -1053,6 +1054,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             setLockMode(isHeadLockEnabled ? WidgetManagerDelegate.HEAD_LOCK : WidgetManagerDelegate.NO_LOCK);
+             if (!isHeadLockEnabled)
+                 recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
++        } else if (Objects.equals(key, getString(R.string.settings_key_window_distance))) {
++            giveWindowsTogether(false);
+         } else if (Objects.equals(key, getString(R.string.settings_key_tabs_location))) {
+             // remove the previous widget
+             if (mTabsBar != null) {
+@@ -3085,12 +3088,37 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     public void dockPutBack() { if (dockActs()) resetRoomPlaces(); }
+ 
+-    /** The first layout again, in front of where the wearer looks now. */
++    /** The first layout again, in front of where the wearer looks now: the room's, or the usual one. */
+     public void resetRoomPlaces() {
++        if (!com.igalia.wolvic.utils.BitBrowserRoomLayout.isOn(this)) {
++            com.igalia.wolvic.utils.WindowsTogether.forget(this);
++            giveWindowsTogether(true);
++            recenterUIYaw(WidgetManagerDelegate.YAW_TARGET_ALL);
++            if (mTray != null) mTray.updateRoomButtons();
++            return;
++        }
+         com.igalia.wolvic.utils.BitBrowserRoomLayout.forget(this);
+         giveRoomPlaces();
+     }
+ 
++    // BitBrowser (wolvic 0165): all windows nearer, farther, larger or smaller, by the line under the
++    // dock. Not all: only the usual distance changed, the rest stays as it is.
++    private void giveWindowsTogether(boolean all) {
++        final float usual = Math.abs(WidgetPlacement.getWindowWorldZ(this));
++        final float[] now = com.igalia.wolvic.utils.WindowsTogether.get(this);
++        queueRunnable(() -> setWindowsTogetherNative(usual, now[0], all ? now[1] : 0f));
++    }
++
++    // The line was let go after the stick moved them.
++    @Keep
++    @SuppressWarnings("unused")
++    void onWindowsTogether(float aFarther, float aSize) {
++        runOnUiThread(() -> {
++            com.igalia.wolvic.utils.WindowsTogether.keep(this, aFarther, aSize);
++            if (mTray != null) mTray.updateRoomButtons();
++        });
++    }
++
+     // The wearer let go of a window's bar or corner.
+     @Keep
+     @SuppressWarnings("unused")
+@@ -3451,6 +3479,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native boolean supportsRoomWindowNative();
+     private native void setRoomLayoutNative(boolean aOn, int aFront, int aLeft, int aRight, float aFrontDrop, float aLeftDrop, float aRightDrop);
+     private native void setRoomPlacesNative(float[] aPlaces);
++    private native void setWindowsTogetherNative(float aUsual, float aFarther, float aSize);
+     private native void setLockEnabledNative(@LockMode int aLockMode);
+     private native void recenterUIYawNative(@YawTarget int aTarget);
+     private native void setUIYawNative(float aRadians);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 58087db..c9e5a03 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1599,7 +1599,7 @@ final class BitMenuView extends LinearLayout {
+                     item(bb_grid,"Room layout",room?"On · hold the bar: stick moves and sizes"
+                             :com.igalia.wolvic.utils.BitBrowserRoomLayout.stopped()?"Off · BitBrowser stopped while it was on"
+                             :"Off · windows that fit your room",()->host.runAction(activity::toggleRoomLayout));
+-                    if(room) item(bb_reload,"Put windows back","In front of you, side by side",
++                    if(room||com.igalia.wolvic.utils.WindowsTogether.moved(activity)) item(bb_reload,"Put windows back","In front of you, side by side",
+                             ()->host.runAction(activity::resetRoomPlaces));
+                 }
+                 break;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+index 037c926..db25434 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+@@ -54,6 +54,7 @@ import com.igalia.wolvic.ui.widgets.settings.SettingsView;
+ import com.igalia.wolvic.ui.widgets.settings.SettingsWidget;
+ import com.igalia.wolvic.utils.BitBrowserAgents;
+ import com.igalia.wolvic.utils.BitBrowserRoomLayout;
++import com.igalia.wolvic.utils.WindowsTogether;
+ import com.igalia.wolvic.utils.ConnectivityReceiver;
+ import com.igalia.wolvic.utils.DeviceType;
+ import com.igalia.wolvic.utils.LocaleUtils;
+@@ -78,6 +79,7 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     private static final int HEADSET_NOTIFICATION_ID = 7;
+     private static final int TIME_NOTIFICATION_ID = 8;
+     private static final int WEB_APP_ADDED_NOTIFICATION_ID = 9;
++    private static final int LINE_NOTIFICATION_ID = 10;
+ 
+     private WindowViewModel mViewModel;
+     private TrayViewModel mTrayViewModel;
+@@ -159,6 +161,23 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mBinding.dockRoom.setOnClickListener(v -> pressRoom(VRBrowserActivity::dockRoomLayout));
+         mBinding.dockPutBack.setOnClickListener(v -> pressRoom(VRBrowserActivity::dockPutBack));
+         mBinding.grip.setOnTouchListener(new NavigationBarWidget.MoveTouchListener(mWidgetManager));
++        mBinding.grip.setOnHoverListener((view, motionEvent) -> {
++            if (motionEvent.getAction() == MotionEvent.ACTION_HOVER_ENTER) {
++                // In the room each window has a bar of its own, and this line only turns them.
++                if (!view.isEnabled() || BitBrowserRoomLayout.isOn(getContext())) return false;
++                NotificationManager.Notification notification = new NotificationManager.Builder(TrayWidget.this)
++                        .withView(mBinding.grip)
++                        .withDensity(R.dimen.tray_tooltip_density)
++                        .withLayout(R.layout.tooltip)
++                        .withString(getContext().getString(R.string.bb_window_line_hint))
++                        .withAutoHide(false)
++                        .withPosition(NotificationManager.Notification.RIGHT).build();
++                NotificationManager.show(LINE_NOTIFICATION_ID, notification);
++            } else if (motionEvent.getAction() == MotionEvent.ACTION_HOVER_EXIT) {
++                NotificationManager.hide(LINE_NOTIFICATION_ID);
++            }
++            return false;
++        });
+         updateDock(null);
+         updateRoomButtons();
+         updateBatteryText();
+@@ -301,10 +320,11 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mBinding.dockRoom.setSelected(on);
+         mBinding.dockRoom.setContentDescription(getContext().getString(
+                 on ? R.string.bb_window_room_on : R.string.bb_window_room_off));
+-        mBinding.dockPutBack.setVisibility(on ? VISIBLE : GONE);
++        boolean back = on || WindowsTogether.moved(getContext());
++        mBinding.dockPutBack.setVisibility(back ? VISIBLE : GONE);
+         mBinding.dockPutBack.setContentDescription(getContext().getString(R.string.bb_window_put_back_about));
+         int normal = WidgetPlacement.dpDimension(getContext(), R.dimen.tray_width);
+-        int width = shown ? WidgetPlacement.dpDimension(getContext(), R.dimen.tray_width_room) : normal;
++        int width = shown || back ? WidgetPlacement.dpDimension(getContext(), R.dimen.tray_width_room) : normal;
+         View root = mBinding.getRoot();
+         ViewGroup.LayoutParams params = root.getLayoutParams();
+         params.width = WidgetPlacement.convertDpToPixel(getContext(), width);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/WindowsTogether.java b/app/src/common/shared/com/igalia/wolvic/utils/WindowsTogether.java
+new file mode 100644
+index 0000000..d768686
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/WindowsTogether.java
+@@ -0,0 +1,67 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.content.SharedPreferences;
++import android.preference.PreferenceManager;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser (wolvic 0165): how much farther away than usual, in metres, and how many times the usual
++ * size all windows are, set with the stick while the line under the dock is held. On the headset only.
++ * RoomLayout.h does the sums and has the limits.
++ */
++public final class WindowsTogether {
++    static final String PREF = "bitbrowser_windows_together";
++
++    private WindowsTogether() {}
++
++    /** Farther by, and size. A plain start has the usual layout; what was kept stays kept. */
++    @NonNull
++    public static float[] get(@NonNull Context context) {
++        if (!sChosen && StartGuard.isPlain()) return usual();
++        return parse(prefs(context).getString(PREF, null));
++    }
++
++    /** Something to put back. */
++    public static boolean moved(@NonNull Context context) {
++        float[] now = get(context);
++        return now[0] != 0f || now[1] != 1f;
++    }
++
++    // Set in this start: then it counts, even in a plain one.
++    private static boolean sChosen;
++
++    public static void keep(@NonNull Context context, float farther, float size) {
++        sChosen = true;
++        prefs(context).edit().putString(PREF, farther + "," + size).apply();
++    }
++
++    public static void forget(@NonNull Context context) {
++        prefs(context).edit().remove(PREF).apply();
++    }
++
++    @NonNull
++    static float[] parse(@Nullable String text) {
++        if (text == null) return usual();
++        String[] parts = text.split(",", -1);
++        if (parts.length != 2) return usual();
++        try {
++            float farther = Float.parseFloat(parts[0]), size = Float.parseFloat(parts[1]);
++            // Not a number fails both.
++            return Math.abs(farther) <= 8f && size >= 0.19f && size <= 2.81f ? new float[]{farther, size} : usual();
++        } catch (NumberFormatException e) {
++            return usual();
++        }
++    }
++
++    private static float[] usual() {
++        return new float[]{0f, 1f};
++    }
++
++    private static SharedPreferences prefs(Context context) {
++        return PreferenceManager.getDefaultSharedPreferences(context);
++    }
++}
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 4f78e31..5eb7b60 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -256,6 +256,12 @@ struct BrowserWorld::State {
+   vrb::Matrix roomFromWorld = vrb::Matrix::Identity();
+   vrb::Matrix roomRoot = vrb::Matrix::Identity();
+   double roomLast = 0.0;
++  // BitBrowser (wolvic 0165): how far away and how large all windows are in the usual layout.
++  room::Together together;
++  bool togetherMoved = false;
++  double togetherLast = 0.0;
++  vrb::Matrix TogetherTransform() const;
++  void LineStick(Controller& aController);
+   bool RoomUpdate();
+   RoomSlot* RoomSlotOf(int32_t aHandle);
+   float RoomWidth(const RoomSlot& aSlot) const;
+@@ -625,7 +631,8 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+         controller.pointer->SetTransform(reorient.AfineInverse().PostMultiply(translation).PostMultiply(localRotation));
+ 
+         const float scale = (hitPoint - device->GetHeadTransform().MultiplyPosition(vrb::Vector(0.0f, 0.0f, 0.0f))).Magnitude();
+-        controller.pointer->SetScale(scale + kPointerSize - controller.selectFactor * kPointerSize);
++        const float larger = roomActive ? 1.0f : together.size();  // the scene's own size, taken out again
++        controller.pointer->SetScale((scale + kPointerSize - controller.selectFactor * kPointerSize) / larger);
+         if (controller.selectFactor >= device->GetSelectThreshold(controller.index))
+           controller.pointer->SetPointerColor(kPointerColorSelected);
+         else
+@@ -675,6 +682,12 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+       controller.handActionButtonTransform->SetTransform(iconMatrix);
+     }
+ 
++    // BitBrowser (wolvic 0165): while the line under the dock is held, the stick is the windows'.
++    if (lockMode == LockMode::CONTROLLER) {
++      if (controller.focused && !roomActive) LineStick(controller);
++      controller.scrollDeltaX = controller.scrollDeltaY = 0.0f;
++    }
++
+     // BitBrowser (wolvic 0148): a window's bar or corner, where no widget is.
+     if (roomActive && RoomInput(controller, start, direction, pressed, wasPressed,
+                                 !hitWidget && !movingWidget && !isResizing && controller.hasAim, aRelayoutWidgets)) {
+@@ -1605,6 +1618,11 @@ BrowserWorld::SetLockMode(LockMode lockMode) {
+   ASSERT_ON_RENDER_THREAD();
+   if (m.lockMode == lockMode)
+       return;
++  if (m.lockMode == LockMode::CONTROLLER && std::exchange(m.togetherMoved, false)) {
++    m.together.settle();
++    VRB_LOG("BitBrowser windows: %.2f m away, %.2f times the usual size", m.together.away(), m.together.size());
++    VRBrowser::OnWindowsTogether(m.together.more(), m.together.size());
++  }
+   m.lockMode = lockMode;
+ }
+ 
+@@ -2075,6 +2093,25 @@ BrowserWorld::State::RoomTransform(const room::Place& aPlace) const {
+       .PostMultiply(vrb::Matrix::Identity().Scale(size));
+ }
+ 
++vrb::Matrix
++BrowserWorld::State::TogetherTransform() const {
++  const float size = together.size();
++  const room::V3 origin = together.at({});
++  return vrb::Matrix::Translation(vrb::Vector(origin.x, origin.y, origin.z))
++      .PostMultiply(vrb::Matrix::Identity().Scale(vrb::Vector(size, size, size)));
++}
++
++void
++BrowserWorld::State::LineStick(Controller& aController) {
++  const double now = context->GetTimestamp();
++  const float seconds = std::clamp(float(now - togetherLast), 0.0f, 0.1f);
++  togetherLast = now;
++  // Left is positive there.
++  if (!together.move(aController.scrollDeltaY * seconds, -aController.scrollDeltaX * seconds)) return;
++  room::gUsed = true;
++  togetherMoved = true;
++}
++
+ // Each round before the controllers. True: the windows have to be laid out again.
+ bool
+ BrowserWorld::State::RoomUpdate() {
+@@ -2267,6 +2304,16 @@ BrowserWorld::SetRoomLayout(const bool aOn, const int32_t (&aWindows)[3], const
+   m.reorientRequested = true;
+ }
+ 
++void
++BrowserWorld::SetWindowsTogether(const float aUsual, const float aMore, const float aSize) {
++  ASSERT_ON_RENDER_THREAD();
++  m.together.setUsual(aUsual);
++  if (aSize <= 0.0f) return;  // only the setting changed
++  m.togetherMoved = false;
++  m.together.set(aMore, aSize);
++  if (!m.together.usual()) room::gUsed = true;
++}
++
+ void
+ BrowserWorld::SetRoomPlaces(const float* aNumbers, const int aCount) {
+   ASSERT_ON_RENDER_THREAD();
+@@ -2463,7 +2510,9 @@ BrowserWorld::TickWorld() {
+     return;
+ 
+   m.rootOpaque->SetTransform(m.device->GetReorientTransform());
+-  m.rootTransparent->SetTransform(m.device->GetReorientTransform().PostMultiply(m.widgetsYaw));
++  m.rootTransparent->SetTransform(m.together.usual() || m.roomActive
++      ? m.device->GetReorientTransform().PostMultiply(m.widgetsYaw)
++      : m.device->GetReorientTransform().PostMultiply(m.widgetsYaw).PostMultiply(m.TogetherTransform()));
+   if (m.rootEnvironment) {
+     m.rootEnvironment->SetTransform(m.device->GetReorientTransform());
+   }
+@@ -3069,6 +3118,11 @@ JNI_METHOD(void, setRoomLayoutNative)
+   crow::BrowserWorld::Instance().SetRoomLayout(aOn, {aFront, aLeft, aRight}, {aFrontDrop, aLeftDrop, aRightDrop});
+ }
+ 
++JNI_METHOD(void, setWindowsTogetherNative)
++(JNIEnv*, jobject, jfloat aUsual, jfloat aMore, jfloat aSize) {
++  crow::BrowserWorld::Instance().SetWindowsTogether(aUsual, aMore, aSize);
++}
++
+ JNI_METHOD(void, setRoomPlacesNative)
+ (JNIEnv* aEnv, jobject, jfloatArray aNumbers) {
+   float numbers[crow::room::kSlots * 7] = {};
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index d5d922e..f3253ed 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -79,6 +79,7 @@ public:
+   // BitBrowser (wolvic 0148): RoomLayout.h. The windows in front, left and right (0 for none), and how
+   // far below each its bar is; then the places kept from before, 7 numbers for each.
+   void SetRoomLayout(const bool aOn, const int32_t (&aWindows)[3], const float (&aDrops)[3]);
++  void SetWindowsTogether(const float aUsual, const float aMore, const float aSize);
+   void SetRoomPlaces(const float* aNumbers, const int aCount);
+   enum class YawTarget { ALL, WIDGETS };
+   void RecenterUIYaw(const YawTarget aTarget);
+diff --git a/app/src/main/cpp/RoomLayout.h b/app/src/main/cpp/RoomLayout.h
+index d095029..cfe09bd 100644
+--- a/app/src/main/cpp/RoomLayout.h
++++ b/app/src/main/cpp/RoomLayout.h
+@@ -33,8 +33,8 @@ struct Place {
+   bool set = false;
+ };
+ 
+-// Whether Room layout was on at any time since BitBrowser started. Until then none of its own code
+-// runs and everything is drawn as before. Render thread only.
++// Whether Room layout was on, or the windows moved by the line under the dock, at any time since
++// BitBrowser started. Until then none of this runs and everything is drawn as before. Render thread only.
+ inline bool gUsed = false;
+ 
+ constexpr int kSlots = 3;             // front, left, right
+@@ -176,6 +176,82 @@ private:
+   bool mEase = false;
+ };
+ 
++// BitBrowser (wolvic 0165): in the usual layout all windows stand on one curve. The line under the
++// dock, held, sets with the stick how far away they are and how large, together with their bars, the
++// keyboard and the menu. Metres from the eyes to the front window; size is times the usual one.
++constexpr float kEyes = 1.6f;       // where the layout has the eyes: OpenXRHelpers.h, kAverageHeight
++constexpr float kNear = 1.2f;       // near enough to look at a letter
++constexpr float kFar = 8.0f;        // a cinema's screen
++constexpr float kSmallest = 0.2f;
++constexpr float kLargest = 2.8f;
++constexpr float kMenuStands = 2.0f; // the menu, in front of the windows, from the eyes (dimen settings_world_z)
++constexpr float kMenuNearest = 0.5f;
++constexpr float kInside = 1.4f;     // so near, at the usual size, the wearer isn't between the side windows yet
++
++class Together {
++public:
++  // How large they may be at this distance: the menu and the keyboard, which stand before the
++  // windows, stay before the eyes, and the side windows ahead.
++  static float MostAt(float away, float usual) {
++    const float menu = usual > kMenuStands ? (away - kMenuNearest) / (usual - kMenuStands) : kLargest;
++    const float sides = usual > kInside ? away / (usual - kInside) : kLargest;
++    return std::clamp(std::min(menu, sides), kSmallest, kLargest);
++  }
++
++  bool usual() const { return mMore == 0.0f && mSize == 1.0f; }
++  float more() const { return mMore; }  // than the usual distance, which has a setting of its own
++  float size() const { return usual() ? 1.0f : std::min(mSize, MostAt(away(), mUsual)); }
++  float away() const { return usual() ? mUsual : std::clamp(mUsual + mMore, kNear, kFar); }
++
++  void setUsual(float metres) { if (std::isfinite(metres) && metres > 0.5f && metres < 20.0f) mUsual = metres; }
++
++  // From storage or Put back. Anything that isn't a layout is the usual one.
++  void set(float more, float size) {
++    const bool sane = std::isfinite(more) && std::isfinite(size) && std::fabs(more) <= kFar &&
++                      size >= kSmallest - 0.001f && size <= kLargest + 0.001f;
++    mMore = sane ? more : 0.0f;
++    mSize = sane ? size : 1.0f;
++  }
++
++  // One round of the stick, as Hold::move has it. Nearer than their size allows they become smaller,
++  // and larger again on the way back, as long as the line is held. True: something changed.
++  bool move(float push, float grow) {
++    if (push == 0.0f && grow == 0.0f) return false;
++    const float wasAway = away(), wasSize = size();
++    if (std::fabs(grow) > std::fabs(push)) {
++      const float wanted = std::clamp(wasSize * std::exp(grow * 1.2f), kSmallest, MostAt(wasAway, mUsual));
++      if (std::fabs(wanted - wasSize) < 1e-6f) return false;
++      mSize = wanted;
++    } else {
++      const float wanted = std::clamp(wasAway * std::exp(push * 1.5f), kNear, kFar);
++      if (std::fabs(wanted - wasAway) < 1e-6f) return false;
++      mMore = wanted - mUsual;
++    }
++    return true;
++  }
++
++  // Let go: what is seen is what is kept.
++  void settle() {
++    if (usual()) return;
++    const float seen = size();
++    mMore = away() - mUsual;
++    mSize = seen;
++    if (std::fabs(mMore) < 0.05f && std::fabs(mSize - 1.0f) < 0.02f) { mMore = 0.0f; mSize = 1.0f; }
++  }
++
++  // Where a point of the usual layout goes: about the middle of the front window's distance, at the
++  // height of the eyes, so that nearer and larger don't also mean higher or lower.
++  V3 at(const V3& p) const {
++    const float g = size();
++    return {p.x * g, kEyes + (p.y - kEyes) * g, -away() + (p.z + mUsual) * g};
++  }
++
++private:
++  float mUsual = 4.2f;
++  float mMore = 0.0f;
++  float mSize = 1.0f;
++};
++
+ }  // namespace room
+ }  // namespace crow
+ 
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index fef7250..d2a1cac 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -43,6 +43,8 @@ const char* const kOnRoomWindowMovedName = "onRoomWindowMoved";
+ const char* const kOnRoomWindowMovedSignature = "(FF)V";
+ const char* const kOnRoomPlacesName = "onRoomPlaces";
+ const char* const kOnRoomPlacesSignature = "([F)V";
++const char* const kOnWindowsTogetherName = "onWindowsTogether";
++const char* const kOnWindowsTogetherSignature = "(FF)V";
+ const char* const kOnWebXRRenderStateChangeName = "onWebXRRenderStateChange";
+ const char* const kOnWebXRRenderStateChangeSignature = "(Z)V";
+ const char* const kOnWebXRCrossingName = "onWebXRCrossing";
+@@ -109,6 +111,7 @@ jmethodID sOnWebXRRenderStateChange = nullptr;
+ jmethodID sOnWebXRCrossing = nullptr;
+ jmethodID sOnRoomWindowMoved = nullptr;
+ jmethodID sOnRoomPlaces = nullptr;
++jmethodID sOnWindowsTogether = nullptr;
+ jmethodID sRenderPointerLayer = nullptr;
+ jmethodID sGetStorageAbsolutePath = nullptr;
+ jmethodID sIsOverrideEnvPathEnabled = nullptr;
+@@ -224,6 +227,7 @@ VRBrowser::ShutdownJava() {
+   sOnWebXRCrossing = nullptr;
+   sOnRoomWindowMoved = nullptr;
+   sOnRoomPlaces = nullptr;
++  sOnWindowsTogether = nullptr;
+   sRenderPointerLayer = nullptr;
+   sGetStorageAbsolutePath = nullptr;
+   sIsOverrideEnvPathEnabled = nullptr;
+@@ -361,6 +365,16 @@ void VRBrowser::OnRoomPlaces(const float* aNumbers, const int aCount) {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::OnWindowsTogether(const float aMore, const float aSize) {
++  // Looked up at its first use, as OnRoomPlaces.
++  if (!sOnWindowsTogether && sEnv && sBrowserClass) {
++    sOnWindowsTogether = FindJNIMethodID(sEnv, sBrowserClass, kOnWindowsTogetherName, kOnWindowsTogetherSignature);
++  }
++  if (!ValidateMethodID(sEnv, sActivity, sOnWindowsTogether, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sOnWindowsTogether, aMore, aSize);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void VRBrowser::OnRoomWindowMoved(const float aYaw, const float aPitch) {
+   if (!ValidateMethodID(sEnv, sActivity, sOnRoomWindowMoved, __FUNCTION__)) { return; }
+   sEnv->CallVoidMethod(sActivity, sOnRoomWindowMoved, (jfloat) aYaw, (jfloat) aPitch);
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index 9e51cdb..32597e3 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -38,6 +38,7 @@ void OnWebXRCrossing(const bool aOldWorldLive);
+ void OnRoomWindowMoved(const float aYaw, const float aPitch);
+ // BitBrowser (wolvic 0148): where the wearer left the windows, 7 numbers for each of the three.
+ void OnRoomPlaces(const float* aNumbers, const int aCount);
++void OnWindowsTogether(const float aMore, const float aSize);
+ void RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback);
+ std::string GetStorageAbsolutePath(const std::string& aRelativePath);
+ bool isOverrideEnvPathEnabled();
+diff --git a/app/src/main/res/values/bb_window.xml b/app/src/main/res/values/bb_window.xml
+index f2f41fe..1ab0329 100644
+--- a/app/src/main/res/values/bb_window.xml
++++ b/app/src/main/res/values/bb_window.xml
+@@ -31,6 +31,7 @@
+     <string name="bb_window_room_on">Windows are in your room. Press to make them large</string>
+     <string name="bb_window_put_back">Put back</string>
+     <string name="bb_window_put_back_about">Put all windows back to their first places, in front of you</string>
++    <string name="bb_window_line_hint">Hold and use the stick: distance and size</string>
+     <string name="bb_window_menu">Menu</string>
+     <string name="bb_window_private">Private</string>
+     <string name="bb_window_all">All tabs</string>
+diff --git a/app/src/openxr/cpp/OpenXRLayers.cpp b/app/src/openxr/cpp/OpenXRLayers.cpp
+index c0347b6..18e9254 100644
+--- a/app/src/openxr/cpp/OpenXRLayers.cpp
++++ b/app/src/openxr/cpp/OpenXRLayers.cpp
+@@ -107,6 +107,11 @@ OpenXRLayerCylinder::Update(XrSpace aSpace, const XrPosef &aReorientPose, XrSwap
+     xrLayers[i].pose.orientation = MatrixToXrPose(layer->GetRotation()).orientation;
+ 
+     xrLayers[i].radius = layer->GetRadius();
++    // BitBrowser (wolvic 0165): all windows larger or smaller, and so the curve they stand on.
++    if (room::gUsed) {
++      const float curve = layer->GetModelTransform(eye).MultiplyDirection(vrb::Vector(1.0f, 0.0f, 0.0f)).Magnitude();
++      if (curve > 0.0001f && fabsf(curve - layer->GetRadius()) > 0.001f * curve) xrLayers[i].radius = curve;
++    }
+     // See Cylinder.cpp: texScaleX = M_PI / theta;
+     xrLayers[i].centralAngle = (float) M_PI / layer->GetUVTransform(eye).GetScale().x();
+     xrLayers[i].aspectRatio = (float) layer->GetWidth() / layer->GetHeight();
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/WindowsTogetherTest.java b/app/src/test/java/com/igalia/wolvic/utils/WindowsTogetherTest.java
+new file mode 100644
+index 0000000..bd9a162
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/WindowsTogetherTest.java
+@@ -0,0 +1,39 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertArrayEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import android.content.Context;
++
++import androidx.test.core.app.ApplicationProvider;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(application = android.app.Application.class)
++public class WindowsTogetherTest {
++    private static final float[] USUAL = {0f, 1f};
++    private final Context context = ApplicationProvider.getApplicationContext();
++
++    @Test public void keptUntilPutBack() {
++        assertArrayEquals(USUAL, WindowsTogether.get(context), 0f);
++        assertFalse(WindowsTogether.moved(context));
++        WindowsTogether.keep(context, -1.25f, 0.6f);
++        assertArrayEquals(new float[]{-1.25f, 0.6f}, WindowsTogether.get(context), 0f);
++        assertTrue(WindowsTogether.moved(context));
++        WindowsTogether.forget(context);
++        assertArrayEquals(USUAL, WindowsTogether.get(context), 0f);
++        assertFalse(WindowsTogether.moved(context));
++    }
++
++    @Test public void aDamagedNoteIsTheUsualLayout() {
++        for (String text : new String[]{null, "", "1", "1,2,3", "a,b", "NaN,1", "1,NaN", "0,0", "9,1", "0,3", "0,-1"}) {
++            assertArrayEquals(text, USUAL, WindowsTogether.parse(text), 0f);
++        }
++    }
++}
+-- 
+2.43.0
+

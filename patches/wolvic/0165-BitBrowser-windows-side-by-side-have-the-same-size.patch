@@ -1,0 +1,106 @@
+From 06d9cf5474b676e4fb60705c2f90d44e62b36dd2 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:40:00 -0500
+Subject: [PATCH 165/173] BitBrowser: windows side by side have the same size
+
+The owner, 2026-12-23, with two windows open: "why are these tabs not the sam
+sizes?" Every window keeps its own size, and a new one opened in the default
+size, whatever stood beside it.
+
+A new window now takes the size of the one in use. If windows differ, the menu
+has "Same size", which makes every window as big as the one in use. Nothing
+changes a window's size by itself.
+
+Tested on a computer only in part; not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  3 ++
+ .../wolvic/ui/widgets/WindowWidget.java       | 10 +++++++
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 28 +++++++++++++++++++
+ 3 files changed, 41 insertions(+)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index be3e08e..dbb8bb9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1490,6 +1490,9 @@ final class BitMenuView extends LinearLayout {
+         if (windows.canOpenNewWindow()) {
+             item(bb_screen,"New window","Open another browser window",()->host.runAction(windows::onAddWindowClicked));
+         }
++        if (windows.canMatchSizes()) {
++            item(bb_screen,"Same size","Make every window as big as this one",()->host.runAction(windows::matchSizes));
++        }
+         item(bb_tabs,"Manage tabs","All open tabs",()->host.runAction(host.tabs));
+         if (!privateMode) {
+             Session here=windows.getFocusedWindow()!=null?windows.getFocusedWindow().getSession():null;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 0f9cec0..f6eba97 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -788,6 +788,16 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+         handleResizeEvent(targetSize.first, targetSize.second);
+     }
+ 
++    /** BitBrowser: as wide and as high as {@code other}. The caller shows it. */
++    void takeSizeOf(@NonNull WindowWidget other) {
++        WidgetPlacement size = other.getPlacement();
++        mWidgetPlacement.width = size.width;
++        mWidgetPlacement.height = size.height;
++        mWidgetPlacement.worldWidth = size.worldWidth;
++        mViewModel.setWidth(size.width);
++        mViewModel.setHeight(size.height);
++    }
++
+     public float getCurrentScale() {
+         // This method walks back the calculations in getSizeForScale().
+         Pair<Float, Float> minWorldSize = getMinWorldSize();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 6ada9b6..a5020ab 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -318,6 +318,10 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+         WindowWidget newWindow = createWindow(null);
+         WindowWidget focusedWindow = getFocusedWindow();
++        // BitBrowser: the same size as the window it opens beside, not the default.
++        if (frontWindow != null) {
++            newWindow.takeSizeOf(focusedWindow != null ? focusedWindow : frontWindow);
++        }
+ 
+         if (frontWindow == null) {
+             // First window
+@@ -1387,6 +1391,30 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         }
+     }
+ 
++    /** BitBrowser: windows that stand side by side in different sizes. */
++    public boolean canMatchSizes() {
++        if (mFocusedWindow == null || mFullscreenWindow != null || mFocusedWindow.isResizing()) return false;
++        WidgetPlacement size = mFocusedWindow.getPlacement();
++        for (WindowWidget window : getCurrentWindows()) {
++            WidgetPlacement other = window.getPlacement();
++            if (other.width != size.width || other.height != size.height || other.worldWidth != size.worldWidth) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /** Every window takes the size of the one in use. */
++    public void matchSizes() {
++        if (!canMatchSizes()) return;
++        for (WindowWidget window : getCurrentWindows()) {
++            if (window != mFocusedWindow) window.takeSizeOf(mFocusedWindow);
++        }
++        updateCurvedMode(true);
++        updateViews();
++        mWidgetManager.updateVisibleWidgets();
++    }
++
+     @Override
+     public void onAddWindowClicked() {
+         WindowWidget window = addWindow();
+-- 
+2.43.0
+

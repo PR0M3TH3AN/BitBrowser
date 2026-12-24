@@ -1,0 +1,568 @@
+From 71ee3a060adf30ad7a741678056acec094b3eb09 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:58:15 -0500
+Subject: [PATCH 172/173] BitBrowser: a whole folder at once, and how many
+ files are chosen
+
+Where a page takes several files, the list has "Whole folder": the headset's
+picker for the folder, then its files in our list, by name, all ticked, so
+that they are seen and counted before Choose. Their paths don't go to the
+page; that needs the engine.
+
+Two picked files with the same name no longer overwrite each other. A file
+that can't be read is said and unticked.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  59 ++++++++--
+ .../wolvic/ui/adapters/FileGallery.java       |  61 ++++++++--
+ .../wolvic/ui/adapters/FileUploadAdapter.java |   4 +
+ .../wolvic/ui/adapters/FolderFiles.java       | 108 ++++++++++++++++++
+ .../ui/widgets/prompts/FilePromptWidget.java  |  64 ++++++++++-
+ .../wolvic/ui/adapters/FileGalleryTest.java   |  91 ++++++++++++++-
+ 6 files changed, 366 insertions(+), 21 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/adapters/FolderFiles.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 798c640..99de4ef 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -954,6 +954,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Override
+     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
+         super.onActivityResult(requestCode, resultCode, data);
++        if (requestCode == FOLDER_PICKER_REQUEST && mFolderDone != null) {
++            java.util.function.Consumer<android.net.Uri> folder = mFolderDone;
++            mFolderDone = null;
++            folder.accept(resultCode == RESULT_OK && data != null ? data.getData() : null);
++            return;
++        }
+         if (requestCode != SYSTEM_PICKER_REQUEST || mSystemPickerDone == null) {
+             return;
+         }
+@@ -974,11 +980,29 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             done.accept(new android.net.Uri[0]);
+             return;
+         }
+-        new Thread(() -> {
++        copyPicked(chosen, () -> false, copies -> {
+             java.util.List<android.net.Uri> files = new java.util.ArrayList<>();
+-            java.io.File dir = new java.io.File(getCacheDir(), "picked/" + System.currentTimeMillis());
+-            dir.mkdirs();
+-            for (android.net.Uri uri : chosen) {
++            for (android.net.Uri copy : copies) if (copy != null) files.add(copy);
++            done.accept(files.toArray(new android.net.Uri[0]));
++        });
++    }
++
++    /**
++     * BitBrowser: files of other apps, copied into the browser's cache in the order given; null for
++     * one that couldn't be. A file that is ours already stays where it is. Answers on the main thread.
++     */
++    public void copyPicked(@NonNull java.util.List<android.net.Uri> aChosen,
++                           @NonNull java.util.function.BooleanSupplier aStop,
++                           @NonNull java.util.function.Consumer<android.net.Uri[]> aDone) {
++        new Thread(() -> {
++            java.io.File all = new java.io.File(getCacheDir(), "picked/" + System.currentTimeMillis());
++            android.net.Uri[] copies = new android.net.Uri[aChosen.size()];
++            for (int i = 0; i < copies.length && !aStop.getAsBoolean(); i++) {
++                android.net.Uri uri = aChosen.get(i);
++                if (android.content.ContentResolver.SCHEME_FILE.equals(uri.getScheme())) {
++                    copies[i] = uri;
++                    continue;
++                }
+                 String name = "file";
+                 try (android.database.Cursor c = getContentResolver().query(uri,
+                         new String[]{android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+@@ -987,6 +1011,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                     }
+                 } catch (Exception ignored) {
+                 }
++                // Each in a folder of its own: two may have the same name.
++                java.io.File dir = new java.io.File(all, Integer.toString(i));
++                dir.mkdirs();
+                 java.io.File out = new java.io.File(dir, name);
+                 try (java.io.InputStream in = getContentResolver().openInputStream(uri);
+                      java.io.OutputStream o = new java.io.FileOutputStream(out)) {
+@@ -998,15 +1025,33 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                     while ((n = in.read(buf)) > 0) {
+                         o.write(buf, 0, n);
+                     }
+-                    files.add(android.net.Uri.fromFile(out));
++                    copies[i] = android.net.Uri.fromFile(out);
+                 } catch (Exception e) {
+-                    com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "couldn't copy a file: " + e);
++                    out.delete();
++                    com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "couldn't copy a file: "
++                            + e.getClass().getSimpleName());
+                 }
+             }
+-            runOnUiThread(() -> done.accept(files.toArray(new android.net.Uri[0])));
++            runOnUiThread(() -> aDone.accept(copies));
+         }).start();
+     }
+ 
++    private static final int FOLDER_PICKER_REQUEST = 7304;
++    private @Nullable java.util.function.Consumer<android.net.Uri> mFolderDone;
++
++    /** BitBrowser: one folder, by the headset's own picker; null if none was picked. */
++    public void pickFolder(@NonNull java.util.function.Consumer<android.net.Uri> aDone, @NonNull Runnable aNoPicker) {
++        if (mFolderDone != null) mFolderDone.accept(null);
++        mFolderDone = aDone;
++        try {
++            startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), FOLDER_PICKER_REQUEST);
++        } catch (Exception e) {
++            com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "no folder picker: " + e.getClass().getSimpleName());
++            mFolderDone = null;
++            aNoPicker.run();
++        }
++    }
++
+     @Override
+     protected void onNewIntent(final Intent intent) {
+         Log.d(LOGTAG,"VRBrowserActivity onNewIntent");
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+index 4d8d896..258ddc5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+@@ -37,10 +37,14 @@ public final class FileGallery extends LinearLayout {
+     private static final int TEXT = 0xfff7faff, SOFT=0xffb2c7df, ICE=0xff65e5ff, ON=0xff143c56;
+     private final FileUploadAdapter files = new FileUploadAdapter();
+     final GridView grid;
+-    final TextView title, confirm, large, regular, status, empty, browseButton, cancelButton;
++    final TextView title, confirm, large, regular, status, empty, browseButton, folderButton, cancelButton;
+     private boolean multiple;
++    // BitBrowser: a whole folder is shown, and what there is to say about it or the last try.
++    private String folder, note;
+ 
+-    public FileGallery(Context context, Runnable browse, Runnable cancel, Consumer<Uri[]> choose) {
++    /** @param wholeFolder true to pick a folder, false to go back to all files */
++    public FileGallery(Context context, Runnable browse, Consumer<Boolean> wholeFolder, Runnable cancel,
++                       Consumer<Uri[]> choose) {
+         super(context);
+         setOrientation(VERTICAL);
+         setBackground(box(this, INK, 0xff6784a5, 22, 1));
+@@ -77,13 +81,8 @@ public final class FileGallery extends LinearLayout {
+         grid.setOnItemClickListener((parent, tile, position, id) -> {
+             if (position >= 0 && position < files.getCount() && ((Tile) tile).item == files.getItem(position)) {
+                 files.toggle(files.getItem(position), multiple);
+-                // Redraw only the selection treatment. Rebinding the grid would discard
+-                // decoded images and restart every outstanding request on each press.
+-                for (int i = 0; i < grid.getChildCount(); i++) {
+-                    Tile visible = (Tile) grid.getChildAt(i);
+-                    visible.mark(files.selected(visible.item));
+-                }
+-                update();
++                note = null;
++                mark();
+             }
+         });
+         body.addView(grid, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+@@ -95,6 +94,7 @@ public final class FileGallery extends LinearLayout {
+         divider();
+         LinearLayout footer = bar();
+         browseButton = button(footer, "Headset files", R.drawable.bb_headset, browse);
++        folderButton = button(footer, "Whole folder", R.drawable.bb_folder, () -> wholeFolder.accept(folder == null));
+         status = text(context, 17, SOFT, false);
+         status.setPadding(dp(this, 22), 0, 0, 0);
+         footer.addView(status, new LayoutParams(0, MATCH_PARENT, 1));
+@@ -156,11 +156,47 @@ public final class FileGallery extends LinearLayout {
+ 
+     public void setFiles(List<FileUploadItem> items, String[] types, boolean allowMultiple) {
+         multiple = allowMultiple;
++        folder = note = null;
+         files.replace(items, types);
+         empty.setText("No matching files here. Try Headset files.");
+         update();
+     }
+ 
++    /** A folder's files, all of them ticked: what is taken is seen and counted before Choose. */
++    public void setFolder(FolderFiles found, String[] types) {
++        folder = found.name.isEmpty() ? "Folder" : found.name;
++        note = found.more ? "Only the first " + found.files.size() + " files of this folder" : null;
++        // Not one that was ticked in the list before.
++        files.replace(java.util.Collections.emptyList(), null);
++        files.replace(found.files, types);
++        files.selectAll();
++        grid.setSelection(0);
++        empty.setText("No matching files in this folder.");
++        update();
++    }
++
++    public void say(String words) {
++        note = words;
++        update();
++    }
++
++    /** These can't be handed over: no longer ticked, and the person chooses again. */
++    public void unreadable(java.util.Set<Uri> gone) {
++        files.drop(gone);
++        note = gone.size() == 1 ? "1 file couldn\u2019t be read" : gone.size() + " files couldn\u2019t be read";
++        mark();
++    }
++
++    // Redraw only the selection treatment. Rebinding the grid would discard
++    // decoded images and restart every outstanding request on each press.
++    private void mark() {
++        for (int i = 0; i < grid.getChildCount(); i++) {
++            Tile visible = (Tile) grid.getChildAt(i);
++            visible.mark(files.selected(visible.item));
++        }
++        update();
++    }
++
+     /** The videos' lengths have been read: say them where a tile is already there. */
+     public void lengthsKnown() {
+         for (int i = 0; i < grid.getChildCount(); i++) ((Tile) grid.getChildAt(i)).describe();
+@@ -168,8 +204,11 @@ public final class FileGallery extends LinearLayout {
+ 
+     private void update() {
+         int count = files.selectedCount();
+-        title.setText(multiple ? "Choose files" : "Choose a file");
+-        status.setText(count > 0 ? count + " selected" :
++        title.setText(folder != null ? folder : multiple ? "Choose files" : "Choose a file");
++        folderButton.setVisibility(multiple ? VISIBLE : GONE);
++        folderButton.setText(folder != null ? "All files" : "Whole folder");
++        confirm.setText(multiple && count > 0 ? "Choose " + count : "Choose");
++        status.setText(note != null ? note : count > 0 ? count + " selected" :
+                 files.getCount() == 0 ? "" : files.getCount() == 1 ? "1 file" : files.getCount() + " files");
+         int tint = count > 0 ? RAIL : SOFT;
+         confirm.setEnabled(count > 0);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+index 603dad9..8d8e0a3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+@@ -54,6 +54,10 @@ final class FileUploadAdapter extends BaseAdapter {
+         }
+     }
+ 
++    void selectAll() { selected.addAll(files); }
++
++    void drop(Set<Uri> gone) { selected.removeIf(item -> gone.contains(item.getUri())); }
++
+     boolean selected(FileUploadItem item) { return selected.contains(item); }
+     int selectedCount() { return selected.size(); }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FolderFiles.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FolderFiles.java
+new file mode 100644
+index 0000000..f09d091
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FolderFiles.java
+@@ -0,0 +1,108 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.adapters;
++
++import android.content.ContentResolver;
++import android.database.Cursor;
++import android.net.Uri;
++import android.provider.DocumentsContract;
++import android.provider.DocumentsContract.Document;
++
++import androidx.annotation.NonNull;
++
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.List;
++import java.util.function.BooleanSupplier;
++
++/** BitBrowser: the files of a folder picked in the headset's own picker, with its subfolders, by name. */
++public final class FolderFiles {
++    /** More than this isn't a choice anybody made; the list says so. */
++    static final int MOST = 500;
++    private static final int DEEPEST = 12;
++    private static final String[] COLUMNS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
++            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED};
++
++    public String name = "";
++    public boolean more;
++    public final List<FileUploadItem> files = new ArrayList<>();
++
++    private static final class Found {
++        final String path;
++        final FileUploadItem item;
++        Found(String path, FileUploadItem item) { this.path = path; this.item = item; }
++    }
++
++    private FolderFiles() {}
++
++    /** Not on the main thread. Throws if the folder itself can't be read. */
++    public static FolderFiles read(@NonNull ContentResolver from, @NonNull Uri tree, @NonNull BooleanSupplier stop) {
++        FolderFiles folder = new FolderFiles();
++        String root = DocumentsContract.getTreeDocumentId(tree);
++        try (Cursor c = from.query(DocumentsContract.buildDocumentUriUsingTree(tree, root),
++                new String[]{Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
++            if (c != null && c.moveToFirst() && c.getString(0) != null) folder.name = c.getString(0);
++        }
++        List<Found> found = new ArrayList<>();
++        folder.walk(from, tree, root, "", 0, found, stop);
++        found.sort(Comparator.comparing((Found f) -> f.path, FolderFiles::byName));
++        for (Found each : found) folder.files.add(each.item);
++        return folder;
++    }
++
++    private void walk(ContentResolver from, Uri tree, String id, String path, int deep, List<Found> found,
++                      BooleanSupplier stop) {
++        List<String[]> inside = new ArrayList<>();
++        try (Cursor c = from.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, id), COLUMNS, null, null, null)) {
++            if (c == null) throw new IllegalStateException("No answer");
++            while (c.moveToNext() && !stop.getAsBoolean()) {
++                String name = c.getString(1);
++                // Hidden ones (.git, .DS_Store) are nobody's choice.
++                if (c.getString(0) == null || name == null || name.startsWith(".")) continue;
++                String type = c.getString(2) == null ? "application/octet-stream" : c.getString(2);
++                if (Document.MIME_TYPE_DIR.equals(type)) {
++                    inside.add(new String[]{c.getString(0), path + name + "/"});
++                } else if (found.size() >= MOST) {
++                    more = true;
++                    return;
++                } else {
++                    found.add(new Found(path + name, new FileUploadItem(name,
++                            DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0)), type, c.getLong(3))
++                            .withDate(c.getLong(4))));
++                }
++            }
++        }
++        for (String[] each : inside) {
++            if (stop.getAsBoolean() || more) return;
++            if (deep >= DEEPEST || found.size() >= MOST) {
++                more = true;
++                return;
++            }
++            walk(from, tree, each[0], each[1], deep + 1, found, stop);
++        }
++    }
++
++    /** As a person sorts: capitals don't matter, and "page 2" comes before "page 10". */
++    static int byName(String a, String b) {
++        int i = 0, j = 0;
++        while (i < a.length() && j < b.length()) {
++            char x = a.charAt(i), y = b.charAt(j);
++            if (digit(x) && digit(y)) {
++                int p = i, q = j;
++                while (i < a.length() && digit(a.charAt(i))) i++;
++                while (j < b.length() && digit(b.charAt(j))) j++;
++                String m = a.substring(p, i).replaceFirst("^0+", ""), n = b.substring(q, j).replaceFirst("^0+", "");
++                int numbers = m.length() != n.length() ? m.length() - n.length() : m.compareTo(n);
++                if (numbers != 0) return numbers;
++            } else {
++                int letters = Character.compare(Character.toLowerCase(x), Character.toLowerCase(y));
++                if (letters != 0) return letters;
++                i++;
++                j++;
++            }
++        }
++        int rest = (a.length() - i) - (b.length() - j);
++        return rest != 0 ? rest : a.compareTo(b);
++    }
++
++    private static boolean digit(char c) { return c >= '0' && c <= '9'; }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index 7f37472..8b6f2bc 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -14,6 +14,7 @@ import com.igalia.wolvic.downloads.Download;
+ import com.igalia.wolvic.downloads.DownloadsManager;
+ import com.igalia.wolvic.ui.adapters.FileGallery;
+ import com.igalia.wolvic.ui.adapters.FileUploadItem;
++import com.igalia.wolvic.ui.adapters.FolderFiles;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+ import com.igalia.wolvic.utils.BoxNotes;
+ 
+@@ -30,7 +31,8 @@ public class FilePromptWidget extends PromptWidget {
+ 
+     private AudioEngine mAudio;
+     private FileGallery gallery;
+-    private boolean closed, picking;
++    private volatile boolean closed;
++    private boolean picking;
+     private volatile int generation;
+     private final android.os.Handler ui = new android.os.Handler(android.os.Looper.getMainLooper());
+     private static final java.util.concurrent.ExecutorService catalog =
+@@ -60,7 +62,7 @@ public class FilePromptWidget extends PromptWidget {
+         mDownloadsManager = ((VRBrowserActivity) getContext()).getServicesProvider().getDownloadsManager();
+         mAudio = AudioEngine.fromContext(aContext);
+ 
+-        gallery = new FileGallery(aContext, this::browse, this::onDismiss, this::finish);
++        gallery = new FileGallery(aContext, this::browse, this::wholeFolder, this::onDismiss, this::take);
+         mLayout = gallery;
+         addView(gallery, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+     }
+@@ -79,6 +81,64 @@ public class FilePromptWidget extends PromptWidget {
+         });
+     }
+ 
++    // BitBrowser: a page that takes several files can have a whole folder's, without their paths: the
++    // engine's own way for folders (webkitdirectory) isn't there yet.
++    private void wholeFolder(boolean pick) {
++        if (closed || picking) return;
++        if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
++        if (!pick) {
++            refresh();
++            return;
++        }
++        picking = true;
++        ((VRBrowserActivity) getContext()).pickFolder(tree -> {
++            picking = false;
++            if (closed || tree == null) return;
++            // One that is being listed must not replace the folder's.
++            int revision = ++generation;
++            gallery.say("Looking in the folder\u2026");
++            catalog.execute(() -> {
++                FolderFiles found = null;
++                try {
++                    BoxNotes.outOfTheWay();
++                    found = FolderFiles.read(getContext().getContentResolver(), tree, () -> revision != generation);
++                } catch (RuntimeException e) {
++                    // Taken away meanwhile, or its app answers with nothing.
++                }
++                FolderFiles folder = found;
++                ui.post(() -> {
++                    if (closed || revision != generation) return;
++                    if (folder == null) gallery.say("This folder couldn\u2019t be read");
++                    else gallery.setFolder(folder, mMimeTypes);
++                });
++            });
++        }, () -> {
++            picking = false;
++            if (!closed) gallery.say("The headset has no folder picker");
++        });
++    }
++
++    // A folder's files belong to another app: copied first, as the headset's picker's are.
++    private void take(Uri[] uris) {
++        if (closed || picking) return;
++        boolean copy = false;
++        for (Uri uri : uris) copy |= android.content.ContentResolver.SCHEME_CONTENT.equals(uri.getScheme());
++        if (!copy) {
++            finish(uris);
++            return;
++        }
++        picking = true;
++        gallery.say(uris.length == 1 ? "Getting the file\u2026" : "Getting " + uris.length + " files\u2026");
++        ((VRBrowserActivity) getContext()).copyPicked(java.util.Arrays.asList(uris), () -> closed, copies -> {
++            picking = false;
++            if (closed) return;
++            java.util.Set<Uri> gone = new java.util.LinkedHashSet<>();
++            for (int i = 0; i < copies.length; i++) if (copies[i] == null) gone.add(uris[i]);
++            if (gone.isEmpty()) finish(copies);
++            else gallery.unreadable(gone);
++        });
++    }
++
+     private void finish(Uri[] uris) {
+         if (closed || picking || uris.length == 0 || (!mMultiple && uris.length > 1)) return;
+         if (!(mPromptDelegate instanceof FilePromptDelegate)) {
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+index 11c4ea3..9e214cd 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+@@ -23,10 +23,11 @@ public class FileGalleryTest {
+     private FileGallery gallery;
+     private Uri[] chosen;
+     private boolean cancelled, browsed;
++    private Boolean folder;
+     private FileUploadItem first, second;
+ 
+     @Before public void open() {
+-        gallery = new FileGallery(RuntimeEnvironment.getApplication(), () -> browsed = true,
++        gallery = new FileGallery(RuntimeEnvironment.getApplication(), () -> browsed = true, pick -> folder = pick,
+                 () -> cancelled = true, files -> chosen = files);
+         first = new FileUploadItem("first.txt", Uri.parse("file:///first.txt"), "text/plain", 128);
+         second = new FileUploadItem("second.txt", Uri.parse("file:///second.txt"), "text/plain", 256);
+@@ -120,4 +121,92 @@ public class FileGalleryTest {
+         assertFalse(FileUploadAdapter.accepts("a.jpg.zip", "application/zip", new String[]{".jpg","image/*"}));
+         assertFalse(FileUploadAdapter.accepts("still", "image/png", new String[]{"video/*"}));
+     }
++
++    @Test public void chooseSaysHowMany() {
++        gallery.setFiles(Arrays.asList(first, second), null, true);
++        assertEquals("Choose", gallery.confirm.getText().toString());
++        select(0);
++        assertEquals("Choose 1", gallery.confirm.getText().toString());
++        select(1);
++        assertEquals("Choose 2", gallery.confirm.getText().toString());
++        gallery.setFiles(Collections.singletonList(first), null, false);
++        assertEquals(View.GONE, gallery.folderButton.getVisibility());
++        select(0);
++        assertEquals("Choose", gallery.confirm.getText().toString());
++    }
++
++    /** /Trip: "b 10.txt", "b 2.txt", ".git/config", and Sub with "a.txt" and one named as in Trip. */
++    public static class Folders extends android.content.ContentProvider {
++        static final String[][] ALL = {{"root", "d", "", "Trip"}, {"root/10", "f", "root", "b 10.txt"}, {"root/2", "f", "root", "B 2.txt"},
++                {"root/git", "d", "root", ".git"}, {"root/git/c", "f", "root/git", "config"}, {"root/sub", "d", "root", "Sub"},
++                {"root/sub/a", "f", "root/sub", "a.png"}, {"root/sub/2", "f", "root/sub", "b 2.txt"}};
++        @Override public boolean onCreate() { return true; }
++        @Override public android.database.Cursor query(Uri uri, String[] columns, String s, String[] a, String o) {
++            android.database.MatrixCursor c = new android.database.MatrixCursor(columns);
++            boolean children = uri.getLastPathSegment().equals("children");
++            String id = android.provider.DocumentsContract.getDocumentId(uri);
++            for (String[] f : ALL) if (f[children ? 2 : 0].equals(id)) {
++                if (columns.length == 1) c.addRow(new Object[]{f[3]});
++                else c.addRow(new Object[]{f[0], f[3], f[1].equals("d") ? "vnd.android.document/directory"
++                        : f[3].endsWith("png") ? "image/png" : "text/plain", 5L, 9L});
++            }
++            return c;
++        }
++        @Override public String getType(Uri u) { return null; }
++        @Override public Uri insert(Uri u, android.content.ContentValues v) { return null; }
++        @Override public int delete(Uri u, String s, String[] a) { return 0; }
++        @Override public int update(Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
++    }
++
++    private FolderFiles trip() {
++        org.robolectric.Robolectric.setupContentProvider(Folders.class, "folders");
++        return FolderFiles.read(RuntimeEnvironment.getApplication().getContentResolver(),
++                android.provider.DocumentsContract.buildTreeDocumentUri("folders", "root"), () -> false);
++    }
++
++    @Test public void aWholeFolderIsTickedByNameAndCounted() {
++        gallery.setFiles(Arrays.asList(first, second), null, true);
++        select(0);
++        gallery.folderButton.performClick();
++        assertEquals(true, folder);
++        gallery.setFolder(trip(), null);
++        assertEquals("Trip", gallery.title.getText().toString());
++        assertEquals("Choose 4", gallery.confirm.getText().toString());
++        StringBuilder names = new StringBuilder();
++        for (int i = 0; i < gallery.grid.getCount(); i++)
++            names.append(((FileUploadItem) gallery.grid.getItemAtPosition(i)).getFilename()).append('|');
++        assertEquals("B 2.txt|b 10.txt|a.png|b 2.txt|", names.toString());
++        select(1);
++        gallery.confirm.performClick();
++        assertEquals(3, chosen.length);
++        assertEquals(((FileUploadItem) gallery.grid.getItemAtPosition(0)).getUri(), chosen[0]);
++        gallery.folderButton.performClick();
++        assertEquals(false, folder);
++        gallery.setFiles(Arrays.asList(first, second), null, true);
++        assertEquals("Choose files", gallery.title.getText().toString());
++        assertFalse(gallery.confirm.isEnabled());
++    }
++
++    @Test public void aFolderKeepsToThePagesTypes() {
++        gallery.setFiles(Collections.emptyList(), new String[]{"image/*"}, true);
++        gallery.setFolder(trip(), new String[]{"image/*"});
++        assertEquals("Choose 1", gallery.confirm.getText().toString());
++    }
++
++    @Test public void whatCouldntBeReadIsSaidAndUnticked() {
++        gallery.setFiles(Arrays.asList(first, second), null, true);
++        select(0);
++        select(1);
++        gallery.unreadable(Collections.singleton(first.getUri()));
++        assertEquals("1 file couldn\u2019t be read", gallery.status.getText().toString());
++        assertEquals("Choose 1", gallery.confirm.getText().toString());
++        select(0);
++        assertEquals("2 selected", gallery.status.getText().toString());
++    }
++
++    @Test public void namesSortAsPeopleDo() {
++        String[] names = {"b10", "B2", "a", "b2", "b02", "", "a/z", "a b"};
++        Arrays.sort(names, FolderFiles::byName);
++        assertEquals("[, a, a b, a/z, B2, b02, b2, b10]", Arrays.toString(names));
++    }
+ }
+-- 
+2.43.0
+
