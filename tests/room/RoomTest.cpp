@@ -93,6 +93,12 @@ int main() {
   // All windows by the line under the dock (wolvic 0165).
   for (const float usual: {4.2f, 5.2f}) {
     Together t; t.setUsual(usual);
+    check(t.dock() == 1.0f, "nor the dock");
+    for (float more: {-3.0f, -1.0f, 0.0f, 2.0f, 3.8f}) for (float size: {0.2f, 0.5f, 1.0f, 1.5f, 2.8f}) {
+      Together d; d.setUsual(usual); d.set(more, size);
+      const float seen = d.dock() * d.size() * usual / d.away();
+      check(seen > 0.999f && seen < 1.301f, "the dock can always be caught, and is never in the way");
+    }
     check(t.apart() == 1.0f && t.turned(4, 3.72f) == 0 && t.lowered(0.6f) == 0, "nor is anything placed apart");
     check(t.usual() && t.away() == usual && t.size() == 1.0f, "nothing moved is the usual layout");
     const V3 same = t.at({1, 2, -3}); check(near((same - V3{1, 2, -3}).length(), 0), "and every point stays");

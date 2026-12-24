@@ -406,6 +406,7 @@ line is used no line of it touches the drawing. Tests: `tests/room`, `WindowsTog
 The curve they stand on follows the distance (wolvic 0166): by calculation a side window looks at most 3% larger than the front one at 8 m, and
 up to 10% smaller at the nearest. Keyboard, menu and questions stand well before the windows and are placed from the eyes (wolvic 0167):
 as large as ever, however large the windows. Test: `tests/room/ApartTest.cpp`.
+The dock hangs under its window and is seen between 1 and 1.3 times its usual size (wolvic 0168), so that the line can always be caught again.
 
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the
 build. With wolvic 0145 the report says it too (`opened`). See [docs/last-exit.md](../docs/last-exit.md).
