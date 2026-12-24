@@ -48,7 +48,8 @@ Messages are JSON strings of at most 4,096 characters. `id` is a whole number of
 | `{"id":2,"end":"failed","why":"…"}` | See below |
 
 - A stretch ends at a pause. The same `n` replaces its text until `settled` is true, then never changes.
-- Something comes at least once for every second of sound, in silence too, and every 1.5 seconds while the model is read in.
+- While one is at work something comes every 1.5 seconds by the clock, with the same text and `upTo` if nothing changed: also while the model is
+  read in, and however slow the headset is. After about 20 seconds with nothing done it stops, so that a page can give up on one that hangs.
 - No capitals, no full stops, no commands.
 
 | `why` | When |
@@ -78,7 +79,10 @@ Its makers count 9.85% wrong words on clean read speech. That is about 1 in 10, 
 
 ## Tests and what to try
 
-`PageWordsTest` (10) runs the messages with a recogniser of its own. Vosk itself hasn't been run with this.
+`PageWordsTest` (11) runs the messages with a recogniser of its own. On 2026-12-23 the kit's half (NSWP `listen.ts` and `listen-headset.ts` at
+ef4b2db4) and `PageWords` also ran against each other on a laptop, over a pipe, again with a stand-in recogniser: a sentence, two starts right
+after each other, 118 seconds at once, a page hidden halfway, 6 seconds of nothing, and one that hangs. Not yet run: Vosk itself, the port from
+the engine to a page, a headset.
 
 On a Quest, in a world: the first words after a press, whether the world stutters while the model is read in and while somebody speaks, and two
 starts right after each other.
