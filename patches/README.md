@@ -371,6 +371,9 @@ couldn't be read are left out. `OldDataTest` reads what earlier builds keep on t
 **A fresh folder builds without help** (chromium 0059): our engine library names the generated header one of its files needs. Until
 2026-12-24 a leftover in the old folder hid that it didn't. Checked with `gn check`, not built yet.
 
+**Can shaders be made on the side?** (chromium 0060): the "BitBrowser gpu:" log line also says whether the GPU path offers
+`GL_KHR_parallel_shader_compile`. Only the log changes. Type-checked, not built yet.
+
 **The shared memory has a version and size that are compared** (chromium 0055, wolvic 0154, always together,
 [docs/release-safety.md](../docs/release-safety.md)): where the app and the engine lay it out differently, pages are told
 that there is no VR, nothing is read or written, and Last crash says why. Not tried on a headset.
