@@ -1,0 +1,871 @@
+From f606224e6108681d14d0d1982fd72b2ee2d0bfe8 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 21:42:34 -0500
+Subject: [PATCH 57/58] BitBrowser: fixed foveation of a world's own drawing,
+ off unless the visitor turns it on
+
+A world draws into one picture for both eyes. With --bitbrowser-foveation
+(low, medium or high, from the app) the GPU process marks that picture for
+GL_QCOM_texture_foveated, with a focal point at the centre of each eye, so
+the edges are drawn with fewer pixels. Without it nothing is sent and the
+old path stays as it was.
+
+XRWebGLLayer gets fixedFoveation (0 to 1) as Quest's browser has it. A page
+can ask for less than the visitor allows, never for more: three.js asks for
+the most in every world.
+
+If the driver refuses the picture, one frame is lost and the world goes on
+without. nswp.gpuTime says what was asked of the driver. Needs
+patches/angle 0001 where ANGLE runs on OpenGL.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ gpu/command_buffer/common/BUILD.gn            |   1 +
+ .../common/bitbrowser_foveation.h             |  41 ++++
+ gpu/command_buffer/service/BUILD.gn           |   2 +
+ .../service/bitbrowser_foveation.cc           | 214 ++++++++++++++++++
+ .../service/bitbrowser_foveation.h            |  44 ++++
+ gpu/command_buffer/service/feature_info.cc    |  13 ++
+ gpu/command_buffer/service/feature_info.h     |   3 +
+ .../service/gles2_cmd_decoder.cc              |  16 ++
+ .../service/gles2_cmd_decoder_passthrough.cc  |   3 +
+ .../gles2_cmd_decoder_passthrough_doers.cc    |  14 ++
+ .../public/platform/bitbrowser_world_frame.h  |   5 +-
+ .../renderer/modules/xr/xr_webgl_layer.cc     |  27 +++
+ .../renderer/modules/xr/xr_webgl_layer.h      |   9 +
+ .../renderer/modules/xr/xr_webgl_layer.idl    |   7 +
+ .../blink/renderer/platform/graphics/gpu/DEPS |   1 +
+ .../graphics/gpu/xr_webgl_drawing_buffer.cc   |  78 +++++++
+ .../graphics/gpu/xr_webgl_drawing_buffer.h    |  17 ++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |   2 +
+ wolvic/wolvic_content_browser_client.cc       |   8 +
+ 19 files changed, 504 insertions(+), 1 deletion(-)
+ create mode 100644 gpu/command_buffer/common/bitbrowser_foveation.h
+ create mode 100644 gpu/command_buffer/service/bitbrowser_foveation.cc
+ create mode 100644 gpu/command_buffer/service/bitbrowser_foveation.h
+
+diff --git a/gpu/command_buffer/common/BUILD.gn b/gpu/command_buffer/common/BUILD.gn
+index 2e98429de2..f966042d6a 100644
+--- a/gpu/command_buffer/common/BUILD.gn
++++ b/gpu/command_buffer/common/BUILD.gn
+@@ -50,6 +50,7 @@ source_set("common_sources") {
+   visibility = [ ":common" ]
+ 
+   sources = [
++    "bitbrowser_foveation.h",
+     "buffer.cc",
+     "buffer.h",
+     "capabilities.cc",
+diff --git a/gpu/command_buffer/common/bitbrowser_foveation.h b/gpu/command_buffer/common/bitbrowser_foveation.h
+new file mode 100644
+index 0000000000..019a4d4078
+--- /dev/null
++++ b/gpu/command_buffer/common/bitbrowser_foveation.h
+@@ -0,0 +1,41 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0057): fixed foveation of a WebXR world's own drawing.
++//
++// The renderer (XRWebGLDrawingBuffer) tells the GPU process how strongly to
++// foveate the texture a world draws its frame into, with a private
++// glTexParameteri pname on that texture:
++//
++//   glBindTexture(GL_TEXTURE_2D, texture);
++//   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_FIXED_FOVEATION_BITBROWSER,
++//                   level);  // a BitBrowserFoveationLevel
++//
++// Both command decoders consume this pname themselves (it never reaches the
++// driver or ANGLE, and never leaves a GL error behind) and apply Qualcomm's
++// GL_QCOM_texture_foveated when this GL offers it
++// (gpu/command_buffer/service/bitbrowser_foveation.h). A page can't send it:
++// WebGL refuses any pname it doesn't know.
++
++#ifndef GPU_COMMAND_BUFFER_COMMON_BITBROWSER_FOVEATION_H_
++#define GPU_COMMAND_BUFFER_COMMON_BITBROWSER_FOVEATION_H_
++
++// In a range of enums no GL header, ANGLE or Chromium uses (0x78F0-0x78FF).
++#define GL_TEXTURE_FIXED_FOVEATION_BITBROWSER 0x78F9
++
++namespace gpu {
++
++// The page's fixedFoveation (0..1) mapped as Quest Browser does: 0 is off,
++// then low, medium and high. High is BitBrowser's default for a world that
++// never sets it.
++enum BitBrowserFoveationLevel : int {
++  kBitBrowserFoveationOff = 0,
++  kBitBrowserFoveationLow = 1,
++  kBitBrowserFoveationMedium = 2,
++  kBitBrowserFoveationHigh = 3,
++};
++
++}  // namespace gpu
++
++#endif  // GPU_COMMAND_BUFFER_COMMON_BITBROWSER_FOVEATION_H_
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index b35ca606a2..3e175fe2d2 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -117,6 +117,8 @@ target(link_target_type, "gles2_sources") {
+   deps = []
+   defines = []
+   sources = [
++    "bitbrowser_foveation.cc",
++    "bitbrowser_foveation.h",
+     "buffer_manager.cc",
+     "buffer_manager.h",
+     "client_service_map.h",
+diff --git a/gpu/command_buffer/service/bitbrowser_foveation.cc b/gpu/command_buffer/service/bitbrowser_foveation.cc
+new file mode 100644
+index 0000000000..5b3c4d4574
+--- /dev/null
++++ b/gpu/command_buffer/service/bitbrowser_foveation.cc
+@@ -0,0 +1,214 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "gpu/command_buffer/service/bitbrowser_foveation.h"
++
++#include <algorithm>
++#include <atomic>
++
++#include "base/logging.h"
++#include "gpu/command_buffer/common/bitbrowser_foveation.h"
++#include "ui/gl/gl_implementation.h"
++
++// From GL_QCOM_texture_foveated (third_party/khronos/GLES2/gl2ext.h), here in
++// case this build's headers leave them out.
++#ifndef GL_FOVEATION_ENABLE_BIT_QCOM
++#define GL_FOVEATION_ENABLE_BIT_QCOM 0x00000001
++#endif
++#ifndef GL_FOVEATION_SCALED_BIN_METHOD_BIT_QCOM
++#define GL_FOVEATION_SCALED_BIN_METHOD_BIT_QCOM 0x00000002
++#endif
++#ifndef GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM
++#define GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM 0x8BFB
++#endif
++#ifndef GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM
++#define GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM 0x8BFD
++#endif
++#ifndef GL_TEXTURE_FOVEATED_NUM_FOCAL_POINTS_QUERY_QCOM
++#define GL_TEXTURE_FOVEATED_NUM_FOCAL_POINTS_QUERY_QCOM 0x8BFE
++#endif
++
++namespace gpu::gles2 {
++
++namespace {
++
++// glTextureFoveationParametersQCOM has no binding in ui/gl; it is looked up
++// from the GL this process runs (the driver's, or ANGLE's).
++using TextureFoveationParametersQCOMProc =
++    void(GL_BINDING_CALL*)(GLuint texture,
++                           GLuint layer,
++                           GLuint focal_point,
++                           GLfloat focal_x,
++                           GLfloat focal_y,
++                           GLfloat gain_x,
++                           GLfloat gain_y,
++                           GLfloat fovea_area);
++
++TextureFoveationParametersQCOMProc TextureFoveationParameters() {
++  static const TextureFoveationParametersQCOMProc proc =
++      reinterpret_cast<TextureFoveationParametersQCOMProc>(
++          gl::GetGLProcAddress("glTextureFoveationParametersQCOM"));
++  return proc;
++}
++
++// Per level, in one eye's own coordinates (-1..1 across that eye): the
++// spec's density is 1 / max(r^2 * gain^2 - area, 1) at distance r from the
++// eye's centre. Full rate stays inside r < 0.76 (low), 0.59
++// (medium), 0.45 (high); ANGLE's Vulkan backend drops to 2x2 shading past
++// about 1.0, 0.77, 0.60. Adreno's driver maps density to bin scale its own
++// way. Tunables, chosen by eye, not measured (PLAN-fov.md).
++struct LevelParameters {
++  float gain;
++  float fovea_area;
++};
++constexpr LevelParameters kLevels[] = {
++    {0.0f, 0.0f},   // off: gain 0 is full density everywhere
++    {1.5f, 0.30f},  // low
++    {2.0f, 0.40f},  // medium
++    {2.5f, 0.25f},  // high
++};
++
++enum class Outcome {
++  kApplied,
++  kOff,
++  kNoQcom,
++  kNoEntryPoint,
++  kNoTexture,
++  kNoEnableBit,
++  kTooFewFocalPoints,
++};
++
++const char* Describe(Outcome outcome) {
++  switch (outcome) {
++    case Outcome::kApplied:
++      return "applied";
++    case Outcome::kOff:
++      return "off (the page asked 0)";
++    case Outcome::kNoQcom:
++      return "not applied: this GL has no GL_QCOM_texture_foveated";
++    case Outcome::kNoEntryPoint:
++      return "not applied: no glTextureFoveationParametersQCOM";
++    case Outcome::kNoTexture:
++      return "not applied: no texture bound";
++    case Outcome::kNoEnableBit:
++      return "not applied: the texture can't be foveated";
++    case Outcome::kTooFewFocalPoints:
++      return "not applied: fewer than 2 focal points";
++  }
++  return "?";
++}
++
++// One line each time what happens changes (in practice: once per session,
++// and again if the page changes its fixedFoveation), never once per frame.
++void LogOnce(Outcome outcome,
++             bool passthrough,
++             GLint asked,
++             GLint bits,
++             GLint focal_points) {
++  static std::atomic<int> last{-1};
++  const int key = static_cast<int>(outcome) * 16 + asked;
++  if (last.exchange(key) == key) {
++    return;
++  }
++  LOG(WARNING) << "BitBrowser fov: " << Describe(outcome)
++               << " decoder=" << (passthrough ? "passthrough" : "validating")
++               << " level=" << asked << " feature_bits=" << bits
++               << " focal_points=" << focal_points
++               << " gain=" << kLevels[asked].gain
++               << " area=" << kLevels[asked].fovea_area;
++}
++
++void ClearErrors(gl::GLApi* api) {
++  // Bounded, in case a lost context keeps answering.
++  for (int i = 0; i < 8 && api->glGetErrorFn() != GL_NO_ERROR; ++i) {
++  }
++}
++
++}  // namespace
++
++void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
++                                   bool passthrough,
++                                   bool has_qcom,
++                                   GLenum target,
++                                   GLint level) {
++  const GLint asked = std::clamp<GLint>(level, kBitBrowserFoveationOff,
++                                        kBitBrowserFoveationHigh);
++  if (!has_qcom) {
++    LogOnce(Outcome::kNoQcom, passthrough, asked, 0, 0);
++    return;
++  }
++  TextureFoveationParametersQCOMProc set_focal_point =
++      TextureFoveationParameters();
++  if (!set_focal_point) {
++    LogOnce(Outcome::kNoEntryPoint, passthrough, asked, 0, 0);
++    return;
++  }
++  GLint texture = 0;
++  if (target == GL_TEXTURE_2D) {
++    api->glGetIntegervFn(GL_TEXTURE_BINDING_2D, &texture);
++  }
++  if (!texture) {
++    LogOnce(Outcome::kNoTexture, passthrough, asked, 0, 0);
++    ClearErrors(api);
++    return;
++  }
++
++  GLint bits = 0;
++  api->glGetTexParameterivFn(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
++                             &bits);
++  const bool enabled = bits & GL_FOVEATION_ENABLE_BIT_QCOM;
++  if (asked == kBitBrowserFoveationOff && !enabled) {
++    // Never foveated: nothing to turn off.
++    LogOnce(Outcome::kOff, passthrough, asked, bits, 0);
++    ClearErrors(api);
++    return;
++  }
++
++  // Two focal points, one per eye, or nothing: a single one at the centre of
++  // the side-by-side texture would blur both eyes' centres.
++  GLint focal_points = 0;
++  api->glGetTexParameterivFn(
++      target, GL_TEXTURE_FOVEATED_NUM_FOCAL_POINTS_QUERY_QCOM, &focal_points);
++  if (focal_points < 2) {
++    LogOnce(Outcome::kTooFewFocalPoints, passthrough, asked, bits,
++            focal_points);
++    ClearErrors(api);
++    return;
++  }
++
++  if (!enabled) {
++    // Once set, the enable bit can't be cleared; "off" later is gain 0. The
++    // world's texture is a new GL texture each frame (each frame's shared
++    // image access makes one), so this runs every frame.
++    GLint supported = 0;
++    api->glGetTexParameterivFn(target, GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM,
++                               &supported);
++    const GLint wanted = supported & (GL_FOVEATION_ENABLE_BIT_QCOM |
++                                      GL_FOVEATION_SCALED_BIN_METHOD_BIT_QCOM);
++    if (!(wanted & GL_FOVEATION_ENABLE_BIT_QCOM)) {
++      LogOnce(Outcome::kNoEnableBit, passthrough, asked, supported,
++              focal_points);
++      ClearErrors(api);
++      return;
++    }
++    api->glTexParameteriFn(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
++                           wanted);
++    bits = wanted;
++  }
++
++  // The texture holds both eyes side by side: the left eye's centre is at
++  // x = -0.5 in the texture's -1..1, the right eye's at +0.5. An eye spans
++  // half the texture's width, so the x gain is doubled to fall off at the
++  // same rate, per eye, as the y gain.
++  const LevelParameters& p = kLevels[asked];
++  set_focal_point(static_cast<GLuint>(texture), /*layer=*/0, /*focal_point=*/0,
++                  -0.5f, 0.0f, 2.0f * p.gain, p.gain, p.fovea_area);
++  set_focal_point(static_cast<GLuint>(texture), /*layer=*/0, /*focal_point=*/1,
++                  0.5f, 0.0f, 2.0f * p.gain, p.gain, p.fovea_area);
++  ClearErrors(api);
++  LogOnce(asked == kBitBrowserFoveationOff ? Outcome::kOff : Outcome::kApplied,
++          passthrough, asked, bits, focal_points);
++}
++
++}  // namespace gpu::gles2
+diff --git a/gpu/command_buffer/service/bitbrowser_foveation.h b/gpu/command_buffer/service/bitbrowser_foveation.h
+new file mode 100644
+index 0000000000..7db661257b
+--- /dev/null
++++ b/gpu/command_buffer/service/bitbrowser_foveation.h
+@@ -0,0 +1,44 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0057): the GPU process's half of fixed foveation of a
++// WebXR world's own drawing (the renderer's half and the private pname are in
++// gpu/command_buffer/common/bitbrowser_foveation.h).
++//
++// The world draws into the side-by-side texture Wolvic's device handed it (a
++// shared image backed by an AHardwareBuffer). When this decoder's GL offers
++// GL_QCOM_texture_foveated (Adreno's driver under the validating decoder, or
++// ANGLE under the passthrough decoder: its Vulkan backend, or its OpenGL one
++// with patches/angle 0001), that texture is
++// marked foveated, with one focal point at the centre of each half (each
++// eye), so the driver shades the periphery of each eye at a lower rate. When
++// it doesn't, nothing is done. Either way, one log line says what happened.
++//
++// Never the subsampled layout (GL_FOVEATION_SUBSAMPLED_LAYOUT_METHOD_BIT_QCOM):
++// Wolvic samples this image in another context, which couldn't read it.
++
++#ifndef GPU_COMMAND_BUFFER_SERVICE_BITBROWSER_FOVEATION_H_
++#define GPU_COMMAND_BUFFER_SERVICE_BITBROWSER_FOVEATION_H_
++
++#include "ui/gl/gl_bindings.h"
++
++namespace gpu::gles2 {
++
++// Applies `level` (a gpu::BitBrowserFoveationLevel) to the texture bound at
++// `target` on the active unit of the current context. `has_qcom` is whether
++// this context's GL offers GL_QCOM_texture_foveated (FeatureInfo).
++//
++// The caller must first move any GL error still pending for the client into
++// its own bookkeeping (the decoders' FlushErrors / CopyRealGLErrorsToWrapper):
++// this clears every GL error before returning, so nothing it does can reach
++// the page's getError().
++void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
++                                   bool passthrough,
++                                   bool has_qcom,
++                                   GLenum target,
++                                   GLint level);
++
++}  // namespace gpu::gles2
++
++#endif  // GPU_COMMAND_BUFFER_SERVICE_BITBROWSER_FOVEATION_H_
+diff --git a/gpu/command_buffer/service/feature_info.cc b/gpu/command_buffer/service/feature_info.cc
+index b4458d4f3c..5dfc9041d0 100644
+--- a/gpu/command_buffer/service/feature_info.cc
++++ b/gpu/command_buffer/service/feature_info.cc
+@@ -20,6 +20,7 @@
+ #include "base/strings/string_split.h"
+ #include "build/build_config.h"
+ #include "build/chromecast_buildflags.h"
++#include "gpu/command_buffer/common/bitbrowser_foveation.h"
+ #include "gpu/command_buffer/service/gpu_switches.h"
+ #include "gpu/config/gpu_finch_features.h"
+ #include "gpu/config/gpu_switches.h"
+@@ -1515,6 +1516,14 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
+     AddExtensionString("GL_MESA_framebuffer_flip_y");
+   }
+ 
++  // BitBrowser (chromium 0057): a WebXR world's texture may be foveated
++  // (bitbrowser_foveation.h). The renderer's private pname is accepted by the
++  // validating decoder (the passthrough decoder doesn't validate pnames) and
++  // consumed by both before it could reach the GL.
++  feature_flags_.bitbrowser_qcom_texture_foveated =
++      gfx::HasExtension(extensions, "GL_QCOM_texture_foveated");
++  validators_.texture_parameter.AddValue(GL_TEXTURE_FIXED_FOVEATION_BITBROWSER);
++
+   // BitBrowser (chromium 0032): one line, for the first WebGL context, on
+   // what this GPU path offers a world: foveation (Qualcomm's), multiview, and
+   // which decoder and GL run. The extensions are what this decoder's GL (the
+@@ -1529,6 +1538,10 @@ void FeatureInfo::InitializeFeatures(uint32_t complete_fbo_for_workarounds) {
+       LOG(WARNING) << "BitBrowser gpu: decoder="
+                    << (is_passthrough_cmd_decoder_ ? "passthrough" : "validating")
+                    << " angle=" << (gl_version_info_->is_angle ? "yes" : "no")
++                   // chromium 0057: which ANGLE backend (QCOM foveation is
++                   // only ever offered by ANGLE's Vulkan backend).
++                   << " angle_vulkan="
++                   << (gl_version_info_->is_angle_vulkan ? "yes" : "no")
+                    << " es3=" << (gl_version_info_->is_es3 ? "yes" : "no")
+                    << " QCOM_texture_foveated=" << has("GL_QCOM_texture_foveated")
+                    << " QCOM_texture_foveated2=" << has("GL_QCOM_texture_foveated2")
+diff --git a/gpu/command_buffer/service/feature_info.h b/gpu/command_buffer/service/feature_info.h
+index 01e3b43a98..0ff147a0a4 100644
+--- a/gpu/command_buffer/service/feature_info.h
++++ b/gpu/command_buffer/service/feature_info.h
+@@ -103,6 +103,9 @@ class GPU_GLES2_EXPORT FeatureInfo : public base::RefCounted<FeatureInfo> {
+     bool mesa_framebuffer_flip_y = false;
+     bool ovr_multiview2 = false;
+     bool khr_parallel_shader_compile = false;
++    // BitBrowser (chromium 0057): this context's GL offers
++    // GL_QCOM_texture_foveated (bitbrowser_foveation.h).
++    bool bitbrowser_qcom_texture_foveated = false;
+     bool webgl_multi_draw = false;
+     bool nv_internalformat_sample_query = false;
+     bool amd_framebuffer_multisample_advanced = false;
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder.cc b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+index 3ba1ade7c8..2e2ecc5a7f 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+@@ -43,12 +43,14 @@
+ #include "base/strings/stringprintf.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
++#include "gpu/command_buffer/common/bitbrowser_foveation.h"
+ #include "gpu/command_buffer/common/debug_marker_manager.h"
+ #include "gpu/command_buffer/common/gles2_cmd_copy_texture_chromium_utils.h"
+ #include "gpu/command_buffer/common/gles2_cmd_format.h"
+ #include "gpu/command_buffer/common/gles2_cmd_utils.h"
+ #include "gpu/command_buffer/common/mailbox.h"
+ #include "gpu/command_buffer/common/sync_token.h"
++#include "gpu/command_buffer/service/bitbrowser_foveation.h"
+ #include "gpu/command_buffer/service/buffer_manager.h"
+ #include "gpu/command_buffer/service/command_buffer_service.h"
+ #include "gpu/command_buffer/service/context_group.h"
+@@ -8532,6 +8534,20 @@ void GLES2DecoderImpl::DoTexParameterf(
+ 
+ void GLES2DecoderImpl::DoTexParameteri(
+     GLenum target, GLenum pname, GLint param) {
++  // BitBrowser (chromium 0057): the renderer's fixed foveation of a WebXR
++  // world's texture. Consumed here; the texture manager and the driver never
++  // see the pname. The client's pending errors are kept first, so ours can be
++  // dropped.
++  if (pname == GL_TEXTURE_FIXED_FOVEATION_BITBROWSER) {
++    ERRORSTATE_COPY_REAL_GL_ERRORS_TO_WRAPPER(error_state_.get(),
++                                              "glTexParameteri");
++    ApplyBitBrowserFixedFoveation(
++        api(), /*passthrough=*/false,
++        feature_info_->feature_flags().bitbrowser_qcom_texture_foveated, target,
++        param);
++    return;
++  }
++
+   TextureRef* texture = texture_manager()->GetTextureInfoForTarget(
+       &state_, target);
+   if (!texture) {
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+index 82692c5434..a8acacf0a8 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.cc
+@@ -295,6 +295,9 @@ static constexpr const char* kOptionalFunctionalityExtensions[] = {
+     "GL_OES_packed_depth_stencil",
+     "GL_OES_rgb8_rgba8",
+     "GL_OES_vertex_array_object",
++    // BitBrowser (chromium 0057): enabled where ANGLE offers it, so a WebXR world's texture can be foveated
++    // (bitbrowser_foveation.h). WebGL never exposes it to a page.
++    "GL_QCOM_texture_foveated",
+     "NV_EGL_stream_consumer_external",
+ };
+ 
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index 290c25e2b9..e2f3c6bf60 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -19,7 +19,9 @@
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "components/viz/common/resources/shared_image_format_utils.h"
++#include "gpu/command_buffer/common/bitbrowser_foveation.h"
+ #include "gpu/command_buffer/common/discardable_handle.h"
++#include "gpu/command_buffer/service/bitbrowser_foveation.h"
+ #include "gpu/command_buffer/service/copy_shared_image_helper.h"
+ #include "gpu/command_buffer/service/decoder_client.h"
+ #include "gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h"
+@@ -2927,6 +2929,18 @@ error::Error GLES2DecoderPassthroughImpl::DoTexParameterfv(
+ error::Error GLES2DecoderPassthroughImpl::DoTexParameteri(GLenum target,
+                                                           GLenum pname,
+                                                           GLint param) {
++  // BitBrowser (chromium 0057): the renderer's fixed foveation of a WebXR
++  // world's texture. Consumed here; ANGLE never sees the pname. The client's
++  // pending errors are kept first, so ours can be dropped.
++  if (pname == GL_TEXTURE_FIXED_FOVEATION_BITBROWSER) {
++    FlushErrors();
++    ApplyBitBrowserFixedFoveation(
++        api(), /*passthrough=*/true,
++        feature_info_->feature_flags().bitbrowser_qcom_texture_foveated, target,
++        param);
++    return error::kNoError;
++  }
++
+   // Don't allow clients to modify the resource initialization state.
+   if (pname == GL_RESOURCE_INITIALIZED_ANGLE) {
+     InsertError(GL_INVALID_ENUM, "Invalid enum.");
+diff --git a/third_party/blink/public/platform/bitbrowser_world_frame.h b/third_party/blink/public/platform/bitbrowser_world_frame.h
+index df45e4de80..f123bcc8db 100644
+--- a/third_party/blink/public/platform/bitbrowser_world_frame.h
++++ b/third_party/blink/public/platform/bitbrowser_world_frame.h
+@@ -22,11 +22,14 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+   int height = 0;
+   // Samples in use; 0 when the page chooses them itself.
+   int samples = 0;
+-  // How the samples become one picture (chromium 0055): by the GPU in its own
++  // How the samples become one picture (chromium 0056): by the GPU in its own
+   // tile memory, or by a copy of the whole picture. Unknown without samples,
+   // or when the page chooses them itself.
+   enum class Resolve { kUnknown, kInPlace, kCopy };
+   Resolve resolve = Resolve::kUnknown;
++  // The foveation asked of the driver (chromium 0057): 0 off, 1 low, 2 medium,
++  // 3 high.
++  int foveation = 0;
+ 
+   // A layer handed over for the frame being made.
+   static void AddLayer(const BitBrowserWorldFrame& layer);
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+index 79ea8d6412..a91f72a5be 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <utility>
+ 
++#include "base/logging.h"
+ #include "base/numerics/safe_conversions.h"
+ #include "base/trace_event/trace_event.h"
+ #include "third_party/blink/public/platform/bitbrowser_world_frame.h"
+@@ -195,6 +196,31 @@ XRWebGLLayer::XRWebGLLayer(XRSession* session,
+   UpdateViewports();
+ }
+ 
++std::optional<float> XRWebGLLayer::fixedFoveation() const {
++  if (!drawing_buffer_) {
++    // An inline session's layer draws into the page's canvas: nothing to
++    // foveate.
++    return std::nullopt;
++  }
++  return fixed_foveation_;
++}
++
++void XRWebGLLayer::setFixedFoveation(std::optional<float> value) {
++  if (!drawing_buffer_) {
++    return;
++  }
++  // Null asks for the browser's default; anything else is held to 0..1.
++  const float fixed_foveation = value ? std::clamp(*value, 0.0f, 1.0f) : 1.0f;
++  if (fixed_foveation == fixed_foveation_) {
++    return;
++  }
++  fixed_foveation_ = fixed_foveation;
++  const int level = drawing_buffer_->SetFixedFoveation(fixed_foveation_);
++  // Once per change (a world typically sets it once per session).
++  LOG(WARNING) << "BitBrowser fov: the world set fixedFoveation="
++               << fixed_foveation_ << " (level " << level << ")";
++}
++
+ XRWebGLLayer::~XRWebGLLayer() {
+   if (drawing_buffer_) {
+     drawing_buffer_->BeginDestruction();
+@@ -412,6 +438,7 @@ void XRWebGLLayer::OnFrameEnd() {
+                               ? BitBrowserWorldFrame::Resolve::kInPlace
+                               : BitBrowserWorldFrame::Resolve::kCopy;
+         }
++        drawn.foveation = drawing_buffer_->foveation();
+         BitBrowserWorldFrame::AddLayer(drawn);
+       }
+ 
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.h b/third_party/blink/renderer/modules/xr/xr_webgl_layer.h
+index 476c78490c..78e3766589 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.h
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.h
+@@ -5,6 +5,8 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_MODULES_XR_XR_WEBGL_LAYER_H_
+ #define THIRD_PARTY_BLINK_RENDERER_MODULES_XR_XR_WEBGL_LAYER_H_
+ 
++#include <optional>
++
+ #include "device/vr/public/mojom/vr_service.mojom-blink.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_typedefs.h"
+ #include "third_party/blink/renderer/bindings/modules/v8/v8_xr_webgl_layer_init.h"
+@@ -57,6 +59,10 @@ class XRWebGLLayer final : public XRLayer, public XrLayerClient {
+   bool antialias() const;
+   bool ignoreDepthValues() const { return ignore_depth_values_; }
+ 
++  // BitBrowser (chromium 0057): see the IDL.
++  std::optional<float> fixedFoveation() const;
++  void setFixedFoveation(std::optional<float> value);
++
+   XRViewport* getViewport(XRView*);
+ 
+   static double getNativeFramebufferScaleFactor(XRSession* session);
+@@ -95,6 +101,9 @@ class XRWebGLLayer final : public XRLayer, public XrLayerClient {
+   bool viewports_dirty_ = true;
+   bool is_direct_draw_frame = false;
+   bool ignore_depth_values_ = false;
++  // BitBrowser (chromium 0057): high (Quest Browser's default) until the page
++  // sets it.
++  float fixed_foveation_ = 1.0f;
+ 
+   uint32_t clean_frame_count = 0;
+ 
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.idl b/third_party/blink/renderer/modules/xr/xr_webgl_layer.idl
+index 47d8cfe707..e43d09b089 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.idl
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.idl
+@@ -16,6 +16,13 @@
+   readonly attribute unsigned long framebufferHeight;
+   [SameObject] readonly attribute WebGLFramebuffer framebuffer;
+ 
++  // BitBrowser (chromium 0057): WebXR Layers' fixedFoveation on the base layer
++  // too (https://immersive-web.github.io/layers/#xrwebgllayer-fixedfoveation),
++  // as Quest Browser has it. 0 is off, 1 the most; high until the page sets
++  // it. What the visitor allows is the most a world gets, and that is off
++  // unless they turned it on. Null for an inline session's layer.
++  attribute float? fixedFoveation;
++
+   XRViewport? getViewport(XRView view);
+ 
+   static double getNativeFramebufferScaleFactor(XRSession session);
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/DEPS b/third_party/blink/renderer/platform/graphics/gpu/DEPS
+index 5f35d97581..065477a06a 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/DEPS
++++ b/third_party/blink/renderer/platform/graphics/gpu/DEPS
+@@ -6,6 +6,7 @@ include_rules = [
+     "+gpu/command_buffer/client/shared_image_pool.h",
+     "+gpu/command_buffer/client/webgpu_interface.h",
+     "+gpu/command_buffer/client/webgpu_interface_stub.h",
++    "+gpu/command_buffer/common/bitbrowser_foveation.h",
+     "+gpu/command_buffer/common/capabilities.h",
+     "+gpu/command_buffer/common/shared_image_usage.h",
+     "+gpu/config/gpu_driver_bug_workaround_type.h",
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index f72489abcc..b300bc5abe 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h"
+ 
++#include <algorithm>
++#include <string>
++
+ #include "base/command_line.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+@@ -43,6 +46,22 @@ int SamplesFromVisitor() {
+   return samples;
+ }
+ 
++// BitBrowser (chromium 0057): the most foveation a world may have, from the
++// visitor's setting. Off unless they turned it on: three.js asks for the most
++// in every world, so what a page wants can't be the default.
++int MostFoveation() {
++  static const int most = [] {
++    const std::string said =
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++            "bitbrowser-foveation");
++    return said == "low"      ? gpu::kBitBrowserFoveationLow
++           : said == "medium" ? gpu::kBitBrowserFoveationMedium
++           : said == "high"   ? gpu::kBitBrowserFoveationHigh
++                              : gpu::kBitBrowserFoveationOff;
++  }();
++  return most;
++}
++
+ class ScopedPixelLocalStorageInterrupt {
+  public:
+   explicit ScopedPixelLocalStorageInterrupt(
+@@ -305,6 +324,10 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+                                           /*readonly=*/false);
+   buffer_shared_image_ = buffer_shared_image;
+ 
++  // BitBrowser (chromium 0057): before the texture is attached and cleared,
++  // so the whole frame is drawn foveated.
++  SendFixedFoveation(gl, shared_buffer_scoped_access_->texture_id());
++
+   if (WantExplicitResolve()) {
+     // Bind the shared texture to the destination framebuffer of
+     // the explicit resolve step.
+@@ -328,6 +351,17 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+                              shared_buffer_scoped_access_->texture_id(), 0);
+   }
+ 
++  // BitBrowser: nobody promises that a driver takes foveation together with
++  // smoothing in tile memory and a shared picture. If it refuses, this one
++  // frame is lost and the world goes on without: each frame's texture is new.
++  if (foveation() != gpu::kBitBrowserFoveationOff && !foveation_checked_) {
++    foveation_checked_ = true;
++    if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++      foveation_refused_ = true;
++      LOG(WARNING) << "BitBrowser fov: the driver refuses the picture, off";
++    }
++  }
++
+   if (!framebuffer_complete_checked_for_sharedbuffer_) {
+     DCHECK(gl->CheckFramebufferStatus(GL_FRAMEBUFFER) ==
+            GL_FRAMEBUFFER_COMPLETE);
+@@ -347,6 +381,50 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+   client->DrawingBufferClientRestoreFramebufferBinding();
+ }
+ 
++int XRWebGLDrawingBuffer::SetFixedFoveation(float fixed_foveation) {
++  // As Quest Browser: 0 is off; the rest of 0..1 in thirds, low to high.
++  if (!(fixed_foveation > 0.0f)) {
++    fixed_foveation_level_ = gpu::kBitBrowserFoveationOff;
++  } else if (fixed_foveation <= 1.0f / 3.0f) {
++    fixed_foveation_level_ = gpu::kBitBrowserFoveationLow;
++  } else if (fixed_foveation <= 2.0f / 3.0f) {
++    fixed_foveation_level_ = gpu::kBitBrowserFoveationMedium;
++  } else {
++    fixed_foveation_level_ = gpu::kBitBrowserFoveationHigh;
++  }
++  return foveation();
++}
++
++int XRWebGLDrawingBuffer::foveation() const {
++  if (foveation_refused_ || WantExplicitResolve()) {
++    return gpu::kBitBrowserFoveationOff;
++  }
++  return std::min(fixed_foveation_level_, MostFoveation());
++}
++
++void XRWebGLDrawingBuffer::SendFixedFoveation(gpu::gles2::GLES2Interface* gl,
++                                              GLuint texture) {
++  // With an explicit resolve the world draws into multisample_renderbuffer_
++  // and this texture only receives the resolved result: foveating it would
++  // save nothing. (Not this build's Android path: without Graphite, GLES has
++  // GL_EXT_multisampled_render_to_texture, so an antialiased layer draws
++  // straight into the texture.)
++  if (foveation_refused_ || WantExplicitResolve() ||
++      MostFoveation() == gpu::kBitBrowserFoveationOff) {
++    return;
++  }
++  // A private pname, consumed by the GPU process's decoder
++  // (gpu/command_buffer/service/bitbrowser_foveation.h): it applies Qualcomm's
++  // texture foveation when its GL offers it, and nothing otherwise. It sets
++  // no GL error either way. Sent every frame: each frame's texture is new.
++  gl->BindTexture(GL_TEXTURE_2D, texture);
++  gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_FIXED_FOVEATION_BITBROWSER,
++                    foveation());
++  if (DrawingBuffer::Client* client = drawing_buffer_->client()) {
++    client->DrawingBufferClientRestoreTexture2DBinding();
++  }
++}
++
+ std::unique_ptr<SharedImageHolder>
+ XRWebGLDrawingBuffer::DoneWithSharedBuffer() {
+   DVLOG(3) << __func__;
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+index 6ac81cdbcd..59b00fa137 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+@@ -10,6 +10,7 @@
+ #include "cc/layers/texture_layer_client.h"
+ #include "gpu/command_buffer/client/client_shared_image.h"
+ #include "gpu/command_buffer/client/gles2_interface.h"
++#include "gpu/command_buffer/common/bitbrowser_foveation.h"
+ #include "third_party/blink/renderer/platform/platform_export.h"
+ #include "third_party/blink/renderer/platform/wtf/deque.h"
+ #include "third_party/blink/renderer/platform/wtf/ref_counted.h"
+@@ -56,6 +57,15 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+       const gpu::SyncToken& buffer_sync_token);
+   std::unique_ptr<SharedImageHolder> DoneWithSharedBuffer();
+ 
++  // BitBrowser (chromium 0057): XRWebGLLayer's fixedFoveation, 0..1: how
++  // strongly the GPU process foveates the texture the world draws each frame
++  // into. Mapped to a gpu::BitBrowserFoveationLevel (0 off, then low, medium,
++  // high) and sent with each UseSharedBuffer(). Returns the level.
++  int SetFixedFoveation(float fixed_foveation);
++  // The level asked of the GPU process: what the page wants, at most what the
++  // visitor allows. Whether the driver follows can only be measured.
++  int foveation() const;
++
+   GLuint GetCurrentColorBufferTextureId();
+ 
+   // Prepare for destruction by breaking reference loops. This must be called to
+@@ -126,6 +136,8 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+   scoped_refptr<ColorBuffer> CreateOrRecycleColorBuffer();
+ 
+   bool WantExplicitResolve() const;
++  // BitBrowser (chromium 0057): asks the GPU process to foveate `texture`.
++  void SendFixedFoveation(gpu::gles2::GLES2Interface* gl, GLuint texture);
+   void BindAndResolveDestinationFramebuffer();
+   void SwapColorBuffers();
+ 
+@@ -180,6 +192,11 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+ 
+   int max_texture_size_ = 0;
+   int sample_count_ = 0;
++  // BitBrowser (chromium 0057): XRWebGLLayer's fixedFoveation, mapped. High
++  // until the page says otherwise.
++  int fixed_foveation_level_ = gpu::kBitBrowserFoveationHigh;
++  bool foveation_checked_ = false;
++  bool foveation_refused_ = false;
+ 
+   base::flat_set<scoped_refptr<ColorBuffer>> exported_color_buffers_;
+ 
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 8cbca765f6..eca17a3e8b 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -364,6 +364,8 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+                        drawn.resolve == Resolve::kInPlace ? word("inPlace")
+                        : drawn.resolve == Resolve::kCopy  ? word("copy")
+                                                           : null);
++              SetField(isolate, context, object, "foveation",
++                       v8::Integer::New(isolate, drawn.foveation));
+               SetField(isolate, context, object, "backend",
+                        backend.empty() ? null : word(backend.c_str()));
+               value = object;
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index 23ee45f9c9..ea58ad5384 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -46,6 +46,8 @@ constexpr char kNoCodeCacheSwitch[] = "bitbrowser-no-code-cache";
+ 
+ // Samples for worlds in VR: 0, 2 or 4 (read in xr_webgl_drawing_buffer.cc).
+ constexpr char kXrSamplesSwitch[] = "bitbrowser-xr-samples";
++// chromium 0057: the most foveation a world may have, "low", "medium" or "high".
++constexpr char kFoveationSwitch[] = "bitbrowser-foveation";
+ 
+ // The most each of the two caches (JavaScript, WebAssembly) may hold on disk.
+ constexpr int kCodeCacheBytes = 64 * 1024 * 1024;
+@@ -109,6 +111,12 @@ void WolvicContentBrowserClient::AppendExtraCommandLineSwitches(
+     command_line->AppendSwitchASCII(kXrSamplesSwitch,
+                                     own.GetSwitchValueASCII(kXrSamplesSwitch));
+   }
++  if (own.HasSwitch(kFoveationSwitch) &&
++      command_line->GetSwitchValueASCII(switches::kProcessType) ==
++          switches::kRendererProcess) {
++    command_line->AppendSwitchASCII(kFoveationSwitch,
++                                    own.GetSwitchValueASCII(kFoveationSwitch));
++  }
+   // chromium 0033: whether BitLogin's frames have their saved data in every
+   // world, for BitLogin's own pages to read (nswp.storageAccess).
+   if (command_line->GetSwitchValueASCII(switches::kProcessType) ==
+-- 
+2.43.0
+

@@ -357,6 +357,16 @@ Not tried on a headset.
 couldn't be read are left out. `OldDataTest` reads what earlier builds keep on the headset, whole and damaged
 ([release-safety.md](../docs/release-safety.md)).
 
+**How a world is drawn** (chromium 0056 to 0058, angle 0001). Written and type-checked on 2026-12-23, not built or tried yet:
+
+- **0056:** `nswp.gpuTime` says whether smoothing is resolved in the graphics chip's own memory (`resolve`: "inPlace") or by a full copy ("copy").
+- **0057:** fixed foveation, off unless the app starts the engine with `--bitbrowser-foveation=low`, `medium` or `high`. That is the
+  most a world gets. A page can ask for less with `XRWebGLLayer.fixedFoveation`, never for more, because three.js asks for the most in
+  every world. `gpuTime` says what was asked of the driver (`foveation`, 0 to 3), not whether the driver follows: only the graphics time
+  tells that. If the driver refuses the picture, one frame is lost and the world goes on without.
+- **0058:** the first copy finds its pixels exactly (`highp`), as wolvic 0064 did for the second.
+- **angle 0001:** ANGLE's OpenGL half passes `GL_QCOM_texture_foveated` on to the driver. Without it 0057 does nothing on a Quest.
+
 **The shared memory has a version and size that are compared** (chromium 0055, wolvic 0154, always together,
 [docs/release-safety.md](../docs/release-safety.md)): where the app and the engine lay it out differently, pages are told
 that there is no VR, nothing is read or written, and Last crash says why. Not tried on a headset.

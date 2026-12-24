@@ -1,0 +1,64 @@
+From 5cc054fe227a6d3412b3804caa480ac080da7ce8 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:05:54 -0500
+Subject: [PATCH 56/58] BitBrowser: say whether a world's smoothing is resolved
+ in the GPU's tile memory or by a copy (nswp.gpuTime)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ third_party/blink/public/platform/bitbrowser_world_frame.h | 5 +++++
+ third_party/blink/renderer/modules/xr/xr_webgl_layer.cc    | 5 +++++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc                  | 5 +++++
+ 3 files changed, 15 insertions(+)
+
+diff --git a/third_party/blink/public/platform/bitbrowser_world_frame.h b/third_party/blink/public/platform/bitbrowser_world_frame.h
+index b67122e5f1..df45e4de80 100644
+--- a/third_party/blink/public/platform/bitbrowser_world_frame.h
++++ b/third_party/blink/public/platform/bitbrowser_world_frame.h
+@@ -22,6 +22,11 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+   int height = 0;
+   // Samples in use; 0 when the page chooses them itself.
+   int samples = 0;
++  // How the samples become one picture (chromium 0055): by the GPU in its own
++  // tile memory, or by a copy of the whole picture. Unknown without samples,
++  // or when the page chooses them itself.
++  enum class Resolve { kUnknown, kInPlace, kCopy };
++  Resolve resolve = Resolve::kUnknown;
+ 
+   // A layer handed over for the frame being made.
+   static void AddLayer(const BitBrowserWorldFrame& layer);
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+index eb7c01eac5..79ea8d6412 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+@@ -407,6 +407,11 @@ void XRWebGLLayer::OnFrameEnd() {
+         drawn.width = eye ? eye->width() : 0;
+         drawn.height = eye ? eye->height() : 0;
+         drawn.samples = std::max(1, drawing_buffer_->sample_count());
++        if (drawing_buffer_->sample_count() > 1) {
++          drawn.resolve = drawing_buffer_->resolves_in_place()
++                              ? BitBrowserWorldFrame::Resolve::kInPlace
++                              : BitBrowserWorldFrame::Resolve::kCopy;
++        }
+         BitBrowserWorldFrame::AddLayer(drawn);
+       }
+ 
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index fa47cc733e..8cbca765f6 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -359,6 +359,11 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+                                       drawn.samples == 4
+                                   ? drawn.samples
+                                   : 0));
++              using Resolve = blink::BitBrowserWorldFrame::Resolve;
++              SetField(isolate, context, object, "resolve",
++                       drawn.resolve == Resolve::kInPlace ? word("inPlace")
++                       : drawn.resolve == Resolve::kCopy  ? word("copy")
++                                                          : null);
+               SetField(isolate, context, object, "backend",
+                        backend.empty() ? null : word(backend.c_str()));
+               value = object;
+-- 
+2.43.0
+

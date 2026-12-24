@@ -1,0 +1,265 @@
+From 298f46c2871b0f2a55ff31422212ad89fb8e3e9e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:32:30 -0500
+Subject: [PATCH] GL: pass GL_QCOM_texture_foveated on to the driver
+
+The front end already checks and keeps a texture's foveation; only the
+Vulkan half used it. Now the OpenGL half offers the extension where the
+driver has it, and sets the texture's values just before it is attached
+to a framebuffer. Where the driver offers fewer focal points than the
+front end promises, the texture stays as it is.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../OpenGL_dispatch_table.json                |  6 +-
+ .../renderer/gl/DispatchTableGL_autogen.cpp   |  5 ++
+ .../renderer/gl/DispatchTableGL_autogen.h     |  3 +
+ src/libANGLE/renderer/gl/FramebufferGL.cpp    |  5 ++
+ src/libANGLE/renderer/gl/TextureGL.cpp        | 71 ++++++++++++++++++-
+ src/libANGLE/renderer/gl/TextureGL.h          |  5 ++
+ .../renderer/gl/functionsgl_typedefs.h        | 10 +++
+ .../renderer/gl/gl_bindings_data.json         |  5 ++
+ src/libANGLE/renderer/gl/renderergl_utils.cpp |  4 ++
+ 9 files changed, 109 insertions(+), 5 deletions(-)
+
+diff --git a/scripts/code_generation_hashes/OpenGL_dispatch_table.json b/scripts/code_generation_hashes/OpenGL_dispatch_table.json
+index dea39df746..2761cac272 100644
+--- a/scripts/code_generation_hashes/OpenGL_dispatch_table.json
++++ b/scripts/code_generation_hashes/OpenGL_dispatch_table.json
+@@ -2,13 +2,13 @@
+   "src/libANGLE/renderer/angle_format.py":
+     "49c55a74e763b1cfd0d96c4b49b4e402",
+   "src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp":
+-    "31c088a9f24d58dc3b440412ff1410b1",
++    "d39acea86a790553351632a211b7ca8b",
+   "src/libANGLE/renderer/gl/DispatchTableGL_autogen.h":
+-    "c076045a5540e6832e725108bfb4169c",
++    "3cc36ca3e06df08c60e49148ae73ab70",
+   "src/libANGLE/renderer/gl/generate_gl_dispatch_table.py":
+     "fe318a1678227746748e4d6d5a13aa22",
+   "src/libANGLE/renderer/gl/gl_bindings_data.json":
+-    "f1e0aff4b484fba636ecef3ba80d2513",
++    "294ae7768ff46f435a083ed0a25863c8",
+   "third_party/OpenGL-Registry/src/xml/gl.xml":
+     "1eb37882507017323d5e447e42e74f62"
+ }
+diff --git a/src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp b/src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp
+index 11bb36bd9e..f08f626d6a 100644
+--- a/src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp
++++ b/src/libANGLE/renderer/gl/DispatchTableGL_autogen.cpp
+@@ -2394,6 +2394,11 @@ void DispatchTableGL::initProcsGLES(const gl::Version &version,
+         ASSIGN("glViewportIndexedfvOES", viewportIndexedfv);
+     }
+ 
++    if (extensions.count("GL_QCOM_texture_foveated") != 0)
++    {
++        ASSIGN("glTextureFoveationParametersQCOM", textureFoveationParametersQCOM);
++    }
++
+     if (extensions.count("GL_QCOM_tiled_rendering") != 0)
+     {
+         ASSIGN("glEndTilingQCOM", endTilingQCOM);
+diff --git a/src/libANGLE/renderer/gl/DispatchTableGL_autogen.h b/src/libANGLE/renderer/gl/DispatchTableGL_autogen.h
+index 4b5c17c569..35c80f95a4 100644
+--- a/src/libANGLE/renderer/gl/DispatchTableGL_autogen.h
++++ b/src/libANGLE/renderer/gl/DispatchTableGL_autogen.h
+@@ -831,6 +831,9 @@ class DispatchTableGL : angle::NonCopyable
+     PFNGLFRAMEBUFFERTEXTUREMULTIVIEWOVRPROC framebufferTextureMultiviewOVR = nullptr;
+     PFNGLNAMEDFRAMEBUFFERTEXTUREMULTIVIEWOVRPROC namedFramebufferTextureMultiviewOVR = nullptr;
+ 
++    // GL_QCOM_texture_foveated
++    PFNGLTEXTUREFOVEATIONPARAMETERSQCOMPROC textureFoveationParametersQCOM = nullptr;
++
+     // GL_QCOM_tiled_rendering
+     PFNGLENDTILINGQCOMPROC endTilingQCOM = nullptr;
+     PFNGLSTARTTILINGQCOMPROC startTilingQCOM = nullptr;
+diff --git a/src/libANGLE/renderer/gl/FramebufferGL.cpp b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+index 5dd66c9169..adde3d8b7b 100644
+--- a/src/libANGLE/renderer/gl/FramebufferGL.cpp
++++ b/src/libANGLE/renderer/gl/FramebufferGL.cpp
+@@ -1535,6 +1535,11 @@ angle::Result FramebufferGL::syncState(const gl::Context *context,
+                     size_t index =
+                         static_cast<size_t>(dirtyBit - Framebuffer::DIRTY_BIT_COLOR_ATTACHMENT_0);
+                     const FramebufferAttachment *newAttachment = mState.getColorAttachment(index);
++                    if (newAttachment && newAttachment->type() == GL_TEXTURE)
++                    {
++                        ANGLE_TRY(GetImplAs<TextureGL>(newAttachment->getTexture())
++                                      ->syncFoveation(context));
++                    }
+                     BindFramebufferAttachment(functions,
+                                               static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + index),
+                                               newAttachment, GetFeaturesGL(context));
+diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
+index 6d54431203..792b4c0136 100644
+--- a/src/libANGLE/renderer/gl/TextureGL.cpp
++++ b/src/libANGLE/renderer/gl/TextureGL.cpp
+@@ -522,8 +522,8 @@ angle::Result TextureGL::setSubImagePaddingWorkaround(const gl::Context *context
+     const gl::InternalFormat &glFormat = gl::GetInternalFormatInfo(format, type);
+     GLuint rowBytes                    = 0;
+     GLuint imageBytes                  = 0;
+-    bool useTexImage3D = nativegl::UseTexImage3D(getType());
+-    GLuint skipBytes   = 0;
++    bool useTexImage3D                 = nativegl::UseTexImage3D(getType());
++    GLuint skipBytes                   = 0;
+ 
+     ANGLE_CHECK_GL_MATH(contextGL, glFormat.computeRowDepthSkipBytes(
+                                        type, area.width, area.height, unpack, useTexImage3D,
+@@ -2214,6 +2214,8 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
+     mAppliedBaseLevel = 0;
+     mAppliedBaseLevel = gl::kInitialMaxLevel;
+ 
++    mAppliedFoveation = gl::FoveationState();
++
+     mLocalDirtyBits = mAllModifiedDirtyBits;
+ 
+     onStateChange(angle::SubjectMessage::SubjectChanged);
+@@ -2221,6 +2223,71 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
+     return angle::Result::Continue;
+ }
+ 
++angle::Result TextureGL::syncFoveation(const gl::Context *context)
++{
++    const gl::FoveationState &foveation = mState.getFoveationState();
++    if ((foveation.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) == 0 ||
++        foveation == mAppliedFoveation)
++    {
++        return angle::Result::Continue;
++    }
++
++    const FunctionsGL *functions = GetFunctionsGL(context);
++    StateManagerGL *stateManager = GetStateManagerGL(context);
++    ASSERT(functions->textureFoveationParametersQCOM);
++
++    const GLenum target = ToGLenum(getType());
++    stateManager->bindTexture(getType(), mTextureID);
++
++    if ((mAppliedFoveation.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) == 0)
++    {
++        // The driver may offer less than the front end promises. A texture that lacks a focal point
++        // would be coarse where it should be sharp, so it is left as it is.
++        GLint features    = 0;
++        GLint focalPoints = 0;
++        ANGLE_GL_TRY(context, functions->getTexParameteriv(
++                                  target, GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM, &features));
++        ANGLE_GL_TRY(context,
++                     functions->getTexParameteriv(
++                         target, GL_TEXTURE_FOVEATED_NUM_FOCAL_POINTS_QUERY_QCOM, &focalPoints));
++        if ((features & GL_FOVEATION_ENABLE_BIT_QCOM) == 0 ||
++            focalPoints < static_cast<GLint>(gl::IMPLEMENTATION_MAX_FOCAL_POINTS))
++        {
++            WARN() << "The driver can't foveate this texture: features " << features
++                   << ", focal points " << focalPoints;
++            return angle::Result::Continue;
++        }
++        ANGLE_GL_TRY(context,
++                     functions->texParameteri(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
++                                              GL_FOVEATION_ENABLE_BIT_QCOM));
++    }
++
++    if (foveation.getMinPixelDensity() != mAppliedFoveation.getMinPixelDensity())
++    {
++        ANGLE_GL_TRY(context,
++                     functions->texParameterf(target, GL_TEXTURE_FOVEATED_MIN_PIXEL_DENSITY_QCOM,
++                                              foveation.getMinPixelDensity()));
++    }
++
++    for (uint32_t layer = 0; layer < gl::IMPLEMENTATION_MAX_NUM_LAYERS; ++layer)
++    {
++        for (uint32_t index = 0; index < gl::IMPLEMENTATION_MAX_FOCAL_POINTS; ++index)
++        {
++            const gl::FocalPoint &point = foveation.getFocalPoint(layer, index);
++            if (point == mAppliedFoveation.getFocalPoint(layer, index))
++            {
++                continue;
++            }
++            ANGLE_GL_TRY(context, functions->textureFoveationParametersQCOM(
++                                      mTextureID, layer, index, point.focalX, point.focalY,
++                                      point.gainX, point.gainY, point.foveaArea));
++        }
++    }
++
++    mAppliedFoveation = foveation;
++    return angle::Result::Continue;
++}
++
+ angle::Result TextureGL::syncTextureStateSwizzle(const gl::Context *context,
+                                                  const FunctionsGL *functions,
+                                                  GLenum name,
+diff --git a/src/libANGLE/renderer/gl/TextureGL.h b/src/libANGLE/renderer/gl/TextureGL.h
+index 42e40e57a5..a7a75eb698 100644
+--- a/src/libANGLE/renderer/gl/TextureGL.h
++++ b/src/libANGLE/renderer/gl/TextureGL.h
+@@ -225,6 +225,10 @@ class TextureGL : public TextureImpl
+ 
+     angle::Result setBuffer(const gl::Context *context, GLenum internalFormat) override;
+ 
++    // GL_QCOM_texture_foveated: passes what the front end holds on to the driver's texture. Called
++    // before the texture is attached to a framebuffer.
++    angle::Result syncFoveation(const gl::Context *context);
++
+     GLenum getNativeInternalFormat(const gl::ImageIndex &index) const;
+     bool hasEmulatedAlphaChannel(const gl::ImageIndex &index) const;
+ 
+@@ -310,6 +314,7 @@ class TextureGL : public TextureImpl
+     GLuint mAppliedBaseLevel;
+     GLuint mAppliedMaxLevel;
+     GLenum mAppliedDepthStencilTextureMode;
++    gl::FoveationState mAppliedFoveation;
+ 
+     GLuint mTextureID;
+ };
+diff --git a/src/libANGLE/renderer/gl/functionsgl_typedefs.h b/src/libANGLE/renderer/gl/functionsgl_typedefs.h
+index 5d7c77fd10..34295db862 100644
+--- a/src/libANGLE/renderer/gl/functionsgl_typedefs.h
++++ b/src/libANGLE/renderer/gl/functionsgl_typedefs.h
+@@ -2007,6 +2007,16 @@ typedef void(INTERNAL_GL_APIENTRY *PFNGLFRAMEBUFFERFETCHBARRIEREXTPROC)();
+ // GL_MESA_framebuffer_flip_y
+ typedef void(INTERNAL_GL_APIENTRY *PFNGLFRAMEBUFFERPARAMETERIMESAPROC)(GLenum, GLenum, GLint);
+ 
++// GL_QCOM_texture_foveated
++typedef void(INTERNAL_GL_APIENTRY *PFNGLTEXTUREFOVEATIONPARAMETERSQCOMPROC)(GLuint texture,
++                                                                            GLuint layer,
++                                                                            GLuint focalPoint,
++                                                                            GLfloat focalX,
++                                                                            GLfloat focalY,
++                                                                            GLfloat gainX,
++                                                                            GLfloat gainY,
++                                                                            GLfloat foveaArea);
++
+ // GL_QCOM_tiled_rendering
+ typedef void(INTERNAL_GL_APIENTRY *PFNGLSTARTTILINGQCOMPROC)(GLuint x,
+                                                              GLuint y,
+diff --git a/src/libANGLE/renderer/gl/gl_bindings_data.json b/src/libANGLE/renderer/gl/gl_bindings_data.json
+index 5a7816788d..23f2310968 100644
+--- a/src/libANGLE/renderer/gl/gl_bindings_data.json
++++ b/src/libANGLE/renderer/gl/gl_bindings_data.json
+@@ -889,6 +889,11 @@
+         "FramebufferParameteriMESA"
+     ],
+ 
++    "GL_QCOM_texture_foveated":
++    [
++        "TextureFoveationParametersQCOM"
++    ],
++
+     "GL_QCOM_tiled_rendering":
+     [
+         "StartTilingQCOM",
+diff --git a/src/libANGLE/renderer/gl/renderergl_utils.cpp b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+index 328b788204..69a3f197bd 100644
+--- a/src/libANGLE/renderer/gl/renderergl_utils.cpp
++++ b/src/libANGLE/renderer/gl/renderergl_utils.cpp
+@@ -2177,6 +2177,10 @@ void GenerateCaps(const FunctionsGL *functions,
+                                    functions->hasGLESExtension("GL_EXT_clear_texture") ||
+                                    functions->hasGLExtension("GL_ARB_clear_texture"));
+ 
++    // GL_QCOM_texture_foveated
++    extensions->textureFoveatedQCOM = functions->hasGLESExtension("GL_QCOM_texture_foveated") &&
++                                      functions->textureFoveationParametersQCOM != nullptr;
++
+     // GL_QCOM_tiled_rendering
+     extensions->tiledRenderingQCOM = !features.disableTiledRendering.enabled &&
+                                      functions->hasGLESExtension("GL_QCOM_tiled_rendering");
+-- 
+2.43.0
+
