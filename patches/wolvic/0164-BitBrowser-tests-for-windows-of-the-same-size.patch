@@ -1,0 +1,193 @@
+From a49187288a0ded6b8a99820ce6548d9425cec3fe Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:45:09 -0500
+Subject: [PATCH] BitBrowser: tests for windows of the same size
+
+Whose size a new window takes, when "Same size" is offered, and that it leaves
+a window's place alone. The sums move out of Windows, which can't be made
+without the whole app. Nothing else changes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/widgets/WidgetPlacement.java    |  2 +-
+ .../igalia/wolvic/ui/widgets/WindowSizes.java | 32 ++++++++++
+ .../wolvic/ui/widgets/WindowWidget.java       |  9 +--
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 16 ++---
+ .../wolvic/ui/widgets/WindowSizesTest.java    | 59 +++++++++++++++++++
+ 5 files changed, 100 insertions(+), 18 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowSizes.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/WindowSizesTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+index 48e34b7..c216eb8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+@@ -35,7 +35,7 @@ public class WidgetPlacement {
+     public static final int GRAVITY_CENTER_Y = 0x0002;
+     public static final int GRAVITY_CENTER = GRAVITY_CENTER_X | GRAVITY_CENTER_Y;
+ 
+-    private WidgetPlacement() {}
++    WidgetPlacement() {}
+     public WidgetPlacement(Context aContext) {
+         mConext = aContext;
+         density = aContext.getResources().getDisplayMetrics().density;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowSizes.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowSizes.java
+new file mode 100644
+index 0000000..2277d62
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowSizes.java
+@@ -0,0 +1,32 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/** BitBrowser: windows that stand side by side, and whether they are equally large. */
++final class WindowSizes {
++    private WindowSizes() {}
++
++    /** Which window a new one takes its size from: the one in use, else the one in front. Null: the default size. */
++    @Nullable
++    static <W> W forNew(@Nullable W inUse, @Nullable W front) {
++        return front == null ? null : inUse != null ? inUse : front;
++    }
++
++    static boolean differ(@NonNull WidgetPlacement size, @NonNull Iterable<WidgetPlacement> windows) {
++        for (WidgetPlacement window : windows) {
++            if (window.width != size.width || window.height != size.height || window.worldWidth != size.worldWidth) {
++                return true;
++            }
++        }
++        return false;
++    }
++
++    /** Only how large it is: where it stands and what it hangs on stay. */
++    static void take(@NonNull WidgetPlacement window, @NonNull WidgetPlacement size) {
++        window.width = size.width;
++        window.height = size.height;
++        window.worldWidth = size.worldWidth;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 643d959..7719a68 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -790,12 +790,9 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+ 
+     /** BitBrowser: as wide and as high as {@code other}. The caller shows it. */
+     void takeSizeOf(@NonNull WindowWidget other) {
+-        WidgetPlacement size = other.getPlacement();
+-        mWidgetPlacement.width = size.width;
+-        mWidgetPlacement.height = size.height;
+-        mWidgetPlacement.worldWidth = size.worldWidth;
+-        mViewModel.setWidth(size.width);
+-        mViewModel.setHeight(size.height);
++        WindowSizes.take(mWidgetPlacement, other.getPlacement());
++        mViewModel.setWidth(mWidgetPlacement.width);
++        mViewModel.setHeight(mWidgetPlacement.height);
+     }
+ 
+     public float getCurrentScale() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 3594056..1127d9a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -319,9 +319,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         WindowWidget newWindow = createWindow(null);
+         WindowWidget focusedWindow = getFocusedWindow();
+         // BitBrowser: the same size as the window it opens beside, not the default.
+-        if (frontWindow != null) {
+-            newWindow.takeSizeOf(focusedWindow != null ? focusedWindow : frontWindow);
+-        }
++        WindowWidget like = WindowSizes.forNew(focusedWindow, frontWindow);
++        if (like != null) newWindow.takeSizeOf(like);
+ 
+         if (frontWindow == null) {
+             // First window
+@@ -1397,14 +1396,9 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     /** BitBrowser: windows that stand side by side in different sizes. */
+     public boolean canMatchSizes() {
+         if (mFocusedWindow == null || mFullscreenWindow != null || mFocusedWindow.isResizing()) return false;
+-        WidgetPlacement size = mFocusedWindow.getPlacement();
+-        for (WindowWidget window : getCurrentWindows()) {
+-            WidgetPlacement other = window.getPlacement();
+-            if (other.width != size.width || other.height != size.height || other.worldWidth != size.worldWidth) {
+-                return true;
+-            }
+-        }
+-        return false;
++        ArrayList<WidgetPlacement> sizes = new ArrayList<>();
++        for (WindowWidget window : getCurrentWindows()) sizes.add(window.getPlacement());
++        return WindowSizes.differ(mFocusedWindow.getPlacement(), sizes);
+     }
+ 
+     /** Every window takes the size of the one in use. */
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/WindowSizesTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/WindowSizesTest.java
+new file mode 100644
+index 0000000..bc6887d
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/WindowSizesTest.java
+@@ -0,0 +1,59 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.util.Arrays;
++import java.util.Collections;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(application = android.app.Application.class)
++public class WindowSizesTest {
++    private static WidgetPlacement window(int width, int height, float world, float x) {
++        WidgetPlacement placement = new WidgetPlacement();
++        placement.width = width;
++        placement.height = height;
++        placement.worldWidth = world;
++        placement.translationX = x;
++        placement.anchorX = 0.25f;
++        placement.parentHandle = 7;
++        return placement;
++    }
++
++    @Test public void aNewWindowTakesTheSizeOfTheOneInUse() {
++        assertEquals("in use", WindowSizes.forNew("in use", "front"));
++        assertEquals("front", WindowSizes.forNew(null, "front"));
++        assertNull(WindowSizes.forNew(null, null));
++        assertNull("the first window keeps the default", WindowSizes.forNew("new itself", null));
++    }
++
++    @Test public void takingASizeLeavesThePlace() {
++        WidgetPlacement small = window(800, 340, 4f, -10f), large = window(1200, 600, 6f, 30f);
++        WindowSizes.take(small, large);
++        assertEquals(1200, small.width);
++        assertEquals(600, small.height);
++        assertEquals(6f, small.worldWidth, 0f);
++        assertEquals(-10f, small.translationX, 0f);
++        assertEquals(0.25f, small.anchorX, 0f);
++        assertEquals(7, small.parentHandle);
++        assertEquals("the other stays", 1200, large.width);
++    }
++
++    @Test public void theRowIsThereOnlyWhileWindowsDiffer() {
++        WidgetPlacement use = window(800, 340, 4f, 0f), same = window(800, 340, 4f, 90f), tall = window(800, 600, 4f, 0f);
++        assertFalse(WindowSizes.differ(use, Collections.singletonList(use)));
++        assertFalse("another place is no other size", WindowSizes.differ(use, Arrays.asList(use, same)));
++        assertTrue(WindowSizes.differ(use, Arrays.asList(use, same, tall)));
++        assertTrue(WindowSizes.differ(use, Arrays.asList(use, window(800, 340, 5f, 0f))));
++        for (WidgetPlacement window : Arrays.asList(same, tall)) WindowSizes.take(window, use);
++        assertFalse("afterwards it goes", WindowSizes.differ(use, Arrays.asList(use, same, tall)));
++    }
++}
+-- 
+2.43.0
+

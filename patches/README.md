@@ -393,6 +393,7 @@ Tests: `KeptPanelsTest`, `BitMenuStateTest`.
 
 **Windows side by side** (wolvic 0162): a new window takes the size of the one in use, and "Same size" in the menu evens out
 windows that differ. Nothing changes a window's size by itself.
+Test: `WindowSizesTest` (wolvic 0164).
 
 **Room layout: the stick sets distance and size** (wolvic 0163): while a window is held by its bar, forward and back move it
 away and nearer, right and left make it larger and smaller. Only the way the stick leans further counts. Test: `tests/room`.
