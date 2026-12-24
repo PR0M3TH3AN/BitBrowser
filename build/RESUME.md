@@ -11,7 +11,7 @@ Low priority and five jobs, so the other sessions' checks still get the CPU:
 ```bash
 cd ~/bitbrowser-build/chromium/src
 export PATH="$HOME/bitbrowser-build/depot_tools:$PATH"
-sh ~/bitbrowser-build/heavy-build.sh autoninja -j 5 -C out/Default content_aar ui_aar
+sh ~/bitbrowser-build/heavy-build.sh autoninja -j 5 -C out/Default content_shell_resources_grit content_aar ui_aar
 ```
 
 Every build goes through `heavy-build.sh`: it takes the machine's one heavy-run
