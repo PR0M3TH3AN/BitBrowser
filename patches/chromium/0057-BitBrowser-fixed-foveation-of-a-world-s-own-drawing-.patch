@@ -1,4 +1,4 @@
-From f606224e6108681d14d0d1982fd72b2ee2d0bfe8 Mon Sep 17 00:00:00 2001
+From 34df744605811ed1e8f03297f8c9255a8c935357 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 21:42:34 -0500
 Subject: [PATCH 57/58] BitBrowser: fixed foveation of a world's own drawing,
@@ -30,16 +30,16 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../service/gles2_cmd_decoder.cc              |  16 ++
  .../service/gles2_cmd_decoder_passthrough.cc  |   3 +
  .../gles2_cmd_decoder_passthrough_doers.cc    |  14 ++
- .../public/platform/bitbrowser_world_frame.h  |   5 +-
- .../renderer/modules/xr/xr_webgl_layer.cc     |  27 +++
+ .../public/platform/bitbrowser_world_frame.h  |   7 +-
+ .../renderer/modules/xr/xr_webgl_layer.cc     |  28 +++
  .../renderer/modules/xr/xr_webgl_layer.h      |   9 +
  .../renderer/modules/xr/xr_webgl_layer.idl    |   7 +
  .../blink/renderer/platform/graphics/gpu/DEPS |   1 +
  .../graphics/gpu/xr_webgl_drawing_buffer.cc   |  78 +++++++
- .../graphics/gpu/xr_webgl_drawing_buffer.h    |  17 ++
- wolvic/renderer/bitbrowser_nswp_bridge.cc     |   2 +
+ .../graphics/gpu/xr_webgl_drawing_buffer.h    |  18 ++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |   5 +
  wolvic/wolvic_content_browser_client.cc       |   8 +
- 19 files changed, 504 insertions(+), 1 deletion(-)
+ 19 files changed, 511 insertions(+), 1 deletion(-)
  create mode 100644 gpu/command_buffer/common/bitbrowser_foveation.h
  create mode 100644 gpu/command_buffer/service/bitbrowser_foveation.cc
  create mode 100644 gpu/command_buffer/service/bitbrowser_foveation.h
@@ -526,10 +526,10 @@ index 290c25e2b9..e2f3c6bf60 100644
    if (pname == GL_RESOURCE_INITIALIZED_ANGLE) {
      InsertError(GL_INVALID_ENUM, "Invalid enum.");
 diff --git a/third_party/blink/public/platform/bitbrowser_world_frame.h b/third_party/blink/public/platform/bitbrowser_world_frame.h
-index df45e4de80..f123bcc8db 100644
+index df45e4de80..96a2f2223d 100644
 --- a/third_party/blink/public/platform/bitbrowser_world_frame.h
 +++ b/third_party/blink/public/platform/bitbrowser_world_frame.h
-@@ -22,11 +22,14 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+@@ -22,11 +22,16 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
    int height = 0;
    // Samples in use; 0 when the page chooses them itself.
    int samples = 0;
@@ -542,11 +542,13 @@ index df45e4de80..f123bcc8db 100644
 +  // The foveation asked of the driver (chromium 0057): 0 off, 1 low, 2 medium,
 +  // 3 high.
 +  int foveation = 0;
++  // The driver refused a foveated picture, so the world goes on without.
++  bool foveation_refused = false;
  
    // A layer handed over for the frame being made.
    static void AddLayer(const BitBrowserWorldFrame& layer);
 diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
-index 79ea8d6412..a91f72a5be 100644
+index 79ea8d6412..ddd6d77f1b 100644
 --- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
 +++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
 @@ -7,6 +7,7 @@
@@ -589,11 +591,12 @@ index 79ea8d6412..a91f72a5be 100644
  XRWebGLLayer::~XRWebGLLayer() {
    if (drawing_buffer_) {
      drawing_buffer_->BeginDestruction();
-@@ -412,6 +438,7 @@ void XRWebGLLayer::OnFrameEnd() {
+@@ -412,6 +438,8 @@ void XRWebGLLayer::OnFrameEnd() {
                                ? BitBrowserWorldFrame::Resolve::kInPlace
                                : BitBrowserWorldFrame::Resolve::kCopy;
          }
 +        drawn.foveation = drawing_buffer_->foveation();
++        drawn.foveation_refused = drawing_buffer_->foveation_refused();
          BitBrowserWorldFrame::AddLayer(drawn);
        }
  
@@ -779,7 +782,7 @@ index f72489abcc..b300bc5abe 100644
  XRWebGLDrawingBuffer::DoneWithSharedBuffer() {
    DVLOG(3) << __func__;
 diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
-index 6ac81cdbcd..59b00fa137 100644
+index 6ac81cdbcd..d5c33eb04c 100644
 --- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
 +++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
 @@ -10,6 +10,7 @@
@@ -790,7 +793,7 @@ index 6ac81cdbcd..59b00fa137 100644
  #include "third_party/blink/renderer/platform/platform_export.h"
  #include "third_party/blink/renderer/platform/wtf/deque.h"
  #include "third_party/blink/renderer/platform/wtf/ref_counted.h"
-@@ -56,6 +57,15 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+@@ -56,6 +57,16 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
        const gpu::SyncToken& buffer_sync_token);
    std::unique_ptr<SharedImageHolder> DoneWithSharedBuffer();
  
@@ -802,11 +805,12 @@ index 6ac81cdbcd..59b00fa137 100644
 +  // The level asked of the GPU process: what the page wants, at most what the
 +  // visitor allows. Whether the driver follows can only be measured.
 +  int foveation() const;
++  bool foveation_refused() const { return foveation_refused_; }
 +
    GLuint GetCurrentColorBufferTextureId();
  
    // Prepare for destruction by breaking reference loops. This must be called to
-@@ -126,6 +136,8 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+@@ -126,6 +137,8 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
    scoped_refptr<ColorBuffer> CreateOrRecycleColorBuffer();
  
    bool WantExplicitResolve() const;
@@ -815,7 +819,7 @@ index 6ac81cdbcd..59b00fa137 100644
    void BindAndResolveDestinationFramebuffer();
    void SwapColorBuffers();
  
-@@ -180,6 +192,11 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+@@ -180,6 +193,11 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
  
    int max_texture_size_ = 0;
    int sample_count_ = 0;
@@ -828,15 +832,18 @@ index 6ac81cdbcd..59b00fa137 100644
    base::flat_set<scoped_refptr<ColorBuffer>> exported_color_buffers_;
  
 diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
-index 8cbca765f6..eca17a3e8b 100644
+index 8cbca765f6..5eb2ac9f14 100644
 --- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
 +++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
-@@ -364,6 +364,8 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -364,6 +364,11 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
                         drawn.resolve == Resolve::kInPlace ? word("inPlace")
                         : drawn.resolve == Resolve::kCopy  ? word("copy")
                                                            : null);
 +              SetField(isolate, context, object, "foveation",
-+                       v8::Integer::New(isolate, drawn.foveation));
++                       drawn.foveation_refused
++                           ? word("refused")
++                           : v8::Integer::New(isolate, drawn.foveation)
++                                 .As<v8::Value>());
                SetField(isolate, context, object, "backend",
                         backend.empty() ? null : word(backend.c_str()));
                value = object;

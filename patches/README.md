@@ -363,7 +363,8 @@ couldn't be read are left out. `OldDataTest` reads what earlier builds keep on t
 - **0057:** fixed foveation, off unless the app starts the engine with `--bitbrowser-foveation=low`, `medium` or `high`. That is the
   most a world gets. A page can ask for less with `XRWebGLLayer.fixedFoveation`, never for more, because three.js asks for the most in
   every world. `gpuTime` says what was asked of the driver (`foveation`, 0 to 3), not whether the driver follows: only the graphics time
-  tells that. If the driver refuses the picture, one frame is lost and the world goes on without.
+  tells that. If the driver refuses the picture, one frame is lost, the world goes on
+  without, and `foveation` says "refused".
 - **0058:** the first copy finds its pixels exactly (`highp`), as wolvic 0064 did for the second.
 - **angle 0001:** ANGLE's OpenGL half passes `GL_QCOM_texture_foveated` on to the driver. Without it 0057 does nothing on a Quest.
 
