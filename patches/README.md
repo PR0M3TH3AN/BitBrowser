@@ -415,6 +415,9 @@ only words back. The English speech model comes with the app. Not built yet. See
 all ticked, and Choose says how many. With its subfolders, without hidden files, 500 at most. The page gets the files without their paths.
 Test: `FileGalleryTest`.
 
+**Files saved from a page** (wolvic 0171) are in the picker's list too. They lie in Android's Downloads but not in its download history, which
+was all the picker read besides pictures and videos. Only BitBrowser's own files are asked for, so no permission is needed.
+
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the
 build. With wolvic 0145 the report says it too (`opened`). See [docs/last-exit.md](../docs/last-exit.md).
 
