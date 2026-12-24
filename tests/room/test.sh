@@ -26,3 +26,7 @@ c++ -std=c++17 -O1 -w -fpermissive -ffunction-sections -D__ANDROID__ -DANDROID -
   "$xr/OpenXRSwapChain.cpp" "$xr/OpenXRExtensions.cpp" "$cpp/VRLayer.cpp" $(ls "$vrb"/src/*.cpp | grep -v 'Android\|SharedEGL\|EGLError\|FileReaderBasic') \
   -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -no-pie -ldl -lpthread -o "$work/layer"
 "$work/layer"
+c++ -std=c++17 -O1 -w -fpermissive -ffunction-sections -D__ANDROID__ -DANDROID -include onlaptop.h -I"$stubs" -I"$cpp" \
+  -I"$vrb/include" -idirafter "$work/ndk" "$here/ApartTest.cpp" $(ls "$vrb"/src/*.cpp | grep -v 'Android\|SharedEGL\|EGLError\|FileReaderBasic') \
+  -Wl,--gc-sections -Wl,--unresolved-symbols=ignore-all -no-pie -ldl -lpthread -o "$work/apart"
+"$work/apart"

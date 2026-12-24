@@ -93,6 +93,7 @@ int main() {
   // All windows by the line under the dock (wolvic 0165).
   for (const float usual: {4.2f, 5.2f}) {
     Together t; t.setUsual(usual);
+    check(t.apart() == 1.0f && t.turned(4, 3.72f) == 0 && t.lowered(0.6f) == 0, "nor is anything placed apart");
     check(t.usual() && t.away() == usual && t.size() == 1.0f, "nothing moved is the usual layout");
     const V3 same = t.at({1, 2, -3}); check(near((same - V3{1, 2, -3}).length(), 0), "and every point stays");
     check(!t.move(0, 0) && t.usual(), "a stick at rest does nothing");
@@ -103,9 +104,11 @@ int main() {
     const float cinema = t.size();
     for (int i = 0; i < 4000; ++i) {
       t.move(-0.014f, 0);
-      // The menu stays before the eyes, the windows' curve never closes round the wearer.
-      const float menu = -t.at({0, kEyes, -kMenuStands}).z;
-      check(t.away() >= 1.199f && menu >= 0.3f, "nearest, and the menu before the eyes");
+      // The menu, placed from the eyes, stays before them and before the windows, never larger.
+      const float menu = kMenuStands * t.apart();
+      check(t.away() >= 1.199f && menu >= 0.45f && menu < t.away() - 0.4f && t.apart() <= 1.0f, "nearest, and the menu before the eyes");
+      check(t.lowered(0) == 0 && t.lowered(-0.2f) == 0, "at the eyes' height and above it stays");
+      check(t.lowered(0.6f) >= 0 && t.lowered(0.6f) < 0.19f, "the keyboard goes down by 11 degrees at most");
       check(t.away() / t.size() >= usual - kInside - 0.001f, "the side windows stay ahead");
     }
     check(near(t.away(), 1.2f) && t.size() < 0.35f && t.size() >= 0.2f, "near enough to look at a letter, and smaller for it");
@@ -125,6 +128,10 @@ int main() {
         const float larger = seen / std::sqrt(x * x + z * z) - 1.0f;
         const float today = usual > 5.0f ? 0.135f : 0.105f;  // at 5.2 m it is 13% with the old curve
         check(larger < today && larger > -0.105f && z > 0.0f, "a side window looks as large as the front one, and stays ahead");
+        // A keyboard goes to the side as its window does.
+        const float was = std::atan2(3.7242f * std::sin(4.03f / 3.7242f), usual - 3.7242f + 3.7242f * std::cos(4.03f / 3.7242f));
+        check(near(was + c.turned(4.03f, 3.7242f), std::atan2(x, z), 0.002f) && near(c.turned(-4.03f, 3.7242f), -c.turned(4.03f, 3.7242f), 1e-5f), "with its window");
+        check(c.turned(0, 3.7242f) == 0, "in front it stays in front");
         if (seen > 7.9f) check(std::fabs(larger) < 0.04f, "far off by a few percent at most");
         check(c.density(0.0f) == 0.0f && c.density(8400.0f) == 8400.0f, "flat stays flat, a single curved window as it is");
         c.move(push, 0);

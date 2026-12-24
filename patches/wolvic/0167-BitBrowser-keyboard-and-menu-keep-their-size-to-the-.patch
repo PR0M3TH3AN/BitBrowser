@@ -1,0 +1,224 @@
+From e053404de7d7b6bf2737b2d8772ba7341483a474 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 21:56:37 -0500
+Subject: [PATCH] BitBrowser: keyboard and menu keep their size to the eye
+
+However large or far away the line under the dock puts the windows, what stands
+well before them, the keyboard, the menu and questions, is seen as large as ever
+and in its usual place; beside a side window it goes with that window. The
+keyboard goes a little lower where the windows reach further down.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp | 52 +++++++++++++++++++++++++++++++
+ app/src/main/cpp/RoomLayout.h     | 34 +++++++++++++++++---
+ app/src/main/cpp/WidgetMover.cpp  |  7 +++++
+ app/src/main/cpp/WidgetMover.h    |  1 +
+ 4 files changed, 90 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 324e63f..1926546 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -263,6 +263,8 @@ struct BrowserWorld::State {
+   vrb::Matrix TogetherTransform() const;
+   void LineStick(Controller& aController);
+   void CurveTogether();
++  bool StandsApart(const WidgetPtr& aWidget, const WidgetPtr& aParent) const;
++  vrb::Matrix ApartTransform(const vrb::Matrix& aUsual, const WidgetPtr& aWidget, const WidgetPtr& aParent) const;
+   bool RoomUpdate();
+   RoomSlot* RoomSlotOf(int32_t aHandle);
+   float RoomWidth(const RoomSlot& aSlot) const;
+@@ -1873,6 +1875,8 @@ BrowserWorld::StartWidgetMove(int32_t aHandle, int32_t aMoveBehaviour) {
+     parent = m.GetWidget(widget->GetPlacement()->parentHandle);
+   }
+   m.movingWidget->StartMoving(widget, parent, aMoveBehaviour, controllerIndex, start, direction, anchorPoint);
++  // BitBrowser (wolvic 0167): the keyboard goes as far as the hand, not as its window is scaled.
++  m.movingWidget->SetReach(m.StandsApart(widget, parent) ? m.together.size() / m.together.apart() : 1.0f);
+ }
+ 
+ void
+@@ -1975,6 +1979,12 @@ BrowserWorld::LayoutWidget(int32_t aHandle) {
+     widget->LayoutQuadWithCylinderParent(nullptr);
+     return;
+   }
++  // BitBrowser (wolvic 0167): the windows larger or elsewhere, and this one as large to the eye as ever.
++  if (m.StandsApart(widget, parent)) {
++    widget->SetTransform(m.ApartTransform(parent->GetTransform().PostMultiply(transform), widget, parent));
++    widget->LayoutQuadWithCylinderParent(nullptr);
++    return;
++  }
+   widget->SetTransform(parent ? parent->GetTransform().PostMultiply(transform) : transform);
+ 
+   if (!widget->GetCylinder()) {
+@@ -2111,9 +2121,50 @@ BrowserWorld::State::LineStick(Controller& aController) {
+   if (!together.move(aController.scrollDeltaY * seconds, -aController.scrollDeltaX * seconds)) return;
+   room::gUsed = true;
+   togetherMoved = true;
++  reorientRequested = true;  // what is placed from the eyes
+   CurveTogether();
+ }
+ 
++bool
++BrowserWorld::State::StandsApart(const WidgetPtr& aWidget, const WidgetPtr& aParent) const {
++  if (together.usual() || roomActive || !aParent || aWidget->GetCylinder()) return false;
++  const auto before = [](const WidgetPtr& aEach) {
++    return aEach->GetPlacement()->translation.z() * WidgetPlacement::kWorldDPIRatio > room::kApart;
++  };
++  // On something that is itself placed so, it follows that.
++  return before(aWidget) && !(StandsApart(aParent, GetWidget(aParent->GetPlacement()->parentHandle)));
++}
++
++// aUsual: where it hangs in the usual layout. The scene's own size and place are taken out again.
++vrb::Matrix
++BrowserWorld::State::ApartTransform(const vrb::Matrix& aUsual, const WidgetPtr& aWidget, const WidgetPtr& aParent) const {
++  vrb::Matrix hangs = aUsual;
++  float right = 0.0f;
++  if (aParent->GetCylinder()) {
++    // As Widget::LayoutQuadWithCylinderParent: beside the front window it is turned about the wearer.
++    const float x = aUsual.GetTranslation().x();
++    const float radius = aWidget->GetPlacement()->cylinderMapRadius;
++    if (x != 0.0f && radius > 0.0f) {
++      right = atanf(x / radius);
++      hangs = vrb::Matrix::Translation(vrb::Vector(-x, 0.0f, 0.0f)).PostMultiply(aUsual);
++    }
++    if (cylinderDensity == room::kSideBySide) {
++      right += together.turned(aParent->GetTransform().GetTranslation().x(),
++                               cylinderDensity / (2.0f * (float) M_PI * Cylinder::kWorldDensityRatio));
++    }
++  }
++  const vrb::Vector at = hangs.GetTranslation(), eyes(0.0f, room::kEyes, 0.0f);
++  const float down = together.lowered(atan2f(room::kEyes - at.y(), -at.z()));
++  const float near = together.apart();
++  return TogetherTransform().AfineInverse()
++      .PostMultiply(vrb::Matrix::Translation(eyes))
++      .PostMultiply(vrb::Matrix::Rotation(vrb::Vector(0.0f, 1.0f, 0.0f), -right))
++      .PostMultiply(vrb::Matrix::Rotation(vrb::Vector(1.0f, 0.0f, 0.0f), -down))
++      .PostMultiply(vrb::Matrix::Identity().Scale(vrb::Vector(near, near, near)))
++      .PostMultiply(vrb::Matrix::Translation(-eyes))
++      .PostMultiply(hangs);
++}
++
+ // The curve after the distance changed; the side windows' places come from it, so all are laid out again.
+ void
+ BrowserWorld::State::CurveTogether() {
+@@ -2328,6 +2379,7 @@ BrowserWorld::SetWindowsTogether(const float aUsual, const float aMore, const fl
+     m.together.set(aMore, aSize);
+     if (!m.together.usual()) room::gUsed = true;
+   }
++  if (room::gUsed) m.reorientRequested = true;
+   if (room::gUsed && m.cylinderDensity > 0.0f) m.CurveTogether();
+ }
+ 
+diff --git a/app/src/main/cpp/RoomLayout.h b/app/src/main/cpp/RoomLayout.h
+index 562e602..5f54798 100644
+--- a/app/src/main/cpp/RoomLayout.h
++++ b/app/src/main/cpp/RoomLayout.h
+@@ -177,8 +177,9 @@ private:
+ };
+ 
+ // BitBrowser (wolvic 0165): in the usual layout all windows stand on one curve. The line under the
+-// dock, held, sets with the stick how far away they are and how large, together with their bars, the
+-// keyboard and the menu. Metres from the eyes to the front window; size is times the usual one.
++// dock, held, sets with the stick how far away they are and how large, together with their bars and the
++// dock. What stands well before them, the keyboard, the menu and questions, keeps its usual size to the
++// eye. Metres from the eyes to the front window; size is times the usual one.
+ constexpr float kEyes = 1.6f;       // where the layout has the eyes: OpenXRHelpers.h, kAverageHeight
+ constexpr float kNear = 1.2f;       // near enough to look at a letter
+ constexpr float kFar = 8.0f;        // a cinema's screen
+@@ -186,14 +187,16 @@ constexpr float kSmallest = 0.2f;
+ constexpr float kLargest = 2.8f;
+ constexpr float kMenuStands = 2.0f; // the menu, in front of the windows, from the eyes (dimen settings_world_z)
+ constexpr float kMenuNearest = 0.5f;
++constexpr float kApart = 1.0f;      // what stands further than this before its window is placed from the eyes
++constexpr float kBarsEnd = -0.2f;   // height at which a window's lowest bar ends in the usual layout
+ constexpr float kInside = 1.4f;     // so near, at the usual size, the wearer isn't between the side windows yet
+ 
+ constexpr float kSideBySide = 4680.0f;  // SettingsStore.CYLINDER_DENSITY_MULTIPLE
+ 
+ class Together {
+ public:
+-  // How large they may be at this distance: the menu and the keyboard, which stand before the
+-  // windows, stay before the eyes, and the side windows ahead.
++  // How large they may be at this distance: close up no wider than one can look at, and the side
++  // windows stay ahead.
+   static float MostAt(float away, float usual) {
+     const float menu = usual > kMenuStands ? (away - kMenuNearest) / (usual - kMenuStands) : kLargest;
+     const float sides = usual > kInside ? away / (usual - kInside) : kLargest;
+@@ -205,6 +208,29 @@ public:
+   float size() const { return usual() ? 1.0f : std::min(mSize, MostAt(away(), mUsual)); }
+   float away() const { return usual() ? mUsual : std::clamp(mUsual + mMore, kNear, kFar); }
+ 
++  // What is placed from the eyes (kApart): its usual distance times this. So it is seen as large as
++  // ever; it only comes nearer when the windows do, to stay before them.
++  float apart() const { return std::min(1.0f, away() / mUsual); }
++
++  // How much further to the right (radians) its window is seen than in the usual layout. x: where the
++  // window hangs, in metres along the curve; radius: the usual curve's.
++  float turned(float x, float radius) const {
++    if (x == 0.0f || !(radius > 0.0f) || usual()) return 0.0f;
++    const auto seen = [x](float r, float distance) {
++      return std::atan2(r * std::sin(x / r), distance - r + r * std::cos(x / r));
++    };
++    const float metre = kSideBySide / radius;
++    return seen(density(kSideBySide) / metre, away() / size()) - seen(radius, mUsual);
++  }
++
++  // How much lower (radians) what stands under the eyes goes, so that the keyboard doesn't cover the
++  // address when the windows reach further down. down: how far below the eyes it is seen now.
++  float lowered(float down) const {
++    const float line = std::atan2(kEyes - kBarsEnd, mUsual);
++    const float more = std::atan2(kEyes - kBarsEnd, away() / size()) - line;
++    return usual() ? 0.0f : std::max(0.0f, more) * std::clamp(down / line, 0.0f, 1.0f);
++  }
++
+   // The curve windows side by side stand on, as cylinder density (4680 is a radius of 3.72 m at the
+   // usual size). It follows the distance, so that they stay about equally far from the wearer; nearer
+   // it closes less than that, or the side windows would stand beside them. Any other curve stays.
+diff --git a/app/src/main/cpp/WidgetMover.cpp b/app/src/main/cpp/WidgetMover.cpp
+index 3a504b8..af4226a 100644
+--- a/app/src/main/cpp/WidgetMover.cpp
++++ b/app/src/main/cpp/WidgetMover.cpp
+@@ -26,6 +26,7 @@ struct WidgetMover::State {
+   WidgetMoveBehaviour moveBehaviour;
+   vrb::Vector endDelta;
+   float endRotation;
++  float reach = 1.0f;
+ 
+   State()
+       : widget(nullptr)
+@@ -148,6 +149,7 @@ WidgetMover::HandleMove(const vrb::Vector& aStart, const vrb::Vector& aDirection
+   delta.y() = hitPoint.y() - m.initialPoint.y();
+ 
+   if (m.moveBehaviour == WidgetMoveBehaviour::KEYBOARD) {
++    delta = delta * m.reach;
+     return m.HandleKeyboardMove(delta);
+   } else {
+     // Windows only move in the horizontal direction, and only when positioned on a cylinder.
+@@ -195,6 +197,11 @@ WidgetMover::StartMoving(const WidgetPtr& aWidget, const WidgetPtr& aParentWidge
+   m.initialPoint = m.GetMovePoint(aStart, aDirection);
+ }
+ 
++void
++WidgetMover::SetReach(const float aReach) {
++  m.reach = aReach;
++}
++
+ void
+ WidgetMover::EndMoving() {
+   m.attachedController = -1;
+diff --git a/app/src/main/cpp/WidgetMover.h b/app/src/main/cpp/WidgetMover.h
+index 6a35ee5..7e9e193 100644
+--- a/app/src/main/cpp/WidgetMover.h
++++ b/app/src/main/cpp/WidgetMover.h
+@@ -35,6 +35,7 @@ public:
+   static WidgetMoverPtr Create();
+   bool IsMoving(const int aControllerIndex) const;
+   WidgetPlacementPtr HandleMove(const vrb::Vector& aStart, const vrb::Vector& aDirection);
++  void SetReach(const float aReach);
+   void StartMoving(const WidgetPtr& aWidget, const WidgetPtr& aParentWidget, const int32_t aMoveBehavour, const int32_t aControllerIndex,
+                    const vrb::Vector& aStart, const vrb::Vector& aDirection, const vrb::Vector& aAnchorPoint);
+   void EndMoving();
+-- 
+2.43.0
+
