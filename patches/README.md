@@ -368,6 +368,9 @@ couldn't be read are left out. `OldDataTest` reads what earlier builds keep on t
 - **0058:** the first copy finds its pixels exactly (`highp`), as wolvic 0064 did for the second.
 - **angle 0001:** ANGLE's OpenGL half passes `GL_QCOM_texture_foveated` on to the driver. Without it 0057 does nothing on a Quest.
 
+**A fresh folder builds without help** (chromium 0059): our engine library names the generated header one of its files needs. Until
+2026-12-24 a leftover in the old folder hid that it didn't. Checked with `gn check`, not built yet.
+
 **The shared memory has a version and size that are compared** (chromium 0055, wolvic 0154, always together,
 [docs/release-safety.md](../docs/release-safety.md)): where the app and the engine lay it out differently, pages are told
 that there is no VR, nothing is read or written, and Last crash says why. Not tried on a headset.

@@ -87,11 +87,8 @@ All 16 patches should apply cleanly. If one doesn't, stop and say which.
 cd ~/bitbrowser-build/chromium/src
 mkdir -p out/Default && cp ~/Documents/GitHub/BitBrowser/build/args.gn out/Default/args.gn
 gn gen out/Default
-BITBLOCKS_MEMORY_MAX=48G sh ~/bitbrowser-build/heavy-build.sh autoninja -j 10 -C out/Default content_shell_resources_grit content_aar ui_aar
+BITBLOCKS_MEMORY_MAX=48G sh ~/bitbrowser-build/heavy-build.sh autoninja -j 10 -C out/Default content_aar ui_aar
 ```
-
-`content_shell_resources_grit` is named by itself, as in Wolvic's own `wolvic/REBASE.md`: nothing in the engine's package asks for
-it, yet one of its files needs the header it makes. Without it a build in a fresh folder stops near the end.
 
 This is the official ThinLTO build, as `build/args.gn` sets it. From
 scratch, expect several hours on 12 cores. The final link of
@@ -241,7 +238,7 @@ The engine, incremental: a handful of files, then the final ThinLTO link.
 
 ```bash
 cd ~/bitbrowser-build/chromium/src
-BITBLOCKS_MEMORY_MAX=48G sh ~/bitbrowser-build/heavy-build.sh autoninja -j 10 -C out/Default content_shell_resources_grit content_aar ui_aar
+BITBLOCKS_MEMORY_MAX=48G sh ~/bitbrowser-build/heavy-build.sh autoninja -j 10 -C out/Default content_aar ui_aar
 ./fix_aar.sh out/Default/Content.aar && ./fix_aar.sh out/Default/ChromiumUi.aar
 cp Content.aar ChromiumUi.aar ~/bitbrowser-build/aar/
 cp out/Default/snapshot_blob.bin ~/bitbrowser-build/wolvic/app/src/chromium/assets/snapshot_blob_64.bin
