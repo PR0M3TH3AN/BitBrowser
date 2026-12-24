@@ -408,6 +408,9 @@ up to 10% smaller at the nearest. Keyboard, menu and questions stand well before
 as large as ever, however large the windows. Test: `tests/room/ApartTest.cpp`.
 The dock hangs under its window and is seen between 1 and 1.3 times its usual size (wolvic 0168), so that the line can always be caught again.
 
+**A page's sound becomes words** (wolvic 0169), on the headset: the page holds the microphone, hands its sound over a message port and gets
+only words back. The English speech model comes with the app. Not built yet. See [docs/speech.md](../docs/speech.md). Test: `PageWordsTest`.
+
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the
 build. With wolvic 0145 the report says it too (`opened`). See [docs/last-exit.md](../docs/last-exit.md).
 

@@ -1,0 +1,1026 @@
+From a486a0f10904900692114980349fb30f31f44eea Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:52:22 -0500
+Subject: [PATCH] BitBrowser: a page's sound becomes words, on the headset
+
+speech/1, over a message port of its own: the page holds the microphone and
+hands its sound over in pieces, only words go back (docs/speech.md). For the
+page in front, one at a time in the whole app, two minutes at most. Nothing
+is written to a file or a log. No engine change.
+
+The English Vosk model comes with the app; the keyboard's dictation uses the
+same one, so it needs no download first.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .gitignore                                    |   3 +
+ app/build.gradle                              |  16 +
+ .../api/impl/ChromiumPermissionDelegate.java  |   4 +
+ .../wolvic/browser/api/impl/SessionImpl.java  |  11 +
+ .../wolvic/browser/api/impl/SpeechPort.java   |  84 +++++
+ .../api/impl/TabWebContentsObserver.java      |   2 +
+ .../com/igalia/wolvic/speech/PageWords.java   | 306 ++++++++++++++++++
+ .../com/igalia/wolvic/speech/VoskEars.java    | 129 ++++++++
+ .../wolvic/speech/VoskModelManager.java       |  56 +++-
+ .../wolvic/speech/VoskSpeechRecognizer.java   |   2 +-
+ .../igalia/wolvic/speech/PageWordsTest.java   | 238 ++++++++++++++
+ 11 files changed, 849 insertions(+), 2 deletions(-)
+ create mode 100644 app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SpeechPort.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/speech/PageWords.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/speech/VoskEars.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/speech/PageWordsTest.java
+
+diff --git a/.gitignore b/.gitignore
+index b0c6de4..d6d0088 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -86,3 +86,6 @@ app/agconnect-services.json
+ /app/src/chromium/assets/icudtl.dat
+ /app/src/chromium/assets/snapshot_blob_64.bin
+ /app/src/chromium/assets/wolvic.pak
++
++# BitBrowser: staged for a build, never committed (docs/speech.md)
++app/src/chromium/assets/speech/
+diff --git a/app/build.gradle b/app/build.gradle
+index db26e1e..9f1d5a8 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -913,8 +913,24 @@ def verifyChromiumStartupAssets = tasks.register("verifyChromiumStartupAssets")
+         }
+     }
+ }
++
++// BitBrowser: the English speech model comes with the app (docs/speech.md): its makers' zip, not in
++// the repository, and only the exact file we checked.
++def verifySpeechModel = tasks.register("verifySpeechModel") {
++    def model = file("src/chromium/assets/speech/vosk-model-small-en-us-0.15.zip")
++    outputs.upToDateWhen { false }
++    doLast {
++        def sum = model.isFile() ? java.security.MessageDigest.getInstance("SHA-256")
++                .digest(model.bytes).encodeHex().toString() : "missing"
++        if (sum != "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498") {
++            throw new GradleException("${model}: ${sum}. Stage the English speech model as described " +
++                    "in BitBrowser build/RECIPE.md.")
++        }
++    }
++}
+ tasks.configureEach {
+     if (name ==~ /pre.*Arm64Chromium.*Build/) {
+         dependsOn(verifyChromiumStartupAssets)
++        dependsOn(verifySpeechModel)
+     }
+ }
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
+index 4ee2276..2031f3d 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
+@@ -253,6 +253,10 @@ public class ChromiumPermissionDelegate implements PermissionManagerBridge.Deleg
+                         if (mAnswered) return;
+                         mAnswered = true;
+                         callback.onMediaPermissionResult(true, video, audio);
++                        // BitBrowser: a page that listened for the offer too late hears it now.
++                        if (audio != null && mSession instanceof SessionImpl) {
++                            ((SessionImpl) mSession).offerSpeech();
++                        }
+                     }
+ 
+                     @Override
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 923f939..889b0f7 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -203,6 +203,13 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+     // Whether the menu shows this page. A question may wake it only while it doesn't.
+     private boolean mShown;
+     private int mWaking;
++    private final SpeechPort mSpeech = new SpeechPort(this);
++
++    boolean isShown() { return mShown; }
++
++    /** BitBrowser: the page can take a port now, for its sound to become words (docs/speech.md). */
++    void offerSpeech() { if (isOpen()) mSpeech.offer(mTab.getActiveWebContents()); }
++    void speechPageLeft() { mSpeech.left(); }
+ 
+     @Override public void askWhatItHolds(long ms, java.util.function.Consumer<String> answer) {
+         String address = menuAddress();
+@@ -389,6 +396,7 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+             return;
+ 
+         mShown = active;
++        if (!active) mSpeech.hidden();
+         assert mTab.getActiveWebContents() != null;
+         WebContents webContents = mTab.getActiveWebContents();
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("visibility", (active ? "shown: " : "hidden: ")
+@@ -425,6 +433,7 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+     public void close() {
+         mRuntime.unregisterCallback(mReadyCallback);
+         if (mTab == null) return;
++        mSpeech.left();
+         mSettings.setWebContents(null);
+         mTab.destroy();
+         mTab = null;
+@@ -467,6 +476,8 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         if (mTab == null || mTab.getActiveWebContents() == null)
+             return;
+         WebContents webContents = mTab.getActiveWebContents();
++        mShown = false;
++        mSpeech.hidden();
+         webContents.updateWebContentsVisibility(Visibility.HIDDEN);
+         webContents.setAudioMuted(false);
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("visibility", "hidden, sound kept: "
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SpeechPort.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SpeechPort.java
+new file mode 100644
+index 0000000..3a0cd3a
+--- /dev/null
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SpeechPort.java
+@@ -0,0 +1,84 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.browser.api.impl;
++
++import android.os.Handler;
++import android.os.Looper;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.browser.api.PageActions;
++import com.igalia.wolvic.speech.PageWords;
++import com.igalia.wolvic.speech.VoskEars;
++
++import org.chromium.base.ContextUtils;
++import org.chromium.content_public.browser.MessagePayload;
++import org.chromium.content_public.browser.MessagePort;
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.content_public.browser.MessagePayloadType;
++
++/**
++ * BitBrowser: offers speech/1 (docs/speech.md) to the page in a tab, over a message port of its
++ * own: its main frame only, over https. Main thread.
++ */
++final class SpeechPort {
++    private final SessionImpl mSession;
++    private final Handler mMain = new Handler(Looper.getMainLooper());
++    private @Nullable MessagePort mPort;
++    private @Nullable PageWords mWords;
++    private boolean mAnswered;
++
++    SpeechPort(@NonNull SessionImpl session) { mSession = session; }
++
++    /** Another document, or none. */
++    void left() {
++        if (mWords != null) mWords.close();
++        mWords = null;
++        MessagePort port = mPort;
++        mPort = null;
++        mAnswered = false;
++        if (port != null && !port.isClosed()) port.close();
++    }
++
++    void hidden() {
++        if (mWords != null) mWords.hidden();
++    }
++
++    /** Again if the page never answered: what listens for it may have come later. */
++    void offer(@Nullable WebContents page) {
++        if (page == null || page.isDestroyed() || mAnswered && mPort != null && !mPort.isClosed()
++                || page.hasUncommittedNavigationInPrimaryMainFrame()) return;
++        String origin = PageActions.origin(page.getLastCommittedUrl().getSpec());
++        if (origin == null) return;
++        left();
++        MessagePort[] ports = page.createMessageChannel();
++        final MessagePort port = ports[0];
++        try {
++            VoskEars ears = VoskEars.get(ContextUtils.getApplicationContext());
++            final PageWords words = new PageWords(ears, ears.worker(), mMain::post, mSession::isShown, message -> {
++                try {
++                    if (!port.isClosed()) port.postMessage(new MessagePayload(message), null);
++                } catch (IllegalStateException gone) {
++                    // The page went meanwhile.
++                }
++            });
++            port.setMessageCallback((payload, extra) -> {
++                if (extra != null) for (MessagePort p : extra) if (!p.isClosed()) p.close();
++                if (mPort != port || payload == null) return;
++                if (payload.getType() == MessagePayloadType.ARRAY_BUFFER) {
++                    words.sound(payload.getAsArrayBuffer());
++                } else if (payload.getType() == MessagePayloadType.STRING && words.text(payload.getAsString())) {
++                    mAnswered = true;
++                } else {
++                    left();
++                }
++            }, mMain);
++            page.postMessageToMainFrame(new MessagePayload(PageWords.OFFER), PageActions.SOURCE, origin,
++                    new MessagePort[]{ports[1]});
++            mPort = port;
++            mWords = words;
++        } catch (IllegalStateException gone) {
++            for (MessagePort p : ports) if (!p.isTransferred() && !p.isClosed()) p.close();
++        }
++    }
++}
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index 36472ac..5566916 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -189,6 +189,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+                 + " download=" + navigationHandle.isDownload());
+         if (!navigationHandle.isSameDocument()) {
+             if (navigationHandle.hasCommitted()) {
++                mSession.speechPageLeft();
+                 com.igalia.wolvic.utils.SpeedReports.pageAnswered(mSession, navigationHandle.getNavigationId(),
+                         navigationHandle.getUrl().getSpec(), navigationHandle.isErrorPage());
+             } else {
+@@ -226,6 +227,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+     @Override
+     public void didStopLoading(GURL url, boolean isKnownValid) {
+         BitBrowserDebugLog.record("load-stop", url.getSpec());
++        mSession.offerSpeech();
+         com.igalia.wolvic.utils.SpeedReports.pageReady(mSession);
+         @Nullable WSession.ProgressDelegate delegate = mSession.getProgressDelegate();
+         if (delegate != null) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/speech/PageWords.java b/app/src/common/shared/com/igalia/wolvic/speech/PageWords.java
+new file mode 100644
+index 0000000..c24468a
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/speech/PageWords.java
+@@ -0,0 +1,306 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.speech;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++
++import java.util.concurrent.BlockingQueue;
++import java.util.concurrent.Executor;
++import java.util.concurrent.LinkedBlockingQueue;
++import java.util.concurrent.TimeUnit;
++import java.util.concurrent.atomic.AtomicReference;
++import java.util.function.BooleanSupplier;
++import java.util.function.Consumer;
++
++/**
++ * BitBrowser: "speech/1", one page's side of it (docs/speech.md). The page holds the microphone and
++ * hands its sound over in pieces; only words go back. Nothing here opens a microphone, writes a
++ * file or a log, or remembers a word once it's sent. Called on the main thread, except the work.
++ */
++public final class PageWords {
++    public static final String OFFER = "speech/1";
++    /** 16 bits, one channel, 16,000 a second. */
++    public static final int RATE = 16000;
++    static final int MOST = RATE * 2 * 120;
++    static final int MOST_PIECE = RATE * 2 * 10;
++    private static final int MOST_TEXT = 4096;
++    /** What the recogniser gets at once: a tenth of a second. */
++    private static final int BITE = RATE / 10 * 2;
++    /** A page that neither gives sound nor finishes doesn't keep the recogniser. */
++    static long sPatienceMs = 30000;
++    /** The page is told how far we are at least this often, in sound worked on. */
++    private static final int TELL_EVERY = RATE;
++
++    /** One recogniser at work. Only ever used on the worker. */
++    public interface Ear {
++        /** True when a stretch of speech is over and {@link #settled} has it. */
++        boolean hear(@NonNull byte[] sound, int length);
++        @NonNull String soFar();
++        @NonNull String settled();
++        /** No more sound: what was still open. */
++        @NonNull String rest();
++        void close();
++    }
++
++    public interface Ears {
++        /** Null if this language can be heard now, or a reason in plain words. Quick, on the main thread. */
++        @Nullable String whyNot(@NonNull String language);
++        /** Reads the model in. On the worker, and it may take seconds. */
++        @NonNull Ear open(@NonNull String language) throws Exception;
++        /** While {@link #open} works, calls back now and then; the result ends it. */
++        @NonNull Runnable beat(@NonNull Runnable tell);
++    }
++
++    private static final byte[] FINISH = new byte[0];
++    // One at a time in the whole app: a second model beside a running world is too much memory.
++    private static final AtomicReference<Run> sAtWork = new AtomicReference<>();
++
++    private final Ears mEars;
++    private final Executor mWorker, mMain;
++    private final BooleanSupplier mInFront;
++    private final Consumer<String> mToPage;
++    private boolean mClosed;
++    private @Nullable Run mRun;
++
++    /** @param toPage called on the main thread only, and never after {@link #close}. */
++    public PageWords(@NonNull Ears ears, @NonNull Executor worker, @NonNull Executor main,
++                     @NonNull BooleanSupplier inFront, @NonNull Consumer<String> toPage) {
++        mEars = ears;
++        mWorker = worker;
++        mMain = main;
++        mInFront = inFront;
++        mToPage = toPage;
++    }
++
++    /** The page went, or its port did. */
++    public void close() {
++        mClosed = true;
++        if (mRun != null) mRun.forget();
++        mRun = null;
++    }
++
++    /** No longer the page in front: it's told, and can hand the sound to another listener. */
++    public void hidden() {
++        if (mRun != null) mRun.end("lost");
++    }
++
++    /** False for something that isn't speech/1; the port is of no use then. */
++    public boolean text(@NonNull String message) {
++        if (mClosed || message.length() > MOST_TEXT) return false;
++        try {
++            JSONObject said = new JSONObject(message);
++            int id = said.getInt("id");
++            switch (said.getString("do")) {
++                case "ready": {
++                    String why = mEars.whyNot(language(said));
++                    JSONObject answer = new JSONObject().put("id", id).put("ready", why == null ? "yes" : "no");
++                    send(why == null ? answer : answer.put("why", why));
++                    return true;
++                }
++                case "start":
++                    start(id, language(said));
++                    return true;
++                case "finish":
++                    if (mRun != null && mRun.id == id) mRun.finish();
++                    return true;
++                case "cancel":
++                    if (mRun != null && mRun.id == id) {
++                        mRun.forget();
++                        mRun = null;
++                    }
++                    return true;
++                default:
++                    return false;
++            }
++        } catch (JSONException e) {
++            return false;
++        }
++    }
++
++    /** Sound for the latest start. Late pieces for one that is over are dropped. */
++    public void sound(@NonNull byte[] piece) {
++        if (mClosed || mRun == null) return;
++        if (!mInFront.getAsBoolean()) {
++            mRun.end("lost");
++        } else if (piece.length == 0 || piece.length % 2 != 0 || piece.length > MOST_PIECE) {
++            mRun.end("broken");
++        } else {
++            mRun.give(piece);
++        }
++    }
++
++    private static String language(JSONObject said) {
++        String asked = said.optString("lang", "en").split("[-_]")[0].toLowerCase(java.util.Locale.ROOT);
++        return asked.isEmpty() ? "en" : asked;
++    }
++
++    private void start(int id, String language) {
++        Run run = new Run(id, language);
++        String why = !mInFront.getAsBoolean() ? "refused" : mEars.whyNot(language) != null ? "language"
++                // Also when the page's own last one is still settling: its sound carries no number.
++                : !sAtWork.compareAndSet(null, run) ? "busy" : null;
++        if (why != null) {
++            // Its sound may be on the way already, and must not land in the one that still works.
++            if (mRun != null) mRun.finish();
++            send(end(id, why));
++            return;
++        }
++        mRun = run;
++        try {
++            mWorker.execute(run);
++        } catch (RuntimeException full) {
++            sAtWork.compareAndSet(run, null);
++            run.end("broken");
++        }
++    }
++
++    private static JSONObject end(int id, @Nullable String why) {
++        try {
++            JSONObject end = new JSONObject().put("id", id).put("end", why == null ? "done" : "failed");
++            return why == null ? end : end.put("why", why);
++        } catch (JSONException e) {
++            throw new IllegalStateException(e);
++        }
++    }
++
++    private void send(JSONObject message) {
++        if (!mClosed) mToPage.accept(message.toString());
++    }
++
++    private final class Run implements Runnable {
++        final int id;
++        private final String mLanguage;
++        private final BlockingQueue<byte[]> mSound = new LinkedBlockingQueue<>();
++        private volatile boolean mOver;
++        // Main thread.
++        private int mGiven;
++        private boolean mFinishing;
++        // Worker.
++        private int mStretch, mHeard, mTold;
++        private String mText = "";
++
++        Run(int id, String language) {
++            this.id = id;
++            mLanguage = language;
++        }
++
++        void give(byte[] piece) {
++            if (mOver || mFinishing) return;
++            mGiven += piece.length;
++            if (mGiven > MOST) {
++                end("refused");
++                return;
++            }
++            mSound.add(piece);
++        }
++
++        void finish() {
++            if (mOver || mFinishing) return;
++            mFinishing = true;
++            mSound.add(FINISH);
++        }
++
++        void forget() {
++            mOver = true;
++            mSound.clear();
++            // Wakes the worker, so that it lets go of the recogniser now.
++            mSound.add(FINISH);
++        }
++
++        /** On the main thread. */
++        void end(@Nullable String why) {
++            if (mOver) return;
++            forget();
++            if (mRun == this) mRun = null;
++            send(PageWords.end(id, why));
++        }
++
++        private void tell(int stretch, String text, boolean settled, int heard) {
++            mMain.execute(() -> {
++                if (mOver) return;
++                try {
++                    send(new JSONObject().put("id", id).put("n", stretch).put("text", text)
++                            .put("settled", settled).put("upTo", heard / 2));
++                } catch (JSONException e) {
++                    end("broken");
++                }
++            });
++        }
++
++        private void soFar(String text) {
++            if (text.equals(mText) && mHeard - mTold < TELL_EVERY * 2) return;
++            mText = text;
++            mTold = mHeard;
++            tell(mStretch, text, false, mHeard);
++        }
++
++        private void settle(String text) {
++            // Silence settles nothing: the number stays for the next words.
++            if (text.isEmpty()) {
++                soFar("");
++                return;
++            }
++            tell(mStretch++, text, true, mHeard);
++            mText = "";
++            mTold = mHeard;
++        }
++
++        @Override public void run() {
++            String why = null;
++            Ear ear = null;
++            try {
++                if (mOver) return;
++                Runnable opened = mEars.beat(() -> tell(0, "", false, 0));
++                try {
++                    ear = mEars.open(mLanguage);
++                } finally {
++                    opened.run();
++                }
++                hear(ear);
++            } catch (Exception | LinkageError e) {
++                // Its message could hold a path, never a word; neither goes to the page.
++                why = "broken";
++            } finally {
++                if (ear != null) {
++                    try {
++                        ear.close();
++                    } catch (RuntimeException ignored) {
++                        // It is given up either way.
++                    }
++                }
++                sAtWork.compareAndSet(this, null);
++            }
++            final String reason = why == null ? mLost ? "lost" : null : why;
++            mMain.execute(() -> end(reason));
++        }
++
++        private boolean mLost;
++
++        private void hear(Ear ear) throws InterruptedException {
++            byte[] bite = new byte[BITE];
++            while (!mOver) {
++                byte[] piece = mSound.poll(sPatienceMs, TimeUnit.MILLISECONDS);
++                if (mOver) return;
++                if (piece == null) {
++                    mLost = true;
++                    return;
++                }
++                if (piece == FINISH) {
++                    settle(ear.rest());
++                    return;
++                }
++                for (int at = 0; at < piece.length && !mOver; at += BITE) {
++                    int length = Math.min(BITE, piece.length - at);
++                    System.arraycopy(piece, at, bite, 0, length);
++                    boolean over = ear.hear(bite, length);
++                    mHeard += length;
++                    if (over) settle(ear.settled());
++                    else soFar(ear.soFar());
++                }
++            }
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/speech/VoskEars.java b/app/src/common/shared/com/igalia/wolvic/speech/VoskEars.java
+new file mode 100644
+index 0000000..a3a1cc0
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/speech/VoskEars.java
+@@ -0,0 +1,129 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.speech;
++
++import android.content.Context;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.utils.BoxNotes;
++
++import org.json.JSONException;
++import org.json.JSONObject;
++import org.vosk.LibVosk;
++import org.vosk.LogLevel;
++import org.vosk.Model;
++import org.vosk.Recognizer;
++
++import java.io.IOException;
++import java.util.concurrent.Executor;
++import java.util.concurrent.Executors;
++import java.util.concurrent.ScheduledExecutorService;
++import java.util.concurrent.ScheduledFuture;
++import java.util.concurrent.TimeUnit;
++
++/**
++ * BitBrowser: Vosk for speech/1 (PageWords). One worker for the whole app, below whatever draws.
++ * The model is read in once and let go a few minutes after the last word.
++ */
++public final class VoskEars implements PageWords.Ears {
++    private static final long KEPT_MINUTES = 3;
++    private static final long BEAT_MS = 1500;
++    /** Longer than this isn't slow, it hangs: the page may give up. */
++    private static final int BEATS = 14;
++    private static VoskEars sEars;
++
++    private final VoskModelManager mModels;
++    private final ScheduledExecutorService mWorker = Executors.newSingleThreadScheduledExecutor(
++            work -> new Thread(() -> {
++                BoxNotes.outOfTheWay();
++                work.run();
++            }, "BitBrowser words"));
++    private final ScheduledExecutorService mBeats = Executors.newSingleThreadScheduledExecutor(
++            work -> new Thread(work, "BitBrowser words beat"));
++    // Worker only.
++    private Model mModel;
++    private String mLanguage;
++    private ScheduledFuture<?> mLetGo;
++
++    private VoskEars(Context context) {
++        mModels = new VoskModelManager(context);
++    }
++
++    /** On the main thread. Reads nothing in yet. */
++    public static VoskEars get(@NonNull Context context) {
++        if (sEars == null) sEars = new VoskEars(context.getApplicationContext());
++        return sEars;
++    }
++
++    public Executor worker() { return mWorker; }
++
++    @Override @Nullable public String whyNot(@NonNull String language) {
++        if (!mModels.getAvailableLanguages().contains(language)) return "BitBrowser can't hear this language";
++        return mModels.isModelDownloaded(language) ? null : "This language isn't set up in BitBrowser";
++    }
++
++    @Override @NonNull public Runnable beat(@NonNull Runnable tell) {
++        final int[] left = {BEATS};
++        ScheduledFuture<?> beat = mBeats.scheduleAtFixedRate(() -> {
++            if (left[0]-- > 0) tell.run();
++        }, 0, BEAT_MS, TimeUnit.MILLISECONDS);
++        return () -> beat.cancel(false);
++    }
++
++    @Override @NonNull public PageWords.Ear open(@NonNull String language) throws Exception {
++        if (mLetGo != null) mLetGo.cancel(false);
++        mLetGo = null;
++        try {
++            if (mModel == null || !language.equals(mLanguage)) {
++                letGo();
++                // Vosk's own log can hold what it heard.
++                LibVosk.setLogLevel(LogLevel.WARNINGS);
++                if (!mModels.ready(language)) throw new IOException("No model");
++                mModel = new Model(mModels.getModelDir(language));
++                mLanguage = language;
++            }
++            return new VoskEar(new Recognizer(mModel, PageWords.RATE));
++        } catch (Exception | LinkageError e) {
++            letGoLater();
++            throw e;
++        }
++    }
++
++    private void letGo() {
++        if (mModel != null) mModel.close();
++        mModel = null;
++    }
++
++    private void letGoLater() {
++        mLetGo = mWorker.schedule(this::letGo, KEPT_MINUTES, TimeUnit.MINUTES);
++    }
++
++    static String words(@Nullable String json, String key) {
++        try {
++            return json == null ? "" : new JSONObject(json).optString(key, "").trim();
++        } catch (JSONException e) {
++            return "";
++        }
++    }
++
++    private final class VoskEar implements PageWords.Ear {
++        private final Recognizer mRecognizer;
++
++        VoskEar(Recognizer recognizer) { mRecognizer = recognizer; }
++
++        @Override public boolean hear(@NonNull byte[] sound, int length) {
++            return mRecognizer.acceptWaveForm(sound, length);
++        }
++        @Override @NonNull public String soFar() { return words(mRecognizer.getPartialResult(), "partial"); }
++        @Override @NonNull public String settled() { return words(mRecognizer.getResult(), "text"); }
++        @Override @NonNull public String rest() { return words(mRecognizer.getFinalResult(), "text"); }
++        @Override public void close() {
++            try {
++                mRecognizer.close();
++            } finally {
++                letGoLater();
++            }
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/speech/VoskModelManager.java b/app/src/common/shared/com/igalia/wolvic/speech/VoskModelManager.java
+index 78199f4..4439a04 100644
+--- a/app/src/common/shared/com/igalia/wolvic/speech/VoskModelManager.java
++++ b/app/src/common/shared/com/igalia/wolvic/speech/VoskModelManager.java
+@@ -89,11 +89,59 @@ public class VoskModelManager {
+     }
+ 
+     public boolean isModelDownloaded(@Nullable String lang) {
++        return isUnpacked(lang) || isInTheApp(lang);
++    }
++
++    private boolean isUnpacked(@Nullable String lang) {
+         String modelName = getModelName(lang);
+         File modelDir = new File(mContext.getFilesDir(), MODELS_DIR + modelName);
+         return modelDir.exists() && modelDir.isDirectory() && new File(modelDir, VOSK_MODEL_FINAL_MDL_PATH).exists();
+     }
+ 
++    // BitBrowser: the English model comes with the app, as its makers' zip, and is unpacked the
++    // first time it's needed.
++    private static final String IN_THE_APP = "speech";
++    private static final Object UNPACKING = new Object();
++
++    private boolean isInTheApp(@Nullable String lang) {
++        try {
++            String[] zips = mContext.getAssets().list(IN_THE_APP);
++            return zips != null && Arrays.asList(zips).contains(getModelName(lang) + VOSK_MODEL_ZIP_EXTENSION);
++        } catch (IOException e) {
++            return false;
++        }
++    }
++
++    /** BitBrowser: the model's files are there to be read, unpacked now if need be. Not on the main thread. */
++    public boolean ready(@Nullable String lang) {
++        synchronized (UNPACKING) {
++            if (isUnpacked(lang)) return true;
++            if (!isInTheApp(lang)) return false;
++            String name = getModelName(lang);
++            // Beside its place first: one that was cut short must never pass for a whole one.
++            File half = new File(mContext.getFilesDir(), MODELS_DIR + "half");
++            deleteAll(half);
++            File place = new File(getModelDir(lang));
++            try (java.io.InputStream zip = mContext.getAssets().open(IN_THE_APP + "/" + name + VOSK_MODEL_ZIP_EXTENSION)) {
++                if (!half.mkdirs()) throw new IOException("No room for the model");
++                unzip(zip, half);
++                deleteAll(place);
++                return new File(half, name).renameTo(place) && isUnpacked(lang);
++            } catch (IOException e) {
++                Log.e(TAG, "Couldn't unpack the app's model", e);
++                return false;
++            } finally {
++                deleteAll(half);
++            }
++        }
++    }
++
++    private static void deleteAll(@NonNull File file) {
++        File[] inside = file.listFiles();
++        if (inside != null) for (File each : inside) deleteAll(each);
++        file.delete();
++    }
++
+     public boolean isDownloading() {
+         return mIsDownloading;
+     }
+@@ -202,7 +250,13 @@ public class VoskModelManager {
+     }
+ 
+     private void unzipFile(File zipFile, File targetDir) throws IOException {
+-        try (ZipInputStream zis = new ZipInputStream(new java.io.FileInputStream(zipFile))) {
++        try (java.io.InputStream input = new java.io.FileInputStream(zipFile)) {
++            unzip(input, targetDir);
++        }
++    }
++
++    private static void unzip(java.io.InputStream input, File targetDir) throws IOException {
++        try (ZipInputStream zis = new ZipInputStream(input)) {
+             ZipEntry entry;
+             int count = 0;
+             while ((entry = zis.getNextEntry()) != null) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java b/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
+index 1cdc1e8..e35c8ca 100644
+--- a/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
++++ b/app/src/common/shared/com/igalia/wolvic/speech/VoskSpeechRecognizer.java
+@@ -97,7 +97,7 @@ public class VoskSpeechRecognizer implements SpeechRecognizer {
+         mExecutor.execute(() -> {
+             // BitBrowser: reading the model in takes a second or more of a core, over a running world.
+             BoxNotes.outOfTheWay();
+-            if (!mModelManager.isModelDownloaded(settings.locale)) {
++            if (!mModelManager.ready(settings.locale)) {
+                 mMainHandler.post(() -> {
+                     mIsActive = false;
+                     callback.onError(Callback.ERROR_MODEL_NOT_DOWNLOADED, "Model not downloaded for language: " + settings.locale);
+diff --git a/app/src/test/java/com/igalia/wolvic/speech/PageWordsTest.java b/app/src/test/java/com/igalia/wolvic/speech/PageWordsTest.java
+new file mode 100644
+index 0000000..3d2a663
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/speech/PageWordsTest.java
+@@ -0,0 +1,238 @@
++package com.igalia.wolvic.speech;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.json.JSONObject;
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Queue;
++import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executors;
++import java.util.concurrent.CountDownLatch;
++import java.util.concurrent.TimeUnit;
++
++/** The recogniser here "hears" one letter a tenth of a second and settles after every third. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = android.app.Application.class)
++public class PageWordsTest {
++    private final ExecutorService worker = Executors.newSingleThreadExecutor();
++    private final Queue<Runnable> main = new ArrayDeque<>();
++    private final List<JSONObject> told = new ArrayList<>();
++    private boolean front = true, fails;
++    private int closed, heard;
++    private volatile CountDownLatch gate = new CountDownLatch(0);
++
++    private final PageWords.Ears ears = new PageWords.Ears() {
++        @Override public String whyNot(String language) { return language.equals("en") ? null : "not this one"; }
++        @Override public Runnable beat(Runnable tell) { tell.run(); return () -> {}; }
++        @Override public PageWords.Ear open(String language) throws Exception {
++            gate.await(5, TimeUnit.SECONDS);
++            if (fails) throw new java.io.IOException("/data/secret/path");
++            return new PageWords.Ear() {
++                private String text = "";
++                @Override public boolean hear(byte[] sound, int length) {
++                    heard += length;
++                    if (sound[0] != 0) text += (char) sound[0];
++                    return text.length() == 3;
++                }
++                @Override public String soFar() { return text; }
++                @Override public String settled() { String s = text; text = ""; return s; }
++                @Override public String rest() { return settled(); }
++                @Override public void close() { closed++; }
++            };
++        }
++    };
++    private PageWords page;
++
++    private PageWords open() {
++        return new PageWords(ears, worker, job -> { synchronized (main) { main.add(job); } }, () -> front, message -> {
++            try { told.add(new JSONObject(message)); } catch (Exception e) { throw new AssertionError(e); }
++        });
++    }
++
++    @Before public void before() { page = open(); }
++    @After public void after() { worker.shutdownNow(); PageWords.sPatienceMs = 30000; }
++
++    private void settle() throws Exception {
++        worker.submit(() -> {}).get(5, TimeUnit.SECONDS);
++        for (;;) {
++            Runnable next;
++            synchronized (main) { next = main.poll(); }
++            if (next == null) return;
++            next.run();
++        }
++    }
++
++    private static byte[] say(String letters) {
++        byte[] sound = new byte[letters.length() * 3200];
++        for (int i = 0; i < letters.length(); i++) sound[i * 3200] = (byte) (letters.charAt(i) == '_' ? 0 : letters.charAt(i));
++        return sound;
++    }
++
++    private String last(String key) { return told.get(told.size() - 1).optString(key); }
++
++    private String settledText() {
++        StringBuilder all = new StringBuilder();
++        int next = 0;
++        for (JSONObject each : told) if (each.optBoolean("settled")) {
++            assertEquals(next++, each.optInt("n"));
++            all.append(each.optString("text")).append('|');
++        }
++        return all.toString();
++    }
++
++    @Test public void saysWhetherItCan() {
++        assertTrue(page.text("{\"id\":1,\"do\":\"ready\",\"lang\":\"en-US\"}"));
++        assertEquals("yes", last("ready"));
++        page.text("{\"id\":2,\"do\":\"ready\",\"lang\":\"fi\"}");
++        assertEquals("no", last("ready"));
++        assertEquals("not this one", last("why"));
++    }
++
++    @Test public void wordsComeInStretchesAndThenTheEnd() throws Exception {
++        page.text("{\"id\":7,\"do\":\"start\",\"lang\":\"en\",\"names\":[\"Bellwater\"]}");
++        page.sound(say("ab"));
++        page.sound(say("cde"));
++        page.text("{\"id\":7,\"do\":\"finish\"}");
++        page.sound(say("zz"));
++        settle();
++        assertEquals("abc|de|", settledText());
++        assertEquals("done", last("end"));
++        assertEquals(1, closed);
++        int upTo = 0;
++        for (JSONObject each : told) if (each.has("upTo")) {
++            assertEquals(7, each.getInt("id"));
++            assertTrue(each.getInt("upTo") >= upTo);
++            upTo = each.getInt("upTo");
++        }
++        assertEquals(5 * 1600, upTo);
++        // And again.
++        page.text("{\"id\":8,\"do\":\"start\",\"lang\":\"en\"}");
++        page.text("{\"id\":8,\"do\":\"finish\"}");
++        settle();
++        assertEquals("done", last("end"));
++        assertEquals("8", last("id"));
++    }
++
++    @Test public void silenceStillSaysItsAlive() throws Exception {
++        page.text("{\"id\":1,\"do\":\"start\"}");
++        page.sound(say("______________________________"));
++        page.text("{\"id\":1,\"do\":\"finish\"}");
++        settle();
++        assertEquals("", settledText());
++        // The first beat, then once for every second of sound.
++        assertEquals(1 + 3 + 1, told.size());
++    }
++
++    @Test public void nothingMoreAfterCancelOrClose() throws Exception {
++        gate = new CountDownLatch(1);
++        page.text("{\"id\":1,\"do\":\"start\"}");
++        page.sound(say("abcabc"));
++        page.text("{\"id\":1,\"do\":\"cancel\"}");
++        gate.countDown();
++        settle();
++        assertEquals(0, told.size());
++        assertEquals(0, heard);
++        page.text("{\"id\":2,\"do\":\"start\"}");
++        page.sound(say("abc"));
++        page.close();
++        settle();
++        assertEquals(0, told.size());
++        assertFalse(page.text("{\"id\":3,\"do\":\"ready\"}"));
++    }
++
++    @Test public void oneAtATimeInTheWholeApp() throws Exception {
++        gate = new CountDownLatch(1);
++        page.text("{\"id\":1,\"do\":\"start\"}");
++        page.sound(say("abc"));
++        page.text("{\"id\":2,\"do\":\"start\"}");
++        page.sound(say("xyz"));
++        assertEquals("busy", last("why"));
++        PageWords other = open();
++        other.text("{\"id\":3,\"do\":\"start\"}");
++        assertEquals("busy", last("why"));
++        gate.countDown();
++        settle();
++        // The second one's sound didn't land in the first.
++        assertEquals("abc|", settledText());
++        assertEquals("1", last("id"));
++        other.text("{\"id\":4,\"do\":\"start\"}");
++        other.text("{\"id\":4,\"do\":\"finish\"}");
++        settle();
++        assertEquals("done", last("end"));
++    }
++
++    @Test public void onlyThePageInFront() throws Exception {
++        front = false;
++        page.text("{\"id\":1,\"do\":\"start\"}");
++        assertEquals("refused", last("why"));
++        front = true;
++        page.text("{\"id\":2,\"do\":\"start\"}");
++        page.hidden();
++        assertEquals("lost", last("why"));
++        settle();
++        page.text("{\"id\":3,\"do\":\"start\"}");
++        front = false;
++        page.sound(say("a"));
++        assertEquals("lost", last("why"));
++        assertEquals("3", last("id"));
++        settle();
++        assertEquals("3", last("id"));
++    }
++
++    @Test public void twoMinutesAndNoMore() throws Exception {
++        page.text("{\"id\":1,\"do\":\"start\"}");
++        for (int i = 0; i < 12; i++) page.sound(new byte[320000]);
++        assertFalse(told.stream().anyMatch(each -> each.has("end")));
++        page.sound(new byte[2]);
++        assertEquals("refused", last("why"));
++        settle();
++    }
++
++    @Test public void badSoundAndBadMessages() throws Exception {
++        for (byte[] bad : new byte[][]{{}, {1}, new byte[320002]}) {
++            page.text("{\"id\":1,\"do\":\"start\"}");
++            page.sound(bad);
++            assertEquals("broken", last("why"));
++            settle();
++        }
++        for (String bad : new String[]{"", "hello", "[]", "{\"id\":1}", "{\"do\":\"ready\"}", "{\"id\":1,\"do\":\"pay\"}",
++                "{\"id\":1,\"do\":\"ready\",\"x\":\"" + "x".repeat(5000) + "\"}"}) assertFalse(bad, page.text(bad));
++        page.sound(say("abc"));
++        settle();
++        assertEquals(0, heard);
++    }
++
++    @Test public void aModelThatWontOpenIsAPlainNo() throws Exception {
++        fails = true;
++        page.text("{\"id\":1,\"do\":\"start\"}");
++        settle();
++        assertEquals("broken", last("why"));
++        assertFalse(last("id") + told, told.toString().contains("secret"));
++        fails = false;
++        page.text("{\"id\":2,\"do\":\"start\"}");
++        page.text("{\"id\":2,\"do\":\"finish\"}");
++        settle();
++        assertEquals("done", last("end"));
++    }
++
++    @Test public void aPageThatFallsSilentLetsGo() throws Exception {
++        PageWords.sPatienceMs = 30;
++        page.text("{\"id\":1,\"do\":\"start\"}");
++        settle();
++        assertEquals("lost", last("why"));
++        assertEquals(1, closed);
++        assertNull(told.get(told.size() - 1).opt("text"));
++    }
++}
+-- 
+2.43.0
+

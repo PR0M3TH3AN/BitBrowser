@@ -113,6 +113,13 @@ cp ~/bitbrowser-build/chromium/src/out/Default/snapshot_blob.bin app/src/chromiu
 cp ~/bitbrowser-build/chromium/src/out/Default/icudtl.dat ~/bitbrowser-build/chromium/src/out/Default/wolvic.pak app/src/chromium/assets/
 ```
 
+From wolvic 0169 also the English speech model ([docs/speech.md](../docs/speech.md)), under exactly this name; the build checks its SHA-256:
+
+```sh
+mkdir -p app/src/chromium/assets/speech
+cp ~/bitbrowser-build/vosk-en-0.15/vosk-model-small-en-us-0.15.zip app/src/chromium/assets/speech/
+```
+
 Repeat the three asset copies in **every new shell checkout** and after
 changing the engine. The AARs omit these files. ARM64 Chromium builds
 with patch 0105 reject missing or empty inputs before compilation.

@@ -38,3 +38,8 @@ BitBrowser reads a phone's BitLogin QR code with ZXing's Java core, version 3.5.
 (`com.google.zxing:core`, github.com/zxing/zxing), compiled into the app unchanged
 (wolvic patch 0061). Copyright the ZXing authors, under the Apache License, Version
 2.0: https://www.apache.org/licenses/LICENSE-2.0. The library ships no NOTICE file.
+
+## The English speech model
+
+`vosk-model-small-en-us-0.15` by Alpha Cephei Inc. (alphacephei.com/vosk/models), Copyright 2020, unchanged, in the app from wolvic patch
+0169. Apache License 2.0, the same text as in the app's `licenses/vosk-license.txt`.
