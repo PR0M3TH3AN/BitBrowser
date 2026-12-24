@@ -1,4 +1,4 @@
-From a486a0f10904900692114980349fb30f31f44eea Mon Sep 17 00:00:00 2001
+From 37f3864a16cb974a6d8e6dfd383a3f7920697998 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 22:52:22 -0500
 Subject: [PATCH] BitBrowser: a page's sound becomes words, on the headset
@@ -19,12 +19,12 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../wolvic/browser/api/impl/SessionImpl.java  |  11 +
  .../wolvic/browser/api/impl/SpeechPort.java   |  84 +++++
  .../api/impl/TabWebContentsObserver.java      |   2 +
- .../com/igalia/wolvic/speech/PageWords.java   | 306 ++++++++++++++++++
- .../com/igalia/wolvic/speech/VoskEars.java    | 129 ++++++++
+ .../com/igalia/wolvic/speech/PageWords.java   | 316 ++++++++++++++++++
+ .../com/igalia/wolvic/speech/VoskEars.java    | 124 +++++++
  .../wolvic/speech/VoskModelManager.java       |  56 +++-
  .../wolvic/speech/VoskSpeechRecognizer.java   |   2 +-
- .../igalia/wolvic/speech/PageWordsTest.java   | 238 ++++++++++++++
- 11 files changed, 849 insertions(+), 2 deletions(-)
+ .../igalia/wolvic/speech/PageWordsTest.java   | 286 ++++++++++++++++
+ 11 files changed, 902 insertions(+), 2 deletions(-)
  create mode 100644 app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SpeechPort.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/speech/PageWords.java
  create mode 100644 app/src/common/shared/com/igalia/wolvic/speech/VoskEars.java
@@ -240,10 +240,10 @@ index 36472ac..5566916 100644
          if (delegate != null) {
 diff --git a/app/src/common/shared/com/igalia/wolvic/speech/PageWords.java b/app/src/common/shared/com/igalia/wolvic/speech/PageWords.java
 new file mode 100644
-index 0000000..c24468a
+index 0000000..6a21c48
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/speech/PageWords.java
-@@ -0,0 +1,306 @@
+@@ -0,0 +1,316 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
 +package com.igalia.wolvic.speech;
 +
@@ -279,6 +279,8 @@ index 0000000..c24468a
 +    static long sPatienceMs = 30000;
 +    /** The page is told how far we are at least this often, in sound worked on. */
 +    private static final int TELL_EVERY = RATE;
++    /** Beats in a row with nothing done between: longer than that it hangs, and the page may give up. */
++    static final int MOST_BEATS = 14;
 +
 +    /** One recogniser at work. Only ever used on the worker. */
 +    public interface Ear {
@@ -296,7 +298,7 @@ index 0000000..c24468a
 +        @Nullable String whyNot(@NonNull String language);
 +        /** Reads the model in. On the worker, and it may take seconds. */
 +        @NonNull Ear open(@NonNull String language) throws Exception;
-+        /** While {@link #open} works, calls back now and then; the result ends it. */
++        /** Calls back every second and a half, on a thread of its own, until the result is run. */
 +        @NonNull Runnable beat(@NonNull Runnable tell);
 +    }
 +
@@ -424,8 +426,8 @@ index 0000000..c24468a
 +        // Main thread.
 +        private int mGiven;
 +        private boolean mFinishing;
-+        // Worker.
-+        private int mStretch, mHeard, mTold;
++        // Worker, and the beat: under this object's lock.
++        private int mStretch, mHeard, mTold, mBeats;
 +        private String mText = "";
 +
 +        Run(int id, String language) {
@@ -476,14 +478,24 @@ index 0000000..c24468a
 +            });
 +        }
 +
-+        private void soFar(String text) {
++        /** A page takes four seconds of nothing for a listener that died; a busy headset is only slow. */
++        private synchronized void beat() {
++            if (!mOver && mBeats++ < MOST_BEATS) tell(mStretch, mText, false, mHeard);
++        }
++
++        private synchronized void heard(int length) {
++            mHeard += length;
++            mBeats = 0;
++        }
++
++        private synchronized void soFar(String text) {
 +            if (text.equals(mText) && mHeard - mTold < TELL_EVERY * 2) return;
 +            mText = text;
 +            mTold = mHeard;
 +            tell(mStretch, text, false, mHeard);
 +        }
 +
-+        private void settle(String text) {
++        private synchronized void settle(String text) {
 +            // Silence settles nothing: the number stays for the next words.
 +            if (text.isEmpty()) {
 +                soFar("");
@@ -497,19 +509,17 @@ index 0000000..c24468a
 +        @Override public void run() {
 +            String why = null;
 +            Ear ear = null;
++            Runnable beating = null;
 +            try {
 +                if (mOver) return;
-+                Runnable opened = mEars.beat(() -> tell(0, "", false, 0));
-+                try {
-+                    ear = mEars.open(mLanguage);
-+                } finally {
-+                    opened.run();
-+                }
++                beating = mEars.beat(this::beat);
++                ear = mEars.open(mLanguage);
 +                hear(ear);
 +            } catch (Exception | LinkageError e) {
 +                // Its message could hold a path, never a word; neither goes to the page.
 +                why = "broken";
 +            } finally {
++                if (beating != null) beating.run();
 +                if (ear != null) {
 +                    try {
 +                        ear.close();
@@ -542,7 +552,7 @@ index 0000000..c24468a
 +                    int length = Math.min(BITE, piece.length - at);
 +                    System.arraycopy(piece, at, bite, 0, length);
 +                    boolean over = ear.hear(bite, length);
-+                    mHeard += length;
++                    heard(length);
 +                    if (over) settle(ear.settled());
 +                    else soFar(ear.soFar());
 +                }
@@ -552,10 +562,10 @@ index 0000000..c24468a
 +}
 diff --git a/app/src/common/shared/com/igalia/wolvic/speech/VoskEars.java b/app/src/common/shared/com/igalia/wolvic/speech/VoskEars.java
 new file mode 100644
-index 0000000..a3a1cc0
+index 0000000..8bb0333
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/speech/VoskEars.java
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,124 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
 +package com.igalia.wolvic.speech;
 +
@@ -587,8 +597,6 @@ index 0000000..a3a1cc0
 +public final class VoskEars implements PageWords.Ears {
 +    private static final long KEPT_MINUTES = 3;
 +    private static final long BEAT_MS = 1500;
-+    /** Longer than this isn't slow, it hangs: the page may give up. */
-+    private static final int BEATS = 14;
 +    private static VoskEars sEars;
 +
 +    private final VoskModelManager mModels;
@@ -622,10 +630,7 @@ index 0000000..a3a1cc0
 +    }
 +
 +    @Override @NonNull public Runnable beat(@NonNull Runnable tell) {
-+        final int[] left = {BEATS};
-+        ScheduledFuture<?> beat = mBeats.scheduleAtFixedRate(() -> {
-+            if (left[0]-- > 0) tell.run();
-+        }, 0, BEAT_MS, TimeUnit.MILLISECONDS);
++        ScheduledFuture<?> beat = mBeats.scheduleAtFixedRate(tell, 0, BEAT_MS, TimeUnit.MILLISECONDS);
 +        return () -> beat.cancel(false);
 +    }
 +
@@ -779,10 +784,10 @@ index 1cdc1e8..e35c8ca 100644
                      callback.onError(Callback.ERROR_MODEL_NOT_DOWNLOADED, "Model not downloaded for language: " + settings.locale);
 diff --git a/app/src/test/java/com/igalia/wolvic/speech/PageWordsTest.java b/app/src/test/java/com/igalia/wolvic/speech/PageWordsTest.java
 new file mode 100644
-index 0000000..3d2a663
+index 0000000..4e7b352
 --- /dev/null
 +++ b/app/src/test/java/com/igalia/wolvic/speech/PageWordsTest.java
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,286 @@
 +package com.igalia.wolvic.speech;
 +
 +import static org.junit.Assert.assertEquals;
@@ -815,18 +820,21 @@ index 0000000..3d2a663
 +    private final Queue<Runnable> main = new ArrayDeque<>();
 +    private final List<JSONObject> told = new ArrayList<>();
 +    private boolean front = true, fails;
-+    private int closed, heard;
++    private int closed, heard, beaten;
++    private volatile Runnable beat;
++    private volatile CountDownLatch slow = new CountDownLatch(0);
 +    private volatile CountDownLatch gate = new CountDownLatch(0);
 +
 +    private final PageWords.Ears ears = new PageWords.Ears() {
 +        @Override public String whyNot(String language) { return language.equals("en") ? null : "not this one"; }
-+        @Override public Runnable beat(Runnable tell) { tell.run(); return () -> {}; }
++        @Override public Runnable beat(Runnable tell) { beat = tell; tell.run(); return () -> beaten++; }
 +        @Override public PageWords.Ear open(String language) throws Exception {
 +            gate.await(5, TimeUnit.SECONDS);
 +            if (fails) throw new java.io.IOException("/data/secret/path");
 +            return new PageWords.Ear() {
 +                private String text = "";
 +                @Override public boolean hear(byte[] sound, int length) {
++                    try { slow.await(5, TimeUnit.SECONDS); } catch (InterruptedException e) { return false; }
 +                    heard += length;
 +                    if (sound[0] != 0) text += (char) sound[0];
 +                    return text.length() == 3;
@@ -918,6 +926,51 @@ index 0000000..3d2a663
 +        assertEquals("", settledText());
 +        // The first beat, then once for every second of sound.
 +        assertEquals(1 + 3 + 1, told.size());
++    }
++
++    @Test public void slowWorkSaysItsAliveByTheClockButNotForEver() throws Exception {
++        page.text("{\"id\":1,\"do\":\"start\"}");
++        page.sound(say("ab"));
++        settleSoFar(2);
++        slow = new CountDownLatch(1);
++        page.sound(say("de"));
++        told.clear();
++        for (int i = 0; i < 20; i++) beat.run();
++        drain();
++        assertEquals(PageWords.MOST_BEATS, told.size());
++        for (JSONObject each : told) {
++            assertEquals("ab", each.getString("text"));
++            assertEquals(2 * 1600, each.getInt("upTo"));
++            assertFalse(each.getBoolean("settled"));
++        }
++        slow.countDown();
++        page.text("{\"id\":1,\"do\":\"finish\"}");
++        settle();
++        assertEquals("done", last("end"));
++        assertEquals(1, beaten);
++        // One that comes after the end says nothing.
++        told.clear();
++        beat.run();
++        drain();
++        assertEquals(0, told.size());
++    }
++
++    private void drain() {
++        for (;;) {
++            Runnable next;
++            synchronized (main) { next = main.poll(); }
++            if (next == null) return;
++            next.run();
++        }
++    }
++
++    private void settleSoFar(int tenths) throws Exception {
++        for (int i = 0; i < 500; i++) {
++            drain();
++            if (!told.isEmpty() && told.get(told.size() - 1).optInt("upTo") == tenths * 1600) return;
++            Thread.sleep(10);
++        }
++        throw new AssertionError("Never heard it");
 +    }
 +
 +    @Test public void nothingMoreAfterCancelOrClose() throws Exception {
