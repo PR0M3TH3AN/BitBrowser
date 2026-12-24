@@ -19,6 +19,14 @@ struct Quad : OpenXRLayerQuad {
   const XrCompositionLayerQuad& Shown(uint32_t aEye) const { return xrLayers[aEye]; }
 };
 
+struct Curve : OpenXRLayerCylinder {
+  explicit Curve(const VRLayerCylinderPtr& aLayer) {
+    layer = aLayer;
+    swapchain = OpenXRSwapChain::create();
+  }
+  const XrCompositionLayerCylinderKHR& Shown(uint32_t aEye) const { return xrLayers[aEye]; }
+};
+
 int failed = 0;
 void Check(bool aOk, const char* aWhat) {
   if (!aOk) { printf("FAIL %s\n", aWhat); ++failed; }
@@ -69,6 +77,23 @@ int main() {
         ++scaled;
       }
       if (failed > 5) return 1;
+    }
+  }
+  // A curved one (wolvic 0165): its radius grows with everything else, and is untouched until then.
+  const VRLayerCylinderPtr bent = VRLayerCylinder::Create(800, 450, VRLayerSurface::SurfaceType::AndroidSurface);
+  bent->SetRadius(3.72f);
+  Curve curve(bent);
+  for (float size: {1.0f, 0.3f, 1.4f}) {
+    const float radius = 3.72f * size;
+    const vrb::Matrix model = At(0.4f, 0.0f).PostMultiply(vrb::Matrix::Identity().Scale(vrb::Vector(radius, 1.3f * size, radius)));
+    bent->SetModelTransform(device::Eye::Left, model);
+    bent->SetModelTransform(device::Eye::Right, model);
+    for (bool used: {false, true}) {
+      room::gUsed = used;
+      curve.Update(XR_NULL_HANDLE, none, XR_NULL_HANDLE);
+      const XrCompositionLayerCylinderKHR& seen = curve.Shown(0);
+      Check(used && size != 1.0f ? Near(seen.radius, radius) : seen.radius == 3.72f, "a curved layer has another radius");
+      Check(Near(seen.pose.position.x, 0.4f) && Near(seen.pose.position.z, -4.2f), "a curved layer has moved");
     }
   }
   if (!failed) printf("ok   %d flat layers at their usual size as before to the bit, %d scaled ones in size only\n", same, scaled);

@@ -398,6 +398,12 @@ Test: `WindowSizesTest` (wolvic 0164).
 **Room layout: the stick sets distance and size** (wolvic 0163): while a window is held by its bar, forward and back move it
 away and nearer, right and left make it larger and smaller. Only the way the stick leans further counts. Test: `tests/room`.
 
+**The line under the dock sets distance and size** (wolvic 0165), in the usual layout: while it is held, the stick does for all windows
+together what it does for one in Room layout, bars, keyboard and menu included. From 1.2 to 8 m and from 0.2 to 2.8 times the usual size,
+as far as the menu stays before the eyes and the side windows ahead: at the usual 4.2 m up to 1.5 times. Nearer than their size allows
+they become smaller too. Kept until the next start; Put back, in the dock once something was moved, brings the usual layout. Until the
+line is used no line of it touches the drawing. Tests: `tests/room`, `WindowsTogetherTest`.
+
 **Last crash: before or after it had opened** (wolvic 0144): a note Android keeps beside its record of the stop, with the
 build. With wolvic 0145 the report says it too (`opened`). See [docs/last-exit.md](../docs/last-exit.md).
 

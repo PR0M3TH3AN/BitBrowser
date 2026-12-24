@@ -90,5 +90,42 @@ int main() {
   Place bad = p[0]; bad.at.x = NAN; check(!Sane(bad), "not a number");
   bad = p[0]; bad.scale = 0; check(!Sane(bad), "no size"); check(!Sane(Place{}), "never set");
   bad = p[0]; bad.at.x += 6; check(!InReach(bad, head), "another room");
+  // All windows by the line under the dock (wolvic 0165).
+  for (const float usual: {4.2f, 5.2f}) {
+    Together t; t.setUsual(usual);
+    check(t.usual() && t.away() == usual && t.size() == 1.0f, "nothing moved is the usual layout");
+    const V3 same = t.at({1, 2, -3}); check(near((same - V3{1, 2, -3}).length(), 0), "and every point stays");
+    check(!t.move(0, 0) && t.usual(), "a stick at rest does nothing");
+    for (int i = 0; i < 2000; ++i) t.move(0.014f, 0.004f);
+    check(near(t.away(), 8.0f) && near(t.size(), 1.0f), "farthest, and forward sizes nothing");
+    for (int i = 0; i < 2000; ++i) t.move(0.004f, 0.014f);
+    check(near(t.away(), 8.0f) && t.size() > 1.6f && t.size() <= 2.8f, "a cinema");
+    const float cinema = t.size();
+    for (int i = 0; i < 4000; ++i) {
+      t.move(-0.014f, 0);
+      // The menu stays before the eyes, the windows' curve never closes round the wearer.
+      const float menu = -t.at({0, kEyes, -kMenuStands}).z;
+      check(t.away() >= 1.199f && menu >= 0.3f, "nearest, and the menu before the eyes");
+      check(t.away() / t.size() >= usual - kInside - 0.001f, "the side windows stay ahead");
+    }
+    check(near(t.away(), 1.2f) && t.size() < 0.35f && t.size() >= 0.2f, "near enough to look at a letter, and smaller for it");
+    Together back = t;
+    for (int i = 0; i < 4000; ++i) back.move(0.014f, 0);
+    check(near(back.size(), cinema), "back out in the same hold they are as large as before");
+    t.settle(); const float kept = t.size();
+    for (int i = 0; i < 4000; ++i) t.move(0.014f, 0);
+    check(near(t.size(), kept), "let go, that size is kept");
+    for (int i = 0; i < 4000; ++i) t.move(0, -0.014f);
+    check(near(t.size(), 0.2f), "smallest");
+    check(near(t.at({0, kEyes, -usual}).y, kEyes) && near(t.at({0, kEyes, -usual}).z, -t.away()), "the front window at its distance, at the eyes' height");
+    // Kept, and given back at the next start; a change of the usual distance goes with it.
+    Together next; next.setUsual(usual); next.set(t.more(), t.size());
+    check(near(next.away(), t.away()) && near(next.size(), t.size()), "the next start");
+    next.set(0, 1); check(next.usual(), "put back");
+    next.set(-1, 1); next.setUsual(usual + 0.5f); check(near(next.away(), usual - 0.5f), "a hand's push still counts");
+    for (const float wrong: {NAN, INFINITY, 0.0f, -1.0f, 50.0f}) { next.set(-1, wrong); check(next.usual(), "a damaged size"); }
+    next.set(NAN, 1); check(next.usual(), "a damaged distance");
+    next.set(0.01f, 1.01f); next.settle(); check(next.usual(), "all but the usual is the usual");
+  }
   std::puts("Room tests passed");
 }
