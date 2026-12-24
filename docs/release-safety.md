@@ -10,11 +10,15 @@ them on 23 December 2026).
 1. **Tests and starts are two things.** [releases.md](releases.md) has a line for each build: whether its tests passed,
    and who started it, where and how often. A build is confirmed after two starts on a headset.
 2. **The way back comes first.** It is built from the last confirmed build with a higher version code, because Android
-   won't install an older build over a newer one. It is checked and waiting before the build is offered.
+   won't install an older build over a newer one. It is checked and waiting before the build is offered. **The two are
+   ordered together, the way back second, and both numbers are above every build on the page.** On 24 December inroom had to
+   be built again: its number was below the way back's before it, so nobody who had gone back could have installed it.
 3. **One group of changes in a build.** Engine and app changes go in separate builds. If an engine change needs its app
    half, those two go together, with nothing else ([below](#which-engine-changes-need-their-app-half)). A change to how native code is compiled goes alone
    ([native-compile-settings.md](native-compile-settings.md)).
-4. **Every offer says in its first two sentences whether the build has ever been started.**
+4. **Every offer says in its first two sentences whether the build has ever been started.** No build has, before the owner
+   starts it: nothing here can start one ([below](#what-the-emulator-can-and-cant-do)). The notes may say "installs over the
+   last one" where that was tried, never "starts".
 5. **After two early stops BitBrowser opens without last time's tabs, Room layout or measuring** (wolvic 0152, in every
    build from the first that has it). It doesn't help if the app stops before its own code runs.
 6. **The download page offers a build whose code is known to open,** beside the newest if they differ.
@@ -24,10 +28,12 @@ them on 23 December 2026).
 
 1. The desktop runs the whole check at the exact commit. The result goes into the table.
 2. The way back is built and checked, and gets its line.
-3. `python3 tools/release-check.py offer <build> --way-back <build> --first-try --since <commit of the build before>`
-4. The build is offered to be tried. After two starts that stay up, its line says so.
-5. The same command without `--first-try`. Only now does it count as the build to go back to.
-6. If it doesn't open: the way back goes out at once, and the line says `crashed`.
+3. While the emulator is set up on the desktop: the new build is installed over the one on the page, and the way back over
+   the new one. For builds from wolvic 0152 on, the start mark is there after a start.
+4. `python3 tools/release-check.py offer <build> --way-back <build> --first-try --since <commit of the build before>`
+5. The build is offered to be tried. After two starts that stay up, its line says so.
+6. The same command without `--first-try`. Only now does it count as the build to go back to.
+7. If it doesn't open: the way back goes out at once, and the line says `crashed`.
 
 Without arguments the script checks the table, that the site doesn't offer a build that is known to crash, and that the page is the one
 made from `site/index.html.in`.
@@ -61,12 +67,23 @@ is known to have written one, so this is not taken for the cause of the December
 
 **Not covered:** the whole app starting, its windows, the engine, native code, Android's database upgrades.
 
+## What the emulator can and can't do
+
+Tried on 24 December 2026 with Google's Android 11 image on the desktop: safeback, handy, inroom and outofroom, eight starts.
+
+- **It can't start BitBrowser.** Every build stopped within 9 ms of loading the engine, also safeback, which opens on a
+  Quest. Our builds are for ARM; the image translates them for the PC and doesn't know one instruction the engine uses
+  (`pmull`). So a stop there says nothing about a headset.
+- **It wouldn't get much further.** The app asks for the headset's own software, an OpenXR runtime, as it starts, and the
+  emulator has none.
+- **It can show** that one build installs over another, and that the start mark is written before the engine loads.
+
+An engine built only for the emulator would test another file than the one people install, so there is none.
+
 ## Still to come
 
-**A start check on the desktop,** in Google's Android emulator: the older build with some data, the new build over it, two
-starts, the note, the tabs, Room layout on and off. It waits for the owner's yes to the licence of Google's Android image.
-It runs the Java half only: not the headset's native code, OpenXR or the ARM engine. The crash of 2026-12-22-hands would
-have passed it.
+**A start check on the desktop** comes with the Linux build ([plans/every-platform.md](plans/every-platform.md)), which can run there
+as it is. It will cover what the platforms share, not the Android half.
 
 **BitBrowser Preview,** a second app beside the everyday one, with its own data and feed. New builds go there first.
 

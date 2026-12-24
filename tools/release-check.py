@@ -6,8 +6,9 @@
       is the one made from its source.
   release-check.py offer BUILD --way-back BUILD [--first-try] [--since COMMIT] [--together WHY]
       May BUILD be offered? --first-try: it is offered to be tried, and the offer says that nobody
-      has started it. --since: the commit of the build before it; engine and app changes together
-      fail, unless --together says why they can't be apart.
+      has started it. Its number must then be above those of the builds on origin/main's page.
+      --since: the commit of the build before it; engine and app changes together fail, unless
+      --together says why they can't be apart.
   release-check.py memory WOLVIC CHROMIUM
       The two source trees lay out the memory they share alike (moz_external_vr.h), and the engine's
       VRManager.java says the same numbers.
@@ -75,6 +76,13 @@ def source(page, text):
     drawn = page[len(before):len(page) - len(after)]
     if not grid or not page.startswith(before) or not page.endswith(after) or not re.fullmatch(r"[ML0-9 .-]+", drawn):
         yield "site/index.html isn't what site/build.py makes of index.html.in: change the source, then build"
+
+
+def above(rows, build, back, live):
+    """Whoever has a build from the page can install the new one over it. `live`: the page as it is now."""
+    for name in sorted(set(re.findall(r"bitbrowser-dev-(20[0-9a-z-]+)\.apk", live)) - {build, back}):
+        if name in rows and build in rows and int(rows[build]["code"]) <= int(rows[name]["code"]):
+            yield f"{build} can't be installed over {name}, which the page offers now: its version code isn't higher"
 
 
 def offer(rows, build, back, first_try):
@@ -157,6 +165,10 @@ def main():
         found = list(sound(rows))
         if not found and args.command == "offer":
             found += offer(rows, args.build, args.way_back, args.first_try)
+            if args.first_try:
+                live = subprocess.run(["git", "-C", root, "show", "origin/main:site/index.html"],
+                                      check=True, capture_output=True, text=True).stdout
+                found += above(rows, args.build, args.way_back, live)
             if args.since:
                 names = subprocess.run(["git", "-C", root, "diff", "--name-only", args.since, "HEAD"],
                                        check=True, capture_output=True, text=True).stdout.splitlines()
