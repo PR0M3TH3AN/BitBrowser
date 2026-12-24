@@ -34,6 +34,12 @@ class ReleaseCheck(unittest.TestCase):
         self.assertIn("isn't higher", self.offer("2027-01-02-new", "2027-01-01", True)[0])
         self.assertIn("known to start", self.offer("2027-01-01", "2027-01-02-new")[0])
 
+    def test_it_installs_over_every_build_the_page_offers(self):
+        rows, page = rc.table(ROWS), "x/bitbrowser-dev-2027-01-02-back.apk y/bitbrowser-dev-2027-01-02-back.apk"
+        self.assertEqual(1, len(list(rc.above(rows, "2027-01-02-new", "2027-01-01", page))))
+        self.assertEqual([], list(rc.above(rows, "2027-01-02-new", "2027-01-02-back", page)))
+        self.assertEqual([], list(rc.above(rows, "2027-01-02-back", "2027-01-01", "bitbrowser-dev-2027-01-02-new.apk")))
+
     def test_tests_and_starts_are_two_things(self):
         self.assertEqual([], self.offer("2027-01-01", "2027-01-02-back"))
         failed = ROWS.replace("| 30 | own | pass", "| 30 | own | fail")
