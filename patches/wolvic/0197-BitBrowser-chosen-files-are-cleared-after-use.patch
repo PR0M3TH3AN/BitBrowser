@@ -1,7 +1,7 @@
-From 2fe4a6ad4c1e44336536268f7b43ad639260c586 Mon Sep 17 00:00:00 2001
+From 9e0bdc2b60fc58868c8a488586a93ca3b937718d Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Fri, 25 Dec 2026 16:21:15 -0500
-Subject: [PATCH] BitBrowser: chosen files are cleared after use
+Subject: [PATCH 197/199] BitBrowser: chosen files are cleared after use
 
 A file of another app is copied before a page gets it. A copy now belongs to the
 page it was chosen for and goes when that page is closed, loaded anew, or its
@@ -20,11 +20,12 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../wolvic/browser/api/impl/SessionImpl.java  |   1 +
  .../api/impl/TabWebContentsObserver.java      |   5 +
  .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +-
+ .../igalia/wolvic/browser/PromptDelegate.java |   1 +
  .../wolvic/browser/engine/SessionStore.java   |   5 +-
- .../ui/widgets/prompts/FilePromptWidget.java  |  32 +++-
- .../com/igalia/wolvic/utils/ChosenFiles.java  | 136 ++++++++++++++++
+ .../ui/widgets/prompts/FilePromptWidget.java  |  38 ++++-
+ .../com/igalia/wolvic/utils/ChosenFiles.java  | 139 ++++++++++++++++
  .../igalia/wolvic/utils/ChosenFilesTest.java  | 149 ++++++++++++++++++
- 7 files changed, 327 insertions(+), 7 deletions(-)
+ 8 files changed, 337 insertions(+), 7 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/ChosenFiles.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/utils/ChosenFilesTest.java
 
@@ -64,10 +65,10 @@ index eb2980e..2e4f33a 100644
          if (mSession.mCloseQuestion.left(navigationHandle.hasCommitted())) {
              WSession.ContentDelegate content = mSession.getContentDelegate();
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-index 13fee04..74ea5d2 100644
+index 57e57f0..e2c7ebc 100644
 --- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
 +++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
-@@ -343,6 +343,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -342,6 +342,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
  
          super.onCreate(savedInstanceState);
  
@@ -77,7 +78,7 @@ index 13fee04..74ea5d2 100644
          mWidgetContainer = new FrameLayout(this);
          runtime.setContainerView(mWidgetContainer);
  
-@@ -1098,12 +1101,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+@@ -1097,12 +1100,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
      /**
       * BitBrowser: files of other apps, copied into the browser's cache in the order given; null for
       * one that couldn't be. A file that is ours already stays where it is. Answers on the main thread.
@@ -92,6 +93,18 @@ index 13fee04..74ea5d2 100644
              android.net.Uri[] copies = new android.net.Uri[aChosen.size()];
              for (int i = 0; i < copies.length && !aStop.getAsBoolean(); i++) {
                  android.net.Uri uri = aChosen.get(i);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 3622b43..7cf79df 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -132,6 +132,7 @@ public class PromptDelegate implements
+         FilePromptWidget filePromptWidget = new FilePromptWidget(mContext);
+         filePromptWidget.setIsMultipleSelection(prompt.type() == FilePrompt.Type.MULTIPLE);
+         filePromptWidget.setMimeTypes(prompt.mimeTypes());
++        filePromptWidget.setPage(session);
+         mPrompt = filePromptWidget;
+         mPrompt.setTitle(prompt.title());
+         // BitBrowser: in VR the picker is drawn by the browser over the world, where the Airlock
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
 index 7d1b415..61fa933 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
@@ -109,7 +122,7 @@ index 7d1b415..61fa933 100644
  
      /**
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
-index dcf211e..351e0d8 100644
+index 13088ac..e027c26 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
 @@ -13,6 +13,7 @@ import com.igalia.wolvic.audio.AudioEngine;
@@ -131,9 +144,9 @@ index dcf211e..351e0d8 100644
 +                return;
 +            }
              if (uris.length == 0) gallery.say("That couldn\u2019t be read");
-             else if (!mMultiple) finish(uris);
-             else {
-@@ -185,6 +190,7 @@ public class FilePromptWidget extends PromptWidget {
+             else finish(uris);
+         });
+@@ -130,6 +135,7 @@ public class FilePromptWidget extends PromptWidget {
          for (Uri uri : uris)
              if ("file".equals(uri.getScheme()) && uri.getPath() != null && !new File(uri.getPath()).canRead()) missing.add(uri);
          if (!missing.isEmpty()) {
@@ -141,7 +154,7 @@ index dcf211e..351e0d8 100644
              gallery.unreadable(missing);
              return;
          }
-@@ -198,21 +204,37 @@ public class FilePromptWidget extends PromptWidget {
+@@ -143,21 +149,38 @@ public class FilePromptWidget extends PromptWidget {
          gallery.say(uris.length == 1 ? "Getting the file\u2026" : "Getting " + uris.length + " files\u2026");
          ((VRBrowserActivity) getContext()).copyPicked(java.util.Arrays.asList(uris), () -> closed, copies -> {
              picking = false;
@@ -177,18 +190,31 @@ index dcf211e..351e0d8 100644
              return;
          }
          closed = true;
-+        // It may have been closed while the files were being copied: then nobody would clear them.
-+        if (mPage != null && mPage.isOpen()) ChosenFiles.get(getContext()).handOver(mPage, uris);
-+        else drop(uris);
++        // Closed while the files were being copied: nobody will read them. With no page known they stay until the next
++        // start: one that is there too long does less harm than one that's missing as it's sent.
++        if (mPage != null && !mPage.isOpen()) drop(uris);
++        else ChosenFiles.get(getContext()).handOver(mPage, uris);
          ((FilePromptDelegate) mPromptDelegate).confirm(uris);
          hide(REMOVE_WIDGET);
      }
+@@ -168,6 +191,11 @@ public class FilePromptWidget extends PromptWidget {
+         if (mDelegate != null) mDelegate.onDismiss();
+     }
+ 
++    private com.igalia.wolvic.browser.api.WSession mPage;
++
++    /** The page that asked. */
++    public void setPage(com.igalia.wolvic.browser.api.WSession page) { mPage = page; }
++
+     private String[] mMimeTypes;
+     private boolean mMultiple;
+ 
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/ChosenFiles.java b/app/src/common/shared/com/igalia/wolvic/utils/ChosenFiles.java
 new file mode 100644
-index 0000000..ea12bc9
+index 0000000..5ff48ee
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/ChosenFiles.java
-@@ -0,0 +1,136 @@
+@@ -0,0 +1,139 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
 +package com.igalia.wolvic.utils;
 +
@@ -221,6 +247,9 @@ index 0000000..ea12bc9
 + * "After use" isn't when the page gets them: it reads a file only when it sends it, minutes later perhaps. So a copy
 + * belongs to its page and goes with it: when the page is closed, loaded anew, or its process is gone. What was chosen
 + * and never handed over goes at once, and whatever a start still finds goes then.
++ *
++ * This engine keeps no page alive for Back (WebContentsDelegate::IsBackForwardCacheSupported is false, and ours leaves it
++ * so): Back loads the page anew. If that is ever switched on, a page's copies have to wait until it's really gone.
 + */
 +public final class ChosenFiles {
 +    /** Nothing outside this folder is ever touched. */
@@ -263,7 +292,7 @@ index 0000000..ea12bc9
 +        return folder;
 +    }
 +
-+    /** The page has them now. Files that aren't copies of ours are left alone. */
++    /** The page has them now; null: nobody knows which, and they stay until the next start. Other files are left alone. */
 +    public synchronized void handOver(@Nullable Object page, @NonNull Uri[] files) {
 +        if (page == null) return;
 +        for (Uri file : files) {
