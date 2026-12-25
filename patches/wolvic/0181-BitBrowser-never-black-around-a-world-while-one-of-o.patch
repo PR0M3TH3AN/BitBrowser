@@ -1,0 +1,234 @@
+From a3fec8800e40ccbca037488e66f5894372d5c1f0 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 15:43:33 -0500
+Subject: [PATCH 181/182] BitBrowser: never black around a world while one of
+ our panels is open
+
+A world that can't keep up has its last picture held in place. The soft copy
+behind it ends some 80 degrees to each side, and past it was black. The copy
+now goes over into one calm colour, taken from the picture's edge, and that
+colour alone fills the view behind it for where the head is now. One small
+layer more, only while a panel is open; nothing where the room shows through.
+
+And when the headset opens a window of its own over a world, which ends the
+world, the sky or the room follows at once instead of the world's last picture
+with black around it.
+
+Not run on a headset; what the layer costs is not measured.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp           | 11 +++--
+ app/src/main/cpp/ExternalBlitter.cpp        | 49 +++++++++++++++++----
+ app/src/main/cpp/Surround.h                 | 13 +++++-
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp | 28 ++++++++++--
+ 4 files changed, 85 insertions(+), 16 deletions(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 48f9b36..7d3854b 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -2661,10 +2661,15 @@ BrowserWorld::DrawWhilePaused() {
+   if (!m.device || !m.glInitialized || m.splashAnimation) {
+     return;
+   }
+-  // A world stands as it stood: another mode builds the eye pictures anew and forgets which way is
+-  // ahead, here and once more when the visitor comes back.
++  // A world that still runs stands as it stood: another mode builds the eye pictures anew and forgets
++  // which way is ahead, here and once more when the visitor comes back. One that has ended, as it does
++  // when the headset opens a window of its own, isn't coming back by itself: the room follows now.
+   if (m.device->GetRenderMode() != device::RenderMode::StandAlone) {
+-    return;
++    m.externalVR->PullBrowserState();
++    if (m.externalVR->IsPresenting()) {
++      return;
++    }
++    m.device->SetRenderMode(device::RenderMode::StandAlone);
+   }
+   m.device->StartFrame();
+   if (m.device->ShouldRender()) {
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index 57b29a7..1a1b448 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -90,7 +90,7 @@ struct ExternalBlitter::State : public vrb::ResourceGL::State {
+   GLint uTexture0;
+   GLuint surroundShader = 0;  // Surround.h
+   GLuint surroundProgram = 0;
+-  GLint surroundPosition = 0, surroundUV = 0, surroundTexture = 0, surroundInside = 0;
++  GLint surroundPosition = 0, surroundUV = 0, surroundTexture = 0, surroundInside = 0, surroundEdge = 0, surroundAll = 0;
+   device::EyeRect eyes[device::EyeCount];
+   EngineSurfaceTexturePtr surface;
+   GLfloat leftUV[8];
+@@ -340,17 +340,27 @@ ExternalBlitter::DrawSurround() {
+   VRB_GL_CHECK(glActiveTexture(GL_TEXTURE0));
+   VRB_GL_CHECK(glBindTexture(GL_TEXTURE_EXTERNAL_OES, m.surface->GetTextureName()));
+   VRB_GL_CHECK(glUniform1i(m.surroundTexture, 0));
+-  for (int eye = 0; eye < 2; ++eye) {
+-    const GLfloat* own = eye == 0 ? m.leftUV : m.rightUV;
++  VRB_GL_CHECK(glVertexAttribPointer((GLuint) m.surroundPosition, 3, GL_FLOAT, GL_FALSE, 0, sVerticies));
++  VRB_GL_CHECK(glEnableVertexAttribArray((GLuint) m.surroundPosition));
++  // The two copies, then the rows with the calm colour alone. Both eyes take it from the left one's.
++  for (int part = 0; part < 3; ++part) {
++    const bool strip = part == 2;
++    const GLfloat* own = part == 1 ? m.rightUV : m.leftUV;
+     GLfloat left = own[0], right = own[4], top = own[1], bottom = own[3];
+     const GLfloat inX = (right - left) * Surround::kInset, inY = (bottom - top) * Surround::kInset;
+     VRB_GL_CHECK(glUniform4f(m.surroundInside, left + inX, top + inY, right - inX, bottom - inY));
++    if (part == 0) {
++      VRB_GL_CHECK(glUniform4f(m.surroundEdge, left + inX, top + inY, right - inX, bottom - inY));
++    }
++    VRB_GL_CHECK(glUniform1f(m.surroundAll, strip ? 1.0f : 0.0f));
+     Surround::Spread(left, right);
+     Surround::Spread(top, bottom);
+     const GLfloat uv[8] = {left, top, left, bottom, right, top, right, bottom};
+-    VRB_GL_CHECK(glViewport(eye * Surround::kSize, 0, Surround::kSize, Surround::kSize));
+-    VRB_GL_CHECK(glVertexAttribPointer((GLuint) m.surroundPosition, 3, GL_FLOAT, GL_FALSE, 0, sVerticies));
+-    VRB_GL_CHECK(glEnableVertexAttribArray((GLuint) m.surroundPosition));
++    if (strip) {
++      VRB_GL_CHECK(glViewport(0, 0, Surround::kSize * 2, Surround::kStrip));
++    } else {
++      VRB_GL_CHECK(glViewport(part * Surround::kSize, Surround::kStrip, Surround::kSize, Surround::kSize));
++    }
+     VRB_GL_CHECK(glVertexAttribPointer((GLuint) m.surroundUV, 2, GL_FLOAT, GL_FALSE, 0, uv));
+     VRB_GL_CHECK(glEnableVertexAttribArray((GLuint) m.surroundUV));
+     VRB_GL_CHECK(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
+@@ -448,12 +458,31 @@ ExternalBlitter::InitializeGL() {
+     m.aUV = vrb::GetAttributeLocation(m.program, "a_uv");
+     m.uTexture0 = vrb::GetUniformLocation(m.program, "u_texture0");
+   }
+-  // The same copy, except that a place outside the picture shows its nearest edge.
++  // The same copy, except that a place outside the picture shows its nearest edge, and farther out
++  // the calm colour: the mean of eight places around the edge (Surround.h, Calm).
+   const std::string read = "texture2D(u_texture0, v_uv)";
+   const size_t at = fragment.find(read);
+   if (m.vertexShader && at != std::string::npos) {
+-    fragment.replace(at, read.size(), "texture2D(u_texture0, clamp(v_uv, u_inside.xy, u_inside.zw))");
+-    fragment.insert(fragment.find("varying vec2 v_uv;"), "uniform vec4 u_inside;\n");
++    fragment.replace(at, read.size(), "around()");
++    fragment.insert(fragment.find("void main()"), R"SHADER(
++uniform vec4 u_inside;
++uniform vec4 u_edge;
++uniform float u_all;
++vec4 around() {
++  vec2 a = u_edge.xy, b = u_edge.zw, m = (a + b) * 0.5;
++  vec4 calm = (texture2D(u_texture0, a) + texture2D(u_texture0, b) +
++               texture2D(u_texture0, vec2(a.x, b.y)) + texture2D(u_texture0, vec2(b.x, a.y)) +
++               texture2D(u_texture0, vec2(m.x, a.y)) + texture2D(u_texture0, vec2(m.x, b.y)) +
++               texture2D(u_texture0, vec2(a.x, m.y)) + texture2D(u_texture0, vec2(b.x, m.y))) * 0.125;
++  vec2 out2 = abs(v_uv - (u_inside.xy + u_inside.zw) * 0.5) / max(abs(u_inside.zw - u_inside.xy) * 0.5, vec2(0.0001));
++  float share = max(u_all, smoothstep(FADE, CALM, max(out2.x, out2.y)));
++  return vec4(mix(texture2D(u_texture0, clamp(v_uv, u_inside.xy, u_inside.zw)).rgb, calm.rgb, share), 1.0);
++}
++
++)SHADER");
++    for (const auto& number : {std::make_pair("FADE", Surround::kFade), std::make_pair("CALM", Surround::kCalm)}) {
++      fragment.replace(fragment.find(number.first), 4, std::to_string(number.second));
++    }
+     m.surroundShader = vrb::LoadShader(GL_FRAGMENT_SHADER, fragment.c_str());
+     if (m.surroundShader) {
+       m.surroundProgram = vrb::CreateProgram(m.vertexShader, m.surroundShader);
+@@ -464,6 +493,8 @@ ExternalBlitter::InitializeGL() {
+     m.surroundUV = vrb::GetAttributeLocation(m.surroundProgram, "a_uv");
+     m.surroundTexture = vrb::GetUniformLocation(m.surroundProgram, "u_texture0");
+     m.surroundInside = vrb::GetUniformLocation(m.surroundProgram, "u_inside");
++    m.surroundEdge = vrb::GetUniformLocation(m.surroundProgram, "u_edge");
++    m.surroundAll = vrb::GetUniformLocation(m.surroundProgram, "u_all");
+   }
+ }
+ 
+diff --git a/app/src/main/cpp/Surround.h b/app/src/main/cpp/Surround.h
+index 74e2989..d35561e 100644
+--- a/app/src/main/cpp/Surround.h
++++ b/app/src/main/cpp/Surround.h
+@@ -8,11 +8,17 @@
+ namespace crow {
+ 
+ // BitBrowser: what lies beyond a world's picture that is held in place while the head turns. The
+-// picture again, small and soft, kSpread times as wide and high, its edges drawn out.
++// picture again, small and soft, kSpread times as wide and high, its edges drawn out. That ends some
++// 80 degrees to each side, so from kFade on it goes over into one calm colour, taken from the
++// picture's edge; and that colour alone fills the view behind it, wherever the head turns.
+ struct Surround {
+   static constexpr float kSpread = 6.0f;
+   static constexpr int kSize = 128;     // for each eye: the picture itself is about 21 of them across
+   static constexpr float kInset = 0.02f;  // of the picture, so an edge has no line of its own
++  static constexpr float kFade = 2.5f;    // in halves of the picture from its middle: begins here
++  static constexpr float kCalm = 5.0f;    // and is all one colour here, before the copy ends
++  static constexpr int kStrip = 16;       // rows under the two copies that hold the colour alone
++  static constexpr int kPatch = 8;        // the part of them that is shown: nothing else gets into it
+ 
+   // The two ends of the wider view, as angles, for the picture's own two.
+   static void Widen(float& aLow, float& aHigh) {
+@@ -21,6 +27,11 @@ struct Surround {
+     aLow = std::atan(middle - half);
+     aHigh = std::atan(middle + half);
+   }
++  // How much of the calm colour a place has, by how far it is from the middle.
++  static float Calm(float aHalves) {
++    const float t = std::fmin(std::fmax((aHalves - kFade) / (kCalm - kFade), 0.0f), 1.0f);
++    return t * t * (3.0f - 2.0f * t);
++  }
+   // The same for the place in the picture that each end of the drawing shows.
+   static void Spread(float& aFrom, float& aTo) {
+     const float middle = (aFrom + aTo) / 2, half = (aTo - aFrom) / 2 * kSpread;
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 93d9552..02dd92d 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -1690,7 +1690,7 @@ DeviceDelegateOpenXR::BeginSurround() {
+   if (!m.surround) {
+     vrb::RenderContextPtr render = m.context.lock();
+     m.surround = OpenXRSwapChain::create();
+-    XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo(Surround::kSize * 2, Surround::kSize);
++    XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo(Surround::kSize * 2, Surround::kSize + Surround::kStrip);
+     info.sampleCount = 1;
+     m.surround->InitFBO(render, m.session, info, m.GetFBOAttributes());
+   }
+@@ -1849,11 +1849,33 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   }
+ 
+   // BitBrowser: under the world's picture, and wider. The picture then covers it whole: a world's own
+-  // see-through places are black, as they are without it.
++  // see-through places are black, as they are without it. And under both the calm colour, for where the
++  // head is now and not where the picture was drawn: however far it has turned, it's never black.
++  XrCompositionLayerProjection calmLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
++  std::vector<XrCompositionLayerProjectionView> calmViews;
+   XrCompositionLayerProjection surroundLayer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
+   std::vector<XrCompositionLayerProjectionView> surroundViews;
+   const bool surrounded = m.surrounded && m.surround && m.renderMode == device::RenderMode::Immersive &&
+                           layers.size() + 2 <= std::max(1u, m.systemProperties.graphicsProperties.maxLayerCount);
++  if (surrounded && layers.size() + 3 <= std::max(1u, m.systemProperties.graphicsProperties.maxLayerCount) &&
++      (turned || m.LocateNow(displayTime))) {
++    calmViews.resize(m.nowViews.size());
++    for (size_t i = 0; i < calmViews.size(); ++i) {
++      calmViews[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
++      calmViews[i].pose = m.nowViews[i].pose;
++      calmViews[i].fov = m.nowViews[i].fov;
++      Surround::Widen(calmViews[i].fov.angleLeft, calmViews[i].fov.angleRight);
++      Surround::Widen(calmViews[i].fov.angleDown, calmViews[i].fov.angleUp);
++      calmViews[i].subImage.swapchain = m.surround->SwapChain();
++      calmViews[i].subImage.imageRect.offset = {Surround::kSize - Surround::kPatch / 2,
++                                                (Surround::kStrip - Surround::kPatch) / 2};
++      calmViews[i].subImage.imageRect.extent = {Surround::kPatch, Surround::kPatch};
++    }
++    calmLayer.space = m.localSpace;
++    calmLayer.viewCount = (uint32_t) calmViews.size();
++    calmLayer.views = calmViews.data();
++    layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&calmLayer));
++  }
+   if (surrounded) {
+     surroundViews.resize(targetViews.size());
+     for (size_t i = 0; i < targetViews.size(); ++i) {
+@@ -1863,7 +1885,7 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+       Surround::Widen(surroundViews[i].fov.angleLeft, surroundViews[i].fov.angleRight);
+       Surround::Widen(surroundViews[i].fov.angleDown, surroundViews[i].fov.angleUp);
+       surroundViews[i].subImage.swapchain = m.surround->SwapChain();
+-      surroundViews[i].subImage.imageRect.offset = {(int32_t) i * Surround::kSize, 0};
++      surroundViews[i].subImage.imageRect.offset = {(int32_t) i * Surround::kSize, Surround::kStrip};
+       surroundViews[i].subImage.imageRect.extent = {Surround::kSize, Surround::kSize};
+     }
+     surroundLayer.space = m.localSpace;
+-- 
+2.43.0
+
