@@ -332,11 +332,10 @@ shows through. If the headset's own window ends a world, the sky or the room fol
 old stands first with "Use this". Beside it, lists by kind: only those the page takes, none empty, ticks kept. All of
 the headset's pictures, videos and sound that Android's media list has, up to 5,000.
 
-**Out of a world for the headset's files, and back** (wolvic 0194; 0193 is words): from a panel over a world the
-picker's "Other files…" asks first, leaves the world, and goes on over the same panel in the room with the same page
-and the same ticks. The panel's bar has "Back to <world>". If that world had to load again
-meanwhile, the bar says so (0195). Leave 0194 and 0195 out of any build until a file chosen in the headset's window
-has been seen to arrive in the room. 0196 is the headset icon and stands by itself.
+**Out of a world for the headset's files, and back** (wolvic 0198 and 0199, the last two, so that they can be left out): from a
+panel over a world the picker's "Other files…" asks first, leaves the world, and goes on over the same panel in the room with the
+same page and the same ticks. The panel's bar has "Back to <world>", and says so if that world had to load again meanwhile. Leave
+both out of any build until a file chosen in the headset's window has been seen to arrive in the room. There is no 0194 or 0195.
 
 **Chosen files are cleared after use** (wolvic 0197): a file copied for a page belongs to that page and goes with it. Not sooner: the
 page reads it when it sends it.
