@@ -6,11 +6,18 @@ BitBrowser's landing page: static HTML with a same-site usage script. The public
 - Edit `index.html.in`, then run `python3 site/build.py`, which draws the floor
   grid into `index.html`. Commit both.
 - The production site is browser.bitblocks.network.
-- **No download link** until a public build exists: its own signing key, no
-  test logging, BitBrowser's own first-launch screens, and the licence notices
-  and source with it (NSWP `docs/backlog/bitbrowser-landing.md`).
-- When the download comes, BitBrowser's changes must be published with it:
-  this repository is private today.
+- **No download on the landing page** until a public version exists: its own
+  signing key, no test logging, and the licence notices and source with it.
+  Until then its bright button walks into BitPortal.
+- `preview.png` is the picture chats show for a link: the hero's door, 1200 by
+  630, drawn from `index.html` (see "The preview picture").
+- A deploy copies `index.html`, `preview.png`, `usage.js`, `vercel.json`,
+  `updates/` and `test/`.
+
+## The preview picture
+
+Drawn from the page itself, with its words hidden, in Chrome at 1200 by 630.
+Draw it again when the door changes.
 
 ## Test pages
 
@@ -21,8 +28,10 @@ BitBrowser's landing page: static HTML with a same-site usage script. The public
 
 ## The dev build and its update file
 
-- The Download section links the newest dev release's APK, with its size and
-  SHA-256. Change all three together at each dev release.
+- `test/index.html` offers the newest dev release and the way back from it, with
+  their sizes and SHA-256. Change them together at each dev release.
+  "Nobody has started this build yet" stays only while docs/releases.md says 0.
+  Old links to `/#download` and `/#check` lead there.
 - `updates/dev.json` is what testers' dev builds (wolvic 0040) ask once a day
   to find an update: `version`, `name`, `url` (this repository's GitHub
   release asset, nothing else is accepted), `size`, `sha256`, `built` (the

@@ -2,8 +2,8 @@
 """BitBrowser's release rules that a computer can check (docs/release-safety.md).
 
   release-check.py
-      The table in docs/releases.md is sound, what the site offers isn't known to crash, and its page
-      is the one made from its source.
+      The table in docs/releases.md is sound, what the feed and the test page offer isn't known to
+      crash, and the landing page is the one made from its source.
   release-check.py offer BUILD --way-back BUILD [--first-try] [--since COMMIT] [--together WHY]
       May BUILD be offered? --first-try: it is offered to be tried, and the offer says that nobody
       has started it. Its number must then be above those of the builds on origin/main's page.
@@ -67,7 +67,7 @@ def site(rows, feed, page):
     elif rows[name]["state"] == "crashed":
         yield f"the feed offers {name}, which crashes at startup"
     if feed["url"] not in page:
-        yield "the download page and the feed don't offer the same file"
+        yield "the test page (site/test/index.html) and the feed don't offer the same file"
 
 
 def source(page, text):
@@ -166,7 +166,7 @@ def main():
         if not found and args.command == "offer":
             found += offer(rows, args.build, args.way_back, args.first_try)
             if args.first_try:
-                live = subprocess.run(["git", "-C", root, "show", "origin/main:site/index.html"],
+                live = subprocess.run(["git", "-C", root, "show", "origin/main:site/test/index.html"],
                                       check=True, capture_output=True, text=True).stdout
                 found += above(rows, args.build, args.way_back, live)
             if args.since:
@@ -175,9 +175,9 @@ def main():
                 if mixed(names) and not args.together:
                     found.append(f"engine and app both changed since {args.since}: one of them at a time")
         elif not found:
-            page = (root / "site/index.html").read_text()
-            found += site(rows, json.loads((root / "site/updates/dev.json").read_text()), page)
-            found += source(page, (root / "site/index.html.in").read_text())
+            found += site(rows, json.loads((root / "site/updates/dev.json").read_text()),
+                          (root / "site/test/index.html").read_text())
+            found += source((root / "site/index.html").read_text(), (root / "site/index.html.in").read_text())
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
         found = [str(e)]
     for one in found:
