@@ -338,6 +338,9 @@ and the same ticks. The panel's bar has "Back to <world>". If that world had to 
 meanwhile, the bar says so (0195). Leave 0194 and 0195 out of any build until a file chosen in the headset's window
 has been seen to arrive in the room. 0196 is the headset icon and stands by itself.
 
+**A reader for large folders** (wolvic 0197): for folders added once. All files are read before they are sorted, and "new" means
+new on this headset. Nothing uses it yet.
+
 **A file from the headset's own window** (wolvic 0191) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
 picker that goes away unanswered tells the page that nothing was chosen.

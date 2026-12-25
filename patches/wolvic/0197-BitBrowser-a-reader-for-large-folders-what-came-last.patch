@@ -1,0 +1,560 @@
+From 10ff003d6988830d695db19ae4dbe7216cad9dc7 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:11:13 -0500
+Subject: [PATCH] BitBrowser: a reader for large folders, what came last first
+
+For folders the visitor adds once. It reads up to 20,000 files, folders inside
+included, before it sorts them. Today's reader stops at 500 by name, so in a
+folder of 3,000 this morning's file might be missing.
+
+"Last" means last here: a file copied from a computer can keep an old date, so
+what was there the time before is remembered, on this headset only. A folder that
+doesn't answer for once makes nothing new later. It only reads.
+
+Nothing uses it yet; "Whole folder" stays as it is. Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/adapters/AddedFolder.java       | 265 ++++++++++++++++++
+ .../wolvic/ui/adapters/AddedFolderTest.java   | 257 +++++++++++++++++
+ 2 files changed, 522 insertions(+)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/adapters/AddedFolder.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/adapters/AddedFolderTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/AddedFolder.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/AddedFolder.java
+new file mode 100644
+index 0000000..3dd0cfc
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/AddedFolder.java
+@@ -0,0 +1,265 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.adapters;
++
++import android.content.ContentResolver;
++import android.database.Cursor;
++import android.net.Uri;
++import android.provider.DocumentsContract;
++import android.provider.DocumentsContract.Document;
++import android.util.AtomicFile;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.io.BufferedInputStream;
++import java.io.BufferedOutputStream;
++import java.io.DataInputStream;
++import java.io.DataOutputStream;
++import java.io.File;
++import java.io.FileOutputStream;
++import java.io.IOException;
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.HashMap;
++import java.util.HashSet;
++import java.util.List;
++import java.util.Map;
++import java.util.Set;
++import java.util.function.BooleanSupplier;
++
++/**
++ * BitBrowser: a folder the visitor added, with everything in it, what came last first.
++ *
++ * All of it is read before it is sorted: whoever just made a file wants that one, and a list that stops early might
++ * leave it out. "Last" means last here. A file copied from a computer can keep a date from years ago, so what was
++ * there the time before is remembered, and a file that wasn't counts as new.
++ */
++public final class AddedFolder {
++    /** Beyond this the list says that it isn't all. */
++    static final int MOST = 20000;
++    private static final int DEEPEST = 32;
++    private static final int FORMAT = 1;
++    private static final String[] COLUMNS = {Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME,
++            Document.COLUMN_MIME_TYPE, Document.COLUMN_SIZE, Document.COLUMN_LAST_MODIFIED};
++
++    public static final class Entry {
++        final String id;
++        public final String name;
++        /** The folders it's in, below the added one: "Models/Old", or "". */
++        public final String inside;
++        final String type;
++        final long size, modified;
++        /** When it came: what the list is sorted by. 0 if nobody knows. */
++        public long came;
++        /** Not there the time before. Never on the first reading. */
++        public boolean fresh;
++
++        Entry(String id, String name, String inside, String type, long size, long modified) {
++            this.id = id;
++            this.name = name;
++            this.inside = inside;
++            this.type = type;
++            this.size = size;
++            this.modified = modified;
++        }
++
++        /** Not a file that was written anew under the same name. */
++        private boolean same(Entry other) { return size == other.size && modified == other.modified; }
++
++        /** The same file in another folder. */
++        private String moved() { return size + "/" + modified + "/" + name; }
++
++        public FileUploadItem item(@NonNull Uri tree) {
++            return new FileUploadItem(name, DocumentsContract.buildDocumentUriUsingTree(tree, id), type, size).withDate(came);
++        }
++    }
++
++    public String name = "";
++    /** What came last first. */
++    public final List<Entry> files = new ArrayList<>();
++    /** More files than are read. */
++    public boolean more;
++    /** A folder inside didn't answer, or not with everything yet. */
++    public boolean partly;
++    /** Known from before and not seen this time, when not everything was read: so it won't count as new later. */
++    private final List<Entry> unseen = new ArrayList<>();
++    private long at;
++
++    private AddedFolder() {}
++
++    /**
++     * Not on the main thread.
++     * @param before what was read the last time, or null
++     * @return null if it was stopped
++     * @throws RuntimeException if the folder itself can't be read: it's gone, or may not be read any more
++     */
++    @Nullable
++    public static AddedFolder read(@NonNull ContentResolver from, @NonNull Uri tree, @Nullable AddedFolder before,
++                                   long now, @NonNull BooleanSupplier stop) {
++        AddedFolder folder = new AddedFolder();
++        folder.at = now;
++        String root = DocumentsContract.getTreeDocumentId(tree);
++        try (Cursor c = from.query(DocumentsContract.buildDocumentUriUsingTree(tree, root),
++                new String[]{Document.COLUMN_DISPLAY_NAME}, null, null, null)) {
++            if (c == null || !c.moveToFirst()) throw new IllegalStateException("No such folder");
++            if (c.getString(0) != null) folder.name = c.getString(0);
++        }
++        // Level by level: with too many files, those further down are the ones left out.
++        ArrayDeque<String[]> open = new ArrayDeque<>();
++        Set<String> known = new HashSet<>();
++        open.add(new String[]{root, "", "0"});
++        known.add(root);
++        while (!open.isEmpty() && !folder.more) {
++            String[] next = open.remove();
++            try {
++                folder.list(from, tree, next, open, known, stop);
++            } catch (RuntimeException e) {
++                if (next[0].equals(root)) throw e;
++                folder.partly = true;
++            }
++            if (stop.getAsBoolean()) return null;
++        }
++        folder.date(before);
++        folder.files.sort(AddedFolder::lastFirst);
++        return folder;
++    }
++
++    private void list(ContentResolver from, Uri tree, String[] where, ArrayDeque<String[]> open, Set<String> known,
++                      BooleanSupplier stop) {
++        int deep = Integer.parseInt(where[2]);
++        try (Cursor c = from.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, where[0]), COLUMNS, null, null, null)) {
++            if (c == null) throw new IllegalStateException("No answer");
++            if (c.getExtras() != null && c.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)) partly = true;
++            while (c.moveToNext() && !stop.getAsBoolean()) {
++                String id = c.getString(0), name = c.getString(1);
++                // Hidden ones (.git, .DS_Store) are nobody's choice.
++                if (id == null || name == null || name.startsWith(".")) continue;
++                String type = c.getString(2) == null ? "application/octet-stream" : c.getString(2);
++                if (Document.MIME_TYPE_DIR.equals(type)) {
++                    if (deep >= DEEPEST) more = true;
++                    else if (known.add(id)) open.add(new String[]{id, where[1].isEmpty() ? name : where[1] + "/" + name, "" + (deep + 1)});
++                } else if (files.size() >= MOST) {
++                    more = true;
++                    return;
++                } else {
++                    files.add(new Entry(id, name, where[1], type, c.getLong(3), c.getLong(4)));
++                }
++            }
++        }
++    }
++
++    private void date(@Nullable AddedFolder before) {
++        if (before == null) {
++            // On the day it's added the files' own dates count, but none from the future: it would stay on top.
++            for (Entry each : files) each.came = Math.min(each.modified, at);
++            return;
++        }
++        Map<String, Entry> old = new HashMap<>();
++        for (Entry each : before.files) old.put(each.id, each);
++        for (Entry each : before.unseen) old.put(each.id, each);
++        List<Entry> others = new ArrayList<>();
++        for (Entry each : files) {
++            Entry was = old.remove(each.id);
++            if (was != null && was.same(each)) each.came = was.came;
++            else others.add(each);
++        }
++        // What is left of the old ones is gone from its place. One that was only moved isn't new.
++        Map<String, ArrayDeque<Entry>> gone = new HashMap<>();
++        for (Entry each : old.values()) gone.computeIfAbsent(each.moved(), k -> new ArrayDeque<>()).add(each);
++        for (Entry each : others) {
++            ArrayDeque<Entry> was = gone.get(each.moved());
++            Entry from = was == null ? null : was.poll();
++            if (from != null) {
++                each.came = from.came;
++                old.remove(from.id);
++            } else {
++                each.fresh = true;
++                // Made since the last look: then its own date is the better one.
++                each.came = each.modified > before.at && each.modified <= at ? each.modified : at;
++            }
++        }
++        if (!more && !partly) return;
++        for (Entry each : old.values()) {
++            if (unseen.size() >= MOST) break;
++            unseen.add(each);
++        }
++    }
++
++    /** Those that came at the same moment, a whole folder copied over, stand by name. */
++    private static int lastFirst(Entry a, Entry b) {
++        if (a.came != b.came) return Long.compare(b.came, a.came);
++        int names = FolderFiles.byName(a.name, b.name);
++        return names != 0 ? names : FolderFiles.byName(a.inside, b.inside);
++    }
++
++    public int fresh() {
++        int count = 0;
++        for (Entry each : files) if (each.fresh) count++;
++        return count;
++    }
++
++    /** Only on this headset. The list can be shown from it before the folder is read again. */
++    public void keep(@NonNull File file) throws IOException {
++        AtomicFile safe = new AtomicFile(file);
++        FileOutputStream raw = safe.startWrite();
++        try {
++            DataOutputStream out = new DataOutputStream(new BufferedOutputStream(raw, 1 << 16));
++            out.writeInt(FORMAT);
++            out.writeUTF(name);
++            out.writeLong(at);
++            out.writeBoolean(more);
++            out.writeBoolean(partly);
++            write(out, files);
++            write(out, unseen);
++            out.flush();
++            safe.finishWrite(raw);
++        } catch (IOException | RuntimeException e) {
++            safe.failWrite(raw);
++            throw e;
++        }
++    }
++
++    private static void write(DataOutputStream out, List<Entry> list) throws IOException {
++        out.writeInt(list.size());
++        for (Entry each : list) {
++            out.writeUTF(each.id);
++            out.writeUTF(each.name);
++            out.writeUTF(each.inside);
++            out.writeUTF(each.type);
++            out.writeLong(each.size);
++            out.writeLong(each.modified);
++            out.writeLong(each.came);
++        }
++    }
++
++    /** What keep() left, or null: then the next reading is a first one. */
++    @Nullable
++    public static AddedFolder kept(@NonNull File file) {
++        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new AtomicFile(file).openRead(), 1 << 16))) {
++            if (in.readInt() != FORMAT) return null;
++            AddedFolder folder = new AddedFolder();
++            folder.name = in.readUTF();
++            folder.at = in.readLong();
++            folder.more = in.readBoolean();
++            folder.partly = in.readBoolean();
++            load(in, folder.files);
++            load(in, folder.unseen);
++            return folder;
++        } catch (IOException | RuntimeException e) {
++            return null;
++        }
++    }
++
++    private static void load(DataInputStream in, List<Entry> list) throws IOException {
++        int count = in.readInt();
++        if (count < 0 || count > MOST) throw new IOException("Not ours");
++        for (int i = 0; i < count; i++) {
++            Entry each = new Entry(in.readUTF(), in.readUTF(), in.readUTF(), in.readUTF(), in.readLong(), in.readLong());
++            each.came = in.readLong();
++            list.add(each);
++        }
++    }
++
++    List<Entry> unseen() { return Collections.unmodifiableList(unseen); }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/AddedFolderTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/AddedFolderTest.java
+new file mode 100644
+index 0000000..e38ac55
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/AddedFolderTest.java
+@@ -0,0 +1,257 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.adapters;
++
++import android.app.Application;
++import android.content.ContentProvider;
++import android.content.ContentResolver;
++import android.content.ContentValues;
++import android.database.Cursor;
++import android.database.MatrixCursor;
++import android.net.Uri;
++import android.os.Bundle;
++import android.provider.DocumentsContract;
++import android.provider.DocumentsContract.Document;
++
++import org.junit.Before;
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.rules.TemporaryFolder;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.RuntimeEnvironment;
++import org.robolectric.annotation.Config;
++
++import java.io.File;
++import java.nio.file.Files;
++import java.util.ArrayList;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++import java.util.Random;
++
++import static org.junit.Assert.*;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(application = Application.class)
++public class AddedFolderTest {
++    private static final long DAY = 86400000L, NOW = 1798000000000L;
++    private final Uri TREE = DocumentsContract.buildTreeDocumentUri("test.files", "root");
++
++    /** Stands in for the headset's files: id, name, type, size, date, and the folder it's in. */
++    public static final class Headset extends ContentProvider {
++        static final Map<String, Object[]> all = new LinkedHashMap<>();
++        static final List<String> silent = new ArrayList<>();
++        static boolean loading;
++
++        static void folder(String id, String in) { all.put(id, new Object[]{id, id, Document.MIME_TYPE_DIR, 0L, 0L, in}); }
++        static void file(String id, String in, long size, long date) {
++            all.put(id, new Object[]{id, id.substring(id.lastIndexOf('/') + 1), "model/gltf-binary", size, date, in});
++        }
++
++        @Override public boolean onCreate() { return true; }
++        @Override public Cursor query(Uri uri, String[] columns, String a, String[] b, String c) {
++            String id = DocumentsContract.getDocumentId(uri);
++            if (silent.contains(id)) throw new SecurityException("not any more");
++            MatrixCursor out = new MatrixCursor(columns);
++            if (!uri.getLastPathSegment().equals("children")) {
++                if (all.containsKey(id)) out.addRow(new Object[]{all.get(id)[1]});
++                return out;
++            }
++            for (Object[] each : all.values())
++                if (id.equals(each[5])) out.addRow(new Object[]{each[0], each[1], each[2], each[3], each[4]});
++            if (loading) {
++                Bundle extras = new Bundle();
++                extras.putBoolean(DocumentsContract.EXTRA_LOADING, true);
++                out.setExtras(extras);
++            }
++            return out;
++        }
++        @Override public String getType(Uri uri) { return null; }
++        @Override public Uri insert(Uri uri, ContentValues values) { throw new AssertionError("never writes"); }
++        @Override public int delete(Uri uri, String a, String[] b) { throw new AssertionError("never deletes"); }
++        @Override public int update(Uri uri, ContentValues v, String a, String[] b) { throw new AssertionError("never changes"); }
++    }
++
++    @Rule public final TemporaryFolder place = new TemporaryFolder();
++    private ContentResolver from;
++
++    @Before public void open() {
++        Headset.all.clear();
++        Headset.silent.clear();
++        Headset.loading = false;
++        Headset.folder("root", null);
++        Robolectric.buildContentProvider(Headset.class).create("test.files");
++        from = RuntimeEnvironment.getApplication().getContentResolver();
++    }
++
++    private AddedFolder read(AddedFolder before, long now) { return AddedFolder.read(from, TREE, before, now, () -> false); }
++
++    private static void fill(int count) {
++        Random dice = new Random(7);
++        for (int i = 0; i < 40; i++) Headset.folder("part " + i, i < 20 ? "root" : "part " + (i - 20));
++        for (int i = 0; i < count; i++)
++            Headset.file("part " + i % 40 + "/file " + i + ".glb", "part " + i % 40, 1000 + i, NOW - DAY - dice.nextInt(400) * DAY);
++    }
++
++    private static String top(AddedFolder folder) { return folder.files.get(0).name; }
++
++    private static AddedFolder.Entry find(AddedFolder folder, String name) {
++        for (AddedFolder.Entry each : folder.files) if (each.name.equals(name)) return each;
++        return null;
++    }
++
++    @Test public void thisMorningsFileIsFirstAmongThreeThousand() throws Exception {
++        fill(3000);
++        // Last in the list the headset gives, last by name, and deep down.
++        Headset.file("part 39/zzz.glb", "part 39", 5, NOW - 1000);
++        AddedFolder first = read(null, NOW);
++        assertEquals(3001, first.files.size());
++        assertFalse(first.more);
++        assertEquals("zzz.glb", top(first));
++        assertEquals("part 19/part 39", first.files.get(0).inside);
++        assertEquals("nothing is new on the first day", 0, first.fresh());
++        for (int i = 1; i < first.files.size(); i++) assertTrue(first.files.get(i - 1).came >= first.files.get(i).came);
++        assertEquals(DocumentsContract.buildDocumentUriUsingTree(TREE, "part 39/zzz.glb"), first.files.get(0).item(TREE).getUri());
++    }
++
++    @Test public void newMeansNewHere() {
++        fill(50);
++        AddedFolder first = read(null, NOW);
++        // Copied from a computer: its date is from 2024.
++        Headset.file("part 3/castle.glb", "part 3", 77, NOW - 800 * DAY);
++        AddedFolder second = read(first, NOW + DAY);
++        assertEquals("castle.glb", top(second));
++        assertEquals(1, second.fresh());
++        assertTrue(second.files.get(0).fresh);
++        AddedFolder third = read(second, NOW + 5 * DAY);
++        assertEquals("no longer new", 0, third.fresh());
++        assertEquals("but still from that day", NOW + DAY, find(third, "castle.glb").came);
++        // Made on the headset between two looks: its own date is right.
++        Headset.file("shot.glb", "root", 1, NOW + 6 * DAY);
++        assertEquals(NOW + 6 * DAY, find(read(third, NOW + 9 * DAY), "shot.glb").came);
++    }
++
++    @Test public void writtenAnewIsNewAndMovedIsNot() {
++        fill(50);
++        Headset.file("gate.glb", "root", 10, NOW - 300 * DAY);
++        AddedFolder first = read(null, NOW);
++        Headset.file("gate.glb", "root", 11, NOW - 200 * DAY);
++        AddedFolder second = read(first, NOW + DAY);
++        assertEquals("gate.glb", top(second));
++        assertEquals(1, second.fresh());
++        // Into another folder: another address, the same file.
++        Headset.all.remove("gate.glb");
++        Headset.file("part 5/gate.glb", "part 5", 11, NOW - 200 * DAY);
++        AddedFolder third = read(second, NOW + 7 * DAY);
++        assertEquals(0, third.fresh());
++        assertEquals(NOW + DAY, find(third, "gate.glb").came);
++        // A second one beside it is new.
++        Headset.file("part 6/gate.glb", "part 6", 11, NOW - 200 * DAY);
++        assertEquals(1, read(third, NOW + 8 * DAY).fresh());
++    }
++
++    @Test public void aWrongClockDoesNotStayOnTop() {
++        Headset.file("future.glb", "root", 1, NOW + 900 * DAY);
++        AddedFolder first = read(null, NOW);
++        Headset.file("later.glb", "root", 1, NOW + DAY);
++        assertEquals("later.glb", top(read(first, NOW + 2 * DAY)));
++    }
++
++    @Test public void copiedTogetherStandsByName() {
++        AddedFolder first = read(null, NOW);
++        for (int i : new int[]{10, 2, 1}) Headset.file("page " + i, "root", i, i);
++        AddedFolder second = read(first, NOW + DAY);
++        assertEquals("page 1", second.files.get(0).name);
++        assertEquals("page 2", second.files.get(1).name);
++        assertEquals("page 10", second.files.get(2).name);
++    }
++
++    @Test public void aFolderThatDoesNotAnswerForgetsNothing() {
++        fill(400);
++        AddedFolder first = read(null, NOW);
++        Headset.silent.add("part 4");
++        AddedFolder second = read(first, NOW + DAY);
++        assertTrue(second.partly);
++        // "part 24" is inside it.
++        assertEquals(380, second.files.size());
++        assertEquals(20, second.unseen().size());
++        Headset.silent.clear();
++        AddedFolder third = read(second, NOW + 2 * DAY);
++        assertFalse(third.partly);
++        assertEquals(400, third.files.size());
++        assertEquals("they were there all along", 0, third.fresh());
++        Headset.loading = true;
++        assertTrue(read(third, NOW + 3 * DAY).partly);
++    }
++
++    @Test public void aFolderThatIsGoneIsNotAnEmptyOne() {
++        fill(10);
++        Headset.silent.add("root");
++        assertThrows(RuntimeException.class, () -> read(null, NOW));
++        Headset.silent.clear();
++        Headset.all.clear();
++        assertThrows(RuntimeException.class, () -> read(null, NOW));
++        Headset.folder("root", null);
++        assertEquals(0, read(null, NOW).files.size());
++    }
++
++    @Test public void hiddenOnesAndCirclesAreLeftOut() {
++        Headset.file(".DS_Store", "root", 1, 1);
++        Headset.all.put(".git", new Object[]{".git", ".git", Document.MIME_TYPE_DIR, 0L, 0L, "root"});
++        Headset.file("inside", ".git", 1, 1);
++        Headset.all.put("loop", new Object[]{"root", "loop", Document.MIME_TYPE_DIR, 0L, 0L, "root"});
++        Headset.file("a", "root", 1, 1);
++        AddedFolder folder = read(null, NOW);
++        assertEquals(1, folder.files.size());
++        assertFalse(folder.more);
++    }
++
++    @Test public void twentyThousandAreReadAndMoreIsSaid() {
++        fill(AddedFolder.MOST);
++        assertFalse(read(null, NOW).more);
++        Headset.file("one more", "part 39", 1, NOW);
++        AddedFolder over = read(null, NOW);
++        assertTrue(over.more);
++        assertEquals(AddedFolder.MOST, over.files.size());
++    }
++
++    @Test public void whatIsKeptComesBackTheSame() throws Exception {
++        fill(AddedFolder.MOST);
++        File file = new File(place.getRoot(), "folder");
++        long start = System.nanoTime();
++        AddedFolder first = read(null, NOW);
++        long read = System.nanoTime();
++        first.keep(file);
++        long kept = System.nanoTime();
++        AddedFolder back = AddedFolder.kept(file);
++        long loaded = System.nanoTime();
++        System.out.println("20000 files: read " + (read - start) / 1000000 + " ms, kept " + (kept - read) / 1000000
++                + " ms, " + file.length() / 1024 + " KB, back " + (loaded - kept) / 1000000 + " ms");
++        assertNotNull(back);
++        assertEquals(first.name, back.name);
++        assertEquals(first.files.size(), back.files.size());
++        for (int i = 0; i < first.files.size(); i += 501) {
++            assertEquals(first.files.get(i).id, back.files.get(i).id);
++            assertEquals(first.files.get(i).came, back.files.get(i).came);
++        }
++        assertEquals("nothing is new after a restart", 0, read(back, NOW + DAY).fresh());
++    }
++
++    @Test public void aBrokenOneIsAFirstReading() throws Exception {
++        File file = new File(place.getRoot(), "folder");
++        assertNull(AddedFolder.kept(file));
++        fill(20);
++        read(null, NOW).keep(file);
++        byte[] all = Files.readAllBytes(file.toPath());
++        Files.write(file.toPath(), java.util.Arrays.copyOf(all, all.length / 2));
++        assertNull(AddedFolder.kept(file));
++    }
++
++    @Test public void stopsWhenAsked() {
++        fill(3000);
++        int[] asked = {0};
++        assertNull(AddedFolder.read(from, TREE, null, NOW, () -> ++asked[0] > 100));
++        assertTrue(asked[0] < 200);
++    }
++}
+-- 
+2.43.0
+
