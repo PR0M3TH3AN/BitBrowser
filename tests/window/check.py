@@ -65,6 +65,12 @@ for control in ["profileButton", "downloadsButton"]:
     visibility = nav[control].get(app + "visibleGone")
     assert all("!viewmodel." + name in visibility for name in ("isPrivateSession", "isKioskMode", "isFocused"))
 assert "!tray.isVisible" in nav["menuButton"].get(app + "visibleGone")
+# One Menu button: the house goes only where the door stands above the page, and wherever the dock
+# is away Menu is in sight: the address bar, a page or film that fills the window, a film all around.
+assert "!tray.homeDoor" in nav["homeButton"].get(app + "visibleGone")
+assert "!tray.oneMenu" in nav["downloadsButton"].get(app + "visibleGone")
+assert "fullScreenMenuButton" in views("navigation_bar_fullscreen")
+assert "mediaMenuButton" in views("media_controls")
 assert "!tray.isVisible" in nav["moveBar"].get(android + "visibility")
 url = views("navigation_url")
 assert {"tracking", "insecureIcon", "drm", "popup", "webxr", "microphoneButton", "bookmarkButton", "urlEditText"} <= url.keys()

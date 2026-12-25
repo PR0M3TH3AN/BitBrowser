@@ -1,0 +1,685 @@
+From 59d610ff63f7b9df5f677a55354c692f29cfcbbc Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:52:39 -0500
+Subject: [PATCH 183/183] One Menu button, behind a switch: the door goes home,
+ Menu is in the dock
+
+"One Menu button" in Settings, Display & comfort, off at first and for
+trying only. On:
+
+- The door above the page goes to the tab that is at home, or opens home in
+  a new tab. It never takes a page's place. With the tabs elsewhere the
+  house stays in the address bar and does the same.
+- Menu in the dock opens where it was left (Browser, Phone, Settings,
+  Updates, Profile), and Browser after a start. A second press closes it.
+- The downloads arrow goes. While something downloads, or for ten minutes
+  after until the list was seen, Files opens at the list. The "downloaded"
+  message leads there when pressed.
+- Where the dock is away, Menu stands in the address bar, in the bar of a
+  page that fills the window, and in the controls of a film all around.
+
+A world's own bar is unchanged.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 50 +++++++++++
+ .../wolvic/ui/viewmodel/TrayViewModel.java    | 17 ++++
+ .../wolvic/ui/widgets/AbstractTabsBar.java    |  2 +
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 11 ++-
+ .../wolvic/ui/widgets/HorizontalTabsBar.java  | 16 +++-
+ .../ui/widgets/MediaControlsWidget.java       | 11 +++
+ .../ui/widgets/NavigationBarWidget.java       | 33 +++++++-
+ .../com/igalia/wolvic/ui/widgets/OneMenu.java | 84 +++++++++++++++++++
+ .../igalia/wolvic/ui/widgets/TrayWidget.java  | 34 ++++++--
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  3 +-
+ app/src/main/res/layout/media_controls.xml    | 11 +++
+ .../res/layout/navigation_bar_fullscreen.xml  |  8 ++
+ .../res/layout/navigation_bar_navigation.xml  |  4 +-
+ .../igalia/wolvic/ui/widgets/OneMenuTest.java | 66 +++++++++++++++
+ 14 files changed, 337 insertions(+), 13 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/OneMenu.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/OneMenuTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index bb0a06a..f61b32d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -802,6 +802,55 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mFlatMenu != null) mFlatMenu.openAccount(part);
+     }
+ 
++    /** One Menu button: it opens where it was left, and closes again. */
++    public void openMenu() {
++        if (mActiveDialog != null && mActiveDialog != mFlatMenu) return;
++        Page shown = mFlatMenu == null ? null : mFlatMenu.shownPage();
++        Page page = com.igalia.wolvic.ui.widgets.OneMenu.press(shown);
++        if (page == null) {
++            mFlatMenu.close();
++            return;
++        }
++        int section = com.igalia.wolvic.ui.widgets.OneMenu.section(page);
++        if (shown == null) openBrowserMenu(page);
++        if (mFlatMenu != null && (shown != null || section != 0)) mFlatMenu.restore(page, section);
++    }
++
++    /** The one-Menu switch, in Settings. Every bar follows at once. */
++    public void setOneMenu(boolean on) {
++        com.igalia.wolvic.ui.widgets.OneMenu.set(this, on);
++        mTray.refreshOneMenu();
++        mNavigationBar.nameMenu();
++        if (mTabsBar != null) mTabsBar.nameDoor();
++    }
++
++    /** The door above the page: to the tab that is at home already, or home in a new one. Never in a page's place. */
++    public void goHome() {
++        if (isWebXRPresenting() || mWindows == null || mWindows.getFocusedWindow() == null) return;
++        if (mActiveDialog != null && mActiveDialog != mFlatMenu) return;
++        if (mFlatMenu != null) mFlatMenu.close();
++        WindowWidget window = mWindows.getFocusedWindow();
++        if (window.getCurrentContentType().isLibraryContent()) window.closeLibrary();
++        Session now = window.getSession();
++        if (now == null) return;
++        String home = now.getHomeUri();
++        if (com.igalia.wolvic.ui.widgets.OneMenu.isHome(now.getCurrentUri(), home)) return;
++        for (WindowWidget other : mWindows.getCurrentWindows()) {
++            if (other.getSession() != null
++                    && com.igalia.wolvic.ui.widgets.OneMenu.isHome(other.getSession().getCurrentUri(), home)) {
++                mWindows.focusWindow(other);
++                return;
++            }
++        }
++        for (Session tab : SessionStore.get().getSessions(now.isPrivateMode())) {
++            if (com.igalia.wolvic.ui.widgets.OneMenu.isHome(tab.getCurrentUri(), home)) {
++                mWindows.onTabSelect(tab);
++                return;
++            }
++        }
++        openNewTabForeground(home);
++    }
++
+     public void openBrowserMenu(Page page) {
+         if (isWebXRPresenting() || mWindows == null || mWindows.getFocusedWindow() == null) return;
+         if (mFlatMenu == null) mFlatMenu = new VrMenuWidget.Flat(this);
+@@ -1147,6 +1196,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         } else if (Objects.equals(key, getString(R.string.settings_key_window_distance))) {
+             giveWindowsTogether(false);
+         } else if (Objects.equals(key, getString(R.string.settings_key_tabs_location))) {
++            mTray.refreshOneMenu();
+             // remove the previous widget
+             if (mTabsBar != null) {
+                 removeWidget(mTabsBar);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+index a26d599..5c40e7c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/viewmodel/TrayViewModel.java
+@@ -24,6 +24,9 @@ public class TrayViewModel extends AndroidViewModel {
+     private MutableLiveData<ObservableBoolean> settingsWidgetVisible;
+     // BitBrowser: the dock follows the saved visibility preference.
+     private MutableLiveData<ObservableBoolean> toolbarWanted;
++    // BitBrowser: one Menu button (OneMenu), and whether the door that goes home stands above the page.
++    private final MutableLiveData<ObservableBoolean> oneMenu = new MutableLiveData<>(new ObservableBoolean(false));
++    private final MutableLiveData<ObservableBoolean> homeDoor = new MutableLiveData<>(new ObservableBoolean(false));
+ 
+     public TrayViewModel(@NonNull Application application) {
+         super(application);
+@@ -44,8 +47,22 @@ public class TrayViewModel extends AndroidViewModel {
+         tabsButtonInTray = new MutableLiveData<>(new ObservableBoolean(true));
+         wifiConnected = new MutableLiveData<>(new ObservableBoolean(true));
+         settingsWidgetVisible = new MutableLiveData<>(new ObservableBoolean(false));
++        refreshOneMenu();
+     }
+ 
++    /** The switch was pressed, or the tabs moved: only above the page do they have the door beside them. */
++    public void refreshOneMenu() {
++        boolean on = com.igalia.wolvic.ui.widgets.OneMenu.isOn(getApplication());
++        oneMenu.setValue(new ObservableBoolean(on));
++        homeDoor.setValue(new ObservableBoolean(on
++                && com.igalia.wolvic.browser.SettingsStore.getInstance(getApplication()).getTabsLocation()
++                == com.igalia.wolvic.browser.SettingsStore.TABS_LOCATION_HORIZONTAL));
++    }
++
++    public MutableLiveData<ObservableBoolean> getOneMenu() { return oneMenu; }
++
++    public MutableLiveData<ObservableBoolean> getHomeDoor() { return homeDoor; }
++
+     Observer<ObservableBoolean> mIsVisibleObserver = new Observer<ObservableBoolean>() {
+         @Override
+         public void onChanged(ObservableBoolean observableBoolean) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
+index eeb7584..c1b6b8c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AbstractTabsBar.java
+@@ -44,6 +44,8 @@ public abstract class AbstractTabsBar extends UIWidget implements SessionChangeL
+ 
+     public abstract void updateWidgetPlacement();
+ 
++    public void nameDoor() {}
++
+     @Override
+     public void attachToWindow(@NonNull WindowWidget window) {
+         if (mAttachedWindow == window) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 5303d67..6a1184a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -250,7 +250,10 @@ final class BitMenuView extends LinearLayout {
+ 
+     private void render() {
+         removeAllViews();
+-        if (!vr) activity.getTray().updateDock(state.page());
++        if (!vr) {
++            activity.getTray().updateDock(state.page());
++            OneMenu.seen(state.page(),state.section());
++        }
+         MenuPanel panel=host.panelSource==null ? MenuPanel.at(state.page(),state.section()) : null;
+         if(panel!=null) {
+             panel(panel);
+@@ -1195,6 +1198,7 @@ final class BitMenuView extends LinearLayout {
+             pagePanel(); // Over a page of a world. Otherwise the panel itself opens.
+             return;
+         }
++        OneMenu.looked();
+         int ticket=state.revision();
+         title("Reading downloads…");
+         Context app=activity.getApplicationContext();
+@@ -1797,6 +1801,11 @@ final class BitMenuView extends LinearLayout {
+                         activity.getTray().setDockVisible(!shown);
+                         select(Page.SETTINGS, 2);
+                     });
++                    boolean one=OneMenu.isOn(activity);
++                    item(bb_menu,OneMenu.NAME+(one?" · On":" · Off"),OneMenu.ABOUT,()->{
++                        activity.setOneMenu(!one);
++                        select(Page.SETTINGS,2);
++                    });
+                     int location = prefs.getTabsLocation();
+                     String position = location == SettingsStore.TABS_LOCATION_HORIZONTAL ? "Above the page"
+                             : location == SettingsStore.TABS_LOCATION_VERTICAL ? "Beside the page" : "Browser menu";
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
+index 6a97785..35b5615 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HorizontalTabsBar.java
+@@ -41,8 +41,12 @@ public class HorizontalTabsBar extends AbstractTabsBar {
+         mBinding.setSyncAccountEnabled(mSyncAccountEnabled);
+         mBinding.setViewModel(mWindowViewModel);
+ 
+-        mBinding.brand.setOnClickListener(v -> ((VRBrowserActivity) getContext())
+-                .openBrowserMenu(BitMenuState.Page.BROWSER));
++        mBinding.brand.setOnClickListener(v -> {
++            VRBrowserActivity activity = (VRBrowserActivity) getContext();
++            if (OneMenu.isOn(activity)) activity.goHome();
++            else activity.openBrowserMenu(BitMenuState.Page.BROWSER);
++        });
++        nameDoor();
+         mBinding.overview.setOnClickListener(v -> mWidgetManager.getWindows().onTabsClicked());
+         mBinding.expand.setOnClickListener(v -> {
+             if (mAttachedWindow != null && mAttachedWindow == mWidgetManager.getFocusedWindow()
+@@ -64,6 +68,14 @@ public class HorizontalTabsBar extends AbstractTabsBar {
+         mBinding.tabsRecyclerView.setAdapter(mAdapter);
+     }
+ 
++    /** The door is drawn as BitBrowser's sign: what a press does is said when it is pointed at. */
++    @Override
++    public void nameDoor() {
++        String name = getContext().getString(OneMenu.isOn(getContext()) ? R.string.home_tooltip : R.string.bb_window_menu);
++        mBinding.brand.setTooltipText(name);
++        mBinding.brand.setContentDescription(name);
++    }
++
+     @Override
+     protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+         Context context = getContext();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MediaControlsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MediaControlsWidget.java
+index 298f52c..1acb4ea 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MediaControlsWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MediaControlsWidget.java
+@@ -121,6 +121,9 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
+             mBinding.mediaVolumeButton.requestFocusFromTouch();
+         });
+ 
++        mBinding.mediaMenuButton.setVisibility(mMenu == null ? View.GONE : View.VISIBLE);
++        mBinding.mediaMenuButton.setOnClickListener(v -> { if (mMenu != null) mMenu.run(); });
++
+         mBinding.mediaBackButton.setOnClickListener(v -> {
+             if (mBackHandler != null) {
+                 mBackHandler.run();
+@@ -329,6 +332,14 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
+         mProjectionMenu = aWidget;
+     }
+ 
++    private Runnable mMenu;
++
++    /** BitBrowser: a way into the menu from a film all around, where the dock is away. Null for none. */
++    public void setMenu(Runnable menu) {
++        mMenu = menu;
++        mBinding.mediaMenuButton.setVisibility(menu == null ? View.GONE : View.VISIBLE);
++    }
++
+     public void setBackHandler(Runnable aRunnable) {
+         mBackHandler = aRunnable;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+index b6a4ecb..e0c417a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NavigationBarWidget.java
+@@ -298,7 +298,9 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+ 
+         mBinding.navigationBarNavigation.homeButton.setOnClickListener(v -> {
+             v.requestFocusFromTouch();
+-            getSession().loadUri(getSession().getHomeUri());
++            // With one Menu button, home never takes a page's place: here too, where the tabs aren't above the page.
++            if (OneMenu.isOn(getContext())) ((VRBrowserActivity) getContext()).goHome();
++            else getSession().loadUri(getSession().getHomeUri());
+             if (mAudio != null) {
+                 mAudio.playSound(AudioEngine.Sound.CLICK);
+             }
+@@ -337,7 +339,9 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+         mBinding.navigationBarNavigation.menuButton.setOnClickListener(view -> {
+             view.requestFocusFromTouch();
+ 
+-            ((VRBrowserActivity) getContext()).openBrowserMenu(BitMenuState.Page.BROWSER);
++            VRBrowserActivity activity = (VRBrowserActivity) getContext();
++            if (OneMenu.isOn(activity)) activity.openMenu();
++            else activity.openBrowserMenu(BitMenuState.Page.BROWSER);
+ 
+             updateKioskModeFlipper();
+ 
+@@ -363,6 +367,12 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+             }
+         });
+ 
++        // The dock is away while the page fills the window: Menu stands here too.
++        mBinding.navigationBarFullscreen.fullScreenMenuButton.setOnClickListener(view -> {
++            view.requestFocusFromTouch();
++            menuFromFilm();
++        });
++        nameMenu();
+         mBinding.navigationBarFullscreen.fullScreenExitButton.setOnClickListener(view -> {
+             view.requestFocusFromTouch();
+             if (mAttachedWindow != null) {
+@@ -658,6 +668,23 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+ 
+     private int profileRequest;
+ 
++    /** The one-Menu switch was pressed. A web app in its own window keeps to itself. */
++    public void nameMenu() {
++        mBinding.navigationBarFullscreen.fullScreenMenuButton.setVisibility(offersMenu() ? View.VISIBLE : View.GONE);
++    }
++
++    private boolean offersMenu() {
++        return OneMenu.isOn(getContext()) && (mAttachedWindow == null || !mAttachedWindow.isKioskMode());
++    }
++
++    /** The menu stands in front of the windows: the film goes back into its page first, and plays on there. */
++    private void menuFromFilm() {
++        if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
++        exitVRVideo();
++        if (mAttachedWindow != null) mAttachedWindow.setIsFullScreen(false);
++        ((VRBrowserActivity) getContext()).openMenu();
++    }
++
+     private boolean canShowAccount() {
+         return mAttachedWindow != null && mAttachedWindow == mWidgetManager.getFocusedWindow()
+                 && getSession() != null && !getSession().isPrivateMode()
+@@ -665,6 +692,7 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+     }
+ 
+     private void updateProfile() {
++        nameMenu();
+         int request = ++profileRequest;
+         android.widget.ImageButton profile = mBinding.navigationBarNavigation.profileButton;
+         profile.setImageResource(R.drawable.bb_user);
+@@ -989,6 +1017,7 @@ public class NavigationBarWidget extends UIWidget implements WSession.Navigation
+             mMediaControlsWidget.setBackHandler(mVRVideoBackHandler);
+             mMediaControlsWidget.setOnClickListener(v -> v.requestFocusFromTouch());
+         }
++        mMediaControlsWidget.setMenu(offersMenu() ? this::menuFromFilm : null);
+         mMediaControlsWidget.setProjectionMenuWidget(mProjectionMenu);
+         mMediaControlsWidget.setMedia(mFullScreenMedia);
+         mMediaControlsWidget.setParentWidget(mAttachedWindow.getHandle());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/OneMenu.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/OneMenu.java
+new file mode 100644
+index 0000000..6f74c92
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/OneMenu.java
+@@ -0,0 +1,84 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import android.content.Context;
++import android.preference.PreferenceManager;
++
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.ui.widgets.BitMenuState.Page;
++
++/**
++ * BitBrowser: one Menu button, for trying. On, the door above the page goes home, Menu in the dock opens
++ * where it was left, and downloads are in Files. It becomes the only way, or goes, once it has been tried.
++ */
++public final class OneMenu {
++    public static final String NAME = "One Menu button";
++    public static final String ABOUT = "The door goes home. Menu is in the dock. Downloads are in Files.";
++    private static final String PREF = "bitbrowser_one_menu";
++    /** How long after a download Files in the dock still opens at the list of them. */
++    static final long JUST_FINISHED = 10 * 60_000L;
++
++    private OneMenu() {}
++
++    public static boolean isOn(Context context) {
++        return PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF, false);
++    }
++
++    public static void set(Context context, boolean on) {
++        PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(PREF, on).apply();
++    }
++
++    // Where the menu was left, until BitBrowser ends: after a start it is Browser.
++    private static Page sPage = Page.BROWSER;
++    private static int sSection;
++
++    /** What has a button of its own in the dock is not what Menu comes back to. Phone is both. */
++    static boolean remembers(Page page) {
++        return page != Page.AGENTS && page != Page.FILES && page != Page.WALLET;
++    }
++
++    static void seen(Page page, int section) {
++        if (!remembers(page)) return;
++        sPage = page;
++        // Settings has parts one looks around in. The others open at their front.
++        sSection = page == Page.SETTINGS ? section : 0;
++    }
++
++    public static int section(Page page) { return page == sPage ? sSection : BitMenuState.start(page); }
++
++    /** Menu pressed with this page open, or none: what opens, or null when the press closes the menu. */
++    @Nullable public static Page press(@Nullable Page visible) {
++        if (visible == null) return sPage;
++        if (dockSelection(visible) == Page.SETTINGS) return null;
++        // Phone, opened by its own button, is also what Menu remembers: a press has to lead somewhere.
++        return sPage == visible ? Page.BROWSER : sPage;
++    }
++
++    /** Which of the dock's buttons is lit for an open menu: Menu, for everything that has none of its own. */
++    static Page dockSelection(@Nullable Page visible) {
++        return visible == Page.BROWSER ? Page.SETTINGS : BitMenuState.dockSelection(visible);
++    }
++
++    // When the last download ended and nobody has looked at the list since; 0 for none.
++    private static long sFinished;
++
++    static void finished(long now) { sFinished = now; }
++    static void looked() { sFinished = 0; }
++
++    /** Whether Files in the dock opens at the headset's own list. */
++    static boolean listFirst(int running, long now) {
++        return running > 0 || (sFinished > 0 && now - sFinished < JUST_FINISHED);
++    }
++
++    /** Whether a page is home, whatever part of it is shown. */
++    public static boolean isHome(@Nullable String url, @Nullable String home) {
++        return url != null && home != null && !home.isEmpty() && bare(url).equals(bare(home));
++    }
++
++    private static String bare(String url) {
++        int part = url.indexOf('#');
++        String all = part < 0 ? url : url.substring(0, part);
++        return all.endsWith("/") ? all.substring(0, all.length() - 1) : all;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+index db25434..0e7bef7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+@@ -157,7 +157,7 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         mBinding.dockFiles.setOnClickListener(v -> openDock(Page.FILES));
+         mBinding.dockWallet.setOnClickListener(v -> openDock(Page.WALLET));
+         mBinding.dockPhone.setOnClickListener(v -> openDock(Page.PHONE));
+-        mBinding.dockMenu.setOnClickListener(v -> openDock(Page.SETTINGS));
++        mBinding.dockMenu.setOnClickListener(v -> openDock(Page.SETTINGS)); // Menu, wherever it opens.
+         mBinding.dockRoom.setOnClickListener(v -> pressRoom(VRBrowserActivity::dockRoomLayout));
+         mBinding.dockPutBack.setOnClickListener(v -> pressRoom(VRBrowserActivity::dockPutBack));
+         mBinding.grip.setOnTouchListener(new NavigationBarWidget.MoveTouchListener(mWidgetManager));
+@@ -301,9 +301,19 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+                 || mAttachedWindow.isKioskMode() || !BitMenuState.dockOffers(page, privateWindow(), BitBrowserAgents.isReady())) return;
+         hideNotifications();
+         if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
+-        ((VRBrowserActivity) getContext()).openDockPage(page);
++        VRBrowserActivity activity = (VRBrowserActivity) getContext();
++        if (OneMenu.isOn(activity)) {
++            if (page == Page.SETTINGS) { activity.openMenu(); return; }
++            if (page == Page.FILES && OneMenu.listFirst(running, android.os.SystemClock.elapsedRealtime())) {
++                activity.openDownloads();
++                return;
++            }
++        }
++        activity.openDockPage(page);
+     }
+ 
++    private int running;
++
+     private void pressRoom(java.util.function.Consumer<VRBrowserActivity> action) {
+         if (isImmersive() || mAttachedWindow == null || mAttachedWindow != mWidgetManager.getFocusedWindow()
+                 || mAttachedWindow.isKioskMode()) return;
+@@ -338,7 +348,7 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     }
+ 
+     void updateDock(@Nullable Page page) {
+-        Page selected = BitMenuState.dockSelection(page);
++        Page selected = OneMenu.isOn(getContext()) ? OneMenu.dockSelection(page) : BitMenuState.dockSelection(page);
+         boolean restricted = privateWindow();
+         mBinding.dockBrowser.setText(restricted ? R.string.bb_window_private : R.string.bb_window_browser);
+         mBinding.dockAgents.setVisibility(BitMenuState.dockOffers(Page.AGENTS, restricted, BitBrowserAgents.isReady()) ? VISIBLE : GONE);
+@@ -514,6 +524,9 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+ 
+     private final Observer<ObservableBoolean> mIsPrivateSession = ignored -> updateDock(null);
+ 
++    /** The one-Menu switch was pressed, or the tabs moved. */
++    public void refreshOneMenu() { mTrayViewModel.refreshOneMenu(); }
++
+     void setDockVisible(boolean visible) {
+         mTrayViewModel.setToolbarWanted(visible);
+     }
+@@ -620,9 +633,11 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     }
+ 
+     public void showDownloadCompletedNotification(String filename) {
++        VRBrowserActivity activity = (VRBrowserActivity) getContext();
+         showNotification(DOWNLOAD_COMPLETED_NOTIFICATION_ID,
+                 mBinding.dockFiles,
+-                getContext().getString(R.string.download_completed_notification, filename));
++                getContext().getString(R.string.download_completed_notification, filename),
++                OneMenu.isOn(activity) ? activity::openDownloads : null);
+     }
+ 
+     private void showNotification(int notificationId, View button, int stringRes) {
+@@ -630,8 +645,15 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     }
+ 
+     private void showNotification(int notificationId, View button, String string) {
++        showNotification(notificationId, button, string, null);
++    }
++
++    private void showNotification(int notificationId, View button, String string, @Nullable Runnable press) {
+         if (isVisible()) {
+-            NotificationManager.Notification notification = new NotificationManager.Builder(this)
++            NotificationManager.Builder builder = new NotificationManager.Builder(this);
++            // One that can be pressed stays long enough to be reached.
++            if (press != null) builder.withPress(press).withDuration(6000);
++            NotificationManager.Notification notification = builder
+                     .withView(button)
+                     .withDensity(R.dimen.tray_tooltip_density)
+                     .withString(string)
+@@ -675,12 +697,14 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     public void onDownloadsUpdate(@NonNull List<Download> downloads) {
+         long inProgressNum = downloads.stream().filter(item -> item.inProgress()).count();
+         mTrayViewModel.setDownloadsNumber((int)inProgressNum);
++        running = (int) inProgressNum;
+         mBinding.dockFiles.setText(inProgressNum == 0 ? getContext().getString(R.string.bb_window_files)
+                 : getContext().getString(R.string.bb_window_files) + " (" + inProgressNum + ")");
+     }
+ 
+     @Override
+     public void onDownloadCompleted(@NonNull Download download) {
++        OneMenu.finished(android.os.SystemClock.elapsedRealtime());
+         if (!privateWindow()) showDownloadCompletedNotification(download.getFilename());
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index ac38601..2ea6481 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -10,7 +10,7 @@ import com.igalia.wolvic.ui.widgets.settings.SettingsView.SettingViewType;
+ 
+ /** The left Menu button and flat browser use separate surfaces with one native view. */
+ public class VrMenuWidget extends UIWidget {
+-    private BitMenuView content;
++    BitMenuView content;
+     AgentsSurface workspace;
+     public boolean hasWorkspace() { return workspace!=null && isOpen(); }
+     public boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+@@ -61,6 +61,7 @@ public class VrMenuWidget extends UIWidget {
+         public Flat(Context context) { super(context); }
+         @Override boolean immersive() { return false; }
+         @Override public boolean isDialog() { return true; }
++        @Nullable public Page shownPage() { return isOpen() ? content.selectedPage() : null; }
+         public void open(WindowWidget window, Page page) {
+             if (isOpen()) { close(); return; }
+             mWidgetPlacement.parentHandle = window.getHandle();
+diff --git a/app/src/main/res/layout/media_controls.xml b/app/src/main/res/layout/media_controls.xml
+index 3cf6293..0e98007 100644
+--- a/app/src/main/res/layout/media_controls.xml
++++ b/app/src/main/res/layout/media_controls.xml
+@@ -45,6 +45,17 @@
+                     app:tooltipPosition="bottom"
+                     app:tooltipLayout="@layout/tooltip_tray"/>
+ 
++                <com.igalia.wolvic.ui.views.UIButton
++                    android:id="@+id/mediaMenuButton"
++                    style="?attr/mediaControlsButtonStyle"
++                    android:layout_weight="1"
++                    android:src="@drawable/bb_menu"
++                    android:tooltipText="@string/bb_window_menu"
++                    android:visibility="gone"
++                    app:tooltipDensity="@dimen/tray_tooltip_density"
++                    app:tooltipPosition="bottom"
++                    app:tooltipLayout="@layout/tooltip_tray"/>
++
+                 <com.igalia.wolvic.ui.views.UIButton
+                     android:id="@+id/mediaSeekBackwardButton"
+                     style="?attr/mediaControlsButtonStyle"
+diff --git a/app/src/main/res/layout/navigation_bar_fullscreen.xml b/app/src/main/res/layout/navigation_bar_fullscreen.xml
+index e4fec6d..4f51d39 100644
+--- a/app/src/main/res/layout/navigation_bar_fullscreen.xml
++++ b/app/src/main/res/layout/navigation_bar_fullscreen.xml
+@@ -38,6 +38,14 @@
+                 android:tooltipText="@string/back_tooltip"
+                 app:privateMode="@{viewmodel.isPrivateSession}"/>
+ 
++            <com.igalia.wolvic.ui.views.UIButton
++                android:id="@+id/fullScreenMenuButton"
++                style="@style/fullScreenButtonTheme"
++                android:src="@drawable/bb_menu"
++                android:tooltipText="@string/bb_window_menu"
++                android:visibility="gone"
++                app:privateMode="@{viewmodel.isPrivateSession}"/>
++
+             <com.igalia.wolvic.ui.views.UIButton
+                 android:id="@+id/fullScreenResizeEnterButton"
+                 style="@style/fullScreenButtonTheme"
+diff --git a/app/src/main/res/layout/navigation_bar_navigation.xml b/app/src/main/res/layout/navigation_bar_navigation.xml
+index 27deed7..b55d41b 100644
+--- a/app/src/main/res/layout/navigation_bar_navigation.xml
++++ b/app/src/main/res/layout/navigation_bar_navigation.xml
+@@ -86,7 +86,7 @@
+             android:src="@drawable/bb_home"
+             android:tooltipText="@string/home_tooltip"
+             app:privateMode="@{viewmodel.isPrivateSession}"
+-            app:visibleGone="@{!viewmodel.isKioskMode}" />
++            app:visibleGone="@{!viewmodel.isKioskMode &amp;&amp; !tray.homeDoor}" />
+ 
+         <com.igalia.wolvic.ui.views.NavigationURLBar
+             android:id="@+id/urlBar"
+@@ -124,7 +124,7 @@
+             android:layout_marginStart="5dp"
+             android:contentDescription="@string/bb_window_downloads"
+             android:tooltipText="@string/bb_window_downloads"
+-            app:visibleGone="@{!viewmodel.isPrivateSession &amp;&amp; !viewmodel.isKioskMode &amp;&amp; !viewmodel.isFocused}"/>
++            app:visibleGone="@{!tray.oneMenu &amp;&amp; !viewmodel.isPrivateSession &amp;&amp; !viewmodel.isKioskMode &amp;&amp; !viewmodel.isFocused}"/>
+         <ImageButton
+             android:id="@+id/profileButton"
+             android:layout_width="44dp"
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/OneMenuTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/OneMenuTest.java
+new file mode 100644
+index 0000000..ed8721d
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/OneMenuTest.java
+@@ -0,0 +1,66 @@
++package com.igalia.wolvic.ui.widgets;
++
++import static org.junit.Assert.*;
++
++import com.igalia.wolvic.ui.widgets.BitMenuState.Page;
++
++import org.junit.Before;
++import org.junit.Test;
++
++public class OneMenuTest {
++    @Before public void afterAStart() { OneMenu.seen(Page.BROWSER, 0); OneMenu.looked(); }
++
++    @Test public void menuOpensWhereItWasLeft() {
++        assertEquals(Page.BROWSER, OneMenu.press(null));
++        OneMenu.seen(Page.SETTINGS, 2);
++        assertEquals(Page.SETTINGS, OneMenu.press(null));
++        assertEquals(2, OneMenu.section(Page.SETTINGS));
++        for (Page page : new Page[]{Page.PHONE, Page.UPDATES, Page.PROFILE, Page.BROWSER}) {
++            OneMenu.seen(page, 0);
++            assertEquals(page, OneMenu.press(null));
++        }
++    }
++
++    @Test public void whatHasItsOwnButtonIsNotRemembered() {
++        OneMenu.seen(Page.SETTINGS, 1);
++        for (Page page : new Page[]{Page.AGENTS, Page.FILES, Page.WALLET}) {
++            OneMenu.seen(page, 0);
++            assertEquals(Page.SETTINGS, OneMenu.press(null));
++            assertEquals("from " + page, Page.SETTINGS, OneMenu.press(page));
++            assertEquals(page, OneMenu.dockSelection(page));
++        }
++        assertEquals(1, OneMenu.section(Page.SETTINGS));
++    }
++
++    @Test public void aPressAlwaysDoesSomething() {
++        for (Page page : Page.values()) {
++            OneMenu.seen(page, 0);
++            assertNotEquals("Menu over " + page, page, OneMenu.press(page));
++            // Lit is what a second press closes.
++            assertEquals(OneMenu.dockSelection(page) == Page.SETTINGS, OneMenu.press(page) == null);
++        }
++        assertEquals(Page.BROWSER, OneMenu.dockSelection(null));
++    }
++
++    @Test public void filesOpensAtADownloadUntilItWasSeen() {
++        long now = 5_000_000;
++        assertFalse(OneMenu.listFirst(0, now));
++        assertTrue(OneMenu.listFirst(1, now));
++        OneMenu.finished(now);
++        assertTrue(OneMenu.listFirst(0, now + 1000));
++        assertFalse(OneMenu.listFirst(0, now + OneMenu.JUST_FINISHED));
++        OneMenu.looked();
++        assertFalse(OneMenu.listFirst(0, now + 1000));
++    }
++
++    @Test public void homeIsHomeWhateverPartIsShown() {
++        String home = "resource://android/assets/bitbrowser/home/index.html";
++        assertTrue(OneMenu.isHome(home, home));
++        assertTrue(OneMenu.isHome(home + "#places", home));
++        assertTrue(OneMenu.isHome("https://example.org", "https://example.org/"));
++        assertFalse(OneMenu.isHome("https://example.org/a", "https://example.org/"));
++        assertFalse(OneMenu.isHome("https://example.org/?q=1", "https://example.org/"));
++        assertFalse(OneMenu.isHome(null, home));
++        assertFalse(OneMenu.isHome("", ""));
++    }
++}
+-- 
+2.43.0
+
