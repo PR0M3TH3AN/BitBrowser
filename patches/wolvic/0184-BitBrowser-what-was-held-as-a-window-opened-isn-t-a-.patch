@@ -1,0 +1,107 @@
+From 8fb873238f9025d002f4b70ce597cc677ab25a30 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 17:06:07 -0500
+Subject: [PATCH] BitBrowser: what was held as a window opened isn't a press on
+ it
+
+Each button has to be let go once, also when one window takes another's place.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp | 24 +++++++++++++++---------
+ app/src/main/cpp/HeldPress.h      | 27 +++++++++++++++++++++++++++
+ 2 files changed, 42 insertions(+), 9 deletions(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 7d3854b..f48e868 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -356,6 +356,7 @@ struct BrowserWorld::State {
+   void ClearWebXRControllerData();
+   void HideHeldPresses();
+   std::array<HeldPress, 8> heldPresses;  // by controller
++  std::array<FreshPress, 8> freshPresses;
+   void UpdateImmersivePanelInput();
+   void HandleControllerScroll(Controller& controller, int handle);
+   WidgetPtr GetWidget(int32_t aHandle) const;
+@@ -891,18 +892,18 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+     return false;
+   };
+   for (Controller& controller: controllers->GetControllers()) {
+-    if (!controller.enabled || (controller.index < 0)) {
++    if (!controller.enabled || controller.index < 0 || controller.index >= (int32_t) freshPresses.size()) {
+       continue;
+     }
+-    const bool menuPressed = !(controller.lastButtonState & ControllerDelegate::BUTTON_APP) &&
+-                             (controller.buttonState & ControllerDelegate::BUTTON_APP);
+-    const bool pressed = controller.buttonState & ControllerDelegate::BUTTON_TRIGGER ||
+-                         controller.buttonState & ControllerDelegate::BUTTON_A ||
+-                         controller.buttonState & ControllerDelegate::BUTTON_X;
+-    const bool wasPressed = controller.lastButtonState & ControllerDelegate::BUTTON_TRIGGER ||
+-                            controller.lastButtonState & ControllerDelegate::BUTTON_A ||
+-                            controller.lastButtonState & ControllerDelegate::BUTTON_X;
++    FreshPress& buttons = freshPresses[controller.index];
++    buttons.Frame(controller.buttonState);
+     controller.lastButtonState = controller.buttonState;
++    const uint32_t now = buttons.Now(), before = buttons.Before();
++    const bool menuPressed = now & ~before & ControllerDelegate::BUTTON_APP;
++    constexpr uint32_t kPress = ControllerDelegate::BUTTON_TRIGGER | ControllerDelegate::BUTTON_A |
++                                ControllerDelegate::BUTTON_X;
++    const bool pressed = now & kPress;
++    const bool wasPressed = before & kPress;
+     if (menuPressed) {
+       if (controller.widget) {
+         VRBrowser::HandleMotionEvent(controller.widget, controller.index, jboolean(true), jboolean(false),
+@@ -2536,6 +2537,11 @@ BrowserWorld::SetWebXRInterstitalState(const WebXRInterstialState aState) {
+ 
+ void
+ BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
++  if (aHandle && aHandle != m.immersivePanelHandle) {
++    for (FreshPress& buttons: m.freshPresses) {
++      buttons.Open();
++    }
++  }
+   if (aHandle && !m.immersivePanelHandle) {
+     // In a session the scene's origin is where the session began, so the
+     // panel is set in front of the visitor where they are now.
+diff --git a/app/src/main/cpp/HeldPress.h b/app/src/main/cpp/HeldPress.h
+index 360b029..ad8081b 100644
+--- a/app/src/main/cpp/HeldPress.h
++++ b/app/src/main/cpp/HeldPress.h
+@@ -21,6 +21,33 @@ private:
+   uint64_t mOurs = 0;
+ };
+ 
++// The other way round: what was held as a panel opened isn't meant for it. A trigger still down from
++// the world would press whatever stands there, and Menu would close it unseen. Each button has
++// to be let go once. One a controller.
++class FreshPress {
++public:
++  // A panel opened, or took another's place.
++  void Open() { mOpened = true; }
++  // Once a picture, with the buttons as they are.
++  void Frame(uint32_t aButtons) {
++    if (mOpened) {
++      mOpened = false;
++      mHeld = aButtons;
++      mNow = mBefore = 0;
++      return;
++    }
++    mBefore = mNow;
++    mHeld &= aButtons;
++    mNow = aButtons & ~mHeld;
++  }
++  uint32_t Now() const { return mNow; }
++  uint32_t Before() const { return mBefore; }
++
++private:
++  bool mOpened = true;
++  uint32_t mHeld = 0, mNow = 0, mBefore = 0;
++};
++
+ } // namespace crow
+ 
+ #endif // VRBROWSER_HELDPRESS_H
+-- 
+2.43.0
+

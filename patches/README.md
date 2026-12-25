@@ -325,6 +325,8 @@ is on its way. See [docs/trusted-panel.md](../docs/trusted-panel.md).
 goes over into one calm colour from the picture's edge, and that colour fills the rest of the view. Not where the room
 shows through. If the headset's own window ends a world, the sky or the room follows at once.
 
+**What was held as a window opened** (wolvic 0184) has to be let go before it counts there (`HeldPress.h`; `tests/hold`).
+
 **A file from the headset's own window** (wolvic 0182) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
 picker that goes away unanswered tells the page that nothing was chosen.
