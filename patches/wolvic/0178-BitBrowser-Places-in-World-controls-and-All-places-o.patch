@@ -1,0 +1,267 @@
+From f14b9905ffae0f322eebc140eba3c40c11b957be Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:33:50 -0500
+Subject: [PATCH] BitBrowser: Places in World controls, and All places on the
+ home page
+
+In a world one could save a place but not go to it: that took Leave VR,
+Home and the place. World controls now has Places: the saved worlds, then
+the ones visited lately, all of them. A press goes through a door as any
+other does, with its checks and block lists, and VR stays.
+
+The home page shows six places; "All places" after them shows the rest.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 11 ++++++
+ .../igalia/wolvic/browser/engine/Session.java |  8 ++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 39 +++++++++++++++++++
+ .../igalia/wolvic/utils/BitBrowserPlaces.java | 21 ++++++++++
+ .../main/assets/bitbrowser/home/index.html    | 30 ++++++++++++--
+ app/src/main/res/drawable/bb_door_line.xml    |  3 ++
+ .../wolvic/utils/BitBrowserPlacesTest.java    | 18 +++++++++
+ 7 files changed, 126 insertions(+), 4 deletions(-)
+ create mode 100644 app/src/main/res/drawable/bb_door_line.xml
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 314dd8b..ef93c90 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2585,6 +2585,17 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         return true;
+     }
+ 
++    /** BitBrowser: Places, from the menu over a world: through a door as any other, and VR stays. */
++    public void goToPlace(@NonNull com.igalia.wolvic.utils.BitBrowserPlaces.Place aPlace) {
++        final Session session = mWindows == null || mWindows.getFocusedWindow() == null
++                ? null : mWindows.getFocusedWindow().getSession();
++        if (session == null || !isWebXRPresenting()) return;
++        String host = android.net.Uri.parse(aPlace.url).getHost();
++        // Nobody asked for it but the visitor, so the door names no page that did.
++        showAirlock(new com.igalia.wolvic.browser.api.NswpDoor("", aPlace.url, "", host == null ? "" : host,
++                "", "", "", "", false, "", session::goInVr));
++    }
++
+     private int panelUnderQuestion() {
+         if (mVrMenu != null && mVrMenu.isOpen()) return mVrMenu.getHandle();
+         return mImmersivePanel != null && mImmersivePanel.isOpen() ? mImmersivePanel.getHandle() : 0;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 99d7023..b34172c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -847,6 +847,14 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         mState.mSession.goBack();
+     }
+ 
++    /** BitBrowser: a place the visitor chose from the menu in VR; it arrives in VR, as through a door. */
++    public void goInVr(@NonNull String url) {
++        if (mState.mSession != null) {
++            mState.mSession.carryVrIntoNextNavigation();
++            mState.mSession.loadUri(url, WSession.LOAD_FLAGS_NONE);
++        }
++    }
++
+     /** BitBrowser (wolvic 0123): the visitor left VR; a door they were going through opens flat. */
+     public void leaveVr() {
+         if (mState.mSession != null) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 52b0a82..9d7f04c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -28,6 +28,7 @@ import com.igalia.wolvic.ui.widgets.BitMenuState.Page;
+ import com.igalia.wolvic.ui.widgets.settings.SettingsView.SettingViewType;
+ import com.igalia.wolvic.utils.BitBrowserAgents;
+ import com.igalia.wolvic.utils.BitBrowserBitLogin;
++import com.igalia.wolvic.utils.BitBrowserPlaces;
+ import com.igalia.wolvic.utils.BitBrowserDevUpdate;
+ import com.igalia.wolvic.utils.BitBrowserProfilePicture;
+ 
+@@ -1549,6 +1550,43 @@ final class BitMenuView extends LinearLayout {
+     }
+ 
+ 
++    /** Over a world: the saved places, then the recent ones, two in a row. A press goes there and stays in VR. */
++    private void showPlaces() {
++        backToList=()->select(Page.BROWSER,0);
++        body.removeAllViews();
++        scroller.scrollTo(0,0);
++        add(body,button(bb_back,"World controls",false,backToList),WRAP_CONTENT,52);
++        gap(body,18);
++        Session tab=activity.getWindows().getFocusedWindow()==null?null:activity.getWindows().getFocusedWindow().getSession();
++        String here=tab==null?null:tab.getCurrentUri();
++        List<BitBrowserPlaces.Place> saved=BitBrowserPlaces.saved(activity), recent=BitBrowserPlaces.recent(activity);
++        if(saved.isEmpty() && recent.isEmpty())
++            note("No places yet. “Save to Places” keeps the world you’re in, and worlds you visit in VR appear here.");
++        places("Saved",bb_bookmark,saved,here);
++        places("Visited lately",bb_history,recent,here);
++    }
++
++    private void places(String heading,int symbol,List<BitBrowserPlaces.Place> places,String here) {
++        if(places.isEmpty()) return;
++        title(heading);
++        for(int i=0;i<places.size();i+=2) {
++            LinearLayout row=group(false);
++            row.setGravity(Gravity.TOP);
++            for(int side=0;side<2;side++) {
++                if(side==1) gap(row,8);
++                LinearLayout half=group(true);
++                fill(row,half);
++                if(i+side>=places.size()) continue;
++                BitBrowserPlaces.Place place=places.get(i+side);
++                boolean now=BitBrowserPlaces.isHere(place,here);
++                addItem(half,symbol,place.title,now?"You’re here":android.net.Uri.parse(place.url).getHost(),
++                        now?host::close:()->host.runAction(()->activity.goToPlace(place)));
++            }
++            add(body,row,MATCH_PARENT,WRAP_CONTENT);
++        }
++        gap(body,14);
++    }
++
+     /** wolvic 0120: one site's data, after asking; the safe answer comes first. */
+     private void askToClearSite(String url,String site) {
+         WindowWidget window=activity.getWindows().getFocusedWindow();
+@@ -1580,6 +1618,7 @@ final class BitMenuView extends LinearLayout {
+                 item(bb_bot,"BitAgents","Conversations, computers and voice",()->select(Page.AGENTS,0));
+             if(host.micOff!=null) item(bb_mic,"Turn off microphone","Microphone access is allowed for this world",()->host.runAction(host.micOff));
+             if(host.save!=null) item(bb_bookmark,host.saved?"Remove from Places":"Save to Places","This world",()->host.runAction(host.save));
++            item(bb_door_line,"Places","Go to a world you saved or visited",this::showPlaces);
+             item(bb_tabs,"Tabs","Another tab leaves VR",()->host.runAction(host.tabs));
+             if(host.report!=null) item(bb_shield,"Report this world","Review before sending",()->host.runAction(host.report));
+             return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+index c35ed8c..5d6682d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+@@ -109,6 +109,27 @@ public final class BitBrowserPlaces {
+         return false;
+     }
+ 
++    /** All of them for the menu over a world: the saved ones, newest first. */
++    public static @NonNull List<Place> saved(@NonNull Context context) {
++        return read(prefs(context), PREF_SAVED);
++    }
++
++    /** The worlds entered lately that aren't among the saved ones. */
++    public static @NonNull List<Place> recent(@NonNull Context context) {
++        return without(read(prefs(context), PREF_RECENT), saved(context));
++    }
++
++    @VisibleForTesting
++    static @NonNull List<Place> without(@NonNull List<Place> list, @NonNull List<Place> others) {
++        list.removeIf(p -> others.stream().anyMatch(o -> o.url.equals(p.url)));
++        return list;
++    }
++
++    /** Whether {@code url} is this place: the world the visitor is in. */
++    public static boolean isHere(@NonNull Place place, @Nullable String url) {
++        return place.url.equals(keepable(url));
++    }
++
+     public static void unsave(@NonNull Context context, @Nullable String url) {
+         String kept = keepable(url);
+         SharedPreferences prefs = prefs(context);
+diff --git a/app/src/main/assets/bitbrowser/home/index.html b/app/src/main/assets/bitbrowser/home/index.html
+index 9ff11d2..5aee4eb 100644
+--- a/app/src/main/assets/bitbrowser/home/index.html
++++ b/app/src/main/assets/bitbrowser/home/index.html
+@@ -81,6 +81,12 @@
+   .place .host { font: max(12px, .84em)/1.15 var(--sans); color: var(--soft); overflow: hidden; overflow-wrap: anywhere;
+     display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2 }
+ 
++  .all { flex: none; height: clamp(44px, 6cqh, 90px); margin-bottom: auto; padding: 0 1.2em; border-radius: 13px;
++    border: 1px solid var(--line); background: var(--card); color: var(--text); font-size: clamp(14px, 1.42cqw, 32px) }
++  .all:hover, .all:focus-visible { border-color: var(--ice); background: var(--hover) }
++  .all:active { background: var(--press) }
++  #places:has(+ .all) { margin-bottom: 0 }
++
+   form { width: 100%; box-sizing: border-box; display: flex; align-items: center; gap: .6em;
+     font: 400 clamp(16px, 1.85cqw, 40px) var(--sans); padding: .35em .35em .35em 1em;
+     border-radius: 18px; border: 1px solid #405878;
+@@ -292,7 +298,9 @@ function search(fromDoor) {
+ document.getElementById("search").addEventListener("submit", (e) => { e.preventDefault(); search(false); });
+ document.getElementById("door").addEventListener("click", () => search(true));
+ // Places, written by the browser into places.js: { saved: [...], recent: [...] },
+-// each { url, title, at }. Saved first, then recent, six at most, https only.
++// each { url, title, at }. Saved first, then recent, https only. Six are shown;
++// "All places" after them shows the rest.
++const SHOWN = 6;
+ (function places() {
+   const P = window.BITBROWSER_PLACES;
+   if (!P || typeof P !== "object") return;
+@@ -311,13 +319,11 @@ document.getElementById("door").addEventListener("click", () => search(true));
+       } catch (e) { continue; }
+       seen.add(it.url);
+       list.push({ kind, url: it.url, host, title: typeof it.title === "string" && it.title.trim() ? it.title.trim() : host });
+-      if (list.length >= 6) break;
+     }
+-    if (list.length >= 6) break;
+   }
+   if (!list.length) return;
+   const nav = document.getElementById("places");
+-  for (const p of list) {
++  const add = (p) => {
+     const b = document.createElement("button");
+     b.type = "button";
+     b.className = "place" + (p.kind === "saved" ? " saved" : "");
+@@ -341,6 +347,22 @@ document.getElementById("door").addEventListener("click", () => search(true));
+     b.append(tile, words);
+     b.addEventListener("click", () => goThroughDoor(p.url, "Stepping into " + p.title + "…"));
+     nav.append(b);
++    return b;
++  };
++  list.slice(0, SHOWN).forEach(add);
++  if (list.length > SHOWN) {
++    const all = document.createElement("button");
++    all.type = "button";
++    all.className = "all";
++    all.textContent = "All places (" + list.length + ")";
++    all.addEventListener("click", () => {
++      all.remove();
++      nav.classList.add("every");
++      const first = list.slice(SHOWN).map(add)[0];
++      first.focus({ preventScroll: true });
++      nav.scrollIntoView({ block: "nearest" });
++    });
++    nav.after(all);
+   }
+   nav.hidden = false;
+ })();
+diff --git a/app/src/main/res/drawable/bb_door_line.xml b/app/src/main/res/drawable/bb_door_line.xml
+new file mode 100644
+index 0000000..a662d9d
+--- /dev/null
++++ b/app/src/main/res/drawable/bb_door_line.xml
+@@ -0,0 +1,3 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="26dp" android:height="26dp" android:viewportWidth="24" android:viewportHeight="24">
++    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.8" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M6 21V3h12v18M3 21h18M14 12v1"/>
++</vector>
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
+index 40894a7..ab45326 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
+@@ -59,4 +59,22 @@ public class BitBrowserPlacesTest {
+         assertEquals("https://w.example/", list.get(0).url);
+         assertEquals(1, BitBrowserPlaces.parse(BitBrowserPlaces.write(list)).size());
+     }
++
++    @Test
++    public void aSavedPlaceIsntAmongTheRecentOnesAgain() {
++        List<BitBrowserPlaces.Place> recent = BitBrowserPlaces.parse(
++                "[{\"url\":\"https://a.example/\",\"title\":\"A\"},{\"url\":\"https://b.example/\",\"title\":\"B\"}]");
++        List<BitBrowserPlaces.Place> saved = BitBrowserPlaces.parse("[{\"url\":\"https://a.example/\",\"title\":\"Mine\"}]");
++        List<BitBrowserPlaces.Place> left = BitBrowserPlaces.without(recent, saved);
++        assertEquals(1, left.size());
++        assertEquals("B", left.get(0).title);
++    }
++
++    @Test
++    public void thePlaceTheVisitorIsInIsKnownWhateverTheFragmentSays() {
++        BitBrowserPlaces.Place grove = BitBrowserPlaces.parse("[{\"url\":\"https://grove.example/walk/\"}]").get(0);
++        org.junit.Assert.assertTrue(BitBrowserPlaces.isHere(grove, "https://grove.example/walk/#v=1"));
++        org.junit.Assert.assertFalse(BitBrowserPlaces.isHere(grove, "https://grove.example/"));
++        org.junit.Assert.assertFalse(BitBrowserPlaces.isHere(grove, null));
++    }
+ }
+-- 
+2.43.0
+
