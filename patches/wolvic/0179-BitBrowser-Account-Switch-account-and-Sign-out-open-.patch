@@ -1,0 +1,520 @@
+From 6e080a6a5dad3464a789682c4bd1eda79c11af37 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:41:02 -0500
+Subject: [PATCH] BitBrowser: Account, Switch account and Sign out open inside
+ the menu
+
+BitLogin's account page is a panel of the menu now, as Files is, over a world
+too. The rows lead to their own part of it (#profile, #accounts, #sign-out);
+the page only shows them, nothing acts on arrival. Signing in, switching or
+signing out inside a panel no longer closes the menu. When somebody signs out
+or another account takes their place, the hidden pages of the one before go,
+a payment under way first. The older profile menu, which nothing opened, is
+gone.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 15 ++++
+ .../wolvic/ui/widgets/AgentsSurface.java      | 11 ++-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 33 +++++---
+ .../igalia/wolvic/ui/widgets/MenuPanel.java   | 12 ++-
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  2 +
+ .../ui/widgets/menus/ProfileMenuWidget.java   | 82 -------------------
+ .../widgets/settings/BitLoginOptionsView.java | 11 ++-
+ .../wolvic/utils/BitBrowserBitLogin.java      | 17 +++-
+ .../wolvic/ui/widgets/BitMenuStateTest.java   | 15 ++++
+ .../wolvic/ui/widgets/KeptPanelsTest.java     |  3 +-
+ .../wolvic/utils/BitBrowserBitLoginTest.java  | 22 +++++
+ 11 files changed, 116 insertions(+), 107 deletions(-)
+ delete mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index ef93c90..6a5bd21 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -760,6 +760,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         com.igalia.wolvic.utils.StartGuard.resumed(this);
+         // BitBrowser (wolvic 0070): someone new signed in with BitLogin: say who, with their picture.
+         com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(this::confirmSignedIn);
++        // The hidden pages of whoever left go too, a payment under way first.
++        com.igalia.wolvic.utils.BitBrowserBitLogin.setLeft(() ->
++                runOnUiThread(com.igalia.wolvic.ui.widgets.AgentsSurface::leaveKept));
+     }
+ 
+     private @Nullable com.igalia.wolvic.ui.widgets.SignedInWidget mSignedIn;
+@@ -783,6 +786,17 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mFlatMenu != null && mFlatMenu.isOpen()) mFlatMenu.restoreDownloads();
+     }
+ 
++    /** BitLogin's account page in the menu: from the older settings pages, over a world too. */
++    public void openAccount(String part) {
++        if (isWebXRPresenting()) {
++            if (mVrMenu == null || !mVrMenu.isOpen()) showVrMenu();
++            if (mVrMenu != null) mVrMenu.openAccount(part);
++            return;
++        }
++        if (mFlatMenu == null || !mFlatMenu.isOpen()) openBrowserMenu(Page.PROFILE);
++        if (mFlatMenu != null) mFlatMenu.openAccount(part);
++    }
++
+     public void openBrowserMenu(Page page) {
+         if (isWebXRPresenting() || mWindows == null || mWindows.getFocusedWindow() == null) return;
+         if (mFlatMenu == null) mFlatMenu = new VrMenuWidget.Flat(this);
+@@ -859,6 +873,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Override
+     protected void onDestroy() {
+         com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(null);
++        com.igalia.wolvic.utils.BitBrowserBitLogin.setLeft(null);
+         // BitBrowser (wolvic 0062): send what's waiting, the last visit included, before the app goes.
+         com.igalia.wolvic.utils.BitBrowserDebugLog.flushBeforeExit();
+         ((VRBrowserApplication)getApplication()).onActivityDestroy();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 3b0df6b..1950f43 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -19,7 +19,7 @@ import com.igalia.wolvic.utils.BitBrowserBitLogin;
+ 
+ /**
+  * A top-level compositor belonging to the foreground menu. Never joins SessionStore.
+- * One of the {@link MenuPanel}s: BitAgents, Files or Wallet. The menu owns the origin strip, close and fallback. No page actions port is opened.
++ * One of the {@link MenuPanel}s: BitAgents, Files, Wallet or Account. The menu owns the origin strip, close and fallback. No page actions port is opened.
+  */
+ public final class AgentsSurface extends UIWidget implements WSession.NavigationDelegate,
+         WSession.ContentDelegate, WSession.ProgressDelegate, WSession.TextInputDelegate, WSession.SelectionActionDelegate {
+@@ -27,6 +27,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private final VrMenuWidget owner;
+     private final WSession source, portal;
+     private final MenuPanel panel;
++    private final String start;
+     private final KeyboardWidget keyboard;
+     private final java.util.function.Consumer<Boolean> address;
+     private final java.util.function.Consumer<String> note;
+@@ -40,11 +41,13 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private String committed;
+     private final Runnable timer=this::check;
+ 
+-    AgentsSurface(VrMenuWidget host,MenuPanel shown,WSession parent,WSession page,
++    /** {@code part}: the part of the panel's page that was asked for, or "" for the page as it was left. */
++    AgentsSurface(VrMenuWidget host,MenuPanel shown,String part,WSession parent,WSession page,
+                   java.util.function.Consumer<Boolean> origin,java.util.function.Consumer<String> say,Runnable failed) {
+         super(host.getContext());
+         owner=host;
+         panel=shown;
++        start=shown.address+part;
+         source=parent;
+         portal=page;
+         address=origin;
+@@ -122,11 +125,13 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(panel.accepts(portal.menuAddress())) {
+             committed=portal.menuAddress();
+             reveal(portal);
++            // A step within the page: what is under way in it goes on.
++            if(!closed && !start.equals(panel.address) && !start.equals(committed)) portal.loadUri(start);
+             check();
+             return;
+         }
+         portal.setActive(true);
+-        portal.loadUri(panel.address);
++        portal.loadUri(start);
+         check();
+     }
+     private void prepare(WSession page) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 9d7f04c..c4cbbe7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -277,7 +277,7 @@ final class BitMenuView extends LinearLayout {
+         boolean known=state.allows(Page.PROFILE) && BitBrowserBitLogin.npub(activity)!=null;
+         nav(rail,bb_user,known?"Profile":"Sign in",Page.PROFILE,0);
+         for (MenuPanel ours : MenuPanel.values())
+-            if (ours!=MenuPanel.AGENTS || BitBrowserAgents.isReady()) nav(rail,ours.icon,ours.name,ours.page,ours.section);
++            if (ours.stands() && (ours!=MenuPanel.AGENTS || BitBrowserAgents.isReady())) nav(rail,ours.icon,ours.name,ours.page,ours.section);
+         nav(rail,bb_globe,"Browser",Page.BROWSER,0);
+         nav(rail,bb_phone,"Phone",Page.PHONE,0);
+         fill(rail,new View(activity));
+@@ -347,7 +347,9 @@ final class BitMenuView extends LinearLayout {
+     private void refreshIdentity() {
+         if(!host.isOpen() || !isAttachedToWindow()) return;
+         if(!state.matches(activity.getWindows().isInPrivateMode())) { host.close(); return; }
+-        if(host.workspace!=null || conversation!=null || pageChannel!=null || host.panelSource!=null) { host.close(); return; }
++        // One signs in, switches and signs out inside a panel: its page shows what comes next.
++        if(host.workspace!=null) return;
++        if(conversation!=null || pageChannel!=null || host.panelSource!=null) { host.close(); return; }
+         if(state.page()==Page.PROFILE) select(Page.PROFILE,0);
+         else if(state.allows(Page.PROFILE)) profileNav.setText(BitBrowserBitLogin.npub(activity)==null?"Sign in":"Profile");
+     }
+@@ -437,13 +439,20 @@ final class BitMenuView extends LinearLayout {
+         note(BitBrowserBitLogin.status(activity));
+         if(!pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#profile","Edit here"))
+             item(bb_user,"Edit public profile","Review and publish in BitLogin",
+-                ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#profile"));
++                ()->openAccount(BitBrowserBitLogin.PROFILE));
+         item(bb_key,"Manage account","Account settings in BitLogin",
+-                ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL));
++                ()->openAccount(""));
+         item(bb_users,"Switch account","Choose another identity in BitLogin",
+-                ()->host.openPage(BitBrowserBitLogin.SWITCH_URL));
++                ()->openAccount(BitBrowserBitLogin.ACCOUNTS));
+         item(bb_exit,"Sign out","Review and confirm in BitLogin",
+-                ()->host.openPage(BitBrowserBitLogin.SIGN_OUT_URL));
++                ()->openAccount(BitBrowserBitLogin.SIGN_OUT));
++    }
++
++    private String accountPart="";
++    /** BitLogin's account page inside the menu, at one of its parts or, with "", as it was left. */
++    void openAccount(String part) {
++        accountPart=part;
++        select(MenuPanel.ACCOUNT.page,MenuPanel.ACCOUNT.section);
+     }
+ 
+     private void profile() {
+@@ -463,7 +472,7 @@ final class BitMenuView extends LinearLayout {
+             item(bb_phone,"Sign in with your phone","Scan a code or enter it with the keyboard",
+                     () -> host.openPage(BitBrowserBitLogin.SIGN_IN_URL));
+             item(bb_headset,"Use BitLogin on this headset","Sign in, create or recover your account",
+-                    () -> host.openPage(BitBrowserBitLogin.ACCOUNT_URL));
++                    () -> openAccount(""));
+             action(bb_globe,"Browse as guest",host::close);
+             return;
+         }
+@@ -501,13 +510,14 @@ final class BitMenuView extends LinearLayout {
+         });
+         if(!pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#profile","Edit here"))
+             item(bb_user,"Edit public profile","Public username, display name and bio",
+-                ()->host.openPage(BitBrowserBitLogin.ACCOUNT_URL+"#profile"));
++                ()->openAccount(BitBrowserBitLogin.PROFILE));
+     }
+ 
+     // One of our own apps, inside the menu. BitAgents has native chat for engines without a surface for it.
+     private void panel(MenuPanel panel) {
+         int revision=state.revision();
+         boolean agents=panel==MenuPanel.AGENTS;
++        String part=panel==MenuPanel.ACCOUNT?accountPart:"";
+         LinearLayout stage=group(true);
+         stage.setBackgroundColor(agents?AgentsStyle.PAPER:INK);
+         add(this,stage,MATCH_PARENT,MATCH_PARENT);
+@@ -538,7 +548,8 @@ final class BitMenuView extends LinearLayout {
+             gap(bar,26);
+         }
+         View beside=panel==MenuPanel.AGENTS ? button(bb_chat,"Quick chat",false,()->select(Page.AGENTS,4))
+-                : panel==MenuPanel.FILES ? button(bb_download,"On this headset",false,()->select(Page.FILES,MenuLibrary.ALL)) : null;
++                : panel==MenuPanel.FILES ? button(bb_download,"On this headset",false,()->select(Page.FILES,MenuLibrary.ALL))
++                : panel==MenuPanel.ACCOUNT ? button(bb_user,"Profile",false,()->select(Page.PROFILE,0)) : null;
+         if(beside!=null) {
+             add(bar,beside,WRAP_CONTENT,54);
+             gap(bar,10);
+@@ -589,7 +600,7 @@ final class BitMenuView extends LinearLayout {
+             WSession page=kept!=null || source==null?kept:source.newMenuClient(false);
+             if(page==null) { fallback.run(); return; }
+             if(kept!=null) message.setText("");
+-            host.workspace=new AgentsSurface(host,panel,source,page,login->{
++            host.workspace=new AgentsSurface(host,panel,part,source,page,login->{
+                 origin.setText((login?"BitLogin":panel.name)+"  ·  "
+                         +PageActions.origin(login?BitBrowserBitLogin.ACCOUNT_URL:panel.address));
+                 message.setText("");
+@@ -614,7 +625,7 @@ final class BitMenuView extends LinearLayout {
+         add(box,button(bb_reload,"Try again",true,()->select(panel.page,panel.section)),360,55);
+         if(!vr) {
+             gap(box,12);
+-            add(box,button(bb_tabs,"Open in a tab",false,()->openPage(panel.address.replace(MenuPanel.IN_MENU,""))),360,55);
++            add(box,button(bb_tabs,"Open in a tab",false,()->openPage(panel.address.replace(MenuPanel.IN_MENU,"")+(panel==MenuPanel.ACCOUNT?accountPart:""))),360,55);
+         }
+         return box;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+index 206238c..8fc3286 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+@@ -19,7 +19,10 @@ public enum MenuPanel {
+     FILES(Page.FILES, MenuLibrary.CLOUD, "Files", R.drawable.bb_folder,
+             BitBrowserBitLogin.ACCOUNT_URL + MenuPanel.IN_MENU + "#files", BitBrowserBitLogin.ACCOUNT_URL, 10),
+     WALLET(Page.WALLET, 0, "Wallet", R.drawable.bb_wallet,
+-            BitBrowserBitLogin.ACCOUNT_URL + MenuPanel.IN_MENU + "#wallet", BitBrowserBitLogin.ACCOUNT_URL, 10);
++            BitBrowserBitLogin.ACCOUNT_URL + MenuPanel.IN_MENU + "#wallet", BitBrowserBitLogin.ACCOUNT_URL, 10),
++    /** Behind Profile, which stays our own page: it opens only from the rows there. */
++    ACCOUNT(Page.PROFILE, 3, "Account", R.drawable.bb_key,
++            BitBrowserBitLogin.ACCOUNT_URL + MenuPanel.IN_MENU, BitBrowserBitLogin.ACCOUNT_URL, 10);
+ 
+     /** Asks BitLogin's page for its layout without a site header. It gives the page no right. */
+     static final String IN_MENU = "?in=menu";
+@@ -52,6 +55,9 @@ public enum MenuPanel {
+ 
+     private boolean ready() { return this != WALLET || sWalletOpens; }
+ 
++    /** Whether it has a row and a button of its own, and its page of the menu opens on it. */
++    boolean stands() { return this != ACCOUNT; }
++
+     /** Whether a page at {@code url} is still this panel's own. */
+     boolean accepts(@Nullable String url) {
+         return within == null ? address.equals(url) : WorkspacePolicy.approval(url, within);
+@@ -67,13 +73,13 @@ public enum MenuPanel {
+     }
+ 
+     @Nullable static MenuPanel of(Page page) {
+-        for (MenuPanel panel : values()) if (panel.ready() && panel.page == page) return panel;
++        for (MenuPanel panel : values()) if (panel.ready() && panel.stands() && panel.page == page) return panel;
+         return null;
+     }
+ 
+     /** The panel a world's own button asked for, by its exact address. */
+     @Nullable static MenuPanel forAddress(@Nullable String url) {
+-        for (MenuPanel panel : values()) if (panel.ready() && panel.address.equals(url)) return panel;
++        for (MenuPanel panel : values()) if (panel.ready() && panel.stands() && panel.address.equals(url)) return panel;
+         return null;
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 8243f85..ac38601 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -131,6 +131,8 @@ public class VrMenuWidget extends UIWidget {
+         if (content != null) content.select(page, section);
+     }
+ 
++    public void openAccount(String part) { if (content != null) content.openAccount(part); }
++
+     public void restoreDownloads() { restore(Page.FILES, MenuLibrary.ALL); }
+ 
+     void openPage(String url) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
+deleted file mode 100644
+index 7e9a1b6..0000000
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/menus/ProfileMenuWidget.java
++++ /dev/null
+@@ -1,82 +0,0 @@
+-package com.igalia.wolvic.ui.widgets.menus;
+-
+-import android.content.Context;
+-
+-import androidx.annotation.NonNull;
+-import androidx.annotation.Nullable;
+-
+-import com.igalia.wolvic.R;
+-import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+-import com.igalia.wolvic.ui.widgets.WindowWidget;
+-import com.igalia.wolvic.utils.BitBrowserAgents;
+-import com.igalia.wolvic.utils.BitBrowserBitLogin;
+-
+-import java.util.ArrayList;
+-
+-/**
+- * BitBrowser (wolvic 0070, docs/plans/ecosystem-ux.md item 3): the menu on the address bar's
+- * profile picture. Who is signed in, their BitLogin account, Agents, and Sign out; or Sign in
+- * with your phone. Each item opens a page: the browser signs no one in or out itself.
+- */
+-public class ProfileMenuWidget extends MenuWidget {
+-
+-    public interface Opener {
+-        void open(@NonNull String url);
+-    }
+-
+-    private final Opener mOpener;
+-
+-    public ProfileMenuWidget(Context aContext, @NonNull Opener aOpener) {
+-        super(aContext, R.layout.menu);
+-        mOpener = aOpener;
+-    }
+-
+-    @Override
+-    protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+-        aPlacement.visible = false;
+-        aPlacement.width = WidgetPlacement.dpDimension(getContext(), R.dimen.brightness_menu_width) * 3 / 2;
+-        aPlacement.parentAnchorX = 1.0f;
+-        aPlacement.parentAnchorY = 1.0f;
+-        aPlacement.anchorX = 1.0f;
+-        aPlacement.anchorY = 1.0f;
+-        aPlacement.translationZ = 2.0f;
+-    }
+-
+-    /** Fills the menu for who is signed in now, and shows it at the top right of {@code aWindow}. */
+-    public void openFor(@Nullable WindowWidget aWindow) {
+-        Context context = getContext();
+-        ArrayList<MenuItem> items = new ArrayList<>();
+-        String npub = BitBrowserBitLogin.npub(context);
+-        if (npub != null) {
+-            String name = BitBrowserBitLogin.name(context);
+-            String who = name.isEmpty() ? BitBrowserBitLogin.shortNpub(npub)
+-                    : name + "  ·  " + BitBrowserBitLogin.shortNpub(npub);
+-            items.add(new MenuItem(who, 0, () -> choose(BitBrowserBitLogin.ACCOUNT_URL)));
+-            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_account), 0,
+-                    () -> choose(BitBrowserBitLogin.ACCOUNT_URL)));
+-        } else {
+-            items.add(new MenuItem(context.getString(R.string.bitbrowser_sign_in_with_phone), 0,
+-                    () -> choose(BitBrowserBitLogin.SIGN_IN_URL)));
+-        }
+-        if (BitBrowserAgents.isReady()) {
+-            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitagents), 0,
+-                    () -> choose(BitBrowserAgents.panelUrl())));
+-        }
+-        if (npub != null) {
+-            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_switch), 0,
+-                    () -> choose(BitBrowserBitLogin.SWITCH_URL)));
+-            items.add(new MenuItem(context.getString(R.string.bitbrowser_bitlogin_sign_out), 0,
+-                    () -> choose(BitBrowserBitLogin.SIGN_OUT_URL)));
+-        }
+-        updateMenuItems(items);
+-        mWidgetPlacement.height = items.size() * WidgetPlacement.dpDimension(context, R.dimen.menu_item_height)
+-                + mBorderWidth * 2;
+-        mWidgetPlacement.parentHandle = aWindow != null ? aWindow.getHandle() : -1;
+-        show(REQUEST_FOCUS);
+-    }
+-
+-    private void choose(@NonNull String url) {
+-        hide(KEEP_WIDGET);
+-        mOpener.open(url);
+-    }
+-}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+index b11dfa9..4ddffd5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/BitLoginOptionsView.java
+@@ -34,9 +34,9 @@ public class BitLoginOptionsView extends SettingsView {
+         mBinding = DataBindingUtil.inflate(inflater, R.layout.options_bitlogin, this, true);
+         mBinding.headerLayout.setBackClickListener(view -> onDismiss());
+         mBinding.signInButton.setOnClickListener(v -> open(BitBrowserBitLogin.SIGN_IN_URL));
+-        mBinding.accountButton.setOnClickListener(v -> open(BitBrowserBitLogin.ACCOUNT_URL));
+-        mBinding.switchButton.setOnClickListener(v -> open(BitBrowserBitLogin.SWITCH_URL));
+-        mBinding.signOutButton.setOnClickListener(v -> open(BitBrowserBitLogin.SIGN_OUT_URL));
++        mBinding.accountButton.setOnClickListener(v -> openAccount(""));
++        mBinding.switchButton.setOnClickListener(v -> openAccount(BitBrowserBitLogin.ACCOUNTS));
++        mBinding.signOutButton.setOnClickListener(v -> openAccount(BitBrowserBitLogin.SIGN_OUT));
+         // wolvic 0089: the Agents tab, shown only while BitPortal's Agents page has an address.
+         mBinding.agentsTabSwitch.setVisibility(BitBrowserAgents.isReady() ? VISIBLE : GONE);
+         mBinding.agentsTabSwitch.setValue(BitBrowserAgents.isTabOn(getContext()), false);
+@@ -82,6 +82,11 @@ public class BitLoginOptionsView extends SettingsView {
+         }
+     }
+ 
++    private void openAccount(String part) {
++        exitWholeSettings();
++        ((com.igalia.wolvic.VRBrowserActivity) getContext()).openAccount(part);
++    }
++
+     private void open(String url) {
+         mWidgetManager.openNewTabForeground(url);
+         exitWholeSettings();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+index 74aa3f1..d7b01ae 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+@@ -27,10 +27,9 @@ public final class BitBrowserBitLogin {
+     static final String PREF_NPUB = "bitbrowser_bitlogin_npub";
+     static final String PREF_NAME = "bitbrowser_bitlogin_name";
+     static final String PREF_PICTURE = "bitbrowser_bitlogin_picture";
+-    /** Switch account and Sign out: BitLogin's account page, where each is one press of the
+-     *  person's own (BitLogin, 2026-12-16: no page acts on arrival). */
+-    public static final String SWITCH_URL = ACCOUNT_URL;
+-    public static final String SIGN_OUT_URL = ACCOUNT_URL;
++    /** Parts of the account page. Each only shows its button or form: no page acts on arrival
++     *  (BitLogin, 2026-12-16). A part the page doesn't know shows the account. */
++    public static final String PROFILE = "#profile", ACCOUNTS = "#accounts", SIGN_OUT = "#sign-out";
+ 
+     /** Someone new is signed in: the browser confirms it (VRBrowserActivity). */
+     public interface Confirm {
+@@ -42,6 +41,13 @@ public final class BitBrowserBitLogin {
+     public static void setConfirm(@Nullable Confirm confirm) {
+         sConfirm = confirm;
+     }
++
++    private static @Nullable Runnable sLeft;
++
++    /** Told when somebody signs out or another account takes their place. A lock isn't told. */
++    public static void setLeft(@Nullable Runnable left) {
++        sLeft = left;
++    }
+     private static final String BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+ 
+     private BitBrowserBitLogin() {}
+@@ -90,6 +96,9 @@ public final class BitBrowserBitLogin {
+             return;
+         }
+         edit.apply();
++        if (before != null && !before.equals(npub) && sLeft != null) {
++            sLeft.run();
++        }
+         if (npub != null && sRoomClose != null) {
+             // wolvic 0077: signed in: the window to the room has done its job.
+             sRoomClose.run();
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+index f904a5e..ab3a79b 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+@@ -20,6 +20,7 @@ public class BitMenuStateTest {
+ 
+     @Test public void overAWorldMenuReturnsToTheLastPanelOnlyWhileItsPageIsOpen() {
+         for (MenuPanel panel : MenuPanel.values()) {
++            if (!panel.stands()) continue;
+             assertEquals(panel.page, BitMenuState.overWorld(panel, true, false));
+             assertEquals(Page.BROWSER, BitMenuState.overWorld(panel, false, false));
+             assertEquals(Page.BROWSER, BitMenuState.overWorld(panel, true, true));
+@@ -29,6 +30,20 @@ public class BitMenuStateTest {
+         assertEquals(Page.BROWSER, BitMenuState.overWorld(null, true, false));
+     }
+ 
++    @Test public void accountOpensOnlyFromItsRowsAndProfileStaysOurOwnPage() {
++        assertEquals(0, BitMenuState.start(Page.PROFILE));
++        assertNull(MenuPanel.of(Page.PROFILE));
++        assertNull(MenuPanel.at(Page.PROFILE, 0));
++        assertEquals(MenuPanel.ACCOUNT, MenuPanel.at(Page.PROFILE, MenuPanel.ACCOUNT.section));
++        assertNull(MenuPanel.forAddress(MenuPanel.ACCOUNT.address));
++        assertTrue(MenuPanel.ACCOUNT.stepsBack());
++        for (String part : new String[]{"", "#profile", "#accounts", "#sign-out"})
++            assertTrue(MenuPanel.ACCOUNT.accepts(MenuPanel.ACCOUNT.address + part));
++        assertFalse(MenuPanel.ACCOUNT.accepts("https://bitlogin.network/headset/"));
++        assertFalse(MenuPanel.ACCOUNT.accepts("https://bitlogin.network.example/connect/?in=menu"));
++        assertFalse(new BitMenuState(true, Page.PROFILE).section() == MenuPanel.ACCOUNT.section);
++    }
++
+     @Test public void walletWaitsForItsPaymentTest() {
+         assertFalse(MenuPanel.sWalletOpens);
+         assertNull(MenuPanel.at(Page.WALLET, 0));
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+index bbeaa68..246062b 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+@@ -144,7 +144,8 @@ public class KeptPanelsTest {
+         for (MenuPanel panel : MenuPanel.values()) {
+             if (panel == MenuPanel.WALLET) continue; // BitMenuStateTest.walletWaitsForItsPaymentTest
+             assertEquals(panel, MenuPanel.at(panel.page, panel.section));
+-            assertEquals(panel, MenuPanel.forAddress(panel.address));
++            // Account opens from its rows only: BitMenuStateTest.accountOpensOnlyFromItsRows…
++            assertEquals(panel.stands() ? panel : null, MenuPanel.forAddress(panel.address));
+         }
+         assertNull(MenuPanel.at(BitMenuState.Page.FILES, MenuLibrary.ALL));
+         assertNull(MenuPanel.forAddress("https://bitlogin.network/connect/#wallet"));
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+index 71ac9cd..97e3a22 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+@@ -61,6 +61,28 @@ public class BitBrowserBitLoginTest {
+         assertEquals("Signed in as " + BitBrowserBitLogin.shortNpub(NPUB), BitBrowserBitLogin.statusOf(NPUB, ""));
+     }
+ 
++    @Test
++    public void onlySomebodyWhoLeavesTakesTheirHiddenPagesAlong() {
++        android.content.Context context = androidx.test.core.app.ApplicationProvider.getApplicationContext();
++        String other = NPUB.substring(0, 62) + "p";
++        assertFalse(other.equals(NPUB));
++        int[] left = {0};
++        BitBrowserBitLogin.setLeft(() -> left[0]++);
++        try {
++            BitBrowserBitLogin.setSignedIn(context, null, null, null);
++            BitBrowserBitLogin.setSignedIn(context, NPUB, "Ada", "");
++            BitBrowserBitLogin.setSignedIn(context, NPUB, "Ada L", "");
++            assertEquals(0, left[0]);
++            BitBrowserBitLogin.setSignedIn(context, other, "Bob", "");
++            assertEquals(1, left[0]);
++            BitBrowserBitLogin.setSignedIn(context, null, null, null);
++            BitBrowserBitLogin.setSignedIn(context, null, null, null);
++            assertEquals(2, left[0]);
++        } finally {
++            BitBrowserBitLogin.setLeft(null);
++        }
++    }
++
+     @Test
+     public void signedInIsKeptAndForgotten() {
+         android.content.Context context = androidx.test.core.app.ApplicationProvider.getApplicationContext();
+-- 
+2.43.0
+
