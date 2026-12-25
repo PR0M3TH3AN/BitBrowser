@@ -1,0 +1,137 @@
+From d104fa7f1247645e1a118879134eeebf007f72f9 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:01:08 -0500
+Subject: [PATCH 193/194] BitBrowser: the picker's words for the newest picture
+ say what a press does
+
+"2 minutes ago" stands large and "Your newest picture" under it. With others
+ticked the button says how many go, "Use all 3": it finishes, it doesn't tick
+one more. The lists by kind are worked out once, not at each press.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/adapters/FileGallery.java       | 12 ++++----
+ .../wolvic/ui/adapters/FileUploadAdapter.java | 13 ++++-----
+ .../wolvic/ui/adapters/FileGalleryTest.java   | 28 ++++++++++++++++++-
+ 3 files changed, 39 insertions(+), 14 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+index 0a16877..957081d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+@@ -93,11 +93,11 @@ public final class FileGallery extends LinearLayout {
+         LinearLayout words = new LinearLayout(context);
+         words.setOrientation(VERTICAL);
+         words.setPadding(dp(this, 24), 0, 0, 0);
+-        TextView heading = text(context, 23, TEXT, true);
+-        heading.setText("Just now");
+-        words.addView(heading);
+-        freshAge = text(context, 17, SOFT, false);
++        freshAge = text(context, 23, TEXT, true);
+         words.addView(freshAge);
++        TextView newest = text(context, 17, SOFT, false);
++        newest.setText("Your newest picture");
++        words.addView(newest);
+         LinearLayout act = new LinearLayout(context);
+         act.setPadding(0, dp(this, 16), 0, 0);
+         useThis = button(act, "Use this", R.drawable.bb_check, () -> {
+@@ -203,9 +203,9 @@ public final class FileGallery extends LinearLayout {
+         }
+         freshTile.bind(fresh, files.selected(fresh), false, files.previews);
+         freshAge.setText(when(fresh.getDateMs(), System.currentTimeMillis()));
+-        // What is ticked already goes with it.
++        // What is ticked already goes with it, and this press is the last one: so it says how many go.
+         int others = files.selectedCount() - (files.selected(fresh) ? 1 : 0);
+-        useThis.setText(multiple && others > 0 ? "Use this too" : "Use this");
++        useThis.setText(multiple && others > 0 ? "Use all " + (others + 1) : "Use this");
+     }
+ 
+     /** "2 minutes ago" says more under a picture than its file's name. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+index 6d9a16d..e48a656 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+@@ -48,6 +48,8 @@ final class FileUploadAdapter extends BaseAdapter {
+     /** All that the page takes, and of those what the list shown has in its grid. */
+     private final List<FileUploadItem> all = new ArrayList<>();
+     private final List<FileUploadItem> files = new ArrayList<>();
++    /** Newest, and each kind that has something without being all of it. */
++    private final List<Kind> lists = new ArrayList<>();
+     private Kind kind = Kind.NEWEST;
+     private FileUploadItem fresh;
+     private final Set<FileUploadItem> selected = new LinkedHashSet<>();
+@@ -89,19 +91,16 @@ final class FileUploadAdapter extends BaseAdapter {
+             if (Kind.PICTURES.holds(item) && age >= 0 && age < FRESH_MS
+                     && (fresh == null || item.getDateMs() > fresh.getDateMs())) fresh = item;
+         }
+-        show(lists().contains(kind) ? kind : Kind.NEWEST);
+-    }
+-
+-    /** Newest, and each kind that has something without being all of it. */
+-    List<Kind> lists() {
+-        List<Kind> lists = new ArrayList<>();
++        lists.clear();
+         for (Kind one : Kind.values()) {
+             long held = all.stream().filter(one::holds).count();
+             if (one == Kind.NEWEST || (held > 0 && held < all.size())) lists.add(one);
+         }
+-        return lists;
++        show(lists.contains(kind) ? kind : Kind.NEWEST);
+     }
+ 
++    List<Kind> lists() { return lists; }
++
+     Kind shown() { return kind; }
+ 
+     void show(Kind wanted) {
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+index 631b84c..4fdb83a 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+@@ -264,7 +264,7 @@ public class FileGalleryTest {
+         gallery.useThis.performClick();
+         assertArrayEquals(new Uri[]{now.getUri()}, chosen);
+         select(0);
+-        assertEquals("Use this too", gallery.useThis.getText().toString());
++        assertEquals("Use all 2", gallery.useThis.getText().toString());
+         gallery.useThis.performClick();
+         assertArrayEquals(new Uri[]{old.getUri(), now.getUri()}, chosen);
+         gallery.setFiles(Arrays.asList(now, old), null, false);
+@@ -314,6 +314,32 @@ public class FileGalleryTest {
+         assertEquals(1, gallery.grid.getCount());
+     }
+ 
++    /** What a press waits for, with as many files as the picker ever lists. */
++    @Test public void aPressNeverWaitsForFiveThousandFiles() {
++        String[][] kinds = {{"jpg", "image/jpeg"}, {"mp4", "video/mp4"}, {"wav", "audio/wav"}, {"pdf", "application/pdf"}};
++        java.util.List<FileUploadItem> many = new java.util.ArrayList<>();
++        for (int i = 0; i < 5000; i++) many.add(item(i + "." + kinds[i % 4][0], kinds[i % 4][1], 60_000L * (i + 1)));
++        gallery.setFiles(many, null, true);
++        long worst = 0;
++        for (int round = 0; round < 6; round++) {
++            for (String name : new String[]{"Videos", "Pictures", "Newest"}) {
++                long since = System.nanoTime();
++                list(name).performClick();
++                layout();
++                long changed = System.nanoTime();
++                gallery.grid.performItemClick(gallery.grid.getChildAt(round % 2), round % 2, round % 2);
++                long ticked = System.nanoTime();
++                // The first rounds also load the classes.
++                if (round > 1) worst = Math.max(worst, Math.max(changed - since, ticked - changed));
++            }
++        }
++        long since = System.nanoTime();
++        gallery.setFiles(many, null, true);
++        System.out.println("5000 files: slowest press " + worst / 1000 + " us, list again " + (System.nanoTime() - since) / 1000 + " us");
++        assertEquals(4999, gallery.grid.getCount());
++        assertTrue("slowest press: " + worst / 1_000_000 + " ms", worst < 200_000_000L);
++    }
++
+     @Test public void agesReadAsPeopleSayThem() {
+         java.util.Calendar noon = java.util.Calendar.getInstance();
+         noon.set(2026, java.util.Calendar.DECEMBER, 25, 12, 0, 0);
+-- 
+2.43.0
+

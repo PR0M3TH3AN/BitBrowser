@@ -332,6 +332,11 @@ shows through. If the headset's own window ends a world, the sky or the room fol
 old stands first with "Use this". Beside it, lists by kind: only those the page takes, none empty, ticks kept. All of
 the headset's pictures, videos and sound that Android's media list has, up to 5,000.
 
+**Out of a world for the headset's files, and back** (wolvic 0194; 0193 is words): from a panel over a world the
+picker's "Other files…" asks first, leaves the world, and goes on over the same panel in the room with the same page
+and the same ticks. The panel's bar has "Back to <world>". Leave 0194 out of any build until a file chosen in the
+headset's window has been seen to arrive in the room.
+
 **A file from the headset's own window** (wolvic 0191) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
 picker that goes away unanswered tells the page that nothing was chosen.
