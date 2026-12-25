@@ -324,6 +324,14 @@ is on its way. See [docs/trusted-panel.md](../docs/trusted-panel.md).
 **A window that a panel opens** (wolvic 0189): it stands in front of the panel over a world, and the panel is back when
 it closes. Before, it was never shown.
 
+**Never black beside a world** (wolvic 0190): with one of our panels over a world, the soft copy behind its held picture
+goes over into one calm colour from the picture's edge, and that colour fills the rest of the view. Not where the room
+shows through. If the headset's own window ends a world, the sky or the room follows at once.
+
+**A file from the headset's own window** (wolvic 0191) reaches the page: the menu under the picker stays meanwhile. Over a
+world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
+picker that goes away unanswered tells the page that nothing was chosen.
+
 **Behind the headset's own picker** (wolvic 0188): the sky or the room goes on following the head while the app is
 paused, if the headset still asks for pictures then. Only a headset can tell. Not when the picker is opened from
 inside a world, which stands as it did.
