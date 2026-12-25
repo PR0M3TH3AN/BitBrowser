@@ -330,6 +330,12 @@ trusted panel follow [docs/design.md](../docs/design.md) (wolvic 0115). The
 Airlock says what goes with you as its box is ticked, panels in VR fit what they
 say, and the Agents bar says what Dictate will do.
 
+**PDFs open in a tab** (wolvic 0185): from Files, and where a link to one was pressed. The page is Mozilla's pdf.js with
+a bar of ours, in a frame without an origin: no network, no saved data, no other file. The app hands it the one PDF its
+tab's address names, in pieces, over a message port. Scripts inside PDFs don't run. A linked PDF is known by its address
+ending in ".pdf" and fetched without the site's cookies, as downloads are; over a world a link downloads as before.
+Test: `tests/pdf`, and `PdfReaderTest` in the app.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
