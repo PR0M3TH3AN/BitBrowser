@@ -1,0 +1,384 @@
+From c3976a3eb99d08151686d24789bb5d3ae0ada90d Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 15:43:33 -0500
+Subject: [PATCH 191/191] BitBrowser: a file chosen in the headset's own window
+ reaches the page
+
+From Agents in the menu it was lost: the menu closed as BitBrowser paused, and
+that cancelled the picker. The menu now stays while a window that the picker
+asked for is open, and Cancel there leads back to the picker.
+
+Over a world the picker opens no window of the headset's: that ends the world.
+The headset's question about pictures is no longer asked by itself but by a
+press in the room, under a line that says so.
+
+A picker that goes away for any other reason tells the page that nothing was
+chosen, so it is never left waiting.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 20 +++++-
+ .../igalia/wolvic/browser/PromptDelegate.java |  3 +-
+ .../wolvic/ui/adapters/FileGallery.java       | 33 +++++++++-
+ .../ui/widgets/prompts/FilePromptWidget.java  | 65 +++++++++++++------
+ .../wolvic/ui/adapters/FileGalleryTest.java   | 34 +++++++++-
+ 5 files changed, 124 insertions(+), 31 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index d135c09..57e57f0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -677,7 +677,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     protected void onPause() {
+-        if (mFlatMenu != null) mFlatMenu.close();
++        // BitBrowser: a window of the headset's that our file picker asked for stands in front. The menu
++        // the picker is over stays: closing it would cancel the picker, and the file would be lost.
++        final boolean picking = mSystemPickerDone != null || mFolderDone != null || mAskingForPictures;
++        if (mFlatMenu != null && !picking) mFlatMenu.close();
+         if (mVrMenu != null) mVrMenu.close();
+         setPhonePreview(false);
+         // BitBrowser (wolvic 0062): the open visit's numbers are written now; the app may be
+@@ -1011,13 +1014,23 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     // BitBrowser: the headset's own file picker (no storage permission needed). The chosen
+     // files are copied into the browser's cache, as plain files a page can be handed.
++    private static final int PICTURES_REQUEST = 7302;
++    private boolean mAskingForPictures;
++
++    /** BitBrowser: the headset's own question about its pictures and videos, for our file picker. */
++    public void askForPictures() {
++        mAskingForPictures = true;
++        requestPermissions(new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}, PICTURES_REQUEST);
++    }
++
+     private static final int SYSTEM_PICKER_REQUEST = 7303;
+     private @Nullable java.util.function.Consumer<android.net.Uri[]> mSystemPickerDone;
+ 
++    /** BitBrowser: {@code aDone} gets null if nothing was chosen, none if what was chosen couldn't be read. */
+     public void pickWithSystemPicker(@Nullable String[] aMimeTypes, boolean aMultiple,
+                                      @NonNull java.util.function.Consumer<android.net.Uri[]> aDone) {
+         if (mSystemPickerDone != null) {
+-            mSystemPickerDone.accept(new android.net.Uri[0]);
++            mSystemPickerDone.accept(null);
+         }
+         mSystemPickerDone = aDone;
+         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+@@ -1071,7 +1084,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+         com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "the headset's picker gave " + chosen.size());
+         if (chosen.isEmpty()) {
+-            done.accept(new android.net.Uri[0]);
++            done.accept(null);
+             return;
+         }
+         copyPicked(chosen, () -> false, copies -> {
+@@ -3172,6 +3185,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Deprecated
+     public void onRequestPermissionsResult(int requestCode, @NonNull  String[] permissions, @NonNull int[] grantResults) {
+         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
++        if (requestCode == PICTURES_REQUEST) mAskingForPictures = false;
+         com.igalia.wolvic.utils.BitBrowserCameraSpike.onPermissionResult(this, requestCode, permissions, grantResults);
+         com.igalia.wolvic.utils.BitBrowserQrScan.onPermissionResult(this, requestCode, permissions, grantResults);
+         if (requestCode == 7301) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index f97c760..3622b43 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -180,8 +180,7 @@ public class PromptDelegate implements
+             mWidgetManager.setImmersivePanelDismiss(() -> {
+                 mWidgetManager.setImmersivePanelDismiss(null);
+                 mWidgetManager.setImmersivePanel(0);
+-                picker.hide(UIWidget.REMOVE_WIDGET);
+-                result.complete(prompt.dismiss());
++                picker.hide(UIWidget.REMOVE_WIDGET);  // and the page is told that nothing was chosen
+             });
+             return result;
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+index 258ddc5..523047f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+@@ -41,10 +41,14 @@ public final class FileGallery extends LinearLayout {
+     private boolean multiple;
+     // BitBrowser: a whole folder is shown, and what there is to say about it or the last try.
+     private String folder, note;
++    // BitBrowser: over a world, where no window of the headset's own may open; and the line about pictures.
++    private boolean inWorld;
++    private final LinearLayout pictures;
++    final TextView picturesLine, picturesButton;
+ 
+     /** @param wholeFolder true to pick a folder, false to go back to all files */
+     public FileGallery(Context context, Runnable browse, Consumer<Boolean> wholeFolder, Runnable cancel,
+-                       Consumer<Uri[]> choose) {
++                       Consumer<Uri[]> choose, Runnable allowPictures) {
+         super(context);
+         setOrientation(VERTICAL);
+         setBackground(box(this, INK, 0xff6784a5, 22, 1));
+@@ -56,6 +60,11 @@ public final class FileGallery extends LinearLayout {
+         regular = button(bar, "Grid", R.drawable.bb_grid, () -> resize(false));
+         large = button(bar, "Large", R.drawable.bb_expand, () -> resize(true));
+         divider();
++        pictures = bar();
++        picturesLine = text(context, 17, TEXT, false);
++        pictures.addView(picturesLine, new LayoutParams(0, MATCH_PARENT, 1));
++        picturesButton = button(pictures, "Show them", R.drawable.bb_check, allowPictures);
++        pictures.setVisibility(GONE);
+         FrameLayout body = new FrameLayout(context);
+         addView(body, new LayoutParams(MATCH_PARENT, 0, 1));
+         grid = new GridView(context);
+@@ -158,7 +167,7 @@ public final class FileGallery extends LinearLayout {
+         multiple = allowMultiple;
+         folder = note = null;
+         files.replace(items, types);
+-        empty.setText("No matching files here. Try Headset files.");
++        empty.setText(inWorld ? "No matching files here." : "No matching files here. Try Headset files.");
+         update();
+     }
+ 
+@@ -175,6 +184,24 @@ public final class FileGallery extends LinearLayout {
+         update();
+     }
+ 
++    /** Over a world: only what this picker can show by itself. */
++    public void inWorld(boolean over) {
++        inWorld = over;
++        browseButton.setVisibility(over ? GONE : VISIBLE);
++        update();
++    }
++
++    /** The headset hasn't let the browser see its pictures. {@code refused}: it was asked just now. */
++    public void picturesOff(boolean refused) {
++        picturesLine.setText(inWorld ? "To see your headset\u2019s pictures here, open this once in your room first."
++                : refused ? "Your pictures stay hidden. To change that: the headset\u2019s settings, under apps."
++                : "Your headset\u2019s pictures can show here too. The headset asks you first.");
++        picturesButton.setVisibility(inWorld || refused ? GONE : VISIBLE);
++        pictures.setVisibility(VISIBLE);
++    }
++
++    public void picturesOn() { pictures.setVisibility(GONE); }
++
+     public void say(String words) {
+         note = words;
+         update();
+@@ -205,7 +232,7 @@ public final class FileGallery extends LinearLayout {
+     private void update() {
+         int count = files.selectedCount();
+         title.setText(folder != null ? folder : multiple ? "Choose files" : "Choose a file");
+-        folderButton.setVisibility(multiple ? VISIBLE : GONE);
++        folderButton.setVisibility(multiple && !inWorld ? VISIBLE : GONE);
+         folderButton.setText(folder != null ? "All files" : "Whole folder");
+         confirm.setText(multiple && count > 0 ? "Choose " + count : "Choose");
+         status.setText(note != null ? note : count > 0 ? count + " selected" :
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index e1a5a64..2307a5a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -39,10 +39,10 @@ public class FilePromptWidget extends PromptWidget {
+     private static final java.util.concurrent.ExecutorService catalog =
+             java.util.concurrent.Executors.newSingleThreadExecutor();
+     private DownloadsManager mDownloadsManager;
+-    // BitBrowser: asking for the headset's photos, once per picker.
++    // BitBrowser: the answer to VRBrowserActivity.askForPictures().
+     private static final int MEDIA_PERMISSION_REQUEST = 7302;
+     private static final int MEDIA_LIMIT = 200;
+-    private boolean mAskedForMedia;
++    private boolean inWorld;
+ 
+     public FilePromptWidget(Context aContext) {
+         super(aContext);
+@@ -63,7 +63,8 @@ public class FilePromptWidget extends PromptWidget {
+         mDownloadsManager = ((VRBrowserActivity) getContext()).getServicesProvider().getDownloadsManager();
+         mAudio = AudioEngine.fromContext(aContext);
+ 
+-        gallery = new FileGallery(aContext, this::browse, this::wholeFolder, this::onDismiss, this::take);
++        gallery = new FileGallery(aContext, this::browse, this::wholeFolder, this::onDismiss, this::take,
++                this::askForPictures);
+         mLayout = gallery;
+         addView(gallery, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+     }
+@@ -72,12 +73,13 @@ public class FilePromptWidget extends PromptWidget {
+     @Override public void setTitle(String title) {}
+ 
+     private void browse() {
+-        if (closed || picking) return;
++        if (closed || picking || inWorld) return;
+         picking = true;
+         if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
+         ((VRBrowserActivity) getContext()).pickWithSystemPicker(mMimeTypes, mMultiple, uris -> {
+             picking = false;
+-            if (uris.length == 0) onDismiss();
++            if (closed || uris == null) return;  // Nothing chosen there: back in this picker.
++            if (uris.length == 0) gallery.say("That couldn\u2019t be read");
+             else finish(uris);
+         });
+     }
+@@ -85,7 +87,7 @@ public class FilePromptWidget extends PromptWidget {
+     // BitBrowser: a page that takes several files can have a whole folder's, without their paths: the
+     // engine's own way for folders (webkitdirectory) isn't there yet.
+     private void wholeFolder(boolean pick) {
+-        if (closed || picking) return;
++        if (closed || picking || (pick && inWorld)) return;
+         if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
+         if (!pick) {
+             refresh();
+@@ -152,7 +154,9 @@ public class FilePromptWidget extends PromptWidget {
+     }
+ 
+     @Override protected void onDismiss() {
+-        if (!closed) super.onDismiss();
++        if (closed) return;
++        hide(REMOVE_WIDGET);  // and the page is told
++        if (mDelegate != null) mDelegate.onDismiss();
+     }
+ 
+     private String[] mMimeTypes;
+@@ -167,7 +171,14 @@ public class FilePromptWidget extends PromptWidget {
+         if (closed) return;
+         super.show(flags, addLast);
+         BoxNotes.opened(this, "Attachments", mWidgetManager);
+-        askForMediaOnce();
++        // A window of the headset's own ends the world it opens over, so from a world none is opened.
++        inWorld = mWidgetManager != null && mWidgetManager.isWebXRPresenting();
++        gallery.inWorld(inWorld);
++        if (mWidgetManager != null) {
++            mWidgetManager.addPermissionListener(mMediaListener);
++            if (inWorld) mWidgetManager.addWebXRListener(mWorldEnds);
++        }
++        if (!canReadMedia()) gallery.picturesOff(false);
+         refresh();
+     }
+ 
+@@ -223,7 +234,7 @@ public class FilePromptWidget extends PromptWidget {
+      * BitBrowser: Wolvic's picker listed only the browser's own downloads, so a headset's
+      * screenshots and recordings (Oculus/Screenshots, Oculus/VideoShots) could never be sent.
+      * It now lists the headset's photos and videos too, newest first, which needs the
+-     * headset's permission to read them: asked the first time the picker opens.
++     * headset's permission to read them: asked by a press in the picker, under a line that says so.
+      */
+     private boolean canReadMedia() {
+         return getContext().checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+@@ -235,23 +246,31 @@ public class FilePromptWidget extends PromptWidget {
+                 if (requestCode == MEDIA_PERMISSION_REQUEST) {
+                     com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "photos "
+                             + (canReadMedia() ? "allowed" : "not allowed"));
+-                    refresh();
++                    if (closed) return;
++                    if (canReadMedia()) {
++                        gallery.picturesOn();
++                        refresh();
++                    } else {
++                        gallery.picturesOff(true);
++                    }
+                 }
+             };
+ 
+-    private void askForMediaOnce() {
+-        if (mAskedForMedia || canReadMedia() || mWidgetManager == null) {
+-            return;
+-        }
+-        mAskedForMedia = true;
+-        com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "asking for the headset's photos"
+-                + (((android.app.Activity) getContext()).shouldShowRequestPermissionRationale(
+-                        android.Manifest.permission.READ_EXTERNAL_STORAGE) ? " (refused before)" : ""));
+-        mWidgetManager.addPermissionListener(mMediaListener);
+-        ((android.app.Activity) getContext()).requestPermissions(
+-                new String[]{android.Manifest.permission.READ_EXTERNAL_STORAGE}, MEDIA_PERMISSION_REQUEST);
++    private void askForPictures() {
++        if (closed || picking || inWorld || canReadMedia()) return;
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("picker", "asking for the headset's photos");
++        ((VRBrowserActivity) getContext()).askForPictures();
+     }
+ 
++    // The scene this picker is in goes with the world: unseen, it would leave the page waiting.
++    private final com.igalia.wolvic.ui.widgets.WidgetManagerDelegate.WebXRListener mWorldEnds =
++            new com.igalia.wolvic.ui.widgets.WidgetManagerDelegate.WebXRListener() {
++                @Override public void onEnterWebXR() {}
++                @Override public void onExitWebXR() { ui.post(FilePromptWidget.this::onDismiss); }
++                @Override public void onDismissWebXRInterstitial() {}
++                @Override public void onWebXRRenderStateChange(boolean aRendering) {}
++            };
++
+     // Where the headset keeps its screenshots and recordings, and the usual photo folders: looked
+     // at directly as well, in case the media library hasn't indexed a new one yet.
+     private static final String[] MEDIA_FOLDERS = {
+@@ -370,6 +389,7 @@ public class FilePromptWidget extends PromptWidget {
+ 
+     @Override
+     public void hide(int aHideFlags) {
++        final boolean unanswered = !closed;
+         closed = true;
+         generation++;
+         gallery.close();
+@@ -377,7 +397,10 @@ public class FilePromptWidget extends PromptWidget {
+         BoxNotes.closed(this, getContext(), mWidgetManager);
+         if (mWidgetManager != null) {
+             mWidgetManager.removePermissionListener(mMediaListener);
++            mWidgetManager.removeWebXRListener(mWorldEnds);
+         }
++        // However it went away: a page must never be left waiting for an answer.
++        if (unanswered && mPromptDelegate != null) mPromptDelegate.dismiss();
+     }
+ 
+     @Override
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+index 9e214cd..15ea86f 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+@@ -22,13 +22,13 @@ import static org.junit.Assert.*;
+ public class FileGalleryTest {
+     private FileGallery gallery;
+     private Uri[] chosen;
+-    private boolean cancelled, browsed;
++    private boolean cancelled, browsed, allowed;
+     private Boolean folder;
+     private FileUploadItem first, second;
+ 
+     @Before public void open() {
+         gallery = new FileGallery(RuntimeEnvironment.getApplication(), () -> browsed = true, pick -> folder = pick,
+-                () -> cancelled = true, files -> chosen = files);
++                () -> cancelled = true, files -> chosen = files, () -> allowed = true);
+         first = new FileUploadItem("first.txt", Uri.parse("file:///first.txt"), "text/plain", 128);
+         second = new FileUploadItem("second.txt", Uri.parse("file:///second.txt"), "text/plain", 256);
+     }
+@@ -209,4 +209,34 @@ public class FileGalleryTest {
+         Arrays.sort(names, FolderFiles::byName);
+         assertEquals("[, a, a b, a/z, B2, b02, b2, b10]", Arrays.toString(names));
+     }
++
++    @Test public void overAWorldNoWindowOfTheHeadsetsCanBeOpened() {
++        gallery.inWorld(true);
++        gallery.setFiles(Arrays.asList(first, second), null, true);
++        assertEquals(View.GONE, gallery.browseButton.getVisibility());
++        assertEquals(View.GONE, gallery.folderButton.getVisibility());
++        gallery.picturesOff(false);
++        assertEquals(View.GONE, gallery.picturesButton.getVisibility());
++        gallery.inWorld(false);
++        assertEquals(View.VISIBLE, gallery.browseButton.getVisibility());
++        assertEquals(View.VISIBLE, gallery.folderButton.getVisibility());
++    }
++
++    @Test public void picturesAreAskedForByAPressUnderALine() {
++        gallery.setFiles(Collections.emptyList(), null, false);
++        gallery.picturesOff(false);
++        layout();
++        View row = (View) gallery.picturesLine.getParent();
++        assertEquals(View.VISIBLE, row.getVisibility());
++        assertEquals(0, gallery.picturesLine.getLayout().getEllipsisCount(0));
++        assertFalse(allowed);
++        gallery.picturesButton.performClick();
++        assertTrue(allowed);
++        gallery.picturesOff(true);
++        layout();
++        assertEquals(View.GONE, gallery.picturesButton.getVisibility());
++        assertEquals(0, gallery.picturesLine.getLayout().getEllipsisCount(0));
++        gallery.picturesOn();
++        assertEquals(View.GONE, row.getVisibility());
++    }
+ }
+-- 
+2.43.0
+
