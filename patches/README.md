@@ -374,6 +374,12 @@ couldn't be read are left out. `OldDataTest` reads what earlier builds keep on t
 **Can shaders be made on the side?** (chromium 0060): the "BitBrowser gpu:" log line also says whether the GPU path offers
 `GL_KHR_parallel_shader_compile`. Only the log changes. Type-checked, not built yet.
 
+**Our own sites keep what somebody saved there** (chromium 0061): the engine no longer throws their saved data away by itself, when
+the headset runs short of space or a site wasn't opened for long. `navigator.storage.persist()` and `persisted()` answer yes on
+these sites' own pages with no question, and no on every other site, as before. The list is in `wolvic/bitbrowser/nswp_kept_sites.h`.
+"All User Data" and clearing one site clear them all the same. A private window keeps nothing. `sh tests/keep/test.sh <patched
+chromium/src>`. Type-checked, not built or tried on a headset yet.
+
 **The shared memory has a version and size that are compared** (chromium 0055, wolvic 0154, always together,
 [docs/release-safety.md](../docs/release-safety.md)): where the app and the engine lay it out differently, pages are told
 that there is no VR, nothing is read or written, and Last crash says why. Not tried on a headset.

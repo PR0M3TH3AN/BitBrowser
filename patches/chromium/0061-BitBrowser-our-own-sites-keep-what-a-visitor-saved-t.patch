@@ -1,0 +1,247 @@
+From dce53ad7f6a7304836b04e1291f34d272b912b0b Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 05:22:34 -0500
+Subject: [PATCH] BitBrowser: our own sites keep what a visitor saved there
+
+navigator.storage.persist() got a no for every site: the permission wasn't
+passed on to the app, and a yes would have been an answer to the page only,
+since the storage was never told. Our own sites now get a yes with no
+question, and the storage leaves them alone when it makes room or drops what
+wasn't used for long. Every other site is as before.
+
+What a visitor clears is cleared: these sites aren't "protected". A private
+window keeps nothing.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                     |  2 ++
+ wolvic/bitbrowser/nswp_kept_sites.h | 45 +++++++++++++++++++++++++++++
+ wolvic/wolvic_browser_context.cc    | 30 ++++++++++++++++++-
+ wolvic/wolvic_browser_context.h     |  1 +
+ wolvic/wolvic_permission_manager.cc | 30 +++++++++++++++++++
+ wolvic/wolvic_permission_manager.h  |  4 +++
+ 6 files changed, 111 insertions(+), 1 deletion(-)
+ create mode 100644 wolvic/bitbrowser/nswp_kept_sites.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 6cbc4a51d9..41ce0b0487 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -124,6 +124,7 @@ shared_library("libcontent_native") {
+     "bitbrowser/nswp_headset.h",
+     "bitbrowser/nswp_host.cc",
+     "bitbrowser/nswp_host.h",
++    "bitbrowser/nswp_kept_sites.h",
+     "bitbrowser/nswp_load_owner.h",
+     "bitbrowser/nswp_meter.cc",
+     "bitbrowser/nswp_meter.h",
+@@ -312,6 +313,7 @@ static_library("content_native_lib") {
+     "//net:net_resources",
+     "//services/network/public/cpp",
+     "//services/resource_coordinator/public/cpp/memory_instrumentation:browser",
++    "//storage/browser",
+     "//services/test/echo:lib",
+     "//services/test/echo/public/mojom",
+     "//third_party/blink/public:blink",
+diff --git a/wolvic/bitbrowser/nswp_kept_sites.h b/wolvic/bitbrowser/nswp_kept_sites.h
+new file mode 100644
+index 0000000000..c08bd31842
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_kept_sites.h
+@@ -0,0 +1,45 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0061): our own sites, whose saved data the browser never
++// throws away by itself when the headset runs short of space or a site wasn't
++// opened for long. navigator.storage.persist() answers them yes with no
++// question. What a visitor clears is cleared all the same. By exact https
++// origin, as url::Origin::Serialize() writes it.
++
++#ifndef WOLVIC_BITBROWSER_NSWP_KEPT_SITES_H_
++#define WOLVIC_BITBROWSER_NSWP_KEPT_SITES_H_
++
++#include <string_view>
++
++namespace bitbrowser {
++
++inline constexpr std::string_view kKeptSites[] = {
++    "https://bitblocks.network",        "https://bitlogin.network",
++    "https://forge.bitblocks.network",  "https://grove.bitblocks.network",
++    "https://login.bitportal.network",  "https://portal.bitblocks.network",
++    "https://www.combatrig.net",
++};
++
++inline constexpr bool IsKeptSite(std::string_view origin) {
++  for (std::string_view site : kKeptSites) {
++    if (origin == site) {
++      return true;
++    }
++  }
++  return false;
++}
++
++// The answer to a page's persist() and persisted(): yes for one of our sites'
++// own pages. Not in a private window, whose data goes with it, and not for a
++// frame inside another site's page, as Chrome has it.
++inline constexpr bool AnswersKept(std::string_view origin,
++                                  std::string_view top_origin,
++                                  bool private_window) {
++  return !private_window && origin == top_origin && IsKeptSite(origin);
++}
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_KEPT_SITES_H_
+diff --git a/wolvic/wolvic_browser_context.cc b/wolvic/wolvic_browser_context.cc
+index be9fe1f357..b9f016baed 100644
+--- a/wolvic/wolvic_browser_context.cc
++++ b/wolvic/wolvic_browser_context.cc
+@@ -65,10 +65,12 @@
+ #include "content/test/mock_background_sync_controller.h"
+ #include "content/test/mock_reduce_accept_language_controller_delegate.h"
+ #include "services/resource_coordinator/public/cpp/memory_instrumentation/memory_instrumentation.h"
++#include "storage/browser/quota/special_storage_policy.h"
+ #include "third_party/blink/public/common/origin_trials/trial_token_validator.h"
+ #include "third_party/blink/public/common/storage_key/storage_key.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "wolvic/bitbrowser/nswp_kept_sites.h"
+ #include "wolvic/browser/autocomplete/wolvic_image_decoder.h"
+ #include "wolvic/browser/autocomplete/wolvic_password_store_backend.h"
+ #include "wolvic/browser/downloads/wolvic_download_manager_delegate.h"
+@@ -127,6 +129,25 @@ void ClearInBothContexts(JNIEnv* env,
+   new DataClearer(client->off_the_record_browser_context(), types, both);
+ }
+ 
++// BitBrowser (chromium 0061): what our own sites saved is left alone when the
++// engine makes room or drops what wasn't used for long. Only that: it takes no
++// more space than any site's, and it isn't "protected", which would keep it
++// from the visitor's own clearing. No state, so any thread may ask.
++class KeptSitesPolicy : public storage::SpecialStoragePolicy {
++ public:
++  bool IsStorageProtected(const GURL& origin) override { return false; }
++  bool IsStorageUnlimited(const GURL& origin) override { return false; }
++  bool IsStoragePersistent(const GURL& origin) override {
++    return bitbrowser::IsKeptSite(url::Origin::Create(origin).Serialize());
++  }
++  bool HasIsolatedStorage(const GURL& origin) override { return false; }
++  bool IsStorageSessionOnly(const GURL& origin) override { return false; }
++  bool HasSessionOnlyOrigins() override { return false; }
++
++ private:
++  ~KeptSitesPolicy() override = default;
++};
++
+ std::string DescribeProcessMemory(
+     const memory_instrumentation::GlobalMemoryDump* dump) {
+   using memory_instrumentation::mojom::ProcessType;
+@@ -324,7 +345,14 @@ content::BrowserPluginGuestManager* WolvicBrowserContext::GetGuestManager() {
+ }
+ 
+ storage::SpecialStoragePolicy* WolvicBrowserContext::GetSpecialStoragePolicy() {
+-  return nullptr;
++  // A private window's data goes with it.
++  if (off_the_record_) {
++    return nullptr;
++  }
++  if (!storage_policy_) {
++    storage_policy_ = base::MakeRefCounted<KeptSitesPolicy>();
++  }
++  return storage_policy_.get();
+ }
+ 
+ content::PlatformNotificationService*
+diff --git a/wolvic/wolvic_browser_context.h b/wolvic/wolvic_browser_context.h
+index 2b29eb484f..657cd117fa 100644
+--- a/wolvic/wolvic_browser_context.h
++++ b/wolvic/wolvic_browser_context.h
+@@ -134,6 +134,7 @@ class WolvicBrowserContext : public content::BrowserContext,
+   std::unique_ptr<SimpleFactoryKey> key_;
+   std::unique_ptr<visitedlink::VisitedLinkWriter> visitedlink_writer_;
+   std::unique_ptr<autofill::AutocompleteHistoryManager> autocomplete_history_manager_;
++  scoped_refptr<storage::SpecialStoragePolicy> storage_policy_;
+   scoped_refptr<password_manager::PasswordStore> password_store_;
+   std::unique_ptr<password_manager::FieldInfoManager> field_info_manager_;
+   std::unique_ptr<metrics::ProfileMetricsService> profile_metrics_service_;
+diff --git a/wolvic/wolvic_permission_manager.cc b/wolvic/wolvic_permission_manager.cc
+index 6b4afa9709..0cc7670834 100644
+--- a/wolvic/wolvic_permission_manager.cc
++++ b/wolvic/wolvic_permission_manager.cc
+@@ -35,6 +35,7 @@
+ #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
++#include "wolvic/bitbrowser/nswp_kept_sites.h"
+ #include "wolvic/jni_headers/PermissionManagerBridge_jni.h"
+ 
+ namespace wolvic {
+@@ -384,6 +385,21 @@ void WolvicPermissionManager::RequestPermissionsFromCurrentDocument(
+     return;
+   }
+ 
++  // BitBrowser (chromium 0061): a site of ours asking to keep its saved data
++  // gets its yes with no question (WolvicBrowserContext's storage policy keeps
++  // it). Any other goes to the app, which says no, as before.
++  if (!types.empty() &&
++      std::all_of(types.begin(), types.end(), [](blink::PermissionType type) {
++        return type == blink::PermissionType::PERSISTENT_STORAGE;
++      }) &&
++      KeepsSavedData(request_description.requesting_origin,
++                     embedding_origin)) {
++    std::move(callback).Run(ToPermissionResults(
++        std::vector<blink::mojom::PermissionStatus>(
++            types.size(), blink::mojom::PermissionStatus::GRANTED)));
++    return;
++  }
++
+   LOG(WARNING) << "BitBrowser permission: asking the app for "
+                << request_description.requesting_origin.spec() << " ("
+                << request_description.permissions.size() << " kinds)";
+@@ -409,6 +425,12 @@ blink::mojom::PermissionStatus WolvicPermissionManager::GetPermissionStatus(
+     return blink::mojom::PermissionStatus::GRANTED;
+   }
+ 
++  if (blink::PermissionDescriptorToPermissionType(permission) ==
++          blink::PermissionType::PERSISTENT_STORAGE &&
++      KeepsSavedData(requesting_origin, embedding_origin)) {
++    return blink::mojom::PermissionStatus::GRANTED;
++  }
++
+   // We don't save any permissions statuses on Chromium side, so return 'ASK'
+   // here to make sure that any permissions are requested from Wolvic.
+   return blink::mojom::PermissionStatus::ASK;
+@@ -668,6 +690,14 @@ bool WolvicPermissionManager::InPlace(const GURL& url) {
+   return url.is_valid() && InPlace(url::Origin::Create(url));
+ }
+ 
++bool WolvicPermissionManager::KeepsSavedData(const GURL& requesting,
++                                             const GURL& top) const {
++  return requesting.is_valid() && top.is_valid() &&
++         bitbrowser::AnswersKept(url::Origin::Create(requesting).Serialize(),
++                                 url::Origin::Create(top).Serialize(),
++                                 off_the_record_);
++}
++
+ bool WolvicPermissionManager::StorageAccessAllowed(const GURL& embedded,
+                                                    const GURL& top) const {
+   if (!embedded.is_valid() || !top.is_valid()) {
+diff --git a/wolvic/wolvic_permission_manager.h b/wolvic/wolvic_permission_manager.h
+index 34ea4c7a90..fdd2ede789 100644
+--- a/wolvic/wolvic_permission_manager.h
++++ b/wolvic/wolvic_permission_manager.h
+@@ -165,6 +165,10 @@ class WolvicPermissionManager : public content::PermissionControllerDelegate {
+   // Origins that may use the microphone because it was carried to them.
+   base::flat_set<url::Origin> carried_microphone_;
+ 
++  // BitBrowser (chromium 0061): whether a page's request to keep its saved data
++  // is answered yes: our own sites' own pages (nswp_kept_sites.h).
++  bool KeepsSavedData(const GURL& requesting, const GURL& top) const;
++
+   // BitBrowser: a frame of one site (BitLogin's, say) the visitor let use its
+   // own storage inside a page of another (document.requestStorageAccess), as
+   // (frame's site, page's site). Asked once; carried through doors, so every
+-- 
+2.43.0
+
