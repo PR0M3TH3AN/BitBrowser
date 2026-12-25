@@ -9,6 +9,7 @@ using bitbrowser::IsKeptSite;
 static_assert(IsKeptSite("https://forge.bitblocks.network"));
 static_assert(IsKeptSite("https://portal.bitblocks.network"));
 static_assert(IsKeptSite("https://bitblocks.network"));
+static_assert(IsKeptSite("https://home.bitblocks.network"));
 static_assert(IsKeptSite("https://bitlogin.network"));
 // By exact origin: nothing that only looks like ours.
 static_assert(!IsKeptSite("http://forge.bitblocks.network"));
