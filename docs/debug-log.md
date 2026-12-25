@@ -1,8 +1,8 @@
 # The test build's log, over Wi-Fi
 
 **On its way out (2026-12-21).** Measurements, feedback and logs from headsets go through BitPulse from now on, so
-don't set a laptop's address in the row below. The row and its sender are taken out in the next build. The rest of
-this page says how the log works in builds that still have it.
+don't set a laptop's address in the row below. The row and its sender are to be taken out; the builds up to
+2026-12-24-inroom still have them, switched off. The rest of this page says how the log works in those.
 
 Added 2026-12-07 at the owner's word ("ok go ahead and add the wifi log
 feature. As much data as you need to figure out whats going on"), to find why
@@ -31,8 +31,8 @@ stops, what was kept is forgotten, and updates come from
 browser.bitblocks.network again (0040). A build made with `-PbitbrowserNoLog`
 or a release build has no row and no log. From 2026-12-21 every dev build that is
 published keeps the log compiled in and off: no `-PbitbrowserNoLog`, and no
-`-PbitbrowserLogTo`. The 2026-12-21-picker build was made without it, so it can't
-send one.
+`-PbitbrowserLogTo`. The 2026-12-21-picker build was made without the log, so it can't
+send one. Checked in 2026-12-24-inroom's own file on 24 December: it holds no computer's address.
 
 **How a world is drawn** (wolvic 0116): a `route` line as a world enters VR says
 whether WebXR Layers were hidden or shown when BitBrowser started. Hidden means
@@ -45,7 +45,8 @@ then set the row to the laptop's address.
 ## What it keeps
 
 **Debug (test) builds only.** `BitBrowserDebugLog.start()` and `record()` do
-nothing unless `BuildConfig.DEBUG`. Never give a debug build to anyone else.
+nothing unless `BuildConfig.DEBUG`, and nothing until an address is set in the row above. Never give anyone a
+build that was made with one filled in.
 
 - every frame's console messages (iframes too), with source and line;
 - the page's navigations: start, redirect, finish. Each has its address,
