@@ -1,0 +1,724 @@
+From f96ec5cdf6b4aaa9e72ca863c3750bde8999225a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 15:51:08 -0500
+Subject: [PATCH] BitBrowser: the picture just taken is one press away in the
+ file picker
+
+The picker opens on Newest. A picture less than ten minutes old stands first
+and larger, "Just now", with "Use this": one press after the paperclip. With
+others ticked it says "Use this too" and takes them along.
+
+Beside it are lists by kind: Pictures, Videos, Sound, Saved in BitBrowser. Only
+those the page takes, none that is empty or that repeats Newest. What is ticked
+stays ticked from one list to the next. All of the headset's pictures and videos
+are there, not the newest 200, and its sound.
+
+Under a picture stands how long ago it was, under a video its length, under
+anything else its name. One button for the size instead of two. A file deleted
+since the list was made is said to be unreadable instead of being handed over.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/downloads/SavedByPages.java |   2 +-
+ .../wolvic/ui/adapters/FileGallery.java       | 186 +++++++++++++++---
+ .../wolvic/ui/adapters/FileUploadAdapter.java | 103 ++++++++--
+ .../wolvic/ui/adapters/FileUploadItem.java    |  11 ++
+ .../ui/widgets/prompts/FilePromptWidget.java  |  24 ++-
+ .../wolvic/ui/adapters/FileGalleryTest.java   |  90 ++++++++-
+ 6 files changed, 365 insertions(+), 51 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/SavedByPages.java b/app/src/common/shared/com/igalia/wolvic/downloads/SavedByPages.java
+index 0127e16..83701f8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/SavedByPages.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/SavedByPages.java
+@@ -47,7 +47,7 @@ public final class SavedByPages {
+                         : ContentUris.withAppendedId(downloads, c.getLong(0));
+                 items.add(new FileUploadItem(name, uri,
+                         c.getString(2) == null ? "application/octet-stream" : c.getString(2), c.getLong(3))
+-                        .withDate(c.getLong(4) * 1000L));
++                        .withDate(c.getLong(4) * 1000L).savedHere());
+             }
+         }
+         return items;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+index 523047f..0a16877 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+@@ -23,6 +23,7 @@ import android.widget.TextView;
+ import com.igalia.wolvic.R;
+ 
+ import java.text.SimpleDateFormat;
++import java.util.Calendar;
+ import java.util.Date;
+ import java.util.List;
+ import java.util.Locale;
+@@ -37,7 +38,7 @@ public final class FileGallery extends LinearLayout {
+     private static final int TEXT = 0xfff7faff, SOFT=0xffb2c7df, ICE=0xff65e5ff, ON=0xff143c56;
+     private final FileUploadAdapter files = new FileUploadAdapter();
+     final GridView grid;
+-    final TextView title, confirm, large, regular, status, empty, browseButton, folderButton, cancelButton;
++    final TextView title, confirm, size, status, empty, browseButton, folderButton, cancelButton;
+     private boolean multiple;
+     // BitBrowser: a whole folder is shown, and what there is to say about it or the last try.
+     private String folder, note;
+@@ -45,6 +46,11 @@ public final class FileGallery extends LinearLayout {
+     private boolean inWorld;
+     private final LinearLayout pictures;
+     final TextView picturesLine, picturesButton;
++    // BitBrowser: the lists by kind, and the picture taken just now with a button that takes it at once.
++    final LinearLayout lists, justNow;
++    final TextView useThis;
++    private final Tile freshTile;
++    private final TextView freshAge;
+ 
+     /** @param wholeFolder true to pick a folder, false to go back to all files */
+     public FileGallery(Context context, Runnable browse, Consumer<Boolean> wholeFolder, Runnable cancel,
+@@ -57,16 +63,52 @@ public final class FileGallery extends LinearLayout {
+         title = text(context, 25, TEXT, true);
+         icon(title, R.drawable.bb_folder, ICE);
+         bar.addView(title, new LayoutParams(0, MATCH_PARENT, 1));
+-        regular = button(bar, "Grid", R.drawable.bb_grid, () -> resize(false));
+-        large = button(bar, "Large", R.drawable.bb_expand, () -> resize(true));
++        size = button(bar, "Larger", R.drawable.bb_expand, () -> resize(!files.large));
+         divider();
+         pictures = bar();
+         picturesLine = text(context, 17, TEXT, false);
+         pictures.addView(picturesLine, new LayoutParams(0, MATCH_PARENT, 1));
+         picturesButton = button(pictures, "Show them", R.drawable.bb_check, allowPictures);
+         pictures.setVisibility(GONE);
++        LinearLayout middle = new LinearLayout(context);
++        addView(middle, new LayoutParams(MATCH_PARENT, 0, 1));
++        lists = new LinearLayout(context);
++        lists.setOrientation(VERTICAL);
++        lists.setBackgroundColor(RAIL);
++        lists.setPadding(dp(this, 12), dp(this, 12), dp(this, 12), dp(this, 12));
++        for (FileUploadAdapter.Kind kind : FileUploadAdapter.Kind.values()) list(kind);
++        middle.addView(lists, new LayoutParams(dp(this, 256), MATCH_PARENT));
++        LinearLayout right = new LinearLayout(context);
++        right.setOrientation(VERTICAL);
++        middle.addView(right, new LayoutParams(0, MATCH_PARENT, 1));
++
++        justNow = new LinearLayout(context);
++        justNow.setGravity(Gravity.CENTER_VERTICAL);
++        justNow.setPadding(dp(this, 22), dp(this, 12), dp(this, 22), 0);
++        freshTile = new Tile(context);
++        freshTile.pictureOnly();
++        freshTile.setFocusable(true);
++        freshTile.setOnClickListener(v -> press(freshTile.item));
++        justNow.addView(freshTile, new LayoutParams(dp(this, 336), dp(this, 196)));
++        LinearLayout words = new LinearLayout(context);
++        words.setOrientation(VERTICAL);
++        words.setPadding(dp(this, 24), 0, 0, 0);
++        TextView heading = text(context, 23, TEXT, true);
++        heading.setText("Just now");
++        words.addView(heading);
++        freshAge = text(context, 17, SOFT, false);
++        words.addView(freshAge);
++        LinearLayout act = new LinearLayout(context);
++        act.setPadding(0, dp(this, 16), 0, 0);
++        useThis = button(act, "Use this", R.drawable.bb_check, () -> {
++            if (files.fresh() != null) choose.accept(files.with(files.fresh(), multiple));
++        });
++        bright(useThis);
++        words.addView(act);
++        justNow.addView(words, new LayoutParams(0, WRAP_CONTENT, 1));
++        right.addView(justNow, new LayoutParams(MATCH_PARENT, WRAP_CONTENT));
+         FrameLayout body = new FrameLayout(context);
+-        addView(body, new LayoutParams(MATCH_PARENT, 0, 1));
++        right.addView(body, new LayoutParams(MATCH_PARENT, 0, 1));
+         grid = new GridView(context);
+         grid.setPadding(dp(this, 22), dp(this, 10), dp(this, 22), dp(this, 10));
+         grid.setHorizontalSpacing(dp(this, 14));
+@@ -88,11 +130,8 @@ public final class FileGallery extends LinearLayout {
+         grid.setAdapter(files);
+         grid.setRecyclerListener(view -> ((Tile) view).unbind());
+         grid.setOnItemClickListener((parent, tile, position, id) -> {
+-            if (position >= 0 && position < files.getCount() && ((Tile) tile).item == files.getItem(position)) {
+-                files.toggle(files.getItem(position), multiple);
+-                note = null;
+-                mark();
+-            }
++            if (position >= 0 && position < files.getCount() && ((Tile) tile).item == files.getItem(position))
++                press(files.getItem(position));
+         });
+         body.addView(grid, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+         empty = text(context, 21, SOFT, false);
+@@ -116,6 +155,81 @@ public final class FileGallery extends LinearLayout {
+         update();
+     }
+ 
++    private void press(FileUploadItem item) {
++        if (item == null) return;
++        files.toggle(item, multiple);
++        note = null;
++        mark();
++    }
++
++    private void list(FileUploadAdapter.Kind kind) {
++        TextView row = text(getContext(), 18, TEXT, true);
++        row.setText(kind.label);
++        row.setPadding(dp(this, 14), 0, dp(this, 8), 0);
++        row.setFocusable(true);
++        row.setTag(kind);
++        row.setOnClickListener(v -> {
++            files.show(kind);
++            grid.setSelection(0);
++            note = null;
++            update();
++        });
++        LayoutParams params = new LayoutParams(MATCH_PARENT, dp(this, 50));
++        params.bottomMargin = dp(this, 6);
++        lists.addView(row, params);
++    }
++
++    private void showLists() {
++        java.util.List<FileUploadAdapter.Kind> held = files.lists();
++        lists.setVisibility(folder == null && held.size() > 1 ? VISIBLE : GONE);
++        for (int i = 0; i < lists.getChildCount(); i++) {
++            TextView row = (TextView) lists.getChildAt(i);
++            FileUploadAdapter.Kind kind = (FileUploadAdapter.Kind) row.getTag();
++            boolean on = kind == files.shown();
++            row.setVisibility(held.contains(kind) ? VISIBLE : GONE);
++            row.setSelected(on);
++            row.setTextColor(on ? ICE : TEXT);
++            icon(row, kind.icon, on ? ICE : SOFT);
++            row.setBackground(states(row, on ? ON : RAIL, on ? ICE : RAIL));
++        }
++    }
++
++    private void showJustNow() {
++        FileUploadItem fresh = files.fresh();
++        justNow.setVisibility(fresh == null ? GONE : VISIBLE);
++        if (fresh == null) {
++            freshTile.unbind();
++            return;
++        }
++        freshTile.bind(fresh, files.selected(fresh), false, files.previews);
++        freshAge.setText(when(fresh.getDateMs(), System.currentTimeMillis()));
++        // What is ticked already goes with it.
++        int others = files.selectedCount() - (files.selected(fresh) ? 1 : 0);
++        useThis.setText(multiple && others > 0 ? "Use this too" : "Use this");
++    }
++
++    /** "2 minutes ago" says more under a picture than its file's name. */
++    static String when(long date, long now) {
++        if (date <= 0) return "";
++        long minutes = (now - date) / 60_000;
++        if (now >= date && minutes < 1) return "Less than a minute ago";
++        if (now >= date && minutes < 60) return minutes == 1 ? "1 minute ago" : minutes + " minutes ago";
++        Calendar then = Calendar.getInstance(), today = Calendar.getInstance();
++        then.setTimeInMillis(date);
++        today.setTimeInMillis(now);
++        String clock = new SimpleDateFormat("HH:mm", Locale.US).format(new Date(date));
++        if (sameDay(then, today)) return "Today, " + clock;
++        today.add(Calendar.DAY_OF_YEAR, -1);
++        if (sameDay(then, today)) return "Yesterday, " + clock;
++        today.setTimeInMillis(now);
++        return new SimpleDateFormat(then.get(Calendar.YEAR) == today.get(Calendar.YEAR) ? "MMM d, HH:mm" : "MMM d, yyyy",
++                Locale.US).format(new Date(date));
++    }
++
++    private static boolean sameDay(Calendar a, Calendar b) {
++        return a.get(Calendar.YEAR) == b.get(Calendar.YEAR) && a.get(Calendar.DAY_OF_YEAR) == b.get(Calendar.DAY_OF_YEAR);
++    }
++
+     private LinearLayout bar() {
+         LinearLayout row = new LinearLayout(getContext());
+         row.setGravity(Gravity.CENTER_VERTICAL);
+@@ -151,14 +265,8 @@ public final class FileGallery extends LinearLayout {
+         int first = grid.getFirstVisiblePosition();
+         files.large = big;
+         grid.setNumColumns(big ? 2 : 3);
+-        regular.setSelected(!big);
+-        large.setSelected(big);
+-        for (TextView control : new TextView[]{regular, large}) {
+-            int tint = control.isSelected() ? ICE : SOFT;
+-            control.setTextColor(tint);
+-            control.setBackground(states(control, control.isSelected() ? ON : CARD, control.isSelected() ? ICE : LINE));
+-            icon(control, control == regular ? R.drawable.bb_grid : R.drawable.bb_expand, tint);
+-        }
++        size.setText(big ? "Smaller" : "Larger");
++        icon(size, big ? R.drawable.bb_grid : R.drawable.bb_expand, TEXT);
+         files.notifyDataSetChanged();
+         if (first >= 0 && first < files.getCount()) grid.setSelection(first);
+     }
+@@ -166,8 +274,8 @@ public final class FileGallery extends LinearLayout {
+     public void setFiles(List<FileUploadItem> items, String[] types, boolean allowMultiple) {
+         multiple = allowMultiple;
+         folder = note = null;
+-        files.replace(items, types);
+-        empty.setText(inWorld ? "No matching files here." : "No matching files here. Try Headset files.");
++        files.replace(items, types, System.currentTimeMillis());
++        empty.setText(files.fresh() != null ? "" : inWorld ? "No matching files here." : "No matching files here. Try Headset files.");
+         update();
+     }
+ 
+@@ -176,8 +284,8 @@ public final class FileGallery extends LinearLayout {
+         folder = found.name.isEmpty() ? "Folder" : found.name;
+         note = found.more ? "Only the first " + found.files.size() + " files of this folder" : null;
+         // Not one that was ticked in the list before.
+-        files.replace(java.util.Collections.emptyList(), null);
+-        files.replace(found.files, types);
++        files.replace(java.util.Collections.emptyList(), null, 0);
++        files.replace(found.files, types, 0);
+         files.selectAll();
+         grid.setSelection(0);
+         empty.setText("No matching files in this folder.");
+@@ -231,27 +339,34 @@ public final class FileGallery extends LinearLayout {
+ 
+     private void update() {
+         int count = files.selectedCount();
++        showLists();
++        showJustNow();
+         title.setText(folder != null ? folder : multiple ? "Choose files" : "Choose a file");
+         folderButton.setVisibility(multiple && !inWorld ? VISIBLE : GONE);
+         folderButton.setText(folder != null ? "All files" : "Whole folder");
+         confirm.setText(multiple && count > 0 ? "Choose " + count : "Choose");
+         status.setText(note != null ? note : count > 0 ? count + " selected" :
+-                files.getCount() == 0 ? "" : files.getCount() == 1 ? "1 file" : files.getCount() + " files");
+-        int tint = count > 0 ? RAIL : SOFT;
++                files.total() == 0 ? "" : files.total() == 1 ? "1 file" : files.total() + " files");
+         confirm.setEnabled(count > 0);
+         confirm.setAlpha(count > 0 ? 1f : 0.55f);
+-        confirm.setTextColor(tint);
+-        icon(confirm, R.drawable.bb_check, tint);
++        bright(confirm);
++    }
++
++    private void bright(TextView button) {
++        int tint = button.isEnabled() ? RAIL : SOFT;
++        button.setTextColor(tint);
++        icon(button, R.drawable.bb_check, tint);
+         StateListDrawable primary = new StateListDrawable();
+         primary.addState(new int[]{-android.R.attr.state_enabled}, box(this, CARD, LINE, 13, 1));
+         for (int state : new int[]{android.R.attr.state_pressed, android.R.attr.state_hovered, android.R.attr.state_focused})
+             primary.addState(new int[]{state}, box(this, TEXT, ICE, 13, 2));
+         primary.addState(new int[]{}, box(this, ICE, TEXT, 13, 1));
+-        confirm.setBackground(primary);
++        button.setBackground(primary);
+     }
+ 
+     public void close() {
+         for (int i = 0; i < grid.getChildCount(); i++) ((Tile) grid.getChildAt(i)).unbind();
++        freshTile.unbind();
+         files.close();
+         grid.setAdapter(null);
+     }
+@@ -294,14 +409,20 @@ public final class FileGallery extends LinearLayout {
+             addView(detail, new LayoutParams(MATCH_PARENT, dp(this, 24)));
+         }
+ 
++        /** The one taken just now: larger, its words are beside it. */
++        void pictureOnly() {
++            frame.setLayoutParams(new LayoutParams(MATCH_PARENT, 0, 1));
++            name.setVisibility(GONE);
++            detail.setVisibility(GONE);
++        }
++
+         void bind(FileUploadItem entry, boolean chosen, boolean large, GalleryPreviews previews) {
+             if (loader != previews) unbind();
+             if (item != entry || large != big) {
+                 item = entry;
+                 loader = previews;
+                 big = large;
+-                frame.getLayoutParams().height = dp(this, big ? 268 : 175);
+-                name.setText(item.getFilename());
++                if (name.getVisibility() != GONE) frame.getLayoutParams().height = dp(this, big ? 268 : 175);
+                 describe();
+                 image.setScaleType(ImageView.ScaleType.CENTER);
+                 previews.load(image, item, big);
+@@ -312,9 +433,12 @@ public final class FileGallery extends LinearLayout {
+ 
+         void describe() {
+             if (item == null) return;
+-            String date = item.getDateMs() <= 0 ? "" :
+-                    new SimpleDateFormat("MMM d, HH:mm:ss", Locale.getDefault()).format(new Date(item.getDateMs())) + "   ·   ";
+-            detail.setText(date + item.getSizeString(getContext()));
++            // A picture shows what it is; a video says how long, anything else its name.
++            String type = item.getMimeType(), age = when(item.getDateMs(), System.currentTimeMillis());
++            boolean picture = type.startsWith("image/") && !age.isEmpty(), video = type.startsWith("video/");
++            String length = item.getDurationMs() > 0 ? FileUploadItem.lengthString(item.getDurationMs()) : "";
++            name.setText(picture ? age : video ? length.isEmpty() ? "Video" : "Video   ·   " + length : item.getFilename());
++            detail.setText(picture ? "" : video || length.isEmpty() ? age : age.isEmpty() ? length : length + "   ·   " + age);
+         }
+ 
+         void mark(boolean chosen) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+index 8d8e0a3..6d9a16d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+@@ -6,17 +6,52 @@ import android.view.View;
+ import android.view.ViewGroup;
+ import android.widget.BaseAdapter;
+ 
++import com.igalia.wolvic.R;
++
+ import java.util.ArrayList;
++import java.util.HashMap;
+ import java.util.LinkedHashSet;
+ import java.util.List;
+ import java.util.Locale;
++import java.util.Map;
+ import java.util.Set;
+ 
+-/** Selection is independent of column count, scroll position and recycled views. */
++/** Selection is independent of column count, scroll position, the list shown and recycled views. */
+ final class FileUploadAdapter extends BaseAdapter {
++    /** The lists beside the files. Each holds only what the page takes. */
++    enum Kind {
++        NEWEST("Newest", R.drawable.bb_history),
++        PICTURES("Pictures", R.drawable.bb_image),
++        VIDEOS("Videos", R.drawable.bb_film),
++        SOUND("Sound", R.drawable.bb_sound),
++        SAVED("Saved in BitBrowser", R.drawable.bb_download);
++
++        final String label;
++        final int icon;
++
++        Kind(String label, int icon) {
++            this.label = label;
++            this.icon = icon;
++        }
++
++        boolean holds(FileUploadItem item) {
++            String type = item.getMimeType().toLowerCase(Locale.ROOT);
++            return this == NEWEST || (this == PICTURES && type.startsWith("image/"))
++                    || (this == VIDEOS && type.startsWith("video/")) || (this == SOUND && type.startsWith("audio/"))
++                    || (this == SAVED && item.isSavedHere());
++        }
++    }
++
++    /** How long a picture counts as the one just taken. */
++    static final long FRESH_MS = 10 * 60_000L;
++
++    /** All that the page takes, and of those what the list shown has in its grid. */
++    private final List<FileUploadItem> all = new ArrayList<>();
+     private final List<FileUploadItem> files = new ArrayList<>();
++    private Kind kind = Kind.NEWEST;
++    private FileUploadItem fresh;
+     private final Set<FileUploadItem> selected = new LinkedHashSet<>();
+-    private final GalleryPreviews previews = new GalleryPreviews();
++    final GalleryPreviews previews = new GalleryPreviews();
+     boolean large;
+ 
+     static boolean accepts(String name, String mime, String[] filters) {
+@@ -34,27 +69,71 @@ final class FileUploadAdapter extends BaseAdapter {
+         return false;
+     }
+ 
+-    void replace(List<FileUploadItem> entries, String[] filters) {
+-        files.clear();
+-        Set<Uri> seen = new LinkedHashSet<>();
++    /** @param now to put a picture taken just now first, or 0 for a plain list */
++    void replace(List<FileUploadItem> entries, String[] filters, long now) {
++        all.clear();
++        Map<Uri, FileUploadItem> seen = new HashMap<>();
+         for (FileUploadItem item : entries) {
+-            if (item.getUri() != null && accepts(item.getFilename(), item.getMimeType(), filters)
+-                    && seen.add(item.getUri())) files.add(item);
++            if (item.getUri() == null || !accepts(item.getFilename(), item.getMimeType(), filters)) continue;
++            FileUploadItem twin = seen.putIfAbsent(item.getUri(), item);
++            if (twin == null) all.add(item);
++            else if (item.isSavedHere()) twin.savedHere();
++        }
++        selected.removeIf(old -> {
++            FileUploadItem current = seen.get(old.getUri());
++            return current == null || !old.equals(current) || old.getDateMs() != current.getDateMs();
++        });
++        fresh = null;
++        for (FileUploadItem item : all) {
++            long age = now - item.getDateMs();
++            if (Kind.PICTURES.holds(item) && age >= 0 && age < FRESH_MS
++                    && (fresh == null || item.getDateMs() > fresh.getDateMs())) fresh = item;
+         }
+-        selected.removeIf(old -> files.stream().noneMatch(f ->
+-                old.equals(f) && old.getDateMs() == f.getDateMs()));
++        show(lists().contains(kind) ? kind : Kind.NEWEST);
++    }
++
++    /** Newest, and each kind that has something without being all of it. */
++    List<Kind> lists() {
++        List<Kind> lists = new ArrayList<>();
++        for (Kind one : Kind.values()) {
++            long held = all.stream().filter(one::holds).count();
++            if (one == Kind.NEWEST || (held > 0 && held < all.size())) lists.add(one);
++        }
++        return lists;
++    }
++
++    Kind shown() { return kind; }
++
++    void show(Kind wanted) {
++        kind = wanted;
++        files.clear();
++        for (FileUploadItem item : all) if (kind.holds(item) && item != fresh()) files.add(item);
+         notifyDataSetChanged();
+     }
+ 
++    /** The picture taken just now, while it stands above the grid, or null. */
++    FileUploadItem fresh() { return kind == Kind.NEWEST ? fresh : null; }
++
++    /** How many files the list shown has, the one above the grid too. */
++    int total() { return files.size() + (fresh() == null ? 0 : 1); }
++
++    /** Takes {@code item} along with those ticked, or alone where the page takes one. */
++    Uri[] with(FileUploadItem item, boolean multiple) {
++        Set<FileUploadItem> taken = new LinkedHashSet<>();
++        if (multiple) taken.addAll(selected);
++        taken.add(item);
++        return taken.stream().map(FileUploadItem::getUri).toArray(Uri[]::new);
++    }
++
+     void toggle(FileUploadItem item, boolean multiple) {
+-        if (!files.contains(item)) return;
++        if (!all.contains(item)) return;
+         if (!selected.remove(item)) {
+             if (!multiple) selected.clear();
+             selected.add(item);
+         }
+     }
+ 
+-    void selectAll() { selected.addAll(files); }
++    void selectAll() { selected.addAll(all); }
+ 
+     void drop(Set<Uri> gone) { selected.removeIf(item -> gone.contains(item.getUri())); }
+ 
+@@ -80,6 +159,8 @@ final class FileUploadAdapter extends BaseAdapter {
+     void close() {
+         previews.close();
+         selected.clear();
++        fresh = null;
++        all.clear();
+         files.clear();
+         notifyDataSetInvalidated();
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadItem.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadItem.java
+index d89510d..e95516a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadItem.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadItem.java
+@@ -20,6 +20,8 @@ public class FileUploadItem {
+     // (ms, 0 unknown), shown beside its size so a clip can be told from another.
+     private long mDateMs;
+     private long mDurationMs;
++    // BitBrowser: downloaded or saved with this browser, whatever kind of file it is.
++    private boolean mSaved;
+ 
+     public FileUploadItem(@NonNull String filename, @NonNull Uri uri, @NonNull String mimeType, long sizeBytes) {
+         mFilename = filename;
+@@ -74,6 +76,15 @@ public class FileUploadItem {
+         return this;
+     }
+ 
++    public FileUploadItem savedHere() {
++        mSaved = true;
++        return this;
++    }
++
++    public boolean isSavedHere() {
++        return mSaved;
++    }
++
+     public long getDateMs() {
+         return mDateMs;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index 2307a5a..13088ac 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -41,7 +41,8 @@ public class FilePromptWidget extends PromptWidget {
+     private DownloadsManager mDownloadsManager;
+     // BitBrowser: the answer to VRBrowserActivity.askForPictures().
+     private static final int MEDIA_PERMISSION_REQUEST = 7302;
+-    private static final int MEDIA_LIMIT = 200;
++    // All of them, in practice. Only the first are looked at one by one before the list is shown.
++    private static final int MEDIA_LIMIT = 5000, LOOKED_AT = 200;
+     private boolean inWorld;
+ 
+     public FilePromptWidget(Context aContext) {
+@@ -124,6 +125,14 @@ public class FilePromptWidget extends PromptWidget {
+     // A folder's files belong to another app: copied first, as the headset's picker's are.
+     private void take(Uri[] uris) {
+         if (closed || picking) return;
++        // One of the headset's own can have been deleted since the list was made.
++        java.util.Set<Uri> missing = new java.util.LinkedHashSet<>();
++        for (Uri uri : uris)
++            if ("file".equals(uri.getScheme()) && uri.getPath() != null && !new File(uri.getPath()).canRead()) missing.add(uri);
++        if (!missing.isEmpty()) {
++            gallery.unreadable(missing);
++            return;
++        }
+         boolean copy = false;
+         for (Uri uri : uris) copy |= android.content.ContentResolver.SCHEME_CONTENT.equals(uri.getScheme());
+         if (!copy) {
+@@ -215,7 +224,7 @@ public class FilePromptWidget extends PromptWidget {
+                 if (!closed && revision == generation) gallery.setFiles(items, mMimeTypes, mMultiple);
+             });
+             // Last, and one by one: a video that Android has no length for has to be opened for it.
+-            for (FileUploadItem item : items) {
++            for (FileUploadItem item : items.subList(0, Math.min(items.size(), LOOKED_AT))) {
+                 if (revision != generation) return;
+                 if (item.getDurationMs() > 0 || !item.getMimeType().startsWith("video/")
+                         || !"file".equals(item.getUri().getScheme())) continue;
+@@ -233,7 +242,7 @@ public class FilePromptWidget extends PromptWidget {
+     /**
+      * BitBrowser: Wolvic's picker listed only the browser's own downloads, so a headset's
+      * screenshots and recordings (Oculus/Screenshots, Oculus/VideoShots) could never be sent.
+-     * It now lists the headset's photos and videos too, newest first, which needs the
++     * It now lists the headset's photos, videos and sound too, newest first, which needs the
+      * headset's permission to read them: asked by a press in the picker, under a line that says so.
+      */
+     private boolean canReadMedia() {
+@@ -309,7 +318,7 @@ public class FilePromptWidget extends PromptWidget {
+     }
+ 
+     // A video's length, read from the file once and kept (by path, size and time).
+-    private static final android.util.LruCache<String, Long> sLengths = new android.util.LruCache<>(MEDIA_LIMIT);
++    private static final android.util.LruCache<String, Long> sLengths = new android.util.LruCache<>(LOOKED_AT);
+ 
+     private static long videoLength(@NonNull File f) {
+         String key = f.getAbsolutePath() + "|" + f.length() + "|" + f.lastModified();
+@@ -361,6 +370,7 @@ public class FilePromptWidget extends PromptWidget {
+         };
+         String where = android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE + " IN ("
+                 + android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE + ","
++                + android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO + ","
+                 + android.provider.MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO + ")";
+         try (android.database.Cursor c = getContext().getContentResolver().query(files, columns, where, null,
+                 android.provider.MediaStore.MediaColumns.DATE_MODIFIED + " DESC")) {
+@@ -369,14 +379,14 @@ public class FilePromptWidget extends PromptWidget {
+             }
+             while (c.moveToNext() && items.size() < MEDIA_LIMIT) {
+                 String path = c.getString(0);
+-                if (path == null || !new File(path).canRead()) {
++                if (path == null || (items.size() < LOOKED_AT && !new File(path).canRead())) {
+                     continue;
+                 }
+                 String name = c.getString(1) != null ? c.getString(1) : new File(path).getName();
+                 String mime = c.getString(2) != null ? c.getString(2) : "application/octet-stream";
+                 FileUploadItem item = new FileUploadItem(name, Uri.fromFile(new File(path)), mime, c.getLong(3))
+                         .withDate(c.getLong(4) * 1000L);
+-                if (mime.startsWith("video/") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++                if ((mime.startsWith("video/") || mime.startsWith("audio/")) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                     item.withDuration(c.getLong(5));
+                 }
+                 items.add(item);
+@@ -419,7 +429,7 @@ public class FilePromptWidget extends PromptWidget {
+                         download.getFilename(),
+                         download.getOutputFileUri(),
+                         download.getMediaType() == null ? "application/octet-stream" : download.getMediaType(),
+-                        download.getSizeBytes()).withDate(download.getLastModified())).
++                        download.getSizeBytes()).withDate(download.getLastModified()).savedHere()).
+                 collect(Collectors.toList());
+     }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+index 15ea86f..631b84c 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+@@ -52,7 +52,9 @@ public class FileGalleryTest {
+         assertNull(chosen);
+         assertEquals(3, gallery.grid.getNumColumns());
+         assertTrue(gallery.grid.getChildAt(0).getWidth() >= 315);
+-        gallery.large.performClick();
++        assertEquals("Larger", gallery.size.getText().toString());
++        gallery.size.performClick();
++        assertEquals("Smaller", gallery.size.getText().toString());
+         select(0);
+         assertEquals(2, gallery.grid.getNumColumns());
+         assertTrue(gallery.grid.getChildAt(0).getWidth() >= 480);
+@@ -239,4 +241,90 @@ public class FileGalleryTest {
+         gallery.picturesOn();
+         assertEquals(View.GONE, row.getVisibility());
+     }
++
++    private static FileUploadItem item(String name, String type, long ageMs) {
++        return new FileUploadItem(name, Uri.parse("file:///" + name), type, 9)
++                .withDate(System.currentTimeMillis() - ageMs);
++    }
++
++    private View list(String label) {
++        for (int i = 0; i < gallery.lists.getChildCount(); i++) {
++            android.widget.TextView row = (android.widget.TextView) gallery.lists.getChildAt(i);
++            if (label.contentEquals(row.getText())) return row;
++        }
++        throw new AssertionError(label);
++    }
++
++    @Test public void aPictureTakenJustNowIsOnePressAway() {
++        FileUploadItem now = item("now.jpg", "image/jpeg", 120_000), old = item("old.jpg", "image/jpeg", 3_600_000);
++        gallery.setFiles(Arrays.asList(now, old), null, true);
++        assertEquals(View.VISIBLE, gallery.justNow.getVisibility());
++        assertEquals("not twice", 1, gallery.grid.getCount());
++        assertEquals("2 files", gallery.status.getText().toString());
++        gallery.useThis.performClick();
++        assertArrayEquals(new Uri[]{now.getUri()}, chosen);
++        select(0);
++        assertEquals("Use this too", gallery.useThis.getText().toString());
++        gallery.useThis.performClick();
++        assertArrayEquals(new Uri[]{old.getUri(), now.getUri()}, chosen);
++        gallery.setFiles(Arrays.asList(now, old), null, false);
++        select(0);
++        assertEquals("Use this", gallery.useThis.getText().toString());
++        gallery.useThis.performClick();
++        assertArrayEquals("a page that takes one gets one", new Uri[]{now.getUri()}, chosen);
++    }
++
++    @Test public void onlyAFreshPictureThePageTakesStandsFirst() {
++        FileUploadItem film = item("film.mp4", "video/mp4", 1000), old = item("old.jpg", "image/jpeg", 600_001);
++        gallery.setFiles(Arrays.asList(film, old), null, true);
++        assertEquals(View.GONE, gallery.justNow.getVisibility());
++        FileUploadItem now = item("now.jpg", "image/jpeg", 1000);
++        gallery.setFiles(Arrays.asList(now, film), new String[]{"video/*"}, true);
++        assertEquals(View.GONE, gallery.justNow.getVisibility());
++        gallery.setFiles(Collections.singletonList(item("ahead.jpg", "image/jpeg", -3_600_000)), null, true);
++        assertEquals("a clock that was wrong", View.GONE, gallery.justNow.getVisibility());
++    }
++
++    @Test public void listsByKindKeepWhatIsTicked() {
++        FileUploadItem picture = item("a.jpg", "image/jpeg", 7_200_000), film = item("b.mp4", "video/mp4", 7_300_000),
++                saved = item("c.pdf", "application/pdf", 7_400_000).savedHere();
++        gallery.setFiles(Arrays.asList(picture, film, saved), null, true);
++        assertEquals(View.VISIBLE, gallery.lists.getVisibility());
++        assertEquals("no empty list", View.GONE, list("Sound").getVisibility());
++        select(0);
++        list("Videos").performClick();
++        assertEquals(1, gallery.grid.getCount());
++        select(0);
++        list("Saved in BitBrowser").performClick();
++        assertSame(saved, gallery.grid.getItemAtPosition(0));
++        assertEquals("Choose 2", gallery.confirm.getText().toString());
++        gallery.confirm.performClick();
++        assertArrayEquals(new Uri[]{picture.getUri(), film.getUri()}, chosen);
++        // A list that would only repeat Newest isn't there.
++        gallery.setFiles(Arrays.asList(picture, film, saved), new String[]{"image/*"}, true);
++        assertEquals(View.GONE, gallery.lists.getVisibility());
++        assertEquals(1, gallery.grid.getCount());
++    }
++
++    @Test public void oneFileInTwoListsIsShownOnceAndCountsAsSaved() {
++        FileUploadItem media = item("a.jpg", "image/jpeg", 7_200_000), other = item("b.jpg", "image/jpeg", 7_200_000);
++        gallery.setFiles(Arrays.asList(media, other, item("a.jpg", "image/jpeg", 7_200_000).savedHere()), null, true);
++        assertEquals(2, gallery.grid.getCount());
++        list("Saved in BitBrowser").performClick();
++        assertEquals(1, gallery.grid.getCount());
++    }
++
++    @Test public void agesReadAsPeopleSayThem() {
++        java.util.Calendar noon = java.util.Calendar.getInstance();
++        noon.set(2026, java.util.Calendar.DECEMBER, 25, 12, 0, 0);
++        long now = noon.getTimeInMillis(), hour = 3_600_000L;
++        assertEquals("Less than a minute ago", FileGallery.when(now - 1000, now));
++        assertEquals("1 minute ago", FileGallery.when(now - 61_000, now));
++        assertEquals("59 minutes ago", FileGallery.when(now - hour + 1000, now));
++        assertEquals("Today, 09:00", FileGallery.when(now - 3 * hour, now));
++        assertEquals("Yesterday, 12:00", FileGallery.when(now - 24 * hour, now));
++        assertEquals("Dec 23, 12:00", FileGallery.when(now - 48 * hour, now));
++        assertEquals("Dec 25, 2025", FileGallery.when(now - 365 * 24 * hour, now));
++        assertEquals("", FileGallery.when(0, now));
++    }
+ }
+-- 
+2.43.0
+

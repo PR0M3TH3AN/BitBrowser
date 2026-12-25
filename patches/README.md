@@ -328,6 +328,10 @@ it closes. Before, it was never shown.
 goes over into one calm colour from the picture's edge, and that colour fills the rest of the view. Not where the room
 shows through. If the headset's own window ends a world, the sky or the room follows at once.
 
+**The picture just taken, one press away** (wolvic 0192): the picker opens on Newest, and a picture under ten minutes
+old stands first with "Use this". Beside it, lists by kind: only those the page takes, none empty, ticks kept. All of
+the headset's pictures, videos and sound that Android's media list has, up to 5,000.
+
 **A file from the headset's own window** (wolvic 0191) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
 picker that goes away unanswered tells the page that nothing was chosen.
