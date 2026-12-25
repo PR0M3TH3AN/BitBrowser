@@ -1,0 +1,485 @@
+From 2fe4a6ad4c1e44336536268f7b43ad639260c586 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:21:15 -0500
+Subject: [PATCH] BitBrowser: chosen files are cleared after use
+
+A file of another app is copied before a page gets it. A copy now belongs to the
+page it was chosen for and goes when that page is closed, loaded anew, or its
+process is gone; a change of address inside the page isn't that. It can't go
+sooner: a page reads the file when it sends it. What was chosen and not handed
+over goes at once, whatever a start still finds goes then, and clearing cached
+web content or site data in Settings takes all of them.
+
+Each choice has a folder of its own, so the same picture can be with two tabs.
+Nothing outside that one folder is touched.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |   1 +
+ .../api/impl/TabWebContentsObserver.java      |   5 +
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +-
+ .../wolvic/browser/engine/SessionStore.java   |   5 +-
+ .../ui/widgets/prompts/FilePromptWidget.java  |  32 +++-
+ .../com/igalia/wolvic/utils/ChosenFiles.java  | 136 ++++++++++++++++
+ .../igalia/wolvic/utils/ChosenFilesTest.java  | 149 ++++++++++++++++++
+ 7 files changed, 327 insertions(+), 7 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/ChosenFiles.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/ChosenFilesTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index 7cb0516..b44595c 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -404,6 +404,7 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         if (mTab == null) return;
+         mSettings.setWebContents(null);
+         mTab.destroy();
++        com.igalia.wolvic.utils.ChosenFiles.pageGone(this);
+         mTab = null;
+     }
+ 
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index eb2980e..2e4f33a 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -89,6 +89,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+         mPlayingAudio.clear();
+         mPlayingVideo.clear();
+         BitBrowserDebugLog.record("RENDERER-GONE", "termination status " + terminationStatus);
++        com.igalia.wolvic.utils.ChosenFiles.pageGone(mSession);
+         @Nullable WSession.ContentDelegate delegate = mSession.getContentDelegate();
+ 
+         if (delegate != null) {
+@@ -183,6 +184,10 @@ public class TabWebContentsObserver extends WebContentsObserver {
+                 + " committed=" + navigationHandle.hasCommitted() + " error=" + navigationHandle.errorCode()
+                 + " http=" + navigationHandle.httpStatusCode() + " errorPage=" + navigationHandle.isErrorPage()
+                 + " download=" + navigationHandle.isDownload());
++        // BitBrowser: another page now, or the same one loaded anew. A change of address inside it is neither.
++        if (navigationHandle.hasCommitted() && !navigationHandle.isSameDocument()) {
++            com.igalia.wolvic.utils.ChosenFiles.pageGone(mSession);
++        }
+         // BitBrowser: the page left because it was asked to close. The empty page isn't told to anybody.
+         if (mSession.mCloseQuestion.left(navigationHandle.hasCommitted())) {
+             WSession.ContentDelegate content = mSession.getContentDelegate();
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 13fee04..74ea5d2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -343,6 +343,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         super.onCreate(savedInstanceState);
+ 
++        // BitBrowser: before any page is open.
++        com.igalia.wolvic.utils.ChosenFiles.get(this);
++
+         mWidgetContainer = new FrameLayout(this);
+         runtime.setContainerView(mWidgetContainer);
+ 
+@@ -1098,12 +1101,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     /**
+      * BitBrowser: files of other apps, copied into the browser's cache in the order given; null for
+      * one that couldn't be. A file that is ours already stays where it is. Answers on the main thread.
++     * Whoever gets them hands them over to a page or drops them (ChosenFiles).
+      */
+     public void copyPicked(@NonNull java.util.List<android.net.Uri> aChosen,
+                            @NonNull java.util.function.BooleanSupplier aStop,
+                            @NonNull java.util.function.Consumer<android.net.Uri[]> aDone) {
+         new Thread(() -> {
+-            java.io.File all = new java.io.File(getCacheDir(), "picked/" + System.currentTimeMillis());
++            java.io.File all = com.igalia.wolvic.utils.ChosenFiles.get(this).begin();
+             android.net.Uri[] copies = new android.net.Uri[aChosen.size()];
+             for (int i = 0; i < copies.length && !aStop.getAsBoolean(); i++) {
+                 android.net.Uri uri = aChosen.get(i);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 7d1b415..61fa933 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -474,7 +474,10 @@ public class SessionStore implements
+     }
+ 
+     public void clearCache(long clearFlags) {
+-        clearAndReopen(session -> true, () -> mRuntime.clearData(clearFlags));
++        clearAndReopen(session -> true, () -> {
++            com.igalia.wolvic.utils.ChosenFiles.get(mContext).clearAll();
++            return mRuntime.clearData(clearFlags);
++        });
+     }
+ 
+     /**
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index dcf211e..351e0d8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -13,6 +13,7 @@ import com.igalia.wolvic.audio.AudioEngine;
+ import com.igalia.wolvic.downloads.Download;
+ import com.igalia.wolvic.downloads.DownloadsManager;
+ import com.igalia.wolvic.downloads.SavedByPages;
++import com.igalia.wolvic.utils.ChosenFiles;
+ import com.igalia.wolvic.ui.adapters.FileGallery;
+ import com.igalia.wolvic.ui.adapters.FileUploadItem;
+ import com.igalia.wolvic.ui.adapters.FolderFiles;
+@@ -79,7 +80,11 @@ public class FilePromptWidget extends PromptWidget {
+         if (mAudio != null) mAudio.playSound(AudioEngine.Sound.CLICK);
+         ((VRBrowserActivity) getContext()).pickWithSystemPicker(mMimeTypes, mMultiple, uris -> {
+             picking = false;
+-            if (closed || uris == null) return;  // Nothing chosen there: back in this picker.
++            if (uris == null) return;  // Nothing chosen there: back in this picker.
++            if (closed) {
++                drop(uris);
++                return;
++            }
+             if (uris.length == 0) gallery.say("That couldn\u2019t be read");
+             else if (!mMultiple) finish(uris);
+             else {
+@@ -185,6 +190,7 @@ public class FilePromptWidget extends PromptWidget {
+         for (Uri uri : uris)
+             if ("file".equals(uri.getScheme()) && uri.getPath() != null && !new File(uri.getPath()).canRead()) missing.add(uri);
+         if (!missing.isEmpty()) {
++            drop(uris);
+             gallery.unreadable(missing);
+             return;
+         }
+@@ -198,21 +204,37 @@ public class FilePromptWidget extends PromptWidget {
+         gallery.say(uris.length == 1 ? "Getting the file\u2026" : "Getting " + uris.length + " files\u2026");
+         ((VRBrowserActivity) getContext()).copyPicked(java.util.Arrays.asList(uris), () -> closed, copies -> {
+             picking = false;
+-            if (closed) return;
++            if (closed) {
++                drop(copies);
++                return;
++            }
+             java.util.Set<Uri> gone = new java.util.LinkedHashSet<>();
+             for (int i = 0; i < copies.length; i++) if (copies[i] == null) gone.add(uris[i]);
+-            if (gone.isEmpty()) finish(copies);
+-            else gallery.unreadable(gone);
++            if (gone.isEmpty()) {
++                finish(copies);
++            } else {
++                drop(copies);
++                gallery.unreadable(gone);
++            }
+         });
+     }
+ 
++    private void drop(Uri[] uris) { ChosenFiles.get(getContext()).drop(uris); }
++
+     private void finish(Uri[] uris) {
+-        if (closed || picking || uris.length == 0 || (!mMultiple && uris.length > 1)) return;
++        if (closed || picking || uris.length == 0 || (!mMultiple && uris.length > 1)) {
++            drop(uris);
++            return;
++        }
+         if (!(mPromptDelegate instanceof FilePromptDelegate)) {
++            drop(uris);
+             onDismiss();
+             return;
+         }
+         closed = true;
++        // It may have been closed while the files were being copied: then nobody would clear them.
++        if (mPage != null && mPage.isOpen()) ChosenFiles.get(getContext()).handOver(mPage, uris);
++        else drop(uris);
+         ((FilePromptDelegate) mPromptDelegate).confirm(uris);
+         hide(REMOVE_WIDGET);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/ChosenFiles.java b/app/src/common/shared/com/igalia/wolvic/utils/ChosenFiles.java
+new file mode 100644
+index 0000000..ea12bc9
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/ChosenFiles.java
+@@ -0,0 +1,136 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++import android.net.Uri;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.file.FileVisitResult;
++import java.nio.file.Files;
++import java.nio.file.Path;
++import java.nio.file.SimpleFileVisitor;
++import java.nio.file.attribute.BasicFileAttributes;
++import java.util.HashSet;
++import java.util.IdentityHashMap;
++import java.util.Map;
++import java.util.Set;
++import java.util.UUID;
++import java.util.concurrent.Executor;
++import java.util.concurrent.Executors;
++
++/**
++ * BitBrowser: the files of other apps that were chosen for a page. They are copied first, each choice into a folder of
++ * its own in the browser's cache, and cleared after use.
++ *
++ * "After use" isn't when the page gets them: it reads a file only when it sends it, minutes later perhaps. So a copy
++ * belongs to its page and goes with it: when the page is closed, loaded anew, or its process is gone. What was chosen
++ * and never handed over goes at once, and whatever a start still finds goes then.
++ */
++public final class ChosenFiles {
++    /** Nothing outside this folder is ever touched. */
++    @VisibleForTesting static final String FOLDER = "picked";
++
++    private static ChosenFiles sFiles;
++
++    private final File root;
++    private final Executor away;
++    /** By page: its choices' folders. Two pages never share one, so the same picture can be with both. */
++    private final Map<Object, Set<File>> pages = new IdentityHashMap<>();
++
++    /** The first call in a process clears what is left from before: no page is open yet. */
++    @NonNull
++    public static synchronized ChosenFiles get(@NonNull Context context) {
++        if (sFiles == null) {
++            sFiles = new ChosenFiles(context.getApplicationContext().getCacheDir(), Executors.newSingleThreadExecutor());
++        }
++        return sFiles;
++    }
++
++    /** The page is closed, or another one has taken its place. */
++    public static void pageGone(@NonNull Object page) {
++        ChosenFiles files;
++        synchronized (ChosenFiles.class) { files = sFiles; }
++        if (files != null) files.gone(page);
++    }
++
++    @VisibleForTesting ChosenFiles(File cache, Executor away) {
++        root = new File(cache, FOLDER);
++        this.away = away;
++        clearAll();
++    }
++
++    /** A folder for one choice. */
++    @NonNull
++    public File begin() {
++        File folder = new File(root, UUID.randomUUID().toString());
++        folder.mkdirs();
++        return folder;
++    }
++
++    /** The page has them now. Files that aren't copies of ours are left alone. */
++    public synchronized void handOver(@Nullable Object page, @NonNull Uri[] files) {
++        if (page == null) return;
++        for (Uri file : files) {
++            File folder = choice(file);
++            if (folder != null) pages.computeIfAbsent(page, p -> new HashSet<>()).add(folder);
++        }
++    }
++
++    /** Chosen, and then not handed over after all. */
++    public synchronized void drop(@NonNull Uri[] files) {
++        Set<File> folders = new HashSet<>();
++        for (Uri file : files) {
++            File folder = file == null ? null : choice(file);
++            if (folder != null) folders.add(folder);
++        }
++        for (Set<File> held : pages.values()) folders.removeAll(held);
++        for (File folder : folders) delete(folder);
++    }
++
++    @VisibleForTesting synchronized void gone(Object page) {
++        Set<File> folders = pages.remove(page);
++        if (folders != null) for (File folder : folders) delete(folder);
++    }
++
++    /** All that is there now. A choice that begins after this stays. */
++    public synchronized void clearAll() {
++        pages.clear();
++        File[] all = root.listFiles();
++        if (all != null) for (File each : all) delete(each);
++    }
++
++    /** The folder of the choice this file is in, or null if it isn't a copy of ours. */
++    @Nullable
++    private File choice(Uri uri) {
++        if (!"file".equals(uri.getScheme()) || uri.getPath() == null) return null;
++        Path from = root.toPath().normalize(), file = new File(uri.getPath()).toPath().normalize();
++        if (!file.startsWith(from) || file.getNameCount() < from.getNameCount() + 2) return null;
++        return from.resolve(file.getName(from.getNameCount())).toFile();
++    }
++
++    private void delete(File what) {
++        away.execute(() -> {
++            try {
++                // Never through a link to somewhere else.
++                Files.walkFileTree(what.toPath(), new SimpleFileVisitor<Path>() {
++                    @Override public FileVisitResult visitFile(Path file, BasicFileAttributes a) throws IOException {
++                        Files.deleteIfExists(file);
++                        return FileVisitResult.CONTINUE;
++                    }
++                    @Override public FileVisitResult visitFileFailed(Path file, IOException e) { return FileVisitResult.CONTINUE; }
++                    @Override public FileVisitResult postVisitDirectory(Path folder, IOException e) throws IOException {
++                        Files.deleteIfExists(folder);
++                        return FileVisitResult.CONTINUE;
++                    }
++                });
++            } catch (IOException | RuntimeException e) {
++                // The next start tries again.
++            }
++        });
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/ChosenFilesTest.java b/app/src/test/java/com/igalia/wolvic/utils/ChosenFilesTest.java
+new file mode 100644
+index 0000000..14983f8
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/ChosenFilesTest.java
+@@ -0,0 +1,149 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.*;
++
++import android.app.Application;
++import android.net.Uri;
++
++import org.junit.Before;
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.rules.TemporaryFolder;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.io.ByteArrayOutputStream;
++import java.io.File;
++import java.io.IOException;
++import java.io.InputStream;
++import java.nio.file.Files;
++import java.util.Arrays;
++import java.util.Random;
++
++@RunWith(RobolectricTestRunner.class)
++@Config(application = Application.class)
++public class ChosenFilesTest {
++    @Rule public final TemporaryFolder place = new TemporaryFolder();
++    private final Object forge = new Object(), agents = new Object();
++    private ChosenFiles files;
++
++    @Before public void start() { files = new ChosenFiles(place.getRoot(), Runnable::run); }
++
++    private Uri copy(File choice, int number, byte[] what) throws IOException {
++        File folder = new File(choice, "" + number);
++        assertTrue(folder.mkdirs());
++        File file = new File(folder, "picture.jpg");
++        Files.write(file.toPath(), what);
++        return Uri.fromFile(file);
++    }
++
++    private Uri copy() throws IOException { return copy(files.begin(), 0, new byte[]{1, 2, 3}); }
++    private static boolean there(Uri file) { return new File(file.getPath()).exists(); }
++    private int left() { return new File(place.getRoot(), "picked").list().length; }
++
++    @Test public void staysWithItsPageAndGoesWithIt() throws Exception {
++        File choice = files.begin();
++        Uri one = copy(choice, 0, new byte[]{1}), two = copy(choice, 1, new byte[]{2}), later = copy();
++        files.handOver(forge, new Uri[]{one, two});
++        files.handOver(forge, new Uri[]{later});
++        assertTrue("handing over isn't the end of its use", there(one) && there(two) && there(later));
++        files.gone(agents);
++        assertTrue(there(one));
++        files.gone(forge);
++        assertFalse(there(one) || there(two) || there(later));
++        assertEquals("nor an empty folder", 0, left());
++        files.gone(forge);
++    }
++
++    @Test public void aLargeFileUnderWayOutlivesAnotherTab() throws Exception {
++        byte[] film = new byte[24 << 20];
++        new Random(3).nextBytes(film);
++        Uri big = copy(files.begin(), 0, film), other = copy();
++        files.handOver(forge, new Uri[]{big});
++        files.handOver(agents, new Uri[]{other});
++        ByteArrayOutputStream sent = new ByteArrayOutputStream();
++        try (InputStream in = Files.newInputStream(new File(big.getPath()).toPath())) {
++            byte[] part = new byte[1 << 20];
++            for (int n, parts = 0; (n = in.read(part)) > 0; parts++) {
++                sent.write(part, 0, n);
++                if (parts == 5) files.gone(agents);
++            }
++        }
++        assertTrue(Arrays.equals(film, sent.toByteArray()));
++        assertFalse(there(other));
++        // Read again from the start, as after a broken connection.
++        assertEquals(film.length, new File(big.getPath()).length());
++    }
++
++    @Test public void theSamePictureInTwoTabsIsTwoCopies() throws Exception {
++        Uri here = copy(), there = copy();
++        assertNotEquals(here, there);
++        files.handOver(forge, new Uri[]{here});
++        files.handOver(agents, new Uri[]{there});
++        files.gone(forge);
++        assertFalse(there(here));
++        assertArrayEquals(new byte[]{1, 2, 3}, Files.readAllBytes(new File(there.getPath()).toPath()));
++    }
++
++    @Test public void whatWasNotHandedOverGoesAtOnce() throws Exception {
++        Uri kept = copy(), cancelled = copy();
++        files.handOver(forge, new Uri[]{kept});
++        files.drop(new Uri[]{cancelled, null, kept});
++        assertFalse(there(cancelled));
++        assertTrue("a page has this one", there(kept));
++    }
++
++    @Test public void aStartClearsWhatEarlierOnesLeft() throws Exception {
++        // As earlier builds named them.
++        File old = new File(place.getRoot(), "picked/1766650000000/0/holiday.jpg");
++        assertTrue(old.getParentFile().mkdirs());
++        Files.write(old.toPath(), new byte[]{1});
++        File cache = new File(place.getRoot(), "snapshots/tab.png"), near = new File(place.getRoot(), "picked-by-others/a");
++        for (File each : new File[]{cache, near}) {
++            assertTrue(each.getParentFile().mkdirs());
++            Files.write(each.toPath(), new byte[]{1});
++        }
++        files = new ChosenFiles(place.getRoot(), Runnable::run);
++        assertEquals(0, left());
++        assertTrue("only that one folder", cache.exists() && near.exists());
++    }
++
++    @Test public void aChoiceDuringTheClearingStays() throws Exception {
++        java.util.ArrayDeque<Runnable> later = new java.util.ArrayDeque<>();
++        Uri old = copy();
++        files = new ChosenFiles(place.getRoot(), later::add);
++        Uri fresh = copy();
++        while (!later.isEmpty()) later.remove().run();
++        assertFalse(there(old));
++        assertTrue(there(fresh));
++    }
++
++    @Test public void clearingInSettingsTakesAllOfThem() throws Exception {
++        Uri held = copy(), loose = copy();
++        files.handOver(forge, new Uri[]{held});
++        files.clearAll();
++        assertFalse(there(held) || there(loose));
++        assertTrue(there(copy()));
++    }
++
++    @Test public void otherFilesAreNeverTouched() throws Exception {
++        File own = place.newFile("Screenshot.jpg");
++        File linked = place.newFolder("elsewhere");
++        Files.write(new File(linked, "keep").toPath(), new byte[]{1});
++        File choice = files.begin();
++        Files.createSymbolicLink(new File(choice, "link").toPath(), linked.toPath());
++        Uri copy = copy(choice, 0, new byte[]{1});
++        Uri[] all = {Uri.fromFile(own), Uri.parse("content://media/1"), copy,
++                Uri.fromFile(new File(place.getRoot(), "picked/../Screenshot.jpg")),
++                Uri.fromFile(new File(place.getRoot(), "picked"))};
++        files.handOver(forge, all);
++        files.gone(forge);
++        files.drop(all);
++        assertTrue(own.exists());
++        assertTrue(new File(linked, "keep").exists());
++        assertTrue(new File(place.getRoot(), "picked").exists());
++        assertFalse(there(copy));
++    }
++}
+-- 
+2.43.0
+
