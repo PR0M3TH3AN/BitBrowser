@@ -1,0 +1,232 @@
+From bc75c64dd85c97bb65f463effa1df23a7827589e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:56:43 -0500
+Subject: [PATCH 201/201] BitBrowser: a page's window stands where the menu
+ stands, and B and Y close it
+
+1.5 m away, as the menu, so the two look the same size. B and Y do what Close does; with the keyboard up the first press puts only that away. Neither press reaches the world.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java      | 13 +++++++++++++
+ .../wolvic/ui/widgets/ImmersivePanelSize.java     |  9 ++++++---
+ .../wolvic/ui/widgets/ImmersivePanelWidget.java   | 15 ++++++++++++---
+ .../igalia/wolvic/ui/widgets/KeyboardWidget.java  |  9 +++++++++
+ app/src/main/cpp/BrowserWorld.cpp                 |  6 ++++++
+ app/src/main/cpp/VRBrowser.cpp                    | 11 +++++++++++
+ app/src/main/cpp/VRBrowser.h                      |  1 +
+ .../igalia/wolvic/ui/widgets/PanelCloseTest.java  |  1 +
+ 8 files changed, 59 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 74ea5d2..a8a636a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -3157,6 +3157,19 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    // Called from native when B or Y is pressed while the panel is up. Only for a window with Close in
++    // its bar: Menu's other meanings (leave VR after a failed door) aren't a thumb's to choose.
++    @Keep
++    @SuppressWarnings("unused")
++    void handleImmersivePanelBack() {
++        runOnUiThread(() -> {
++            if (mImmersivePanelDismiss != null || mActiveDialog != null
++                    || (mVrQuestion != null && mVrQuestion.isOpen()) || (mVrMenu != null && mVrMenu.isOpen())
++                    || (mDoorFailed != null && mDoorFailed.isOpen()) || (mAirlock != null && mAirlock.isOpen())) return;
++            if (mImmersivePanel != null) mImmersivePanel.pressedBack();
++        });
++    }
++
+     @Override
+     public boolean isLaunchImmersive() {
+         // This method may be called before we have parsed the current Intent.
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+index 5bf00a7..0040b22 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+@@ -3,16 +3,19 @@ package com.igalia.wolvic.ui.widgets;
+ /** Geometry selected by the browser before navigation, never by the page. */
+ public enum ImmersivePanelSize {
+     /** What a page opens over a world, and any page or file of ours: as large as the menu there. */
+-    DEFAULT(1104, 676),
+-    AGENTS(1024, 576);
++    DEFAULT(1104, 676, 1.5f),
++    AGENTS(1024, 576, 1.2f);
+ 
+     final int width;
+     final int height;
+     final float meters;
++    /** How far away. What is as large as the menu stands where the menu does (VrMenuWidget). */
++    final float distance;
+ 
+-    ImmersivePanelSize(int width, int height) {
++    ImmersivePanelSize(int width, int height, float distance) {
+         this.width = width;
+         this.height = height;
++        this.distance = distance;
+         // Retain the original 0.6 m per 480 dp so a wider panel keeps the same type size.
+         meters = width / 800.0f;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index 0c6b047..5a511d8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -35,8 +35,6 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         WSession.NavigationDelegate, com.igalia.wolvic.browser.SessionChangeListener {
+     private static final String LOGTAG = "BitBrowserPanel";
+ 
+-    private static final float PANEL_DISTANCE_METERS = 1.2f;
+-
+     private Session mSession;
+     // wolvic 0052: the panel shows a window's own page that arrived through a crossing; it borrows
+     // it, and never closes it.
+@@ -70,7 +68,6 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         aPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
+         setSize(aPlacement, ImmersivePanelSize.DEFAULT);
+         aPlacement.translationY = 0.0f;
+-        aPlacement.translationZ = -WidgetPlacement.unitFromMeters(PANEL_DISTANCE_METERS);
+         aPlacement.anchorX = 0.5f;
+         aPlacement.anchorY = 0.5f;
+         aPlacement.cylinder = false;
+@@ -84,6 +81,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         placement.width = size.width;
+         placement.height = size.height;
+         placement.worldWidth = size.meters;
++        placement.translationZ = -WidgetPlacement.unitFromMeters(size.distance);
+     }
+ 
+     @Nullable PanelAddressWidget dictationBar() {
+@@ -308,6 +306,17 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         }, ANSWER_MS);
+     }
+ 
++    /**
++     * B or Y: as Close, where the bar has Close. With the keyboard up the press puts only that away,
++     * and what was typed stays: nobody loses half a password to a thumb. False: it isn't for this one.
++     */
++    public boolean pressedBack() {
++        if (mSession == null || mArrival || !(mPageOpened || mFile != null)) return false;
++        final KeyboardWidget keyboard = mWidgetManager == null ? null : mWidgetManager.getKeyboard();
++        if (keyboard == null || !keyboard.putAway()) dismiss();
++        return true;
++    }
++
+     /** The page said that it has something under way. */
+     private void stays(Session session) {
+         if (mSession != session) return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index ce6d704..4edf9ad 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -652,6 +652,15 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         handleShift(false);
+     }
+ 
++    /** Away in one press, with whatever lies over it. False if it wasn't up. */
++    boolean putAway() {
++        if (!mWidgetPlacement.visible) return false;
++        // The first call may only close a layer over the keys.
++        dismiss();
++        if (mWidgetPlacement.visible) dismiss();
++        return true;
++    }
++
+     public void proxifyLayerIfNeeded(ArrayList<WindowWidget> aWindows) {
+         mWidgetManager.checkCompositionLayersSupported((boolean enabled) -> {
+             if (!enabled)
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 7d3854b..11a380a 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -902,7 +902,13 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+     const bool wasPressed = controller.lastButtonState & ControllerDelegate::BUTTON_TRIGGER ||
+                             controller.lastButtonState & ControllerDelegate::BUTTON_A ||
+                             controller.lastButtonState & ControllerDelegate::BUTTON_X;
++    // B and Y close a window, too. The world sees neither until it is let go (HeldPress).
++    constexpr int32_t kBack = ControllerDelegate::BUTTON_B | ControllerDelegate::BUTTON_Y;
++    const bool backPressed = controller.buttonState & ~controller.lastButtonState & kBack;
+     controller.lastButtonState = controller.buttonState;
++    if (backPressed && !menuPressed) {
++      VRBrowser::HandleImmersivePanelBack();
++    }
+     if (menuPressed) {
+       if (controller.widget) {
+         VRBrowser::HandleMotionEvent(controller.widget, controller.index, jboolean(true), jboolean(false),
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index e4b41d8..ad342ae 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -39,6 +39,8 @@ const char* const kOnDismissWebXRInterstitialSignature = "()V";
+ // BitBrowser: the Menu button pressed while the panel over the session is up.
+ const char* const kHandleImmersivePanelDismissName = "handleImmersivePanelDismiss";
+ const char* const kHandleImmersivePanelDismissSignature = "()V";
++const char* const kHandleImmersivePanelBackName = "handleImmersivePanelBack";
++const char* const kHandleImmersivePanelBackSignature = "()V";
+ const char* const kOnRoomWindowMovedName = "onRoomWindowMoved";
+ const char* const kOnRoomWindowMovedSignature = "(FF)V";
+ const char* const kOnRoomPlacesName = "onRoomPlaces";
+@@ -109,6 +111,7 @@ jmethodID sOnEnterWebXR = nullptr;
+ jmethodID sOnExitWebXR = nullptr;
+ jmethodID sOnDismissWebXRInterstitial = nullptr;
+ jmethodID sHandleImmersivePanelDismiss = nullptr;
++jmethodID sHandleImmersivePanelBack = nullptr;
+ jmethodID sOnWebXRRenderStateChange = nullptr;
+ jmethodID sOnWebXRCrossing = nullptr;
+ jmethodID sOnRoomWindowMoved = nullptr;
+@@ -169,6 +172,7 @@ VRBrowser::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+   sOnExitWebXR = FindJNIMethodID(sEnv, sBrowserClass, kOnExitWebXRName, kOnExitWebXRSignature);
+   sOnDismissWebXRInterstitial = FindJNIMethodID(sEnv, sBrowserClass, kOnDismissWebXRInterstitialName, kOnDismissWebXRInterstitialSignature);
+   sHandleImmersivePanelDismiss = FindJNIMethodID(sEnv, sBrowserClass, kHandleImmersivePanelDismissName, kHandleImmersivePanelDismissSignature);
++  sHandleImmersivePanelBack = FindJNIMethodID(sEnv, sBrowserClass, kHandleImmersivePanelBackName, kHandleImmersivePanelBackSignature);
+   sOnWebXRRenderStateChange = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRRenderStateChangeName, kOnWebXRRenderStateChangeSignature);
+   sOnWebXRCrossing = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRCrossingName, kOnWebXRCrossingSignature);
+   sOnRoomWindowMoved = FindJNIMethodID(sEnv, sBrowserClass, kOnRoomWindowMovedName, kOnRoomWindowMovedSignature);
+@@ -226,6 +230,7 @@ VRBrowser::ShutdownJava() {
+   sOnExitWebXR = nullptr;
+   sOnDismissWebXRInterstitial = nullptr;
+   sHandleImmersivePanelDismiss = nullptr;
++  sHandleImmersivePanelBack = nullptr;
+   sOnWebXRRenderStateChange = nullptr;
+   sOnWebXRCrossing = nullptr;
+   sOnRoomWindowMoved = nullptr;
+@@ -355,6 +360,12 @@ void VRBrowser::HandleImmersivePanelDismiss() {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::HandleImmersivePanelBack() {
++  if (!ValidateMethodID(sEnv, sActivity, sHandleImmersivePanelBack, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sHandleImmersivePanelBack);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void VRBrowser::OnRoomPlaces(const float* aNumbers, const int aCount) {
+   // Looked up at its first use, not at the start: with Room layout off nothing of it runs.
+   if (!sOnRoomPlaces && sEnv && sBrowserClass) {
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index ef6931d..f1b3869 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -33,6 +33,7 @@ void OnEnterWebXR();
+ void OnExitWebXR(const std::function<void()>& aCallback);
+ void OnDismissWebXRInterstitial();
+ void HandleImmersivePanelDismiss();
++void HandleImmersivePanelBack();
+ void OnWebXRRenderStateChange(const bool aRendering);
+ void OnWebXRCrossing(const bool aOldWorldLive);
+ void OnRoomWindowMoved(const float aYaw, const float aPitch);
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
+index 211c6f6..e3c1592 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
+@@ -25,5 +25,6 @@ public class PanelCloseTest {
+     @Test public void aPagesWindowIsAsLargeAsTheMenu() {
+         assertTrue(ImmersivePanelSize.DEFAULT.width == 1104 && ImmersivePanelSize.DEFAULT.height == 676);
+         assertTrue(Math.abs(ImmersivePanelSize.DEFAULT.meters - 1.38f) < 0.001f);
++        assertTrue("and stands where it does", ImmersivePanelSize.DEFAULT.distance == 1.5f);
+     }
+ }
+-- 
+2.43.0
+
