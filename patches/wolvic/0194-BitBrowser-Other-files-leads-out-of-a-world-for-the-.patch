@@ -1,0 +1,699 @@
+From 45754972383c9b6309566bb56621422aa2f90d25 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:01:11 -0500
+Subject: [PATCH 194/194] =?UTF-8?q?BitBrowser:=20"Other=20files=E2=80=A6"?=
+ =?UTF-8?q?=20leads=20out=20of=20a=20world=20for=20the=20headset's=20files?=
+ =?UTF-8?q?,=20and=20back?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+The headset's own file window ends the world it opens over. From one of our
+panels the picker now asks first: "You'll leave Forge for a moment", what stays,
+and where the way back is. "Stay here" is the bright button.
+
+Then BitBrowser leaves the world by itself, opens the same panel in the room with
+the same page still waiting, and takes the ticks along (FilesAway). The page is
+never left without an answer, and a file never goes to another page. The panel's
+bar has "Back to Forge" there while that world is still the page in front.
+
+A picker the world's own page opened has no such button: only our panels are
+kept through the change.
+
+Not run on a headset. Not to go out before a file chosen in the headset's window
+has been seen to arrive in the room.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 80 ++++++++++++++++++
+ .../igalia/wolvic/browser/PromptDelegate.java |  1 +
+ .../igalia/wolvic/browser/engine/Session.java |  3 +
+ .../wolvic/ui/adapters/FileGallery.java       | 62 ++++++++++++--
+ .../wolvic/ui/adapters/FileUploadAdapter.java |  5 ++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  8 +-
+ .../igalia/wolvic/ui/widgets/FilesAway.java   | 73 ++++++++++++++++
+ .../igalia/wolvic/ui/widgets/MenuPanel.java   |  3 +
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  4 +
+ .../ui/widgets/prompts/FilePromptWidget.java  | 61 +++++++++++++-
+ .../igalia/wolvic/utils/BitBrowserPlaces.java |  7 ++
+ .../wolvic/ui/adapters/FileGalleryTest.java   | 39 ++++++++-
+ .../wolvic/ui/widgets/FilesAwayTest.java      | 83 +++++++++++++++++++
+ 13 files changed, 416 insertions(+), 13 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/FilesAway.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/FilesAwayTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 57e57f0..6af9cbb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -80,6 +80,7 @@ import com.igalia.wolvic.ui.OffscreenDisplay;
+ import com.igalia.wolvic.ui.adapters.Language;
+ import com.igalia.wolvic.ui.widgets.AbstractTabsBar;
+ import com.igalia.wolvic.ui.widgets.AppServicesProvider;
++import com.igalia.wolvic.ui.widgets.prompts.FilePromptWidget;
+ import com.igalia.wolvic.ui.widgets.HorizontalTabsBar;
+ import com.igalia.wolvic.ui.widgets.KeyboardWidget;
+ import com.igalia.wolvic.ui.widgets.NavigationBarWidget;
+@@ -1143,6 +1144,84 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }).start();
+     }
+ 
++    // BitBrowser: "Other files…" over a world: out of it, the same panel in the room, and a way back.
++    private @Nullable Session mLeftWorld;
++    private @Nullable String mLeftWorldAt;
++    private final com.igalia.wolvic.ui.widgets.FilesAway<FilePromptWidget.Going> mFilesAway =
++            new com.igalia.wolvic.ui.widgets.FilesAway<>(new com.igalia.wolvic.ui.widgets.FilesAway.Room<FilePromptWidget.Going>() {
++        private com.igalia.wolvic.ui.widgets.MenuPanel panel;
++        private FilePromptWidget picker;
++
++        @Override public boolean awake() { return mWindows != null && !mWindows.isPaused(); }
++        @Override public boolean inWorld() { return isWebXRPresenting(); }
++        @Override public void leaveWorld() {
++            panel = mVrMenu == null ? null : mVrMenu.panel();
++            picker = null;
++            // First, so that the panel keeps its page as it is.
++            if (mVrMenu != null) mVrMenu.close();
++            leaveVr();
++        }
++        @Override public void openPanel(FilePromptWidget.Going going) {
++            if (panel == null || (mFlatMenu != null && mFlatMenu.isOpen())) return;
++            openBrowserMenu(panel.page());
++            if (mFlatMenu != null && mFlatMenu.panel() != panel) mFlatMenu.restore(panel.page(), panel.section());
++        }
++        @Override public boolean otherPage(FilePromptWidget.Going going) {
++            return mFlatMenu != null && mFlatMenu.hasWorkspace() && !mFlatMenu.ownsWorkspace(going.page);
++        }
++        @Override public boolean show(FilePromptWidget.Going going) {
++            if (mFlatMenu == null || !mFlatMenu.hasWorkspace()) return false;
++            if (picker == null) picker = FilePromptWidget.goOn(VRBrowserActivity.this, going);
++            if (!mFlatMenu.showChooser(picker)) return false;
++            picker.openHeadsetFiles();
++            return true;
++        }
++        @Override public void lost(FilePromptWidget.Going going) {
++            going.nothing();
++            new com.igalia.wolvic.ui.widgets.SignedInWidget(VRBrowserActivity.this)
++                    .say("That didn\u2019t work. Attach the file again here.", inFront(), isWebXRPresenting());
++        }
++        @Override public void later(Runnable run, long ms) { mHandler.postDelayed(run, ms); }
++    });
++
++    /** The world's name, if {@code page} is in one of our panels over it: then a picker can lead out of it. */
++    public @Nullable String worldToLeave(@NonNull WSession page) {
++        if (!isWebXRPresenting() || mVrMenu == null || mVrMenu.panel() == null || !mVrMenu.ownsWorkspace(page)) return null;
++        Session world = mWindows.getFocusedWindow() == null ? null : mWindows.getFocusedWindow().getSession();
++        String at = world == null || world.isPrivateMode() ? null : world.getCurrentUri();
++        return at == null || !at.startsWith("https://") ? null
++                : com.igalia.wolvic.utils.BitBrowserPlaces.shortName(world.getCurrentTitle(), at);
++    }
++
++    public void chooseInRoom(@NonNull FilePromptWidget.Going going) {
++        mLeftWorld = mWindows.getFocusedWindow() == null ? null : mWindows.getFocusedWindow().getSession();
++        mLeftWorldAt = mLeftWorld == null ? null : withoutPart(mLeftWorld.getCurrentUri());
++        mFilesAway.go(going);
++    }
++
++    private static @Nullable String withoutPart(@Nullable String url) {
++        return url == null || url.indexOf('#') < 0 ? url : url.substring(0, url.indexOf('#'));
++    }
++
++    /** The name of the world that was left for a file, while it is still the page in front; else null. */
++    public @Nullable String worldToGoBackTo() {
++        Session now = mWindows == null || mWindows.getFocusedWindow() == null ? null : mWindows.getFocusedWindow().getSession();
++        if (mLeftWorld == null || isWebXRPresenting() || now != mLeftWorld || mLeftWorldAt == null
++                || !mLeftWorldAt.equals(withoutPart(now.getCurrentUri()))) return null;
++        return com.igalia.wolvic.utils.BitBrowserPlaces.shortName(now.getCurrentTitle(), mLeftWorldAt);
++    }
++
++    public void goBackToWorld() { goBackToWorld(20); }
++
++    // A world offers VR again by itself once it has ended; one that is only just back may need a moment.
++    private void goBackToWorld(int tries) {
++        if (worldToGoBackTo() == null) return;
++        if (mLeftWorld.isVrOffered()) mLeftWorld.enterOfferedVr();
++        else if (tries > 0) mHandler.postDelayed(() -> goBackToWorld(tries - 1), 150);
++        else new com.igalia.wolvic.ui.widgets.SignedInWidget(this)
++                    .say("This world doesn\u2019t offer VR right now. Load it again.", inFront(), false);
++    }
++
+     private static final int FOLDER_PICKER_REQUEST = 7304;
+     private @Nullable java.util.function.Consumer<android.net.Uri> mFolderDone;
+ 
+@@ -1772,6 +1851,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mIsPresentingImmersive.postValue(true);
+         runOnUiThread(() -> {
+             mVrStart.entered(SystemClock.elapsedRealtime());
++            mLeftWorld = null;
+             hideVrTrouble();
+             settleVrButton();
+             mWindows.enterImmersiveMode();
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 3622b43..7cf79df 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -132,6 +132,7 @@ public class PromptDelegate implements
+         FilePromptWidget filePromptWidget = new FilePromptWidget(mContext);
+         filePromptWidget.setIsMultipleSelection(prompt.type() == FilePrompt.Type.MULTIPLE);
+         filePromptWidget.setMimeTypes(prompt.mimeTypes());
++        filePromptWidget.setPage(session);
+         mPrompt = filePromptWidget;
+         mPrompt.setTitle(prompt.title());
+         // BitBrowser: in VR the picker is drawn by the browser over the world, where the Airlock
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index b34172c..c95f2c2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -1100,6 +1100,9 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         }
+     }
+ 
++    /** BitBrowser: whether the page has VR on offer now. */
++    public boolean isVrOffered() { return mVrOffer.offered(); }
++
+     /** BitBrowser (wolvic 0130): VR started, or the visitor was told that it didn't. */
+     public void vrStartSettled() {
+         tellVrOffer(mVrOffer.settled());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+index 957081d..f5c9287 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+@@ -49,12 +49,17 @@ public final class FileGallery extends LinearLayout {
+     // BitBrowser: the lists by kind, and the picture taken just now with a button that takes it at once.
+     final LinearLayout lists, justNow;
+     final TextView useThis;
++    // BitBrowser: over a world, the way to the headset's own files leads out of it: asked first.
++    final TextView otherButton, askTitle, askText, stay, go;
++    final LinearLayout ask;
++    private final LinearLayout middle, footer;
++    private String world;
+     private final Tile freshTile;
+     private final TextView freshAge;
+ 
+     /** @param wholeFolder true to pick a folder, false to go back to all files */
+     public FileGallery(Context context, Runnable browse, Consumer<Boolean> wholeFolder, Runnable cancel,
+-                       Consumer<Uri[]> choose, Runnable allowPictures) {
++                       Consumer<Uri[]> choose, Runnable allowPictures, Runnable leave) {
+         super(context);
+         setOrientation(VERTICAL);
+         setBackground(box(this, INK, 0xff6784a5, 22, 1));
+@@ -70,7 +75,7 @@ public final class FileGallery extends LinearLayout {
+         pictures.addView(picturesLine, new LayoutParams(0, MATCH_PARENT, 1));
+         picturesButton = button(pictures, "Show them", R.drawable.bb_check, allowPictures);
+         pictures.setVisibility(GONE);
+-        LinearLayout middle = new LinearLayout(context);
++        middle = new LinearLayout(context);
+         addView(middle, new LayoutParams(MATCH_PARENT, 0, 1));
+         lists = new LinearLayout(context);
+         lists.setOrientation(VERTICAL);
+@@ -139,8 +144,33 @@ public final class FileGallery extends LinearLayout {
+         empty.setText("Looking for files…");
+         body.addView(empty, new FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT));
+         grid.setEmptyView(empty);
++        ask = new LinearLayout(context);
++        ask.setOrientation(VERTICAL);
++        ask.setGravity(Gravity.CENTER);
++        askTitle = text(context, 27, TEXT, true);
++        ask.addView(askTitle, new LayoutParams(dp(this, 720), WRAP_CONTENT));
++        askText = text(context, 20, SOFT, false);
++        askText.setSingleLine(false);
++        askText.setEllipsize(null);
++        askText.setLineSpacing(0, 1.2f);
++        askText.setPadding(0, dp(this, 14), 0, dp(this, 26));
++        ask.addView(askText, new LayoutParams(dp(this, 720), WRAP_CONTENT));
++        LinearLayout answers = new LinearLayout(context);
++        stay = button(answers, "Stay here", R.drawable.bb_check, () -> asking(false));
++        bright(stay);
++        go = button(answers, "Leave and choose", R.drawable.bb_exit, leave);
++        ask.addView(answers, new LayoutParams(dp(this, 720), WRAP_CONTENT));
++        ask.setVisibility(GONE);
++        addView(ask, new LayoutParams(MATCH_PARENT, 0, 1));
+         divider();
+-        LinearLayout footer = bar();
++        footer = bar();
++        otherButton = button(footer, "", R.drawable.bb_folder, () -> asking(true));
++        android.text.SpannableString other = new android.text.SpannableString("Other files\u2026\nLeaves the world");
++        other.setSpan(new android.text.style.RelativeSizeSpan(0.78f), 13, other.length(), 0);
++        other.setSpan(new android.text.style.ForegroundColorSpan(SOFT), 13, other.length(), 0);
++        otherButton.setSingleLine(false);
++        otherButton.setText(other);
++        otherButton.setVisibility(GONE);
+         browseButton = button(footer, "Headset files", R.drawable.bb_headset, browse);
+         folderButton = button(footer, "Whole folder", R.drawable.bb_folder, () -> wholeFolder.accept(folder == null));
+         status = text(context, 17, SOFT, false);
+@@ -292,13 +322,35 @@ public final class FileGallery extends LinearLayout {
+         update();
+     }
+ 
+-    /** Over a world: only what this picker can show by itself. */
+-    public void inWorld(boolean over) {
++    /**
++     * Over a world: only what this picker can show by itself.
++     * @param name the world's, if the visitor can leave it for the headset's files and come back, or null
++     */
++    public void inWorld(boolean over, String name) {
+         inWorld = over;
++        world = over ? name : null;
++        otherButton.setVisibility(world == null ? GONE : VISIBLE);
+         browseButton.setVisibility(over ? GONE : VISIBLE);
+         update();
+     }
+ 
++    private void asking(boolean on) {
++        int ticked = files.selectedCount();
++        askTitle.setText("You\u2019ll leave " + world + " for a moment");
++        askText.setText("The headset opens its own file window. What you wrote stays"
++                + (ticked == 0 ? "" : ticked == 1 ? ", and so does the file you chose" : ", and so do the " + ticked + " files you chose")
++                + ". Afterwards you\u2019re in your room. Press \u201cBack to " + world + "\u201d there.");
++        middle.setVisibility(on ? GONE : VISIBLE);
++        footer.setVisibility(on ? GONE : VISIBLE);
++        size.setVisibility(on ? INVISIBLE : VISIBLE);
++        ask.setVisibility(on ? VISIBLE : GONE);
++    }
++
++    public List<FileUploadItem> ticked() { return files.ticked(); }
++
++    /** This picker goes on for one that was over a world. */
++    public void tick(List<FileUploadItem> items) { files.tick(items); }
++
+     /** The headset hasn't let the browser see its pictures. {@code refused}: it was asked just now. */
+     public void picturesOff(boolean refused) {
+         picturesLine.setText(inWorld ? "To see your headset\u2019s pictures here, open this once in your room first."
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+index e48a656..53e5070 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileUploadAdapter.java
+@@ -134,6 +134,11 @@ final class FileUploadAdapter extends BaseAdapter {
+ 
+     void selectAll() { selected.addAll(all); }
+ 
++    List<FileUploadItem> ticked() { return new ArrayList<>(selected); }
++
++    /** Before the list is there: what was ticked in the picker this one goes on for. */
++    void tick(List<FileUploadItem> items) { selected.addAll(items); }
++
+     void drop(Set<Uri> gone) { selected.removeIf(item -> gone.contains(item.getUri())); }
+ 
+     boolean selected(FileUploadItem item) { return selected.contains(item); }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index c09566c..26ecd90 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -548,12 +548,18 @@ final class BitMenuView extends LinearLayout {
+             said.announceForAccessibility(line);
+             said.postDelayed(unsaid,6000);
+         };
++        // Left for the headset's own files: the way back is here, where the visitor is.
++        String world=vr?null:activity.worldToGoBackTo();
++        if(world!=null) {
++            add(bar,button(bb_headset,"Back to "+world,true,()->{ host.close(); activity.goBackToWorld(); }),WRAP_CONTENT,54);
++            gap(bar,14);
++        }
+         if(vr) {
+             // Leave VR is in reach here too, but away from Resume: a slip mustn't end the visit.
+             add(bar,button(bb_exit,"Leave VR",false,()->host.runAction(host.leave)),WRAP_CONTENT,54);
+             gap(bar,26);
+         }
+-        View beside=panel==MenuPanel.AGENTS ? button(bb_chat,"Quick chat",false,()->select(Page.AGENTS,4))
++        View beside=world!=null ? null : panel==MenuPanel.AGENTS ? button(bb_chat,"Quick chat",false,()->select(Page.AGENTS,4))
+                 : panel==MenuPanel.FILES ? button(bb_download,"On this headset",false,()->select(Page.FILES,MenuLibrary.ALL))
+                 : panel==MenuPanel.ACCOUNT ? button(bb_user,"Profile",false,()->select(Page.PROFILE,0)) : null;
+         if(beside!=null) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/FilesAway.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/FilesAway.java
+new file mode 100644
+index 0000000..c8983a0
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/FilesAway.java
+@@ -0,0 +1,73 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import androidx.annotation.NonNull;
++
++/**
++ * BitBrowser: "Other files…" over a world. The headset's own file window ends a world, so the visitor
++ * leaves it first, and the picker goes along: from the panel over the world to the same panel in the
++ * room, with the same page still waiting for its answer. {@code P} is what goes along.
++ */
++public final class FilesAway<P> {
++    /** What BitBrowser does for this class. */
++    public interface Room<P> {
++        /** Whether BitBrowser is in front: a headset laid down for a minute isn't a failure. */
++        boolean awake();
++        boolean inWorld();
++        void leaveWorld();
++        void openPanel(P going);
++        /** The panel is there with another page than the one that asked. */
++        boolean otherPage(P going);
++        /** Shows the picker over the panel; false while the panel isn't there yet. */
++        boolean show(P going);
++        /** It didn't work: the page hears that nothing was chosen, the visitor is told. */
++        void lost(P going);
++        void later(Runnable run, long ms);
++    }
++
++    static final long STEP = 150, LONGEST = 20_000;
++
++    private final Room<P> room;
++    private P going;
++    private boolean opened;
++    private long waited;
++
++    public FilesAway(@NonNull Room<P> room) { this.room = room; }
++
++    public void go(@NonNull P what) {
++        if (going != null) lose();
++        going = what;
++        opened = false;
++        waited = 0;
++        room.leaveWorld();
++        next(what);
++    }
++
++    private void next(P what) { room.later(() -> look(what), STEP); }
++
++    private void look(P what) {
++        if (going != what) return;
++        if (!room.awake()) { next(what); return; }
++        waited += STEP;
++        if (!room.inWorld()) {
++            if (!opened) {
++                opened = true;
++                room.openPanel(what);
++            } else if (room.otherPage(what)) {
++                lose();
++                return;
++            } else if (room.show(what)) {
++                going = null;
++                return;
++            }
++        }
++        if (waited >= LONGEST) lose();
++        else next(what);
++    }
++
++    private void lose() {
++        P what = going;
++        going = null;
++        room.lost(what);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+index 8fc3286..40e8240 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuPanel.java
+@@ -53,6 +53,9 @@ public enum MenuPanel {
+      */
+     static boolean sWalletOpens = false;
+ 
++    public Page page() { return page; }
++    public int section() { return section; }
++
+     private boolean ready() { return this != WALLET || sWalletOpens; }
+ 
+     /** Whether it has a row and a button of its own, and its page of the menu opens on it. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 2ea6481..cd1ca22 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -16,6 +16,10 @@ public class VrMenuWidget extends UIWidget {
+     public boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+         return workspace!=null && workspace.showChooser(chooser);
+     }
++    /** The panel this menu is open on, or null. */
++    @Nullable public MenuPanel panel() {
++        return content==null || panelSource!=null ? null : MenuPanel.at(content.selectedPage(),content.selectedSection());
++    }
+     /** A file the panel's page made is on its way into this row of the headset's downloads. */
+     public void saving(android.net.Uri row) { if(hasWorkspace()) workspace.saving(row); }
+     public boolean ownsSurface(Widget widget) { return workspace!=null && (workspace==widget || workspace.ownsBar(widget)); }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+index 13088ac..dcf211e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/prompts/FilePromptWidget.java
+@@ -65,7 +65,7 @@ public class FilePromptWidget extends PromptWidget {
+         mAudio = AudioEngine.fromContext(aContext);
+ 
+         gallery = new FileGallery(aContext, this::browse, this::wholeFolder, this::onDismiss, this::take,
+-                this::askForPictures);
++                this::askForPictures, this::leaveForFiles);
+         mLayout = gallery;
+         addView(gallery, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+     }
+@@ -81,10 +81,65 @@ public class FilePromptWidget extends PromptWidget {
+             picking = false;
+             if (closed || uris == null) return;  // Nothing chosen there: back in this picker.
+             if (uris.length == 0) gallery.say("That couldn\u2019t be read");
+-            else finish(uris);
++            else if (!mMultiple) finish(uris);
++            else {
++                // What was ticked here goes along.
++                java.util.LinkedHashSet<Uri> all = new java.util.LinkedHashSet<>();
++                for (FileUploadItem item : gallery.ticked()) all.add(item.getUri());
++                java.util.Collections.addAll(all, uris);
++                take(all.toArray(new Uri[0]));
++            }
+         });
+     }
+ 
++    /** BitBrowser: what goes from the picker over a world to the one in the room. */
++    public static final class Going {
++        public final com.igalia.wolvic.browser.api.WSession page;
++        final PromptDelegate answer;
++        final String[] types;
++        final boolean multiple;
++        final List<FileUploadItem> ticked;
++
++        Going(FilePromptWidget from) {
++            page = from.mPage;
++            answer = from.mPromptDelegate;
++            types = from.mMimeTypes;
++            multiple = from.mMultiple;
++            ticked = from.gallery.ticked();
++        }
++
++        /** Nobody will choose any more. */
++        public void nothing() { if (answer != null) answer.dismiss(); }
++    }
++
++    private com.igalia.wolvic.browser.api.WSession mPage;
++
++    /** The page that asked. */
++    public void setPage(com.igalia.wolvic.browser.api.WSession page) { mPage = page; }
++
++    private void leaveForFiles() {
++        if (closed || picking || !inWorld) return;
++        Going going = new Going(this);
++        // The page isn't answered here: the picker in the room does that.
++        mPromptDelegate = null;
++        hide(REMOVE_WIDGET);
++        ((VRBrowserActivity) getContext()).chooseInRoom(going);
++    }
++
++    /** In the room, for one that was over a world. */
++    public static FilePromptWidget goOn(Context context, Going from) {
++        FilePromptWidget next = new FilePromptWidget(context);
++        next.setPage(from.page);
++        next.setMimeTypes(from.types);
++        next.setIsMultipleSelection(from.multiple);
++        next.setPromptDelegate(from.answer);
++        next.gallery.tick(from.ticked);
++        return next;
++    }
++
++    /** The headset's own file window, as if its button had been pressed. */
++    public void openHeadsetFiles() { browse(); }
++
+     // BitBrowser: a page that takes several files can have a whole folder's, without their paths: the
+     // engine's own way for folders (webkitdirectory) isn't there yet.
+     private void wholeFolder(boolean pick) {
+@@ -182,7 +237,7 @@ public class FilePromptWidget extends PromptWidget {
+         BoxNotes.opened(this, "Attachments", mWidgetManager);
+         // A window of the headset's own ends the world it opens over, so from a world none is opened.
+         inWorld = mWidgetManager != null && mWidgetManager.isWebXRPresenting();
+-        gallery.inWorld(inWorld);
++        gallery.inWorld(inWorld, inWorld && mPage != null ? ((VRBrowserActivity) getContext()).worldToLeave(mPage) : null);
+         if (mWidgetManager != null) {
+             mWidgetManager.addPermissionListener(mMediaListener);
+             if (inWorld) mWidgetManager.addWebXRListener(mWorldEnds);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+index 58dc914..687b1ba 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+@@ -88,6 +88,13 @@ public final class BitBrowserPlaces {
+         return t.length() > MAX_TITLE ? t.substring(0, MAX_TITLE) : t;
+     }
+ 
++    /** A world's name for a button or a line: its own title, cut short, or its address. */
++    public static @NonNull String shortName(@Nullable String title, @NonNull String url) {
++        String name = cleanTitle(title, url);
++        return name.codePointCount(0, name.length()) <= 24 ? name
++                : name.substring(0, name.offsetByCodePoints(0, 23)).trim() + "\u2026";
++    }
++
+     /** A world was entered in VR: it goes to the front of the recent ones. */
+     public static void entered(@NonNull Context context, @Nullable String url, @Nullable String title) {
+         String kept = keepable(url);
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+index 4fdb83a..c2da65e 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+@@ -22,13 +22,13 @@ import static org.junit.Assert.*;
+ public class FileGalleryTest {
+     private FileGallery gallery;
+     private Uri[] chosen;
+-    private boolean cancelled, browsed, allowed;
++    private boolean cancelled, browsed, allowed, left;
+     private Boolean folder;
+     private FileUploadItem first, second;
+ 
+     @Before public void open() {
+         gallery = new FileGallery(RuntimeEnvironment.getApplication(), () -> browsed = true, pick -> folder = pick,
+-                () -> cancelled = true, files -> chosen = files, () -> allowed = true);
++                () -> cancelled = true, files -> chosen = files, () -> allowed = true, () -> left = true);
+         first = new FileUploadItem("first.txt", Uri.parse("file:///first.txt"), "text/plain", 128);
+         second = new FileUploadItem("second.txt", Uri.parse("file:///second.txt"), "text/plain", 256);
+     }
+@@ -213,13 +213,14 @@ public class FileGalleryTest {
+     }
+ 
+     @Test public void overAWorldNoWindowOfTheHeadsetsCanBeOpened() {
+-        gallery.inWorld(true);
++        gallery.inWorld(true, null);
+         gallery.setFiles(Arrays.asList(first, second), null, true);
+         assertEquals(View.GONE, gallery.browseButton.getVisibility());
+         assertEquals(View.GONE, gallery.folderButton.getVisibility());
++        assertEquals("nor a way out that can't lead back", View.GONE, gallery.otherButton.getVisibility());
+         gallery.picturesOff(false);
+         assertEquals(View.GONE, gallery.picturesButton.getVisibility());
+-        gallery.inWorld(false);
++        gallery.inWorld(false, null);
+         assertEquals(View.VISIBLE, gallery.browseButton.getVisibility());
+         assertEquals(View.VISIBLE, gallery.folderButton.getVisibility());
+     }
+@@ -353,4 +354,34 @@ public class FileGalleryTest {
+         assertEquals("Dec 25, 2025", FileGallery.when(now - 365 * 24 * hour, now));
+         assertEquals("", FileGallery.when(0, now));
+     }
++
++    @Test public void leavingAWorldForFilesIsAskedFirst() {
++        gallery.inWorld(true, "Forge");
++        gallery.setFiles(Arrays.asList(first, second), null, true);
++        assertEquals("Other files\u2026\nLeaves the world", gallery.otherButton.getText().toString());
++        gallery.otherButton.performClick();
++        assertEquals("You\u2019ll leave Forge for a moment", gallery.askTitle.getText().toString());
++        assertEquals("The headset opens its own file window. What you wrote stays. Afterwards you\u2019re in your room. "
++                + "Press \u201cBack to Forge\u201d there.", gallery.askText.getText().toString());
++        gallery.stay.performClick();
++        assertEquals(View.GONE, gallery.ask.getVisibility());
++        assertFalse(left);
++        select(0);
++        select(1);
++        gallery.otherButton.performClick();
++        assertTrue(gallery.askText.getText().toString().contains("What you wrote stays, and so do the 2 files you chose."));
++        gallery.stay.performClick();
++        assertEquals("what was chosen is still chosen", "Choose 2", gallery.confirm.getText().toString());
++        gallery.otherButton.performClick();
++        gallery.go.performClick();
++        assertTrue(left);
++        assertNull(chosen);
++    }
++
++    @Test public void whatWasTickedGoesOnInTheNextPicker() {
++        gallery.tick(Collections.singletonList(second));
++        gallery.setFiles(Arrays.asList(first, second), null, true);
++        assertEquals("Choose 1", gallery.confirm.getText().toString());
++        assertEquals(Collections.singletonList(second), gallery.ticked());
++    }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/FilesAwayTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/FilesAwayTest.java
+new file mode 100644
+index 0000000..66de3f3
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/FilesAwayTest.java
+@@ -0,0 +1,83 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import org.junit.Test;
++
++import java.util.ArrayDeque;
++import java.util.ArrayList;
++import java.util.List;
++import java.util.Queue;
++
++import static org.junit.Assert.*;
++
++public class FilesAwayTest {
++    private final List<String> done = new ArrayList<>();
++    private final Queue<Runnable> later = new ArrayDeque<>();
++    private boolean awake = true, world = true, ready, other;
++
++    private final FilesAway<String> away = new FilesAway<>(new FilesAway.Room<String>() {
++        @Override public boolean awake() { return awake; }
++        @Override public boolean inWorld() { return world; }
++        @Override public void leaveWorld() { done.add("leave"); }
++        @Override public void openPanel(String going) { done.add("panel"); }
++        @Override public boolean otherPage(String going) { return other; }
++        @Override public boolean show(String going) {
++            if (ready) done.add("show " + going);
++            return ready;
++        }
++        @Override public void lost(String going) { done.add("lost " + going); }
++        @Override public void later(Runnable run, long ms) { later.add(run); }
++    });
++
++    private void steps(int most) { for (int i = 0; i < most && !later.isEmpty(); i++) later.remove().run(); }
++
++    private void saw(String... what) { assertEquals(List.of(what), done); }
++
++    @Test public void thePickerGoesAlongOnceTheWorldHasEnded() {
++        away.go("a");
++        steps(5);
++        saw("leave");
++        world = false;
++        steps(5);
++        saw("leave", "panel");
++        ready = true;
++        steps(50);
++        saw("leave", "panel", "show a");
++        assertTrue("and nothing is left running", later.isEmpty());
++    }
++
++    @Test public void aPageIsNeverLeftWaiting() {
++        away.go("a");
++        steps(1000);
++        saw("leave", "lost a");
++        assertTrue(later.isEmpty());
++    }
++
++    @Test public void aFileNeverGoesToAnotherPage() {
++        world = false;
++        away.go("a");
++        steps(1);
++        other = ready = true;
++        steps(1000);
++        saw("leave", "panel", "lost a");
++    }
++
++    @Test public void aHeadsetLaidDownIsNoFailure() {
++        away.go("a");
++        awake = world = false;
++        steps(1000);
++        saw("leave");
++        awake = ready = true;
++        steps(3);
++        saw("leave", "panel", "show a");
++    }
++
++    @Test public void aSecondOneEndsTheFirst() {
++        away.go("a");
++        away.go("b");
++        world = false;
++        ready = true;
++        steps(20);
++        saw("leave", "lost a", "leave", "panel", "show b");
++    }
++}
+-- 
+2.43.0
+
