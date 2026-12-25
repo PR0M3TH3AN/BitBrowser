@@ -1,0 +1,210 @@
+From 4cedbafc4f723bb46544420a6c0a1bf850568e5d Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:15:56 -0500
+Subject: [PATCH] BitBrowser: a folder that was silent on the first day isn't
+ new on the second
+
+If a folder inside didn't answer on the very first reading, or was still loading,
+nothing was known of its files, and the next reading would have put them all on
+top as new. Its address is kept now, and its files count by their own date until
+it has been read whole once. The same for what lay beyond the 20,000th file.
+
+Nothing uses the reader yet. Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/adapters/AddedFolder.java       | 46 +++++++++++++---
+ .../wolvic/ui/adapters/AddedFolderTest.java   | 55 +++++++++++++++++++
+ 2 files changed, 92 insertions(+), 9 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/AddedFolder.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/AddedFolder.java
+index 3dd0cfc..7dd5350 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/AddedFolder.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/AddedFolder.java
+@@ -54,6 +54,8 @@ public final class AddedFolder {
+         public long came;
+         /** Not there the time before. Never on the first reading. */
+         public boolean fresh;
++        /** From a folder that was never read whole before: nobody can say whether it's new. */
++        private boolean untold;
+ 
+         Entry(String id, String name, String inside, String type, long size, long modified) {
+             this.id = id;
+@@ -84,6 +86,8 @@ public final class AddedFolder {
+     public boolean partly;
+     /** Known from before and not seen this time, when not everything was read: so it won't count as new later. */
+     private final List<Entry> unseen = new ArrayList<>();
++    /** The folders inside that have never been read whole, by address. */
++    private final Set<String> unread = new HashSet<>();
+     private long at;
+ 
+     private AddedFolder() {}
+@@ -108,29 +112,44 @@ public final class AddedFolder {
+         // Level by level: with too many files, those further down are the ones left out.
+         ArrayDeque<String[]> open = new ArrayDeque<>();
+         Set<String> known = new HashSet<>();
+-        open.add(new String[]{root, "", "0"});
++        // The last one: whether what is in it can't be told new from old. On the first reading that's everything.
++        open.add(new String[]{root, "", "0", untold(before, root, before == null)});
+         known.add(root);
+         while (!open.isEmpty() && !folder.more) {
+             String[] next = open.remove();
++            boolean whole = false;
+             try {
+-                folder.list(from, tree, next, open, known, stop);
++                whole = folder.list(from, tree, next, open, known, before, stop);
+             } catch (RuntimeException e) {
+                 if (next[0].equals(root)) throw e;
+-                folder.partly = true;
+             }
+             if (stop.getAsBoolean()) return null;
++            if (whole) continue;
++            if (!folder.more) folder.partly = true;
++            if (next[3] != null) folder.unread.add(next[0]);
+         }
++        // Too many files: these weren't opened at all.
++        for (String[] each : open) if (each[3] != null) folder.unread.add(each[0]);
++        // Nor were those that a silent folder hides this time.
++        if (before != null && (folder.partly || folder.more))
++            for (String each : before.unread) if (!known.contains(each)) folder.unread.add(each);
+         folder.date(before);
+         folder.files.sort(AddedFolder::lastFirst);
+         return folder;
+     }
+ 
+-    private void list(ContentResolver from, Uri tree, String[] where, ArrayDeque<String[]> open, Set<String> known,
+-                      BooleanSupplier stop) {
++    private static String untold(@Nullable AddedFolder before, String id, boolean outer) {
++        return outer || (before != null && before.unread.contains(id)) ? "untold" : null;
++    }
++
++    /** @return whether that was everything in it */
++    private boolean list(ContentResolver from, Uri tree, String[] where, ArrayDeque<String[]> open, Set<String> known,
++                         @Nullable AddedFolder before, BooleanSupplier stop) {
+         int deep = Integer.parseInt(where[2]);
++        boolean whole = true;
+         try (Cursor c = from.query(DocumentsContract.buildChildDocumentsUriUsingTree(tree, where[0]), COLUMNS, null, null, null)) {
+             if (c == null) throw new IllegalStateException("No answer");
+-            if (c.getExtras() != null && c.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)) partly = true;
++            if (c.getExtras() != null && c.getExtras().getBoolean(DocumentsContract.EXTRA_LOADING)) whole = false;
+             while (c.moveToNext() && !stop.getAsBoolean()) {
+                 String id = c.getString(0), name = c.getString(1);
+                 // Hidden ones (.git, .DS_Store) are nobody's choice.
+@@ -138,15 +157,19 @@ public final class AddedFolder {
+                 String type = c.getString(2) == null ? "application/octet-stream" : c.getString(2);
+                 if (Document.MIME_TYPE_DIR.equals(type)) {
+                     if (deep >= DEEPEST) more = true;
+-                    else if (known.add(id)) open.add(new String[]{id, where[1].isEmpty() ? name : where[1] + "/" + name, "" + (deep + 1)});
++                    else if (known.add(id)) open.add(new String[]{id, where[1].isEmpty() ? name : where[1] + "/" + name, "" + (deep + 1),
++                            untold(before, id, where[3] != null)});
+                 } else if (files.size() >= MOST) {
+                     more = true;
+-                    return;
++                    return false;
+                 } else {
+-                    files.add(new Entry(id, name, where[1], type, c.getLong(3), c.getLong(4)));
++                    Entry each = new Entry(id, name, where[1], type, c.getLong(3), c.getLong(4));
++                    each.untold = where[3] != null;
++                    files.add(each);
+                 }
+             }
+         }
++        return whole;
+     }
+ 
+     private void date(@Nullable AddedFolder before) {
+@@ -173,6 +196,8 @@ public final class AddedFolder {
+             if (from != null) {
+                 each.came = from.came;
+                 old.remove(from.id);
++            } else if (each.untold) {
++                each.came = Math.min(each.modified, at);
+             } else {
+                 each.fresh = true;
+                 // Made since the last look: then its own date is the better one.
+@@ -212,6 +237,8 @@ public final class AddedFolder {
+             out.writeBoolean(partly);
+             write(out, files);
+             write(out, unseen);
++            out.writeInt(unread.size());
++            for (String each : unread) out.writeUTF(each);
+             out.flush();
+             safe.finishWrite(raw);
+         } catch (IOException | RuntimeException e) {
+@@ -245,6 +272,7 @@ public final class AddedFolder {
+             folder.partly = in.readBoolean();
+             load(in, folder.files);
+             load(in, folder.unseen);
++            for (int i = in.readInt(); i > 0; i--) folder.unread.add(in.readUTF());
+             return folder;
+         } catch (IOException | RuntimeException e) {
+             return null;
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/AddedFolderTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/AddedFolderTest.java
+index e38ac55..902a50d 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/adapters/AddedFolderTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/AddedFolderTest.java
+@@ -185,6 +185,61 @@ public class AddedFolderTest {
+         assertTrue(read(third, NOW + 3 * DAY).partly);
+     }
+ 
++    @Test public void silentOnTheFirstDayIsNotNewOnTheSecond() throws Exception {
++        fill(400);
++        Headset.silent.add("part 4");
++        AddedFolder first = read(null, NOW);
++        assertTrue(first.partly);
++        assertEquals(380, first.files.size());
++        // Still silent the next time, and the headset was off in between.
++        File file = new File(place.getRoot(), "folder");
++        read(first, NOW + DAY).keep(file);
++        Headset.silent.clear();
++        Headset.file("part 5/castle.glb", "part 5", 77, NOW - 800 * DAY);
++        AddedFolder third = read(AddedFolder.kept(file), NOW + 2 * DAY);
++        assertEquals(401, third.files.size());
++        assertEquals("only the one that was copied", 1, third.fresh());
++        assertEquals("castle.glb", top(third));
++        for (AddedFolder.Entry each : third.files) if (!each.fresh) assertEquals(each.modified, each.came);
++        // Read whole by now: from here on a new one there is new, also one inside it.
++        Headset.file("part 24/tower.glb", "part 24", 78, NOW - 800 * DAY);
++        AddedFolder fourth = read(third, NOW + 3 * DAY);
++        assertEquals("tower.glb", top(fourth));
++        assertEquals(1, fourth.fresh());
++    }
++
++    @Test public void stillLoadingOnTheFirstDayIsNotNewOnTheSecond() {
++        fill(100);
++        Headset.loading = true;
++        AddedFolder first = read(null, NOW);
++        assertTrue(first.partly);
++        Headset.loading = false;
++        fill(200);
++        assertEquals(0, read(first, NOW + DAY).fresh());
++    }
++
++    @Test public void silentForOnceHidesNothingNew() {
++        fill(400);
++        AddedFolder first = read(null, NOW);
++        Headset.silent.add("part 4");
++        AddedFolder second = read(first, NOW + DAY);
++        Headset.silent.clear();
++        Headset.file("part 4/castle.glb", "part 4", 77, NOW - 800 * DAY);
++        AddedFolder third = read(second, NOW + 2 * DAY);
++        assertEquals("castle.glb", top(third));
++        assertEquals(1, third.fresh());
++    }
++
++    @Test public void whatWasBeyondTheEndIsNotNew() {
++        fill(AddedFolder.MOST + 400);
++        AddedFolder first = read(null, NOW);
++        assertTrue(first.more);
++        for (int i = 0; i < 800; i++) Headset.all.remove("part 0/file " + i * 40 + ".glb");
++        AddedFolder second = read(first, NOW + DAY);
++        assertFalse(second.more);
++        assertEquals(0, second.fresh());
++    }
++
+     @Test public void aFolderThatIsGoneIsNotAnEmptyOne() {
+         fill(10);
+         Headset.silent.add("root");
+-- 
+2.43.0
+
