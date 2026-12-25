@@ -1,0 +1,463 @@
+From 53899ab1933a3e0039be8aa4286214cfc9e05d1f Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:46:53 -0500
+Subject: [PATCH 182/183] BitBrowser: the same person finds their draft again;
+ Sign out opens the page anew
+
+With nobody signed in the menu's hidden pages wait, out of reach: the same
+person finds them as they were, for anybody else they go. The Account rows
+load BitLogin's page anew, unless a payment or something typed is under way
+there, and then they say so. A payment of somebody who signed out is said
+until it is over.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 23 ++++++--
+ .../wolvic/ui/widgets/AgentsSurface.java      | 23 ++++++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 37 +++++++++----
+ .../igalia/wolvic/ui/widgets/KeptPanels.java  | 41 +++++++++++++-
+ .../wolvic/ui/widgets/SignedInWidget.java     | 11 ++--
+ .../wolvic/utils/BitBrowserBitLogin.java      | 12 ++--
+ .../wolvic/ui/widgets/KeptPanelsTest.java     | 55 +++++++++++++++++++
+ .../wolvic/utils/BitBrowserBitLoginTest.java  | 14 ++---
+ 8 files changed, 179 insertions(+), 37 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index c68fe2a..bb0a06a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -760,9 +760,14 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         com.igalia.wolvic.utils.StartGuard.resumed(this);
+         // BitBrowser (wolvic 0070): someone new signed in with BitLogin: say who, with their picture.
+         com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(this::confirmSignedIn);
+-        // The hidden pages of whoever left go too, a payment under way first.
+-        com.igalia.wolvic.utils.BitBrowserBitLogin.setLeft(() ->
+-                runOnUiThread(com.igalia.wolvic.ui.widgets.AgentsSurface::leaveKept));
++        // The menu's hidden pages belong to whoever is signed in. A payment in one of somebody who left
++        // is finished first, and said.
++        com.igalia.wolvic.ui.widgets.AgentsSurface.who(com.igalia.wolvic.utils.BitBrowserBitLogin.npub(this));
++        com.igalia.wolvic.utils.BitBrowserBitLogin.setChanged(npub ->
++                runOnUiThread(() -> com.igalia.wolvic.ui.widgets.AgentsSurface.who(npub)));
++        com.igalia.wolvic.ui.widgets.AgentsSurface.setFinishing(paying ->
++                new com.igalia.wolvic.ui.widgets.SignedInWidget(this).say(paying ? "Finishing your payment…"
++                        : "No payment is under way any more", inFront(), isWebXRPresenting()));
+     }
+ 
+     private @Nullable com.igalia.wolvic.ui.widgets.SignedInWidget mSignedIn;
+@@ -828,8 +833,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             mSignedIn.hide(UIWidget.REMOVE_WIDGET);
+         }
+         mSignedIn = new com.igalia.wolvic.ui.widgets.SignedInWidget(this);
+-        mSignedIn.confirm(npub, name, picture,
+-                mWindows != null ? mWindows.getFocusedWindow() : null, isWebXRPresenting());
++        mSignedIn.confirm(npub, name, picture, inFront(), isWebXRPresenting());
++    }
++
++    /** The menu, which stays open while somebody signs in inside it, or the window behind it. */
++    private @Nullable UIWidget inFront() {
++        if (mFlatMenu != null && mFlatMenu.isOpen()) return mFlatMenu;
++        return mWindows != null ? mWindows.getFocusedWindow() : null;
+     }
+ 
+     // wolvic 0071 (docs/plans/ecosystem-ux.md item 4): on arrival in a world that has the
+@@ -886,7 +896,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Override
+     protected void onDestroy() {
+         com.igalia.wolvic.utils.BitBrowserBitLogin.setConfirm(null);
+-        com.igalia.wolvic.utils.BitBrowserBitLogin.setLeft(null);
++        com.igalia.wolvic.utils.BitBrowserBitLogin.setChanged(null);
++        com.igalia.wolvic.ui.widgets.AgentsSurface.setFinishing(null);
+         // BitBrowser (wolvic 0062): send what's waiting, the last visit included, before the app goes.
+         com.igalia.wolvic.utils.BitBrowserDebugLog.flushBeforeExit();
+         ((VRBrowserApplication)getApplication()).onActivityDestroy();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 1950f43..6e836f9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -77,9 +77,32 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+             page.askWhatItHolds(KeptPanels.ANSWER,answer);
+         }
+         @Override public void later(Runnable run,long ms) { sUi.postDelayed(run,ms); }
++        @Override public void finishing(boolean paying) { if(sFinishing!=null) sFinishing.accept(paying); }
+         @Override public long now() { return SystemClock.elapsedRealtime(); }
+     });
+ 
++    private static java.util.function.Consumer<Boolean> sFinishing;
++    /** Told when a payment goes on in a page nobody can come back to, and when it no longer does. */
++    public static void setFinishing(@Nullable java.util.function.Consumer<Boolean> told) { sFinishing=told; }
++    static boolean finishing() { return sKept.finishing(); }
++    /** Who is signed in now: at the start, and at each change. */
++    public static void who(@Nullable String npub) { sKept.who(npub); }
++
++    /** Asks a page taken from here what it holds: one answer, null for a page that doesn't know the question. */
++    static void ask(WSession page,java.util.function.Consumer<String> answer) {
++        boolean[] done={false};
++        java.util.function.Consumer<String> once=said->{
++            if(done[0]) return;
++            done[0]=true;
++            answer.accept(said);
++        };
++        sUi.postDelayed(()->once.accept(null),KeptPanels.ANSWER);
++        page.askWhatItHolds(KeptPanels.ANSWER,said->sUi.post(()->once.accept(said)));
++    }
++    /** A page taken from here goes back, or with nothing to lose, away. */
++    static void putBack(MenuPanel panel,WSession page) { sKept.keep(panel,page); }
++    static void away(WSession page) { release(page); }
++
+     /** The page as the menu last left it, or null: then a new one is loaded. */
+     static WSession kept(MenuPanel panel) {
+         WSession page=sKept.take(panel);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index b871bb2..5303d67 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -438,6 +438,7 @@ final class BitMenuView extends LinearLayout {
+         gap(body,20);
+         title("Account on this headset");
+         note(BitBrowserBitLogin.status(activity));
++        if(AgentsSurface.finishing()) note("Finishing your payment…");
+         if(!pageShortcut(BitBrowserBitLogin.ACCOUNT_URL+"#profile","Edit here"))
+             item(bb_user,"Edit public profile","Review and publish in BitLogin",
+                 ()->openAccount(BitBrowserBitLogin.PROFILE));
+@@ -469,6 +470,7 @@ final class BitMenuView extends LinearLayout {
+         add(body,cover,MATCH_PARENT,185);
+         if(key==null) {
+             gap(body,18);
++            if(AgentsSurface.finishing()) note("Finishing your payment…");
+             title("Welcome to BitBrowser");
+             item(bb_phone,"Sign in with your phone","Scan a code or enter it with the keyboard",
+                     () -> host.openPage(BitBrowserBitLogin.SIGN_IN_URL));
+@@ -598,16 +600,31 @@ final class BitMenuView extends LinearLayout {
+             Session tab=window==null?null:window.getSession();
+             WSession source=tab==null || tab.isPrivateMode()?null:tab.getWSession();
+             WSession kept=source==null?null:AgentsSurface.kept(panel);
+-            WSession page=kept!=null || source==null?kept:source.newMenuClient(false);
+-            if(page==null) { fallback.run(); return; }
+-            if(kept!=null) message.setText("");
+-            host.workspace=new AgentsSurface(host,panel,part,source,page,login->{
+-                origin.setText((login?"BitLogin":panel.name)+"  ·  "
+-                        +PageActions.origin(login?BitBrowserBitLogin.ACCOUNT_URL:panel.address));
+-                message.setText("");
+-                if(beside!=null) beside.setVisibility(login?GONE:VISIBLE);
+-            },say,fallback);
+-            host.workspace.start();
++            java.util.function.BiConsumer<WSession,String> show=(old,at)->{
++                WSession page=old!=null || source==null?old:source.newMenuClient(false);
++                if(page==null) { fallback.run(); return; }
++                if(old!=null) message.setText("");
++                host.workspace=new AgentsSurface(host,panel,at,source,page,login->{
++                    origin.setText((login?"BitLogin":panel.name)+"  ·  "
++                            +PageActions.origin(login?BitBrowserBitLogin.ACCOUNT_URL:panel.address));
++                    message.setText("");
++                    if(beside!=null) beside.setVisibility(login?GONE:VISIBLE);
++                },say,fallback);
++                host.workspace.start();
++            };
++            if(kept==null || part.isEmpty()) { show.accept(kept,part); return; }
++            // A row asked for one part: the page comes anew, unless that would lose something.
++            AgentsSurface.ask(kept,holds->{
++                if(!state.current(revision) || !host.isOpen() || !isAttachedToWindow() || !source.isOpen()) {
++                    AgentsSurface.putBack(panel,kept);
++                    return;
++                }
++                if("".equals(holds)) { AgentsSurface.away(kept); show.accept(null,part); return; }
++                // A page that doesn't know the question takes the step itself.
++                show.accept(kept,holds==null?part:"");
++                if(holds!=null && host.workspace!=null) host.workspace.say("paying".equals(holds)
++                        ? "Finishing your payment… Then press it again." : "Something here isn’t finished. Close it first.");
++            });
+         });
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPanels.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPanels.java
+index efaa307..8ff46e8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPanels.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeptPanels.java
+@@ -23,6 +23,8 @@ final class KeptPanels<T> {
+         /** Wakes the page and asks. Whoever doesn't know the question never answers. */
+         void ask(T page, Consumer<String> answer);
+         void later(Runnable run, long ms);
++        /** A page nobody can come back to now is paying, or says that it no longer is. */
++        default void finishing(boolean paying) {}
+         long now();
+     }
+     enum Why {
+@@ -42,11 +44,16 @@ final class KeptPanels<T> {
+         final long since = pages.now();
+         Why why = Why.TIME;
+         int turn;
++        /** Who was signed in when it was hidden; null for nobody. */
++        String owner = who;
+         Held(MenuPanel panel, T page) { this.panel = panel; this.page = page; }
++        boolean away() { return leaving.contains(this) || (owner != null && !owner.equals(who)); }
+     }
+ 
+     private final Pages<T> pages;
+     private final List<Held> kept = new ArrayList<>(), leaving = new ArrayList<>();
++    private final List<T> paying = new ArrayList<>();
++    private String who;
+ 
+     KeptPanels(@NonNull Pages<T> engine) { pages = engine; }
+ 
+@@ -64,6 +71,23 @@ final class KeptPanels<T> {
+         return hidden < keep ? keep - hidden : 5 * MINUTE;
+     }
+ 
++    /**
++     * Who is signed in now, or null. A sign-in that ran out and a sign-out look the same from here, so with
++     * nobody signed in the pages only wait, out of reach. The same person finds them again as they were; for
++     * anybody else they go.
++     */
++    void who(@Nullable String npub) {
++        who = npub;
++        for (Held held : new ArrayList<>(kept)) {
++            if (npub != null && held.owner == null) held.owner = npub;
++            else if (npub != null && held.away()) { kept.remove(held); leave(held); }
++            else if (held.away() && held.panel != MenuPanel.AGENTS) ask(held);
++        }
++    }
++
++    /** Whether a payment of a page nobody can come back to is still under way. */
++    boolean finishing() { return !paying.isEmpty(); }
++
+     /** Hands over the page: it is this one's to close from now on. */
+     void keep(MenuPanel panel, @NonNull T page) {
+         Held old = find(panel);
+@@ -76,12 +100,15 @@ final class KeptPanels<T> {
+     /** The page, which is the caller's again; null if there is none. */
+     @Nullable T take(MenuPanel panel) {
+         Held held = find(panel);
+-        if (held == null) return null;
++        if (held == null || held.away()) return null;
+         kept.remove(held);
+         return held.page;
+     }
+ 
+-    boolean has(@Nullable MenuPanel panel) { return find(panel) != null; }
++    boolean has(@Nullable MenuPanel panel) {
++        Held held = find(panel);
++        return held != null && !held.away();
++    }
+ 
+     /** Every page still open, also those nobody can come back to. */
+     List<T> open() {
+@@ -113,6 +140,7 @@ final class KeptPanels<T> {
+     void drop() {
+         List<T> all = open();
+         kept.clear();
++        paying.clear();
+         leaving.clear();
+         for (T page : all) pages.close(page);
+     }
+@@ -120,7 +148,7 @@ final class KeptPanels<T> {
+     /** It crashed, or closed itself. */
+     void gone(T page) {
+         for (List<Held> list : List.of(kept, leaving))
+-            for (Held held : new ArrayList<>(list)) if (held.page == page) { list.remove(held); pages.close(page); }
++            for (Held held : new ArrayList<>(list)) if (held.page == page) { list.remove(held); paying.remove(page); pages.close(page); }
+     }
+ 
+     private Held find(@Nullable MenuPanel panel) {
+@@ -145,11 +173,18 @@ final class KeptPanels<T> {
+ 
+     private void answered(Held held, int turn, @Nullable String answer) {
+         if (!holds(held, turn)) return;
++        if (!held.away() || (answer != null && !"paying".equals(answer))) {
++            if (paying.remove(held.page) && held.away() && paying.isEmpty()) pages.finishing(false);
++        } else if (answer != null && !paying.contains(held.page)) {
++            paying.add(held.page);
++            if (paying.size() == 1) pages.finishing(true);
++        }
+         long wait = next(answer, held.why, pages.now() - held.since, held.panel.keepMs);
+         if (held.why == Why.MEMORY) held.why = Why.TIME;
+         if (wait > 0) { askIn(held, wait); return; }
+         kept.remove(held);
+         leaving.remove(held);
++        paying.remove(held.page);
+         pages.close(held.page);
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
+index 7d834a9..617ce83 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/SignedInWidget.java
+@@ -76,15 +76,18 @@ public class SignedInWidget extends UIWidget {
+      * wolvic 0071: a short line over the world with no picture ("This world can use your
+      * microphone"), for the same 4 s.
+      */
+-    public void say(@NonNull String text) {
++    public void say(@NonNull String text) { say(text, null, true); }
++
++    /** The same over {@code over}: the window in front, or the menu that stands before it. */
++    public void say(@NonNull String text, UIWidget over, boolean inVr) {
+         mImage.setVisibility(GONE);
+         ((LinearLayout.LayoutParams) mText.getLayoutParams()).setMarginStart(0);
+         mText.setText(text);
+-        place(null, true);
++        place(over, inVr);
+         pop();
+     }
+ 
+-    private void place(WindowWidget aWindow, boolean aInVr) {
++    private void place(UIWidget aWindow, boolean aInVr) {
+         if (aInVr) {
+             mWidgetPlacement.scene = WidgetPlacement.SCENE_WORLD_OVERLAY;
+             mWidgetPlacement.parentHandle = -1;
+@@ -112,7 +115,7 @@ public class SignedInWidget extends UIWidget {
+     /** Shows who signed in, once: over {@code aWindow}, or over the world when {@code aInVr}.
+      *  A new widget each time, so its place is set before it is first added. */
+     public void confirm(@NonNull String npub, @NonNull String name, @NonNull String picture,
+-                        WindowWidget aWindow, boolean aInVr) {
++                        UIWidget aWindow, boolean aInVr) {
+         mText.setText(getContext().getString(R.string.bitbrowser_bitlogin_signed_in_as,
+                 name.isEmpty() ? BitBrowserBitLogin.shortNpub(npub) : name));
+         BitBrowserProfilePicture.get(getContext(), picture, name, npub, mImage::setImageBitmap);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+index 117fd8c..21c2236 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+@@ -46,11 +46,11 @@ public final class BitBrowserBitLogin {
+         sConfirm = confirm;
+     }
+ 
+-    private static @Nullable Runnable sLeft;
++    private static @Nullable java.util.function.Consumer<String> sChanged;
+ 
+-    /** Told when somebody signs out or another account takes their place. A lock isn't told. */
+-    public static void setLeft(@Nullable Runnable left) {
+-        sLeft = left;
++    /** Told who is signed in now, null for nobody, whenever that changes. A lock isn't told. */
++    public static void setChanged(@Nullable java.util.function.Consumer<String> changed) {
++        sChanged = changed;
+     }
+     private static final String BECH32 = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+ 
+@@ -100,8 +100,8 @@ public final class BitBrowserBitLogin {
+             return;
+         }
+         edit.apply();
+-        if (before != null && !before.equals(npub) && sLeft != null) {
+-            sLeft.run();
++        if (!java.util.Objects.equals(before, npub) && sChanged != null) {
++            sChanged.accept(npub);
+         }
+         if (npub != null && sRoomClose != null) {
+             // wolvic 0077: signed in: the window to the room has done its job.
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+index 246062b..e62c934 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeptPanelsTest.java
+@@ -18,6 +18,7 @@ public class KeptPanelsTest {
+     private final Map<String, String> says = new HashMap<>();
+     private final Map<String, Long> lastAwake = new HashMap<>();
+     private long longestAsleep;
++    private final List<Boolean> told = new ArrayList<>();
+     private final List<Object[]> timers = new ArrayList<>();
+     private final KeptPanels<String> kept = new KeptPanels<>(new Pages<String>() {
+         @Override public void close(String page) { closed.add(page); }
+@@ -28,6 +29,7 @@ public class KeptPanelsTest {
+         }
+         @Override public void later(Runnable run, long ms) { timers.add(new Object[]{now + ms, run}); }
+         @Override public long now() { return now; }
++        @Override public void finishing(boolean paying) { told.add(paying); }
+     });
+ 
+     private void waitFor(long ms) {
+@@ -96,6 +98,59 @@ public class KeptPanelsTest {
+         assertEquals(List.of("files"), closed);
+     }
+ 
++    @Test public void theSamePersonFindsTheirDraftAgainAfterTheirSignInRanOut() {
++        kept.who("ada");
++        keep(MenuPanel.AGENTS, "agents", "words");
++        keep(MenuPanel.FILES, "files", "");
++        kept.who(null);
++        for (MenuPanel panel : MenuPanel.values()) {
++            assertFalse(kept.has(panel));
++            assertNull(kept.take(panel));
++        }
++        waitFor(MINUTE);
++        kept.who("ada");
++        assertEquals("agents", kept.take(MenuPanel.AGENTS));
++        assertEquals(List.of(), told);
++    }
++
++    @Test public void nobodyElseFindsThem() {
++        kept.who("ada");
++        keep(MenuPanel.AGENTS, "agents", "words");
++        keep(MenuPanel.FILES, "files", "words");
++        kept.who(null);
++        kept.who("bob");
++        assertNull(kept.take(MenuPanel.AGENTS));
++        assertNull(kept.take(MenuPanel.FILES));
++        assertEquals(List.of("agents", "files"), closed);
++        kept.who("ada");
++        assertNull(kept.take(MenuPanel.AGENTS));
++    }
++
++    @Test public void signingInInsideAPageKeepsItForWhoeverSignedIn() {
++        keep(MenuPanel.FILES, "files", "");
++        kept.who("ada");
++        assertTrue(kept.has(MenuPanel.FILES));
++        kept.who("bob");
++        assertFalse(kept.has(MenuPanel.FILES));
++    }
++
++    @Test public void aPaymentOfSomebodyWhoLeftIsSaidAndItsEndToo() {
++        kept.who("ada");
++        keep(MenuPanel.WALLET, "wallet", "paying");
++        assertFalse(kept.finishing());
++        kept.who(null);
++        assertTrue(kept.finishing());
++        kept.who("bob");
++        waitFor(5 * MINUTE);
++        assertEquals(List.of(true), told);
++        assertEquals(List.of(), closed);
++        says.put("wallet", "");
++        waitFor(MINUTE);
++        assertEquals(List.of(true, false), told);
++        assertFalse(kept.finishing());
++        assertEquals(List.of("wallet"), closed);
++    }
++
+     @Test public void privateBrowsingLeavesNoWayBack() {
+         keep(MenuPanel.FILES, "files", "words");
+         keep(MenuPanel.AGENTS, "agents", "words");
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+index 97e3a22..91ca6ad 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserBitLoginTest.java
+@@ -62,24 +62,22 @@ public class BitBrowserBitLoginTest {
+     }
+ 
+     @Test
+-    public void onlySomebodyWhoLeavesTakesTheirHiddenPagesAlong() {
++    public void aChangeOfWhoIsSignedInIsToldOnce() {
+         android.content.Context context = androidx.test.core.app.ApplicationProvider.getApplicationContext();
+         String other = NPUB.substring(0, 62) + "p";
+-        assertFalse(other.equals(NPUB));
+-        int[] left = {0};
+-        BitBrowserBitLogin.setLeft(() -> left[0]++);
++        BitBrowserBitLogin.setSignedIn(context, null, null, null);
++        java.util.List<String> told = new java.util.ArrayList<>();
++        BitBrowserBitLogin.setChanged(told::add);
+         try {
+             BitBrowserBitLogin.setSignedIn(context, null, null, null);
+             BitBrowserBitLogin.setSignedIn(context, NPUB, "Ada", "");
+             BitBrowserBitLogin.setSignedIn(context, NPUB, "Ada L", "");
+-            assertEquals(0, left[0]);
+             BitBrowserBitLogin.setSignedIn(context, other, "Bob", "");
+-            assertEquals(1, left[0]);
+             BitBrowserBitLogin.setSignedIn(context, null, null, null);
+             BitBrowserBitLogin.setSignedIn(context, null, null, null);
+-            assertEquals(2, left[0]);
++            assertEquals(java.util.Arrays.asList(NPUB, other, null), told);
+         } finally {
+-            BitBrowserBitLogin.setLeft(null);
++            BitBrowserBitLogin.setChanged(null);
+         }
+     }
+ 
+-- 
+2.43.0
+
