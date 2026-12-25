@@ -1,0 +1,146 @@
+From 374dc7fcf9c515540f058b48270d707345de7539 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:05:53 -0500
+Subject: [PATCH 195/196] BitBrowser: a world that had to load again is said to
+ have, beside the way back
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+While the headset's file window is open BitBrowser is paused, and a heavy world
+can be thrown out of memory. Its page then loads again, and "Back to Forge" would
+promise what isn't there any more. The panel's bar now says "The world had to
+load again. What wasn't saved there may be gone.", and the button is "Enter
+Forge again".
+
+If VR isn't on offer just now, nobody is told to load the page again: that could
+lose what isn't saved. The menu stays until VR has started, so the button does.
+
+Belongs to "Other files…" and goes out only with it. Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  8 ++++++-
+ .../igalia/wolvic/browser/engine/Session.java |  8 +++++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 24 ++++++++++++++++++-
+ 3 files changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index b604b09..266a97e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1118,6 +1118,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     // BitBrowser: "Other files…" over a world: out of it, the same panel in the room, and a way back.
+     private @Nullable Session mLeftWorld;
+     private @Nullable String mLeftWorldAt;
++    private int mLeftWorldDocument;
+     private final com.igalia.wolvic.ui.widgets.FilesAway<FilePromptWidget.Going> mFilesAway =
+             new com.igalia.wolvic.ui.widgets.FilesAway<>(new com.igalia.wolvic.ui.widgets.FilesAway.Room<FilePromptWidget.Going>() {
+         private com.igalia.wolvic.ui.widgets.MenuPanel panel;
+@@ -1167,6 +1168,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void chooseInRoom(@NonNull FilePromptWidget.Going going) {
+         mLeftWorld = mWindows.getFocusedWindow() == null ? null : mWindows.getFocusedWindow().getSession();
+         mLeftWorldAt = mLeftWorld == null ? null : withoutPart(mLeftWorld.getCurrentUri());
++        mLeftWorldDocument = mLeftWorld == null ? 0 : mLeftWorld.document();
+         mFilesAway.go(going);
+     }
+ 
+@@ -1182,6 +1184,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         return com.igalia.wolvic.utils.BitBrowserPlaces.shortName(now.getCurrentTitle(), mLeftWorldAt);
+     }
+ 
++    /** That world isn't as it was left: its page had to load again, for want of memory perhaps. */
++    public boolean leftWorldLoadedAgain() { return mLeftWorld != null && mLeftWorld.document() != mLeftWorldDocument; }
++
+     public void goBackToWorld() { goBackToWorld(20); }
+ 
+     // A world offers VR again by itself once it has ended; one that is only just back may need a moment.
+@@ -1190,7 +1195,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mLeftWorld.isVrOffered()) mLeftWorld.enterOfferedVr();
+         else if (tries > 0) mHandler.postDelayed(() -> goBackToWorld(tries - 1), 150);
+         else new com.igalia.wolvic.ui.widgets.SignedInWidget(this)
+-                    .say("This world doesn\u2019t offer VR right now. Load it again.", inFront(), false);
++                    .say("Can\u2019t go back into VR just now. " + worldToGoBackTo()
++                            + " is still open here: try again in a moment.", inFront(), false);
+     }
+ 
+     private static final int FOLDER_PICKER_REQUEST = 7304;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 970e00e..91588d5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -1101,6 +1101,12 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         }
+     }
+ 
++    // BitBrowser: goes up whenever a page is loaded, also the same one again, and when its process is gone.
++    private transient int mDocument;
++
++    /** BitBrowser: the same number later on means the same page, never loaded again meanwhile. */
++    public int document() { return mDocument; }
++
+     /** BitBrowser: whether the page has VR on offer now. */
+     public boolean isVrOffered() { return mVrOffer.offered(); }
+ 
+@@ -1264,6 +1270,7 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+     @Override
+     public void onNewDocument(@NonNull WSession aSession) {
+         if (mState.mSession == aSession) {
++            mDocument++;
+             for (WSession.NavigationDelegate listener : mNavigationListeners) {
+                 listener.onNewDocument(aSession);
+             }
+@@ -1632,6 +1639,7 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+     private final java.util.ArrayDeque<Long> mRendererGone = new java.util.ArrayDeque<>();
+ 
+     private void handleContentProcessGone() {
++        mDocument++;
+         long now = android.os.SystemClock.elapsedRealtime();
+         mRendererGone.addLast(now);
+         while (!mRendererGone.isEmpty() && now - mRendererGone.peekFirst() > RENDERER_GONE_WINDOW_MS) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 9c94daa..c9dce1b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -516,6 +516,8 @@ final class BitMenuView extends LinearLayout {
+                 ()->openAccount(BitBrowserBitLogin.PROFILE));
+     }
+ 
++    static final String LOADED_AGAIN="The world had to load again. What wasn\u2019t saved there may be gone.";
++
+     // One of our own apps, inside the menu. BitAgents has native chat for engines without a surface for it.
+     private void panel(MenuPanel panel) {
+         int revision=state.revision();
+@@ -548,8 +550,28 @@ final class BitMenuView extends LinearLayout {
+         // Left for the headset's own files: the way back is here, where the visitor is.
+         String world=vr?null:activity.worldToGoBackTo();
+         if(world!=null) {
+-            add(bar,button(bb_headset,"Back to "+world,true,()->{ host.close(); activity.goBackToWorld(); }),WRAP_CONTENT,54);
++            // The menu closes by itself once VR is there; if it doesn't come, the button is still here.
++            View back=button(bb_headset,"Back to "+world,true,activity::goBackToWorld);
++            View again=button(bb_headset,"Enter "+world+" again",false,activity::goBackToWorld);
++            add(bar,back,WRAP_CONTENT,54);
++            add(bar,again,WRAP_CONTENT,54);
+             gap(bar,14);
++            Runnable look=new Runnable() {
++                @Override public void run() {
++                    boolean gone=activity.worldToGoBackTo()==null, anew=!gone && activity.leftWorldLoadedAgain();
++                    back.setVisibility(gone||anew?GONE:VISIBLE);
++                    again.setVisibility(anew?VISIBLE:GONE);
++                    if(anew && said.getVisibility()!=VISIBLE) {
++                        said.setSingleLine(false);
++                        said.setMaxLines(2);
++                        said.setText(LOADED_AGAIN);
++                        said.setVisibility(VISIBLE);
++                    }
++                    // Gone for a moment while the page is made anew.
++                    if(host.isOpen() && state.current(revision)) back.postDelayed(this,1000);
++                }
++            };
++            look.run();
+         }
+         if(vr) {
+             // Leave VR is in reach here too, but away from Resume: a slip mustn't end the visit.
+-- 
+2.43.0
+
