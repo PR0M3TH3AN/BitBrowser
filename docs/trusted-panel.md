@@ -42,6 +42,11 @@ While a page is in VR and opens a window (a sign-in page, for example):
   `DispatchBeforeUnload` closes a tab whatever the page answers. The page's
   `pagehide` runs, so the world that opened it hears how things stand.
 - **Any other site's window closes at once.** A site can't keep it there.
+- **One window in front of the other** (wolvic 0189): a window opened by a
+  page in a panel, or by the world while a panel is up, stands in front. The
+  panel waits beneath it and is back when it closes. A second window of the
+  same page takes the first one's place. A door closes all of them. If VR
+  ends, the window goes to the flat browser and the panel stays as a tab.
 - **A trigger still held** as a panel closes is not the world's press
   (`tests/hold`).
 

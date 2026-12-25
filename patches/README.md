@@ -321,6 +321,9 @@ start its next frame before the last one is shown. A switch in Developer Options
 **A window over a world** (wolvic 0187): as wide as our menu, with Close in its bar. BitLogin's stays while a payment
 is on its way. See [docs/trusted-panel.md](../docs/trusted-panel.md).
 
+**A window that a panel opens** (wolvic 0189): it stands in front of the panel over a world, and the panel is back when
+it closes. Before, it was never shown.
+
 **Behind the headset's own picker** (wolvic 0188): the sky or the room goes on following the head while the app is
 paused, if the headset still asks for pictures then. Only a headset can tell. Not when the picker is opened from
 inside a world, which stands as it did.
