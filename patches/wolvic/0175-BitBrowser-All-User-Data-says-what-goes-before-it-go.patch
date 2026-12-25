@@ -1,0 +1,197 @@
+From 61b76e13a36a78cef27cca988bf3a976ce645f04 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:18:53 -0500
+Subject: [PATCH] BitBrowser: "All User Data" says what goes before it goes
+
+It wiped the whole app behind Wolvic's old question, which says data is
+only lost "if haven't been synced". BitBrowser syncs nothing: a guest, or
+a sign-in or key a site keeps only on this headset, was gone for good.
+
+It now asks as "Cookies & Site Data" beside it does: what is lost for
+good first, then the rest, "Keep it" first. If Android refuses, it says
+that nothing was erased. The old dialog goes.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../dialogs/ClearUserDataDialogWidget.java    | 49 -------------------
+ .../widgets/settings/PrivacyOptionsView.java  | 21 +++++++-
+ .../ui/widgets/settings/SettingsView.java     |  7 ---
+ .../ui/widgets/settings/SettingsWidget.java   | 11 -----
+ app/src/main/res/values/strings.xml           |  5 ++
+ 5 files changed, 25 insertions(+), 68 deletions(-)
+ delete mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/ClearUserDataDialogWidget.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/ClearUserDataDialogWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/ClearUserDataDialogWidget.java
+deleted file mode 100644
+index f6dcc46..0000000
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/ClearUserDataDialogWidget.java
++++ /dev/null
+@@ -1,49 +0,0 @@
+-/* -*- Mode: Java; c-basic-offset: 4; tab-width: 4; indent-tabs-mode: nil; -*-
+- * This Source Code Form is subject to the terms of the Mozilla Public
+- * License, v. 2.0. If a copy of the MPL was not distributed with this
+- * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+-
+-package com.igalia.wolvic.ui.widgets.dialogs;
+-
+-import android.app.ActivityManager;
+-import android.content.Context;
+-import android.view.Gravity;
+-
+-import com.igalia.wolvic.R;
+-import com.igalia.wolvic.utils.SystemUtils;
+-
+-public class ClearUserDataDialogWidget extends PromptDialogWidget {
+-
+-    public ClearUserDataDialogWidget(Context aContext) {
+-        super(aContext);
+-        initialize(aContext);
+-    }
+-
+-    @Override
+-    public void updateUI() {
+-        super.updateUI();
+-
+-        setButtons(new int[] {
+-                R.string.cancel_button,
+-                R.string.developer_options_clear_cache
+-        });
+-        setButtonsDelegate((index, isChecked) -> {
+-            if (index == PromptDialogWidget.NEGATIVE) {
+-                onDismiss();
+-
+-            } else if (index == PromptDialogWidget.POSITIVE) {
+-                final ActivityManager activityManager = (ActivityManager) getContext().getSystemService(Context.ACTIVITY_SERVICE);
+-                if (activityManager != null) {
+-                    activityManager.clearApplicationUserData();
+-                }
+-            }
+-        });
+-        setCheckboxVisible(false);
+-        setDescriptionVisible(false);
+-
+-        setIcon(R.drawable.ff_logo);
+-        setTitle(getContext().getString(R.string.clear_user_data_dialog_title, getContext().getString(R.string.app_name)));
+-        setBody(getContext().getString(R.string.clear_user_data_dialog_text, getContext().getString(R.string.app_name)));
+-        setBodyGravity(Gravity.NO_GRAVITY);
+-    }
+-}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+index 5d68ae4..d214f1d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/PrivacyOptionsView.java
+@@ -7,6 +7,7 @@ package com.igalia.wolvic.ui.widgets.settings;
+ 
+ import android.Manifest;
+ import android.app.Activity;
++import android.app.ActivityManager;
+ import android.app.Application;
+ import android.content.Context;
+ import android.graphics.Point;
+@@ -98,7 +99,25 @@ class PrivacyOptionsView extends SettingsView {
+         });
+ 
+         mBinding.clearUserData.setOnClickListener(v -> {
+-            showClearUserDataDialog();
++            // BitBrowser: the same question as for site data above. It names what goes, a guest or a
++            // sign-in kept only here included, and the safe answer comes first.
++            mWidgetManager.getFocusedWindow().showConfirmPrompt(
++                    getContext().getString(R.string.bitbrowser_erase_title),
++                    getContext().getString(R.string.bitbrowser_erase_body),
++                    new String[]{
++                            getContext().getString(R.string.bitbrowser_clear_keep),
++                            getContext().getString(R.string.bitbrowser_erase_yes),
++                    },
++                    (index, isChecked) -> {
++                        if (index != PromptDialogWidget.POSITIVE) return;
++                        // Android closes the app as it erases it. Still running means it refused.
++                        ActivityManager manager = getContext().getSystemService(ActivityManager.class);
++                        if (manager == null || !manager.clearApplicationUserData()) {
++                            mWidgetManager.getFocusedWindow().showAlert(
++                                    getContext().getString(R.string.bitbrowser_erase_failed_title),
++                                    getContext().getString(R.string.bitbrowser_erase_failed_body), null);
++                        }
++                    });
+         });
+ 
+         mBinding.permissionsTitle.setText(getContext().getString(R.string.security_options_permissions_title, getContext().getString(R.string.app_name)));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsView.java
+index ec3ab96..1410afe 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsView.java
+@@ -53,7 +53,6 @@ public abstract class SettingsView extends FrameLayout {
+         void onDismiss();
+         void exitWholeSettings();
+         void showRestartDialog(RestartDialogWidget.CancelCallback cancelCallback);
+-        void showClearUserDataDialog();
+         void showConfirmDeleteSearchEngineDialog(String engineName, Runnable onConfirm);
+         void showAlert(String aTitle, String aMessage);
+         void showView(SettingsView.SettingViewType type);
+@@ -87,12 +86,6 @@ public abstract class SettingsView extends FrameLayout {
+         }
+     }
+ 
+-    protected void showClearUserDataDialog() {
+-        if (mDelegate != null) {
+-            mDelegate.showClearUserDataDialog();
+-        }
+-    }
+-
+     protected void showConfirmDeleteSearchEngineDialog(String engineName, Runnable onConfirm) {
+         if (mDelegate != null) {
+             mDelegate.showConfirmDeleteSearchEngineDialog(engineName, onConfirm);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsWidget.java
+index 2895912..bf36d85 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/SettingsWidget.java
+@@ -43,7 +43,6 @@ import com.igalia.wolvic.ui.widgets.UIWidget;
+ import com.igalia.wolvic.ui.widgets.WidgetPlacement;
+ import com.igalia.wolvic.ui.widgets.WindowWidget;
+ import com.igalia.wolvic.ui.widgets.Windows;
+-import com.igalia.wolvic.ui.widgets.dialogs.ClearUserDataDialogWidget;
+ import com.igalia.wolvic.ui.widgets.dialogs.PromptDialogWidget;
+ import com.igalia.wolvic.ui.widgets.dialogs.RestartDialogWidget;
+ import com.igalia.wolvic.ui.widgets.dialogs.UIDialog;
+@@ -70,7 +69,6 @@ public class SettingsWidget extends UIDialog implements SettingsView.Delegate {
+     private int mViewMarginH;
+     private int mViewMarginV;
+     private RestartDialogWidget mRestartDialog;
+-    private ClearUserDataDialogWidget mClearUserDataDialog;
+     private PromptDialogWidget mDeleteSearchEngineDialog;
+     private Accounts mAccounts;
+     private Executor mUIThreadExecutor;
+@@ -644,15 +642,6 @@ public class SettingsWidget extends UIDialog implements SettingsView.Delegate {
+         mRestartDialog.show(REQUEST_FOCUS);
+     }
+ 
+-    @Override
+-    public void showClearUserDataDialog() {
+-        if (mClearUserDataDialog == null) {
+-            mClearUserDataDialog = new ClearUserDataDialogWidget(getContext());
+-        }
+-
+-        mClearUserDataDialog.show(REQUEST_FOCUS);
+-    }
+-
+     @Override
+     public void showConfirmDeleteSearchEngineDialog(String engineName, Runnable onConfirm) {
+         if (mDeleteSearchEngineDialog == null) {
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index af63cce..5d40c25 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2806,6 +2806,11 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_clear_sites_title" translatable="false">Clear every site\'s data?</string>
+     <string name="bitbrowser_clear_sites_body" translatable="false">This signs you out of every site and removes what they saved in BitBrowser. It can\'t be undone.&lt;br>&lt;br>Some sites keep a key or an identity only in this browser, such as who you are as a guest in BitPortal. Those are lost for good.&lt;br>&lt;br>To clear one site, open it, then choose Menu, Browser, Clear this site\'s data.</string>
+     <string name="bitbrowser_clear_sites_yes" translatable="false">Clear all</string>
++    <string name="bitbrowser_erase_title" translatable="false">Erase everything in BitBrowser?</string>
++    <string name="bitbrowser_erase_body" translatable="false">BitBrowser closes, and the next start is like the very first. This can\'t be undone.&lt;br>&lt;br>Lost for good: guests, and any sign-in or key a site keeps only on this headset. Save your account first if this headset is the only place it is kept.&lt;br>&lt;br>Also erased: every sign-in and saved login, your saved places, bookmarks, history, tabs and settings. Files you downloaded stay in the headset\'s Downloads.</string>
++    <string name="bitbrowser_erase_yes" translatable="false">Erase everything</string>
++    <string name="bitbrowser_erase_failed_title" translatable="false">Nothing was erased</string>
++    <string name="bitbrowser_erase_failed_body" translatable="false">The headset didn\'t let BitBrowser erase its data. Close BitBrowser, open it again and try once more.</string>
+     <string name="bitbrowser_clear_site_title" translatable="false">Clear data for %1$s?</string>
+     <string name="bitbrowser_clear_site_body" translatable="false">This signs you out of %1$s, and of other sites under the same name, and removes what it saved in BitBrowser. It can\'t be undone.&lt;br>&lt;br>If this site keeps a key or a guest identity only in this browser, that is lost for good.</string>
+     <string name="bitbrowser_clear_site_yes" translatable="false">Clear</string>
+-- 
+2.43.0
+
