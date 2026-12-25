@@ -40,5 +40,9 @@ int main() {
   is(near(std::tan(left) + atEdge * (std::tan(right) - std::tan(left)), tl), "the left edge");
   is(near(std::tan(left) + atRight * (std::tan(right) - std::tan(left)), tr), "the right edge");
   is(left > -1.5707f && right < 1.5707f && left < -1.3f && right > 1.3f, "nearly half a turn, and never one");
+  is(Surround::Calm(1.0f) == 0.0f && Surround::Calm(Surround::kFade) == 0.0f, "beside the picture its own edge");
+  is(Surround::Calm(Surround::kCalm) == 1.0f && Surround::kCalm < Surround::kSpread, "one colour before the copy ends");
+  is(Surround::Calm(3.0f) < Surround::Calm(4.0f), "more of it farther out");
+  is(Surround::kPatch < Surround::kStrip && (Surround::kStrip - Surround::kPatch) % 2 == 0, "the shown part is inside its rows");
   std::puts("Box tests passed");
 }
