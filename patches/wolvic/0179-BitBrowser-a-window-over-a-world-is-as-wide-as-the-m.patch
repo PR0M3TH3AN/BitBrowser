@@ -1,6 +1,6 @@
-From 634b9a4907afc3ba2688574545d301d1ab0b112b Mon Sep 17 00:00:00 2001
+From 938ad4a56f8f6af9df23a7c0e14e97559f20ef54 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
-Date: Fri, 25 Dec 2026 15:17:52 -0500
+Date: Fri, 25 Dec 2026 15:25:33 -0500
 Subject: [PATCH 179/180] BitBrowser: a window over a world is as wide as the
  menu, with Close
 
@@ -14,9 +14,11 @@ Above a window that a page opened stands Close, where Menu was. The bar
 over every panel is a little taller, so it is easier to hit.
 
 BitLogin's window is asked before it closes, by Close and by Menu on the
-controller alike. While a payment is on its way it stays, five minutes at
-most, and the bar says so. If a door or BitAgents takes its place, it
-finishes out of sight. The asking is a load of an empty page: the
+controller alike. If it answers that a payment is on its way it stays,
+five minutes at most, and the bar says so. If it doesn't answer within a
+second and a half it goes, and silence is never taken for a payment. If it
+goes that way, or a door or BitAgents takes its place, a payment finishes
+out of sight. The asking is a load of an empty page: the
 engine's own way of asking a tab closes it whatever it answers. Any
 other site's window closes at once.
 
@@ -27,24 +29,28 @@ Not run on a headset.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../browser/api/impl/PromptDelegateImpl.java  |  5 +
- .../wolvic/browser/api/impl/SessionImpl.java  | 40 ++++++++
- .../api/impl/TabWebContentsObserver.java      |  9 ++
- .../com/igalia/wolvic/VRBrowserActivity.java  |  6 +-
- .../igalia/wolvic/browser/api/WSession.java   |  8 ++
- .../wolvic/ui/widgets/ImmersivePanelSize.java |  3 +-
- .../ui/widgets/ImmersivePanelWidget.java      | 92 +++++++++++++++++--
- .../wolvic/ui/widgets/PanelAddressWidget.java | 26 +++++-
- .../wolvic/ui/widgets/WorkspacePolicy.java    | 10 ++
- app/src/main/cpp/BrowserWorld.cpp             | 35 +++++++
- app/src/main/cpp/HeldPress.h                  | 26 ++++++
- .../wolvic/ui/widgets/PanelCloseTest.java     | 29 ++++++
- 12 files changed, 274 insertions(+), 15 deletions(-)
+ .../browser/api/impl/PromptDelegateImpl.java  |   5 +
+ .../wolvic/browser/api/impl/SessionImpl.java  |  17 +++
+ .../api/impl/TabWebContentsObserver.java      |   9 ++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   6 +-
+ .../igalia/wolvic/browser/CloseQuestion.java  |  57 +++++++++
+ .../igalia/wolvic/browser/api/WSession.java   |  12 ++
+ .../wolvic/ui/widgets/ImmersivePanelSize.java |   3 +-
+ .../ui/widgets/ImmersivePanelWidget.java      | 108 +++++++++++++++++-
+ .../wolvic/ui/widgets/PanelAddressWidget.java |  33 +++++-
+ .../wolvic/ui/widgets/WorkspacePolicy.java    |  10 ++
+ app/src/main/cpp/BrowserWorld.cpp             |  35 ++++++
+ app/src/main/cpp/HeldPress.h                  |  26 +++++
+ .../wolvic/browser/CloseQuestionTest.java     |  56 +++++++++
+ .../wolvic/ui/widgets/PanelCloseTest.java     |  29 +++++
+ 14 files changed, 390 insertions(+), 16 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/CloseQuestion.java
  create mode 100644 app/src/main/cpp/HeldPress.h
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/CloseQuestionTest.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
 
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
-index 4f35ece..225477b 100644
+index 4f35ece..088b8d7 100644
 --- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
 +++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
 @@ -107,6 +107,11 @@ class PromptDelegateImpl implements UserDialogManagerBridge.Delegate {
@@ -52,7 +58,7 @@ index 4f35ece..225477b 100644
      @Override
      public void onBeforeUnloadDialog(UserDialogManagerBridge.DialogCallback dialogCallback) {
 +        // BitBrowser: asked to close, the page has something under way. It stays, with no question.
-+        if (SessionImpl.staysOpen()) {
++        if (com.igalia.wolvic.browser.CloseQuestion.stays()) {
 +            dialogCallback.dismiss();
 +            return;
 +        }
@@ -60,65 +66,42 @@ index 4f35ece..225477b 100644
              mDelegate.onBeforeUnloadPrompt(mSession, new BeforeUnloadPrompt(dialogCallback));
          } else {
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
-index cf773e7..615e388 100644
+index cf773e7..7cb0516 100644
 --- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
 +++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
-@@ -456,6 +456,46 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+@@ -456,6 +456,23 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
                  + webContents.getVisibleUrl().getSpec());
      }
  
-+    // The page that was asked to close and hasn't answered yet. One for all sessions, as the engine
-+    // doesn't say whose "leave this page?" it brings (UserDialogManagerBridge has one listener).
-+    private static SessionImpl sAskedToClose;
-+    // The empty page it was sent to has begun to load: it is leaving.
-+    private boolean mLeavesToClose;
++    final com.igalia.wolvic.browser.CloseQuestion mCloseQuestion = new com.igalia.wolvic.browser.CloseQuestion();
 +
 +    /**
 +     * The page is sent to an empty one. The engine's own way of asking a tab to close closes it
 +     * even if the page wants to stay (WebContentsDelegate::BeforeUnloadFired), a load doesn't.
++     * The engine itself waits half a second for an answer.
 +     */
 +    @Override
-+    public void askToClose() {
++    public void askToClose(@NonNull Runnable stays) {
 +        if (mTab == null || mTab.getActiveWebContents() == null) return;
-+        sAskedToClose = this;
-+        mTab.loadUrl("about:blank");
++        mCloseQuestion.ask(stays);
++        mTab.loadUrl(com.igalia.wolvic.browser.CloseQuestion.EMPTY);
 +    }
 +
-+    /** Whether the engine's "leave this page?" is the answer to our asking: then the page stays. */
-+    static boolean staysOpen() {
-+        boolean asked = sAskedToClose != null;
-+        sAskedToClose = null;
-+        return asked;
-+    }
-+
-+    /** A load begins: whether it is the page leaving because it was asked to close. */
-+    boolean leavesToClose(String url) {
-+        if (sAskedToClose == this) {
-+            sAskedToClose = null;
-+            mLeavesToClose = "about:blank".equals(url);
-+        }
-+        return mLeavesToClose;
-+    }
-+
-+    /** It has left. */
-+    boolean leftToClose(boolean committed) {
-+        boolean left = mLeavesToClose && committed;
-+        mLeavesToClose = false;
-+        return left;
-+    }
++    @Override
++    public void stopAskingToClose() { mCloseQuestion.giveUp(); }
 +
      @Override
      public boolean grantImmersiveSession() {
          if (mTab == null || mTab.getActiveWebContents() == null)
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
-index 3235694..796ec7b 100644
+index 3235694..eb2980e 100644
 --- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
 +++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
 @@ -112,6 +112,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
      public void didStartNavigationInPrimaryMainFrame(NavigationHandle navigationHandle) {
          BitBrowserDebugLog.record("nav-start", describe(navigationHandle));
          super.didStartNavigationInPrimaryMainFrame(navigationHandle);
-+        if (mSession.leavesToClose(navigationHandle.getUrl().getSpec())) return;
++        if (mSession.mCloseQuestion.leaves(navigationHandle.getUrl().getSpec())) return;
  
          // Rewrite mobile YouTube watch URLs to their desktop variant before the request
          // is initiated. The load is deferred because starting a navigation synchronously
@@ -127,7 +110,7 @@ index 3235694..796ec7b 100644
                  + " http=" + navigationHandle.httpStatusCode() + " errorPage=" + navigationHandle.isErrorPage()
                  + " download=" + navigationHandle.isDownload());
 +        // BitBrowser: the page left because it was asked to close. The empty page isn't told to anybody.
-+        if (mSession.leftToClose(navigationHandle.hasCommitted())) {
++        if (mSession.mCloseQuestion.left(navigationHandle.hasCommitted())) {
 +            WSession.ContentDelegate content = mSession.getContentDelegate();
 +            if (content != null) {
 +                PostTask.postDelayedTask(TaskTraits.UI_DEFAULT, () -> content.onCloseRequest(mSession), 0);
@@ -162,20 +145,87 @@ index 13bf286..72c6537 100644
                  }
              }
          });
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/CloseQuestion.java b/app/src/common/shared/com/igalia/wolvic/browser/CloseQuestion.java
+new file mode 100644
+index 0000000..b518cde
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/CloseQuestion.java
+@@ -0,0 +1,57 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic.browser;
++
++import androidx.annotation.NonNull;
++
++/**
++ * BitBrowser: a page is asked to close by sending it to an empty one. It stays (the engine then
++ * brings its "leave this page?"), or it leaves (the empty page loads), or nothing comes. Only a real
++ * "stays" counts as one. One for each page; which page was asked last is known for all of them, as
++ * the engine doesn't say whose question it brings. UI thread only.
++ */
++public final class CloseQuestion {
++    public static final String EMPTY = "about:blank";
++    private static CloseQuestion sAsked;
++    private Runnable mStays;
++    private boolean mLeaves;
++
++    /** The page is about to be sent to the empty one. */
++    public void ask(@NonNull Runnable stays) {
++        mStays = stays;
++        mLeaves = false;
++        sAsked = this;
++    }
++
++    /** Nobody waits for the answer any longer: the next "leave this page?" is somebody else's. */
++    public void giveUp() {
++        if (sAsked == this) sAsked = null;
++        mStays = null;
++    }
++
++    /** The engine brings a "leave this page?". True: it is the answer to our asking, and the page stays. */
++    public static boolean stays() {
++        CloseQuestion asked = sAsked;
++        if (asked == null) return false;
++        Runnable stays = asked.mStays;
++        asked.giveUp();
++        if (stays != null) stays.run();
++        return true;
++    }
++
++    /** This page begins to load something. True: it is leaving because it was asked to. */
++    public boolean leaves(@NonNull String url) {
++        if (sAsked == this) {
++            giveUp();
++            mLeaves = EMPTY.equals(url);
++        }
++        return mLeaves;
++    }
++
++    /** The load is over. True: the page has left, and its window can go. */
++    public boolean left(boolean committed) {
++        boolean left = mLeaves && committed;
++        mLeaves = false;
++        return left;
++    }
++}
 diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
-index 18336ab..3223994 100644
+index 18336ab..e8c6385 100644
 --- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
 +++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
-@@ -2687,6 +2687,14 @@ public interface WSession {
+@@ -2687,6 +2687,18 @@ public interface WSession {
      default void keepAwakeUnderWindow() {
      }
  
 +    /**
 +     * BitBrowser: asks the page to close. It closes as by its own window.close(), with
 +     * onCloseRequest, unless it has something under way that closing would lose: then it stays,
-+     * and nothing is shown or told.
++     * and says so. It may also not answer at all: whoever asked then stops asking.
 +     */
-+    default void askToClose() {
++    default void askToClose(@NonNull Runnable stays) {
++    }
++
++    /** BitBrowser: nobody waits for the page's answer any longer. */
++    default void stopAskingToClose() {
 +    }
 +
      /**
@@ -196,7 +246,7 @@ index 280a8f2..5bf00a7 100644
  
      final int width;
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
-index 9fd7990..57211be 100644
+index 9fd7990..5673f02 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
 @@ -140,6 +140,11 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
@@ -238,7 +288,7 @@ index 9fd7990..57211be 100644
          mArrival = true;
      }
  
-@@ -197,8 +204,76 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+@@ -197,8 +204,92 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
          return mArrival && mSession == aSession;
      }
  
@@ -252,8 +302,9 @@ index 9fd7990..57211be 100644
 +
 +    /**
 +     * The visitor's Close, and Menu on the controller. BitLogin's window is asked first: it stays
-+     * while a payment is on its way, and then the bar says so. Anything else closes at once,
-+     * whatever has become of it.
++     * while a payment is on its way, and then the bar says so. If it doesn't answer, it goes: a
++     * payment is finished out of sight (letGo). Anything else closes at once, whatever has become
++     * of it.
 +     */
 +    public void dismiss() {
 +        if (mSession == null || !mPageOpened || mSession.getWSession() == null ||
@@ -265,16 +316,29 @@ index 9fd7990..57211be 100644
 +        final Session session = mSession;
 +        final long now = android.os.SystemClock.elapsedRealtime();
 +        if (mAskedAt == 0) mAskedAt = now;
-+        session.getWSession().askToClose();
++        final WSession page = session.getWSession();
++        final boolean[] answered = {false};
++        page.askToClose(() -> {
++            answered[0] = true;
++            // Not from inside the engine's own call.
++            post(() -> stays(session));
++        });
 +        postDelayed(() -> {
-+            if (mSession != session) return;
-+            if (WorkspacePolicy.mayStay(session.getCurrentUri(), com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL,
-+                    android.os.SystemClock.elapsedRealtime() - mAskedAt)) {
-+                if (mAddress != null) mAddress.stays("BitLogin is still finishing. Close again in a moment.");
-+            } else {
-+                close();
-+            }
++            if (answered[0]) return;
++            page.stopAskingToClose();
++            if (mSession == session) close();
 +        }, ANSWER_MS);
++    }
++
++    /** The page said that it has something under way. */
++    private void stays(Session session) {
++        if (mSession != session) return;
++        if (WorkspacePolicy.mayStay(session.getCurrentUri(), com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL,
++                android.os.SystemClock.elapsedRealtime() - mAskedAt)) {
++            if (mAddress != null) mAddress.stays("BitLogin is still finishing. Close again in a moment.");
++        } else {
++            close();
++        }
 +    }
 +
 +    /**
@@ -290,6 +354,7 @@ index 9fd7990..57211be 100644
 +            if (gone[0]) return;
 +            gone[0] = true;
 +            main.removeCallbacksAndMessages(null);
++            page.stopAskingToClose();
 +            SessionStore.get().destroySession(session);
 +        };
 +        session.addContentListener(new WSession.ContentDelegate() {
@@ -304,7 +369,8 @@ index 9fd7990..57211be 100644
 +                    end.run();
 +                    return;
 +                }
-+                page.askToClose();
++                page.askToClose(() -> { });
++                main.postDelayed(page::stopAskingToClose, ANSWER_MS);
 +                main.postDelayed(this, AGAIN_MS);
 +            }
 +        });
@@ -317,7 +383,7 @@ index 9fd7990..57211be 100644
          if (mSession == null) {
              return;
          }
-@@ -232,7 +307,12 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+@@ -232,7 +323,12 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
          session.removeNavigationListener(this);
          session.surfaceDestroyed();
          mSurface = null;
@@ -331,7 +397,7 @@ index 9fd7990..57211be 100644
          Log.i(LOGTAG, "panel closed");
      }
  
-@@ -392,7 +472,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+@@ -392,7 +488,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
      public void onCloseRequest(@NonNull WSession aSession) {
          if (mSession != null && mSession.getWSession() == aSession) {
              post(() -> {
@@ -341,7 +407,7 @@ index 9fd7990..57211be 100644
          }
      }
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
-index f0d24cd..7d24459 100644
+index f0d24cd..83cb532 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
 @@ -26,11 +26,13 @@ import androidx.core.content.res.ResourcesCompat;
@@ -397,7 +463,7 @@ index f0d24cd..7d24459 100644
          setAddress(aUrl);
          show(KEEP_FOCUS);
      }
-@@ -200,8 +211,13 @@ public class PanelAddressWidget extends UIWidget {
+@@ -200,11 +211,21 @@ public class PanelAddressWidget extends UIWidget {
              case PROFILE: mActions.setText("Profile"); break;
              default: mActions.setText("Menu");
          }
@@ -409,10 +475,19 @@ index f0d24cd..7d24459 100644
 +        mActions.setBackgroundResource(closes ? R.drawable.bb_settings_button : R.drawable.bb_control_bg);
 +        mActions.setTextColor(getContext().getColorStateList(closes ? R.color.bb_settings_text : R.color.bb_control));
 +        mActions.setPadding(0, 0, 0, 0);
++        // Its outline keeps clear of the bar's rounded end.
++        LayoutParams place = (LayoutParams) mActions.getLayoutParams();
++        place.setMargins(0, dp(closes ? 5 : 3), 0, dp(closes ? 5 : 3));
++        place.setMarginEnd(dp(closes ? 12 : 4));
++        mActions.setLayoutParams(place);
 +        mAgents = mForAgents
                  && BitBrowserAgents.isAgentsAddress(aUrl)
                  && ("/agents/".equals(uri.getEncodedPath()) || "/agents".equals(uri.getEncodedPath()));
-         mText.setPaddingRelative(dp(14), 0, dp(mAgents ? 723 : 118), 0);
+-        mText.setPaddingRelative(dp(14), 0, dp(mAgents ? 723 : 118), 0);
++        mText.setPaddingRelative(dp(14), 0, dp(mAgents ? 723 : 126), 0);
+         mDictate.setVisibility(mAgents ? VISIBLE : GONE);
+         mStatus.setVisibility(mAgents ? VISIBLE : GONE);
+         reportMic();
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
 index 89b575c..a3eb619 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
@@ -556,6 +631,68 @@ index 0000000..360b029
 +} // namespace crow
 +
 +#endif // VRBROWSER_HELDPRESS_H
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/CloseQuestionTest.java b/app/src/test/java/com/igalia/wolvic/browser/CloseQuestionTest.java
+new file mode 100644
+index 0000000..f0394e6
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/CloseQuestionTest.java
+@@ -0,0 +1,56 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.browser;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.After;
++import org.junit.Test;
++
++/** What a page asked to close may answer. */
++public class CloseQuestionTest {
++    private final CloseQuestion page = new CloseQuestion(), other = new CloseQuestion();
++    private int stayed;
++
++    @After public void none() { page.giveUp(); other.giveUp(); }
++
++    @Test public void itStays() {
++        page.ask(() -> stayed++);
++        assertTrue(CloseQuestion.stays());
++        assertEquals(1, stayed);
++        assertFalse("the next question is not ours", CloseQuestion.stays());
++        assertEquals(1, stayed);
++        assertFalse(page.leaves("https://bitlogin.network/connect/"));
++        page.ask(() -> stayed++);
++        assertTrue("asked again, it may stay again", CloseQuestion.stays());
++        assertEquals(2, stayed);
++    }
++
++    @Test public void itLeaves() {
++        page.ask(() -> stayed++);
++        assertFalse("another page's load says nothing about this one", other.leaves(CloseQuestion.EMPTY));
++        assertTrue(page.leaves(CloseQuestion.EMPTY));
++        assertFalse("another tab's question is its own", CloseQuestion.stays());
++        assertTrue(page.left(true));
++        assertFalse("once", page.left(true));
++        assertEquals(0, stayed);
++    }
++
++    @Test public void nobodyAnswers() {
++        page.ask(() -> stayed++);
++        page.giveUp();
++        assertFalse("another tab's question is asked as always", CloseQuestion.stays());
++        assertFalse(page.leaves(CloseQuestion.EMPTY));
++        assertEquals("silence is not a stay", 0, stayed);
++    }
++
++    @Test public void aLoadThatCameToNothingOrWentElsewhereIsNoLeaving() {
++        page.ask(() -> stayed++);
++        assertTrue(page.leaves(CloseQuestion.EMPTY));
++        assertFalse(page.left(false));
++        page.ask(() -> stayed++);
++        assertFalse(page.leaves("https://bitlogin.network/connect/"));
++        assertFalse(page.left(true));
++    }
++}
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
 new file mode 100644
 index 0000000..211c6f6

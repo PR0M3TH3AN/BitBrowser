@@ -34,8 +34,10 @@ While a page is in VR and opens a window (a sign-in page, for example):
 - **BitLogin's window is asked first,** by Close and by the Menu button alike.
   While a payment is on its way its page holds a `beforeunload` handler, and
   only then. The window then stays, five minutes at most, and the bar says
-  "BitLogin is still finishing. Close again in a moment." If a door or
-  BitAgents takes its place, it finishes out of sight.
+  "BitLogin is still finishing. Close again in a moment." If its page gives no
+  answer within 1.5 seconds, the window goes: silence is never taken for a
+  payment. If it goes that way, or a door or BitAgents takes its place, a
+  payment finishes out of sight.
 - **The asking is an ordinary load of `about:blank`,** for the engine's
   `DispatchBeforeUnload` closes a tab whatever the page answers. The page's
   `pagehide` runs, so the world that opened it hears how things stand.

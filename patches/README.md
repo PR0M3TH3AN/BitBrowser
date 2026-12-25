@@ -322,7 +322,8 @@ start its next frame before the last one is shown. A switch in Developer Options
 is on its way. See [docs/trusted-panel.md](../docs/trusted-panel.md).
 
 **Behind the headset's own picker** (wolvic 0180): the sky or the room goes on following the head while the app is
-paused, if the headset still asks for pictures then. Only a headset can tell.
+paused, if the headset still asks for pictures then. Only a headset can tell. Not when the picker is opened from
+inside a world, which stands as it did.
 
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
