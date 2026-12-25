@@ -1,0 +1,213 @@
+From d4e7720567b8e700dfd860700339d55dbc4a9ffe Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:44:00 -0500
+Subject: [PATCH 180/181] BitBrowser: a file over a world closes with one
+ press, whatever becomes of it
+
+The bar above it says that it is a file on this headset, and has Close, from
+the first moment and without asking the page: also when the file never loads,
+is deleted while it is open or its page is stuck. The Menu button there did
+nothing for a file. A file that is gone, may not be read or is empty is said
+in the menu before anything opens.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 13 +++++++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  6 ++---
+ .../ui/widgets/ImmersivePanelWidget.java      |  5 ++++
+ .../igalia/wolvic/ui/widgets/MenuLibrary.java |  8 ++++++
+ .../wolvic/ui/widgets/PanelAddressWidget.java | 16 ++++++++++-
+ .../wolvic/ui/widgets/WorkspacePolicy.java    |  7 +++++
+ .../wolvic/ui/widgets/MenuLibraryTest.java    | 27 +++++++++++++++++++
+ 7 files changed, 78 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 6a5bd21..c68fe2a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -809,6 +809,19 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         else openNewTabForeground(url);
+     }
+ 
++    /** A file on this headset: a tab, or over a world a panel with its name and Close above it. */
++    public void openMenuFile(java.io.File file) {
++        if (mWindows == null || mWindows.isInPrivateMode()) return;
++        String url = Uri.fromFile(file).toString();
++        if (!isWebXRPresenting()) openNewTabForeground(url);
++        else if (openInVr(url, ImmersivePanelSize.DEFAULT) != null) mImmersivePanel.showsFile(file.getName());
++    }
++
++    /** Close, above a file over a world: it asks nothing of the page, which may be stuck or gone. */
++    public void closeImmersivePanel() {
++        if (mImmersivePanel != null) mImmersivePanel.close();
++    }
++
+     /** wolvic 0070: "Signed in as <name>", with the round picture, over what's in front. */
+     private void confirmSignedIn(@NonNull String npub, @NonNull String name, @NonNull String picture) {
+         if (mSignedIn != null) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index c4cbbe7..54f650f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1295,11 +1295,11 @@ final class BitMenuView extends LinearLayout {
+     private void openFile(MenuLibrary library,List<MenuLibrary.Entry> files,int start,MenuLibrary.Entry file) {
+         String why;
+         java.io.File here=file.path==null?null:new java.io.File(file.path);
+-        if(here==null || !here.exists()) why="This file isn’t on the headset any more.";
++        String cannot=MenuLibrary.cannotOpen(here);
++        if(cannot!=null) why=cannot;
+         else switch(MenuLibrary.opens(here.getName())) {
+             case PAGE: {
+-                String at=android.net.Uri.fromFile(here).toString();
+-                host.runAction(()->activity.openMenuPage(at));
++                host.runAction(()->activity.openMenuFile(here));
+                 return;
+             }
+             case INSTALLER:
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index 840ea9c..9fd7990 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -129,6 +129,11 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         if (menuOwner != null) menuOwner.close();
+     }
+ 
++    /** The panel shows a file of this headset: its name and Close stand above it from the start. */
++    public void showsFile(String name) {
++        if (mAddress != null && mSession != null) mAddress.setFile(name, mSession.getCurrentUri());
++    }
++
+     public boolean isOpen() {
+         return mSession != null;
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+index 91749f8..95e7e01 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+@@ -71,6 +71,14 @@ final class MenuLibrary {
+         }
+     }
+ 
++    /** Why a file on this headset can't be opened, said before anything opens; null if it can. */
++    static String cannotOpen(java.io.File file) {
++        if (file == null || !file.isFile()) return "This file isn\u2019t on the headset any more.";
++        if (!file.canRead()) return "BitBrowser isn\u2019t allowed to read this file.";
++        if (file.length() == 0) return "This file is empty. Its download may have stopped: try downloading it again.";
++        return null;
++    }
++
+     enum Opens {
+         /** As a page: in a tab, or in a panel over a world. */ PAGE,
+         /** By the headset's installer. */ INSTALLER,
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index 5de1b9a..f0d24cd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -31,6 +31,13 @@ public class PanelAddressWidget extends UIWidget {
+     private final Button mDictate, mActions;
+     private final TextView mStatus;
+     private boolean mAgents;
++    // The file of this headset the panel was opened for, or null.
++    private @Nullable String mFile;
++
++    void setFile(String aName, @Nullable String aUrl) {
++        mFile = aName;
++        setAddress(aUrl);
++    }
+ 
+     public PanelAddressWidget(Context aContext) {
+         super(aContext);
+@@ -84,6 +91,7 @@ public class PanelAddressWidget extends UIWidget {
+         mActions.setTextColor(getContext().getColorStateList(R.color.bb_control));
+         mActions.setOnClickListener(v -> {
+             if(mWidgetManager.getKeyboard()!=null) mWidgetManager.getKeyboard().cancelPanelDictation();
++            if(mFile!=null) { ((com.igalia.wolvic.VRBrowserActivity)getContext()).closeImmersivePanel(); return; }
+             ((com.igalia.wolvic.VRBrowserActivity)getContext()).openPanelActions();
+         });
+         LayoutParams actions = new LayoutParams(dp(100), LayoutParams.MATCH_PARENT, Gravity.END);
+@@ -137,6 +145,7 @@ public class PanelAddressWidget extends UIWidget {
+         mWidgetPlacement.width = size.width;
+         mWidgetPlacement.worldWidth = size.meters;
+         mWidgetPlacement.parentHandle = aPanelHandle;
++        mFile = null;
+         setAddress(aUrl);
+         show(KEEP_FOCUS);
+     }
+@@ -147,7 +156,11 @@ public class PanelAddressWidget extends UIWidget {
+         Uri uri = aUrl != null ? Uri.parse(aUrl) : null;
+         String scheme = uri != null ? uri.getScheme() : null;
+         String host = uri != null ? uri.getHost() : null;
+-        if (host == null || host.isEmpty()) {
++        if (WorkspacePolicy.ownFile(mFile, aUrl)) {
++            // Said as what it is: a file could be named like a site.
++            b.append("File on this headset  ·  ");
++            b.append(mFile);
++        } else if (host == null || host.isEmpty()) {
+             b.append(aUrl != null ? aUrl : "");
+         } else {
+             boolean secure = "https".equals(scheme);
+@@ -187,6 +200,7 @@ public class PanelAddressWidget extends UIWidget {
+             case PROFILE: mActions.setText("Profile"); break;
+             default: mActions.setText("Menu");
+         }
++        if (mFile != null) mActions.setText("Close");
+         mAgents = mWidgetPlacement.width == ImmersivePanelSize.AGENTS.width
+                 && BitBrowserAgents.isAgentsAddress(aUrl)
+                 && ("/agents/".equals(uri.getEncodedPath()) || "/agents".equals(uri.getEncodedPath()));
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+index fe0d41f..89b575c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+@@ -12,6 +12,13 @@ final class WorkspacePolicy {
+     static boolean web(String address) {
+         return address!=null && (address.startsWith("https://") || address.startsWith("http://"));
+     }
++    /**
++     * Whether the panel still stands for the file it was opened for: also before the page came, when it
++     * failed, and on its error page. A link in the file to a web page shows that page's own address.
++     */
++    static boolean ownFile(String aFile, String aUrl) {
++        return aFile != null && !web(aUrl);
++    }
+     /** A link that would take the panel's page itself to another site. */
+     static boolean leaves(String address,String home) {
+         if(!web(address)) return false;
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+index 74a4f8c..1914287 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+@@ -94,4 +94,31 @@ public class MenuLibraryTest {
+             assertEquals(BitMenuState.Page.BROWSER,privateState.page());
+         }
+     }
++
++    @Test public void aFileThatCantOpenIsSaidBeforeAnythingOpens() throws Exception {
++        java.io.File file = java.io.File.createTempFile("bitbrowser", ".txt");
++        try {
++            assertTrue(MenuLibrary.cannotOpen(file).startsWith("This file is empty"));
++            java.nio.file.Files.write(file.toPath(), new byte[]{65});
++            assertNull(MenuLibrary.cannotOpen(file));
++            java.io.File locked = new java.io.File(file.getPath()) {
++                @Override public boolean canRead() { return false; }
++            };
++            assertTrue(MenuLibrary.cannotOpen(locked).contains("allowed to read"));
++        } finally {
++            file.delete();
++        }
++        assertTrue(MenuLibrary.cannotOpen(file).contains("any more"));
++        assertTrue(MenuLibrary.cannotOpen(null).contains("any more"));
++    }
++
++    @Test public void closeStandsAboveAFileWhateverBecomesOfIt() {
++        // Not loaded yet, open, deleted while open (an error page), stuck.
++        for (String url : new String[]{null, "", "about:blank", "file:///x/a.png", "data:text/html;base64,AA", "chrome-error://chromewebdata/"})
++            assertTrue(WorkspacePolicy.ownFile("a.png", url));
++        // A link in it leads to the web: that page's own address is shown.
++        assertFalse(WorkspacePolicy.ownFile("a.html", "https://bitlogin.network/"));
++        assertFalse(WorkspacePolicy.ownFile("a.html", "http://site.example/"));
++        assertFalse(WorkspacePolicy.ownFile(null, "file:///x/a.png"));
++    }
+ }
+-- 
+2.43.0
+

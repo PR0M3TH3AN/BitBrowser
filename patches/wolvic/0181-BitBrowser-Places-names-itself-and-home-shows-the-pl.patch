@@ -1,0 +1,115 @@
+From ecdfd9fc48918d7d83b606b0315a4f90042a1dd3 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:44:00 -0500
+Subject: [PATCH 181/181] BitBrowser: Places names itself, and home shows the
+ places used last
+
+The page over a world is headed Places. The six on the home page are the ones
+used last, saved or not, each with its sign. BitLogin's #accounts and
+#sign-out stand in one place, off until BitLogin says they are live: until
+then both rows open the front of the account page.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/ui/widgets/BitMenuView.java      |  6 +++++-
+ .../com/igalia/wolvic/utils/BitBrowserBitLogin.java    |  8 ++++++--
+ app/src/main/assets/bitbrowser/home/index.html         | 10 +++++++---
+ .../com/igalia/wolvic/ui/widgets/BitMenuStateTest.java |  2 +-
+ 4 files changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 54f650f..b871bb2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -301,7 +301,8 @@ final class BitMenuView extends LinearLayout {
+             default: heading=vr?"World controls":"Browser";
+         }
+         if(host.panelSource!=null && state.page()!=Page.FILES) heading=currentService().heading;
+-        fill(header,label(heading,31,TEXT,true));
++        pageName=label(heading,31,TEXT,true);
++        fill(header,pageName);
+         systemStatus(header);
+         ImageView close=icon(bb_x,TEXT);
+         click(close,0xff22334b,0,host::close);
+@@ -1562,7 +1563,10 @@ final class BitMenuView extends LinearLayout {
+ 
+ 
+     /** Over a world: the saved places, then the recent ones, two in a row. A press goes there and stays in VR. */
++    private TextView pageName;
++
+     private void showPlaces() {
++        pageName.setText("Places");
+         backToList=()->select(Page.BROWSER,0);
+         body.removeAllViews();
+         scroller.scrollTo(0,0);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+index d7b01ae..117fd8c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserBitLogin.java
+@@ -28,8 +28,12 @@ public final class BitBrowserBitLogin {
+     static final String PREF_NAME = "bitbrowser_bitlogin_name";
+     static final String PREF_PICTURE = "bitbrowser_bitlogin_picture";
+     /** Parts of the account page. Each only shows its button or form: no page acts on arrival
+-     *  (BitLogin, 2026-12-16). A part the page doesn't know shows the account. */
+-    public static final String PROFILE = "#profile", ACCOUNTS = "#accounts", SIGN_OUT = "#sign-out";
++     *  (BitLogin, 2026-12-16). Without a name it is the page's front, the account itself. */
++    public static final String PROFILE = "#profile", FRONT = "#";
++    /** On once BitLogin says that {@code #accounts} and {@code #sign-out} are live. */
++    private static final boolean PARTS_LIVE = false;
++    public static final String ACCOUNTS = PARTS_LIVE ? "#accounts" : FRONT;
++    public static final String SIGN_OUT = PARTS_LIVE ? "#sign-out" : FRONT;
+ 
+     /** Someone new is signed in: the browser confirms it (VRBrowserActivity). */
+     public interface Confirm {
+diff --git a/app/src/main/assets/bitbrowser/home/index.html b/app/src/main/assets/bitbrowser/home/index.html
+index 5aee4eb..67ba529 100644
+--- a/app/src/main/assets/bitbrowser/home/index.html
++++ b/app/src/main/assets/bitbrowser/home/index.html
+@@ -298,13 +298,16 @@ function search(fromDoor) {
+ document.getElementById("search").addEventListener("submit", (e) => { e.preventDefault(); search(false); });
+ document.getElementById("door").addEventListener("click", () => search(true));
+ // Places, written by the browser into places.js: { saved: [...], recent: [...] },
+-// each { url, title, at }. Saved first, then recent, https only. Six are shown;
+-// "All places" after them shows the rest.
++// each { url, title, at }. The ones used last come first, saved or not, https only.
++// Six are shown; "All places" after them shows the rest.
+ const SHOWN = 6;
+ (function places() {
+   const P = window.BITBROWSER_PLACES;
+   if (!P || typeof P !== "object") return;
+   const seen = new Set(), list = [];
++  const when = (it) => it && Number.isFinite(it.at) ? it.at : 0;
++  // A saved place was used when it was last visited, or when it was saved.
++  const visited = new Map((Array.isArray(P.recent) ? P.recent : []).filter(Boolean).map((it) => [it.url, when(it)]));
+   for (const [kind, items] of [["saved", P.saved], ["recent", P.recent]]) {
+     if (!Array.isArray(items)) continue;
+     for (const it of items) {
+@@ -318,10 +321,11 @@ const SHOWN = 6;
+         if (it.url === DOOR || (kind === "recent" && u.origin + u.pathname === new URL(DOOR).origin + new URL(DOOR).pathname)) continue;
+       } catch (e) { continue; }
+       seen.add(it.url);
+-      list.push({ kind, url: it.url, host, title: typeof it.title === "string" && it.title.trim() ? it.title.trim() : host });
++      list.push({ kind, at: Math.max(when(it), visited.get(it.url) || 0), url: it.url, host, title: typeof it.title === "string" && it.title.trim() ? it.title.trim() : host });
+     }
+   }
+   if (!list.length) return;
++  list.sort((a, b) => b.at - a.at);
+   const nav = document.getElementById("places");
+   const add = (p) => {
+     const b = document.createElement("button");
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+index ab3a79b..45a9a34 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/BitMenuStateTest.java
+@@ -37,7 +37,7 @@ public class BitMenuStateTest {
+         assertEquals(MenuPanel.ACCOUNT, MenuPanel.at(Page.PROFILE, MenuPanel.ACCOUNT.section));
+         assertNull(MenuPanel.forAddress(MenuPanel.ACCOUNT.address));
+         assertTrue(MenuPanel.ACCOUNT.stepsBack());
+-        for (String part : new String[]{"", "#profile", "#accounts", "#sign-out"})
++        for (String part : new String[]{"", "#", "#profile", "#accounts", "#sign-out"})
+             assertTrue(MenuPanel.ACCOUNT.accepts(MenuPanel.ACCOUNT.address + part));
+         assertFalse(MenuPanel.ACCOUNT.accepts("https://bitlogin.network/headset/"));
+         assertFalse(MenuPanel.ACCOUNT.accepts("https://bitlogin.network.example/connect/?in=menu"));
+-- 
+2.43.0
+

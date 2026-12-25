@@ -32,6 +32,10 @@ try {
     // The door goes to Cyberspace, so a recent visit there gets no button of its own.
     recent.unshift({ title: "Cyberspace", url: "https://portal.bitblocks.network/walk/cyberspace/#q=x" });
     window.BITBROWSER_PLACES = { recent: recent.slice(0, count + 1) };
+    if (count === 9) {
+      const saved = Array.from({ length: 9 }, (_, i) => ({ title: "Saved " + i, url: "https://s" + i + ".example/", at: 100 - i }));
+      window.BITBROWSER_PLACES = { saved, recent: [{ title: "Just left", url: "https://left.example/", at: 300 }, { title: "Saved 8", url: "https://s8.example/", at: 200 }] };
+    }
     if (count === 7) {
       window.BITBROWSER_DOOR = { url: "https://room.example/" };
       window.BITBROWSER_SEARCH = { name: "Other", url: "https://search.example/?q=BITBROWSERQUERY" };
@@ -95,6 +99,12 @@ try {
   await check(() => page.click("#door"), "https://room.example/");
   await page.fill("#q", "moon");
   await check(() => page.click("#cs"), "https://search.example/?q=moon");
+  // The six used last, saved or not, each with its own sign.
+  await page.goto(base + "?9");
+  const places = () => page.locator(".place").evaluateAll(list => list.map(b => b.getAttribute("aria-label").split(",")[0]));
+  assert.deepEqual(await places(), ["Recent: Just left", "Saved: Saved 8", "Saved: Saved 0", "Saved: Saved 1", "Saved: Saved 2", "Saved: Saved 3"]);
+  await page.click(".all");
+  assert.equal((await places()).length, 10);
   assert.deepEqual(errors, []);
   console.log("Focus, input, Search, Enter, address, door, shortcuts, custom settings and Back passed.");
 } finally {
