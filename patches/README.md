@@ -334,8 +334,9 @@ the headset's pictures, videos and sound that Android's media list has, up to 5,
 
 **Out of a world for the headset's files, and back** (wolvic 0194; 0193 is words): from a panel over a world the
 picker's "Other files…" asks first, leaves the world, and goes on over the same panel in the room with the same page
-and the same ticks. The panel's bar has "Back to <world>". Leave 0194 out of any build until a file chosen in the
-headset's window has been seen to arrive in the room.
+and the same ticks. The panel's bar has "Back to <world>". If that world had to load again
+meanwhile, the bar says so (0195). Leave 0194 and 0195 out of any build until a file chosen in the headset's window
+has been seen to arrive in the room. 0196 is the headset icon and stands by itself.
 
 **A file from the headset's own window** (wolvic 0191) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
