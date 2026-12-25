@@ -318,6 +318,12 @@ a row. Test: `tests/hands`.
 **Overlapped frames** (chromium 0049, wolvic 0135, [docs/overlap-frames.md](../docs/overlap-frames.md)): a world may
 start its next frame before the last one is shown. A switch in Developer Options, off by default.
 
+**A window over a world** (wolvic 0179): as wide as our menu, with Close in its bar. BitLogin's stays while a payment
+is on its way. See [docs/trusted-panel.md](../docs/trusted-panel.md).
+
+**Behind the headset's own picker** (wolvic 0180): the sky or the room goes on following the head while the app is
+paused, if the headset still asks for pictures then. Only a headset can tell.
+
 WebXR Layers stay hidden from pages while the headset device doesn't offer
 them (wolvic 0116). three.js picks its frame path by whether
 `XRWebGLBinding.createProjectionLayer` exists; hidden, it uses XRWebGLLayer

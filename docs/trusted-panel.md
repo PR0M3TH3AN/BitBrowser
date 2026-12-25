@@ -9,9 +9,9 @@ seen to do.
 
 While a page is in VR and opens a window (a sign-in page, for example):
 
-- **The window becomes a panel in front of the visitor,** about 0.6 m wide at
-  1.2 m, laid out at 480 by 760 CSS pixels, the size BitLogin's page is made
-  for. Before this, Wolvic put the new window in place of the VR page in the
+- **The window becomes a panel in front of the visitor,** 1.38 m wide, laid
+  out at 1104 by 676 CSS pixels, as our menu over a world is. The page can't
+  choose the size. (Until wolvic 0179 it was 480 by 760.) Before this, Wolvic put the new window in place of the VR page in the
   same window, which hid the page and most likely ended its session.
 - **The VR page keeps drawing behind it.** Each frame is drawn in order: the
   page's picture, then the panel, then the controllers. So the hands and
@@ -26,6 +26,22 @@ While a page is in VR and opens a window (a sign-in page, for example):
   press closes it instead of being Back.
 - **It closes with the session.** If the VR session ends, the panel goes with
   it.
+
+## Close (wolvic 0179)
+
+- **Close** stands in the bar above a window that a page opened. Closing is
+  never a yes to anything the page asked.
+- **BitLogin's window is asked first,** by Close and by the Menu button alike.
+  While a payment is on its way its page holds a `beforeunload` handler, and
+  only then. The window then stays, five minutes at most, and the bar says
+  "BitLogin is still finishing. Close again in a moment." If a door or
+  BitAgents takes its place, it finishes out of sight.
+- **The asking is an ordinary load of `about:blank`,** for the engine's
+  `DispatchBeforeUnload` closes a tab whatever the page answers. The page's
+  `pagehide` runs, so the world that opened it hears how things stand.
+- **Any other site's window closes at once.** A site can't keep it there.
+- **A trigger still held** as a panel closes is not the world's press
+  (`tests/hold`).
 
 ## Not in milestone 1
 

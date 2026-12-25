@@ -6,3 +6,6 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 c++ -std=c++17 -Wall -Wextra -Werror -I"$1/app/src/main/cpp" "$here/VrHoldTest.cpp" -o "$work/hold"
 "$work/hold"
+# A press made on a panel stays out of the world until it is let go (HeldPress.h).
+c++ -std=c++17 -Wall -Wextra -Werror -I"$1/app/src/main/cpp" "$here/HeldPressTest.cpp" -o "$work/held"
+"$work/held"

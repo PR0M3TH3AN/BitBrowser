@@ -1,0 +1,111 @@
+From e73360ca986068512ae2e896a58f7fc73f7a7eae Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 15:17:53 -0500
+Subject: [PATCH 180/180] BitBrowser: the sky or the room goes on behind the
+ headset's own picker
+
+While the app was paused nothing was drawn, though the headset may still
+show it: behind its own file picker, for one. The last picture then stood
+still, with black around it as the head turned. Now the sky follows the
+head, or the room is there if it was showing. Our windows are left out,
+as nothing in them could be pressed. Where the headset says that nobody
+sees the app, nothing is drawn.
+
+Not seen on a headset: whether it gives us frames while its picker is
+open is its own choice.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp | 35 +++++++++++++++++++++++++++++++
+ app/src/main/cpp/BrowserWorld.h   |  2 ++
+ app/src/main/cpp/native-lib.cpp   |  8 +++++--
+ 3 files changed, 43 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index f353fe2..035b7f6 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -2651,6 +2651,41 @@ BrowserWorld::TickWorld() {
+   };
+ }
+ 
++// BitBrowser: the app is paused, but the headset still shows it: its own file picker, or a question of
++// the system's, stands in front. With nothing drawn, the last picture would stay behind with black
++// around it as the head turns. So the sky goes on, or the room, without our windows: nothing in them
++// could be pressed. The headset itself says when nobody sees it, and then this draws nothing.
++void
++BrowserWorld::DrawWhilePaused() {
++  ASSERT_ON_RENDER_THREAD();
++  if (!m.device || !m.glInitialized || m.splashAnimation) {
++    return;
++  }
++  m.device->SetRenderMode(device::RenderMode::StandAlone);
++  m.device->StartFrame();
++  if (m.device->ShouldRender()) {
++    if (m.skybox) {
++      m.skybox->SetTransform(vrb::Matrix::Translation(m.device->GetHeadTransform().GetTranslation()));
++    }
++    DrawSurroundings(device::Eye::Left);
++    DrawSurroundings(device::Eye::Right);
++  }
++  m.device->EndFrame();
++  m.box.Round(BitBrowserPerf::Now(), m.device->ShouldRender());
++}
++
++void
++BrowserWorld::DrawSurroundings(device::Eye aEye) {
++  const CameraPtr camera = aEye == device::Eye::Left ? m.leftCamera : m.rightCamera;
++  m.device->BindEye(aEye);
++  if (m.device->IsPassthroughEnabled() || !m.skybox) {
++    return;
++  }
++  m.drawList->Reset();
++  m.skybox->GetRoot()->Cull(*m.cullVisitor, *m.drawList);
++  m.drawList->Draw(*camera);
++}
++
+ void
+ BrowserWorld::DrawWorld(device::Eye aEye) {
+   ASSERT(m.device->ShouldRender());
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index 355916c..ab94256 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -34,6 +34,7 @@ public:
+   void Pause();
+   void Resume();
+   bool IsPaused() const;
++  void DrawWhilePaused();
+   void InitializeJava(JNIEnv* aEnv, jobject& aActivity, jobject& aAssetManager);
+   void InitializeGL();
+   bool IsGLInitialized() const;
+@@ -114,6 +115,7 @@ protected:
+   void TickSplashAnimation();
+   void TickWebXRInterstitial();
+   void DrawWorld(device::Eye aEye);
++  void DrawSurroundings(device::Eye aEye);
+   void DrawImmersive(device::Eye aEye);
+   void DrawImmersiveWithPanel(device::Eye aEye);
+   void DrawWebXRInterstitial(device::Eye aEye);
+diff --git a/app/src/main/cpp/native-lib.cpp b/app/src/main/cpp/native-lib.cpp
+index 4d9eee3..2b73ebe 100644
+--- a/app/src/main/cpp/native-lib.cpp
++++ b/app/src/main/cpp/native-lib.cpp
+@@ -233,8 +233,12 @@ android_main(android_app *aAppState) {
+     }
+     sAppContext->mQueue->ProcessRunnables();
+ 
+-    if (!BrowserWorld::Instance().IsPaused() && sAppContext->mDevice->IsInVRMode()) {
+-      BrowserWorld::Instance().Draw();
++    if (sAppContext->mDevice->IsInVRMode()) {
++      if (!BrowserWorld::Instance().IsPaused()) {
++        BrowserWorld::Instance().Draw();
++      } else {
++        BrowserWorld::Instance().DrawWhilePaused();
++      }
+     }
+   }
+ 
+-- 
+2.43.0
+

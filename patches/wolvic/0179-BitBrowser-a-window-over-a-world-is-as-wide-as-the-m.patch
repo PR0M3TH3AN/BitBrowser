@@ -1,0 +1,596 @@
+From 634b9a4907afc3ba2688574545d301d1ab0b112b Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 15:17:52 -0500
+Subject: [PATCH 179/180] BitBrowser: a window over a world is as wide as the
+ menu, with Close
+
+A window that a page opens over a world was 480 by 760, the shape of a
+phone, whatever it asked for. It is now as large as our menu there, 1104
+by 676, and so are a page or a file opened from the menu and a page that
+arrived through a door. The size stays the browser's: a page can't
+choose it. BitAgents' panel is known by itself, not by its width.
+
+Above a window that a page opened stands Close, where Menu was. The bar
+over every panel is a little taller, so it is easier to hit.
+
+BitLogin's window is asked before it closes, by Close and by Menu on the
+controller alike. While a payment is on its way it stays, five minutes at
+most, and the bar says so. If a door or BitAgents takes its place, it
+finishes out of sight. The asking is a load of an empty page: the
+engine's own way of asking a tab closes it whatever it answers. Any
+other site's window closes at once.
+
+A trigger still held as a panel closes is not the world's press. How far
+a button is pulled is hidden from the world as well while a panel is up.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../browser/api/impl/PromptDelegateImpl.java  |  5 +
+ .../wolvic/browser/api/impl/SessionImpl.java  | 40 ++++++++
+ .../api/impl/TabWebContentsObserver.java      |  9 ++
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  6 +-
+ .../igalia/wolvic/browser/api/WSession.java   |  8 ++
+ .../wolvic/ui/widgets/ImmersivePanelSize.java |  3 +-
+ .../ui/widgets/ImmersivePanelWidget.java      | 92 +++++++++++++++++--
+ .../wolvic/ui/widgets/PanelAddressWidget.java | 26 +++++-
+ .../wolvic/ui/widgets/WorkspacePolicy.java    | 10 ++
+ app/src/main/cpp/BrowserWorld.cpp             | 35 +++++++
+ app/src/main/cpp/HeldPress.h                  | 26 ++++++
+ .../wolvic/ui/widgets/PanelCloseTest.java     | 29 ++++++
+ 12 files changed, 274 insertions(+), 15 deletions(-)
+ create mode 100644 app/src/main/cpp/HeldPress.h
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
+index 4f35ece..225477b 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/PromptDelegateImpl.java
+@@ -107,6 +107,11 @@ class PromptDelegateImpl implements UserDialogManagerBridge.Delegate {
+ 
+     @Override
+     public void onBeforeUnloadDialog(UserDialogManagerBridge.DialogCallback dialogCallback) {
++        // BitBrowser: asked to close, the page has something under way. It stays, with no question.
++        if (SessionImpl.staysOpen()) {
++            dialogCallback.dismiss();
++            return;
++        }
+         if (mDelegate != null) {
+             mDelegate.onBeforeUnloadPrompt(mSession, new BeforeUnloadPrompt(dialogCallback));
+         } else {
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index cf773e7..615e388 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -456,6 +456,46 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+                 + webContents.getVisibleUrl().getSpec());
+     }
+ 
++    // The page that was asked to close and hasn't answered yet. One for all sessions, as the engine
++    // doesn't say whose "leave this page?" it brings (UserDialogManagerBridge has one listener).
++    private static SessionImpl sAskedToClose;
++    // The empty page it was sent to has begun to load: it is leaving.
++    private boolean mLeavesToClose;
++
++    /**
++     * The page is sent to an empty one. The engine's own way of asking a tab to close closes it
++     * even if the page wants to stay (WebContentsDelegate::BeforeUnloadFired), a load doesn't.
++     */
++    @Override
++    public void askToClose() {
++        if (mTab == null || mTab.getActiveWebContents() == null) return;
++        sAskedToClose = this;
++        mTab.loadUrl("about:blank");
++    }
++
++    /** Whether the engine's "leave this page?" is the answer to our asking: then the page stays. */
++    static boolean staysOpen() {
++        boolean asked = sAskedToClose != null;
++        sAskedToClose = null;
++        return asked;
++    }
++
++    /** A load begins: whether it is the page leaving because it was asked to close. */
++    boolean leavesToClose(String url) {
++        if (sAskedToClose == this) {
++            sAskedToClose = null;
++            mLeavesToClose = "about:blank".equals(url);
++        }
++        return mLeavesToClose;
++    }
++
++    /** It has left. */
++    boolean leftToClose(boolean committed) {
++        boolean left = mLeavesToClose && committed;
++        mLeavesToClose = false;
++        return left;
++    }
++
+     @Override
+     public boolean grantImmersiveSession() {
+         if (mTab == null || mTab.getActiveWebContents() == null)
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index 3235694..796ec7b 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -112,6 +112,7 @@ public class TabWebContentsObserver extends WebContentsObserver {
+     public void didStartNavigationInPrimaryMainFrame(NavigationHandle navigationHandle) {
+         BitBrowserDebugLog.record("nav-start", describe(navigationHandle));
+         super.didStartNavigationInPrimaryMainFrame(navigationHandle);
++        if (mSession.leavesToClose(navigationHandle.getUrl().getSpec())) return;
+ 
+         // Rewrite mobile YouTube watch URLs to their desktop variant before the request
+         // is initiated. The load is deferred because starting a navigation synchronously
+@@ -182,6 +183,14 @@ public class TabWebContentsObserver extends WebContentsObserver {
+                 + " committed=" + navigationHandle.hasCommitted() + " error=" + navigationHandle.errorCode()
+                 + " http=" + navigationHandle.httpStatusCode() + " errorPage=" + navigationHandle.isErrorPage()
+                 + " download=" + navigationHandle.isDownload());
++        // BitBrowser: the page left because it was asked to close. The empty page isn't told to anybody.
++        if (mSession.leftToClose(navigationHandle.hasCommitted())) {
++            WSession.ContentDelegate content = mSession.getContentDelegate();
++            if (content != null) {
++                PostTask.postDelayedTask(TaskTraits.UI_DEFAULT, () -> content.onCloseRequest(mSession), 0);
++            }
++            return;
++        }
+         WSession.NavigationDelegate navigationDelegate = mSession.getNavigationDelegate();
+         if (navigationDelegate == null)
+             return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 13bf286..72c6537 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -803,9 +803,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         else if (openInVr(url, ImmersivePanelSize.DEFAULT) != null) mImmersivePanel.showsFile(file.getName());
+     }
+ 
+-    /** Close, above a file over a world: it asks nothing of the page, which may be stuck or gone. */
++    /** Close, above a file or a page's window over a world. */
+     public void closeImmersivePanel() {
+-        if (mImmersivePanel != null) mImmersivePanel.close();
++        if (mImmersivePanel != null) mImmersivePanel.dismiss();
+     }
+ 
+     /** wolvic 0070: "Signed in as <name>", with the round picture, over what's in front. */
+@@ -2959,7 +2959,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                     mImmersivePanel.handOff();
+                     tab.setActive(false);
+                 } else {
+-                    mImmersivePanel.close();
++                    mImmersivePanel.dismiss();
+                 }
+             }
+         });
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+index 18336ab..3223994 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/api/WSession.java
+@@ -2687,6 +2687,14 @@ public interface WSession {
+     default void keepAwakeUnderWindow() {
+     }
+ 
++    /**
++     * BitBrowser: asks the page to close. It closes as by its own window.close(), with
++     * onCloseRequest, unless it has something under way that closing would lose: then it stays,
++     * and nothing is shown or told.
++     */
++    default void askToClose() {
++    }
++
+     /**
+      * BitBrowser (wolvic 0123): the visitor chose to leave VR, in a world or on the way to one. The
+      * engine forgets the trip: a page still loading opens flat, and can't bring them back into VR
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+index 280a8f2..5bf00a7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+@@ -2,7 +2,8 @@ package com.igalia.wolvic.ui.widgets;
+ 
+ /** Geometry selected by the browser before navigation, never by the page. */
+ public enum ImmersivePanelSize {
+-    DEFAULT(480, 760),
++    /** What a page opens over a world, and any page or file of ours: as large as the menu there. */
++    DEFAULT(1104, 676),
+     AGENTS(1024, 576);
+ 
+     final int width;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index 9fd7990..57211be 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -140,6 +140,11 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+ 
+     /** Shows `aSession`, a window the VR page opened, as the panel. */
+     public void open(@NonNull Session aSession, @NonNull ImmersivePanelSize size) {
++        // One that a page opened has Close above it: it is there for one question.
++        open(aSession, size, aSession.getParentId() != null);
++    }
++
++    private void open(@NonNull Session aSession, @NonNull ImmersivePanelSize size, boolean aCloses) {
+         if (mSession != null) {
+             close();
+         }
+@@ -147,6 +152,8 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         setSize(mWidgetPlacement, size);
+         mArrival = false;
+         mSession = aSession;
++        mPageOpened = aCloses;
++        mAskedAt = 0;
+         mSession.addContentListener(this);
+         mSession.addNavigationListener(this);
+         mSession.setActive(true);
+@@ -162,7 +169,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         if (mAddress == null) {
+             mAddress = new PanelAddressWidget(getContext());
+         }
+-        mAddress.showFor(getHandle(), aSession.getCurrentUri(), size);
++        mAddress.showFor(getHandle(), aSession.getCurrentUri(), size, aCloses);
+         Log.i(LOGTAG, "panel opened over the immersive session");
+     }
+ 
+@@ -181,7 +188,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+                 close();
+             }
+         }
+-        open(aSession, ImmersivePanelSize.DEFAULT);
++        open(aSession, ImmersivePanelSize.DEFAULT, false);
+         mArrival = true;
+     }
+ 
+@@ -197,8 +204,76 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         return mArrival && mSession == aSession;
+     }
+ 
+-    /** Closes the panel and the window it shows, as the window's own close would. */
+-    public void close() {
++    // BitBrowser: a page opened this window, so the page in it may have something under way.
++    private boolean mPageOpened;
++    // Since when the visitor has wanted it closed; 0 for not at all.
++    private long mAskedAt;
++    private static final long ANSWER_MS = 1500, AGAIN_MS = 5000;
++
++    /**
++     * The visitor's Close, and Menu on the controller. BitLogin's window is asked first: it stays
++     * while a payment is on its way, and then the bar says so. Anything else closes at once,
++     * whatever has become of it.
++     */
++    public void dismiss() {
++        if (mSession == null || !mPageOpened || mSession.getWSession() == null ||
++                !WorkspacePolicy.mayStay(mSession.getCurrentUri(),
++                        com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL, 0)) {
++            close();
++            return;
++        }
++        final Session session = mSession;
++        final long now = android.os.SystemClock.elapsedRealtime();
++        if (mAskedAt == 0) mAskedAt = now;
++        session.getWSession().askToClose();
++        postDelayed(() -> {
++            if (mSession != session) return;
++            if (WorkspacePolicy.mayStay(session.getCurrentUri(), com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL,
++                    android.os.SystemClock.elapsedRealtime() - mAskedAt)) {
++                if (mAddress != null) mAddress.stays("BitLogin is still finishing. Close again in a moment.");
++            } else {
++                close();
++            }
++        }, ANSWER_MS);
++    }
++
++    /**
++     * Something else takes the panel's place: a door, or BitAgents. The window is gone for the
++     * visitor, but BitLogin's page finishes a payment out of sight, and then goes.
++     */
++    private static void letGo(Session session) {
++        final WSession page = session.getWSession();
++        final long since = android.os.SystemClock.elapsedRealtime();
++        final android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
++        final boolean[] gone = {false};
++        final Runnable end = () -> {
++            if (gone[0]) return;
++            gone[0] = true;
++            main.removeCallbacksAndMessages(null);
++            SessionStore.get().destroySession(session);
++        };
++        session.addContentListener(new WSession.ContentDelegate() {
++            @Override public void onCloseRequest(@NonNull WSession closing) { main.post(end); }
++        });
++        page.keepAwakeUnderWindow();
++        main.post(new Runnable() {
++            @Override public void run() {
++                if (session.getWSession() != page || !page.isOpen() || !WorkspacePolicy.mayStay(session.getCurrentUri(),
++                        com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL,
++                        android.os.SystemClock.elapsedRealtime() - since)) {
++                    end.run();
++                    return;
++                }
++                page.askToClose();
++                main.postDelayed(this, AGAIN_MS);
++            }
++        });
++    }
++
++    /** Closes the panel and the window it shows, whatever the page has under way. */
++    public void close() { close(false); }
++
++    private void close(boolean aByPage) {
+         if (mSession == null) {
+             return;
+         }
+@@ -232,7 +307,12 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         session.removeNavigationListener(this);
+         session.surfaceDestroyed();
+         mSurface = null;
+-        SessionStore.get().destroySession(session);
++        if (mPageOpened && !aByPage && session.getWSession() != null && WorkspacePolicy.mayStay(session.getCurrentUri(),
++                com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL, 0)) {
++            letGo(session);
++        } else {
++            SessionStore.get().destroySession(session);
++        }
+         Log.i(LOGTAG, "panel closed");
+     }
+ 
+@@ -392,7 +472,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     public void onCloseRequest(@NonNull WSession aSession) {
+         if (mSession != null && mSession.getWSession() == aSession) {
+             post(() -> {
+-                if (mSession != null && mSession.getWSession() == aSession) close();
++                if (mSession != null && mSession.getWSession() == aSession) close(true);
+             });
+         }
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index f0d24cd..7d24459 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -26,11 +26,13 @@ import androidx.core.content.res.ResourcesCompat;
+  * what the visitor reads first; nothing in the page can draw over it.
+  */
+ public class PanelAddressWidget extends UIWidget {
+-    private static final int HEIGHT_DP = 44;
++    private static final int HEIGHT_DP = 56;
+     private final TextView mText;
+     private final Button mDictate, mActions;
+     private final TextView mStatus;
+     private boolean mAgents;
++    // The panel is BitAgents' own, and Close stands here in place of Menu.
++    private boolean mForAgents, mCloses;
+     // The file of this headset the panel was opened for, or null.
+     private @Nullable String mFile;
+ 
+@@ -91,7 +93,7 @@ public class PanelAddressWidget extends UIWidget {
+         mActions.setTextColor(getContext().getColorStateList(R.color.bb_control));
+         mActions.setOnClickListener(v -> {
+             if(mWidgetManager.getKeyboard()!=null) mWidgetManager.getKeyboard().cancelPanelDictation();
+-            if(mFile!=null) { ((com.igalia.wolvic.VRBrowserActivity)getContext()).closeImmersivePanel(); return; }
++            if(mFile!=null || mCloses) { ((com.igalia.wolvic.VRBrowserActivity)getContext()).closeImmersivePanel(); return; }
+             ((com.igalia.wolvic.VRBrowserActivity)getContext()).openPanelActions();
+         });
+         LayoutParams actions = new LayoutParams(dp(100), LayoutParams.MATCH_PARENT, Gravity.END);
+@@ -100,6 +102,13 @@ public class PanelAddressWidget extends UIWidget {
+         addView(mActions, actions);
+     }
+ 
++    /** Why Close didn't close. It stands beside the address, never over it. */
++    void stays(String why) {
++        mStatus.setText(why);
++        mStatus.setVisibility(VISIBLE);
++        mText.setPaddingRelative(dp(14), 0, dp(723), 0);
++    }
++
+     boolean offersDictation() {
+         return mAgents;
+     }
+@@ -141,11 +150,13 @@ public class PanelAddressWidget extends UIWidget {
+     }
+ 
+     /** Shows the window's true address, `aUrl`, over the panel with handle `aPanelHandle`. */
+-    public void showFor(int aPanelHandle, @Nullable String aUrl, ImmersivePanelSize size) {
++    public void showFor(int aPanelHandle, @Nullable String aUrl, ImmersivePanelSize size, boolean aCloses) {
+         mWidgetPlacement.width = size.width;
+         mWidgetPlacement.worldWidth = size.meters;
+         mWidgetPlacement.parentHandle = aPanelHandle;
+         mFile = null;
++        mForAgents = size == ImmersivePanelSize.AGENTS;
++        mCloses = aCloses;
+         setAddress(aUrl);
+         show(KEEP_FOCUS);
+     }
+@@ -200,8 +211,13 @@ public class PanelAddressWidget extends UIWidget {
+             case PROFILE: mActions.setText("Profile"); break;
+             default: mActions.setText("Menu");
+         }
+-        if (mFile != null) mActions.setText("Close");
+-        mAgents = mWidgetPlacement.width == ImmersivePanelSize.AGENTS.width
++        boolean closes = mFile != null || mCloses;
++        if (closes) mActions.setText("Close");
++        // Close is looked for, so it looks like a button before the pointer is on it.
++        mActions.setBackgroundResource(closes ? R.drawable.bb_settings_button : R.drawable.bb_control_bg);
++        mActions.setTextColor(getContext().getColorStateList(closes ? R.color.bb_settings_text : R.color.bb_control));
++        mActions.setPadding(0, 0, 0, 0);
++        mAgents = mForAgents
+                 && BitBrowserAgents.isAgentsAddress(aUrl)
+                 && ("/agents/".equals(uri.getEncodedPath()) || "/agents".equals(uri.getEncodedPath()));
+         mText.setPaddingRelative(dp(14), 0, dp(mAgents ? 723 : 118), 0);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+index 89b575c..a3eb619 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WorkspacePolicy.java
+@@ -8,6 +8,16 @@ final class WorkspacePolicy {
+         if(address==null || connect==null || connect.isEmpty()) return false;
+         return address.equals(connect) || address.startsWith(connect+"?") || address.startsWith(connect+"#");
+     }
++    /**
++     * Whether a window over a world is asked before it closes, and may stay if it wants to. Only
++     * BitLogin's, which stays for no other reason than money on its way, and never longer than a
++     * payment takes. Any other site's closes at once: a site can't keep its window there.
++     */
++    static boolean mayStay(String address,String connect,long sinceAskedMs) {
++        String origin=com.igalia.wolvic.browser.api.PageActions.origin(address);
++        return origin!=null && origin.equals(com.igalia.wolvic.browser.api.PageActions.origin(connect))
++                && sinceAskedMs<KeptPanels.LONGEST_PAYMENT;
++    }
+     /** An ordinary web page: a link to it opens in a tab behind the panel. */
+     static boolean web(String address) {
+         return address!=null && (address.startsWith("https://") || address.startsWith("http://"));
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index f7d66d8..f353fe2 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -13,6 +13,7 @@
+ #include "ExternalBlitter.h"
+ #include "BitBrowserPerf.h"
+ #include "BoxWatch.h"
++#include "HeldPress.h"
+ #include "PositionAge.h"
+ #include "RoomLayout.h"
+ #include "CarryFrame.h"
+@@ -353,6 +354,8 @@ struct BrowserWorld::State {
+   void UpdateTrackedKeyboard();
+   void SimulateBack();
+   void ClearWebXRControllerData();
++  void HideHeldPresses();
++  std::array<HeldPress, 8> heldPresses;  // by controller
+   void UpdateImmersivePanelInput();
+   void HandleControllerScroll(Controller& controller, int handle);
+   WidgetPtr GetWidget(int32_t aHandle) const;
+@@ -979,8 +982,15 @@ BrowserWorld::State::ClearWebXRControllerData() {
+         if (!controller.enabled || (controller.index < 0)) {
+             continue;
+         };
++        if (immersivePanelHandle && controller.index < (int32_t) heldPresses.size()) {
++            heldPresses[controller.index].Panel(controller.immersivePressedState);
++        }
+         controller.immersiveTouchedState = 0;
+         controller.immersivePressedState = 0;
++        // BitBrowser: how far a button is pulled, too. A world may go by that alone.
++        for (float& pulled: controller.immersiveTriggerValues) {
++            pulled = 0.0f;
++        }
+         controller.selectActionStartFrameId = 0;
+         controller.selectActionStopFrameId = 0;
+         controller.squeezeActionStartFrameId = 0;
+@@ -991,6 +1001,25 @@ BrowserWorld::State::ClearWebXRControllerData() {
+     }
+ }
+ 
++// BitBrowser: with no panel up. What was pressed on one and is still held isn't the world's.
++void
++BrowserWorld::State::HideHeldPresses() {
++  for (Controller& controller: controllers->GetControllers()) {
++    if (controller.index < 0 || controller.index >= (int32_t) heldPresses.size()) {
++      continue;
++    }
++    const uint64_t ours = heldPresses[controller.index].World(controller.immersivePressedState);
++    if (!ours) {
++      continue;
++    }
++    controller.immersivePressedState &= ~ours;
++    controller.immersiveTouchedState &= ~ours;
++    for (int i = 0; i < kControllerMaxButtonCount; ++i) {
++      if (ours & (1u << i)) controller.immersiveTriggerValues[i] = 0.0f;
++    }
++  }
++}
++
+ WidgetPtr
+ BrowserWorld::State::GetWidget(int32_t aHandle) const {
+   return FindWidget([=](const WidgetPtr& aWidget){
+@@ -2692,6 +2721,8 @@ BrowserWorld::TickOverlapped() {
+     if (m.immersivePanelHandle) {
+       // The page gets no input while the panel is up.
+       m.ClearWebXRControllerData();
++    } else {
++      m.HideHeldPresses();
+     }
+     m.externalVR->AnswerWish(aWish, m.device->GetHeadTransform(), m.controllers->GetControllers(),
+                              m.context->GetTimestamp());
+@@ -2792,6 +2823,8 @@ BrowserWorld::TickImmersive() {
+           // Hide controller input until the interstitial is hidden, or while
+           // BitBrowser's panel is up.
+           m.ClearWebXRControllerData();
++      } else {
++          m.HideHeldPresses();
+       }
+       m.externalVR->PushFramePoses(m.device->GetHeadTransform(), m.controllers->GetControllers(),
+                                    m.context->GetTimestamp());
+@@ -2842,6 +2875,8 @@ BrowserWorld::TickImmersive() {
+       if (m.immersivePanelHandle) {
+           // BitBrowser: the page gets no input while the panel is up.
+           m.ClearWebXRControllerData();
++      } else {
++          m.HideHeldPresses();
+       }
+       m.externalVR->PushFramePoses(m.device->GetHeadTransform(), m.controllers->GetControllers(),
+               m.context->GetTimestamp());
+diff --git a/app/src/main/cpp/HeldPress.h b/app/src/main/cpp/HeldPress.h
+new file mode 100644
+index 0000000..360b029
+--- /dev/null
++++ b/app/src/main/cpp/HeldPress.h
+@@ -0,0 +1,26 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_HELDPRESS_H
++#define VRBROWSER_HELDPRESS_H
++
++#include <cstdint>
++
++namespace crow {
++
++// BitBrowser: a press that was made on one of our panels stays ours until it is let go, also when
++// the panel closes under it. A world reads a held trigger as a press of its own. One a controller;
++// buttons are bits. A new press after the panel has gone is the world's at once.
++class HeldPress {
++public:
++  // While a panel is up: everything held.
++  void Panel(uint64_t aPressed) { mOurs |= aPressed; }
++  // With no panel: which of the buttons held now the world isn't to see.
++  uint64_t World(uint64_t aPressed) { return mOurs &= aPressed; }
++
++private:
++  uint64_t mOurs = 0;
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_HELDPRESS_H
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
+new file mode 100644
+index 0000000..211c6f6
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
+@@ -0,0 +1,29 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++/** Which window over a world may stay when it is asked to close. */
++public class PanelCloseTest {
++    private static final String CONNECT = "https://bitlogin.network/connect/";
++    private static boolean stays(String url, long ms) { return WorkspacePolicy.mayStay(url, CONNECT, ms); }
++
++    @Test public void onlyBitLoginAndOnlyAsLongAsAPayment() {
++        assertTrue(stays(CONNECT, 0));
++        assertTrue(stays("https://bitlogin.network/connect/#wallet", 299_000));
++        assertFalse("a payment is over by then", stays(CONNECT, 300_000));
++        for (String other : new String[]{null, "", "about:blank", "http://bitlogin.network/connect/",
++                "https://bitlogin.network.example/connect/", "https://bitlogin.network:8443/connect/",
++                "https://x@bitlogin.network/connect/", "https://world.example/"}) {
++            assertFalse(other, stays(other, 0));
++        }
++    }
++
++    @Test public void aPagesWindowIsAsLargeAsTheMenu() {
++        assertTrue(ImmersivePanelSize.DEFAULT.width == 1104 && ImmersivePanelSize.DEFAULT.height == 676);
++        assertTrue(Math.abs(ImmersivePanelSize.DEFAULT.meters - 1.38f) < 0.001f);
++    }
++}
+-- 
+2.43.0
+
