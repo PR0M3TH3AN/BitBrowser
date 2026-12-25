@@ -5,10 +5,11 @@ it unchanged; [BitPortal](https://github.com/PR0M3TH3AN/bitportal) and worlds on
 the [Nostr Spatial Web Protocol](https://github.com/PR0M3TH3AN/Nostr-Spatial-Web-Protocol--NSWP-)
 are its foundational targets.
 
-**Status (2026-12-15): test builds run on the Meta Quest 3S; there is no
-public download yet.** BitBrowser is Igalia's [Wolvic](https://github.com/Igalia/wolvic)
-browser (Chromium backend) with 23 patches to the engine and 38 to the app
-([patches/](patches/)). Built and in testing on the headset:
+**Status (24 December 2026): test builds run on the Meta Quest 3S. There is
+no public version yet.** BitBrowser is Igalia's
+[Wolvic](https://github.com/Igalia/wolvic) browser (Chromium backend) with
+patches to the engine and to the app ([patches/](patches/)). Built and in
+testing on the headset:
 
 - going through a door from one site's VR world to another site's without
   leaving VR, behind the browser's own Airlock;
@@ -29,15 +30,31 @@ ask of the app: [docs/meta-terms-checklist.md](docs/meta-terms-checklist.md).
 From "What was checked" on, this file is the project's design record from
 November 2026, kept as written.
 
-## Test builds are not for others
+## Test builds
 
-**There is no public download yet.** The builds made from this repository
-today are test builds: signed with a throwaway debug key, and they send a log
-of every address visited to the computer that built them
-([docs/debug-log.md](docs/debug-log.md)). Don't share them or install one
-someone else gives you. A public build waits for a release signed with
-BitBrowser's own key, published here with its source; the landing page,
-browser.bitblocks.network, will say when.
+**There is no public version yet.** What
+[browser.bitblocks.network](https://browser.bitblocks.network/) and this
+repository's [releases](https://github.com/PR0M3TH3AN/BitBrowser/releases)
+offer are test builds for people who help to test. Take one from there and
+from nowhere else.
+
+- **They can fail.** [docs/releases.md](docs/releases.md) says for each build
+  whether anybody has seen it start on a headset.
+- **They're signed with a test key,** not with BitBrowser's own. The public
+  version can't be installed over one: the test build has to be removed first,
+  and what is kept only in it goes with it.
+- **They contain a debug log, and it's off.** It starts only if you type the
+  address of a computer on your own network into Settings › Developer options ›
+  "Debug log to a laptop". From then on the addresses you visit and what pages
+  write to their console go to that computer, unencrypted, and anyone on the
+  same network can read them while BitBrowser is open. Clear the row and it
+  stops. See [docs/debug-log.md](docs/debug-log.md).
+- **Once a day they ask for a newer build** at browser.bitblocks.network. That
+  request carries nothing about you, and a switch in Settings, Privacy turns it
+  off ([docs/updates.md](docs/updates.md)).
+
+The public version waits for a release signed with BitBrowser's own key,
+published here with its source. The landing page will say when.
 
 ## Building it
 
@@ -199,7 +216,7 @@ side is NSWP `packages/sdk/src/index.ts`, `portal.go`.
 
 BitBrowser's own name, icon, home page and cyberspace room: [docs/brand.md](docs/brand.md).
 
-Test builds serve their log over Wi-Fi, for looking at a problem on the headset: [docs/debug-log.md](docs/debug-log.md).
+Test builds can serve their log over Wi-Fi, for looking at a problem on the headset; it is off unless switched on: [docs/debug-log.md](docs/debug-log.md).
 
 Milestone 2 built 2026-12-04, not yet run: [docs/arrival.md](docs/arrival.md).
 The next page gets the arrival context (`#nswp=`) when the visitor chooses at
