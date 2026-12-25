@@ -1,0 +1,153 @@
+From 153e66c9f56d3a52fea0d203a6b4ff40f71cd2db Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 17:01:24 -0500
+Subject: [PATCH] BitBrowser: what was held as a window opened isn't a press on
+ it
+
+A trigger still down from the world pressed whatever stood there. Each button has to be let go once, also when one window takes another's place. A file of this headset stays at 1.2 m, for small print.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  2 +-
+ .../wolvic/ui/widgets/ImmersivePanelSize.java |  2 ++
+ app/src/main/cpp/BrowserWorld.cpp             | 30 +++++++++++--------
+ app/src/main/cpp/HeldPress.h                  | 27 +++++++++++++++++
+ .../wolvic/ui/widgets/PanelCloseTest.java     |  1 +
+ 5 files changed, 49 insertions(+), 13 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 78fce0d..21c43c0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -827,7 +827,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         String url = Uri.fromFile(file).toString();
+         if (com.igalia.wolvic.browser.PdfReader.isPdf(file)) url = com.igalia.wolvic.browser.PdfReader.forFile(this, file);
+         if (!isWebXRPresenting()) openNewTabForeground(url);
+-        else if (openInVr(url, ImmersivePanelSize.DEFAULT) != null) mImmersivePanel.showsFile(file.getName());
++        else if (openInVr(url, ImmersivePanelSize.FILE) != null) mImmersivePanel.showsFile(file.getName());
+     }
+ 
+     /** Whether this is the page shown over the world, not the world itself. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+index 0040b22..fc3705b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelSize.java
+@@ -4,6 +4,8 @@ package com.igalia.wolvic.ui.widgets;
+ public enum ImmersivePanelSize {
+     /** What a page opens over a world, and any page or file of ours: as large as the menu there. */
+     DEFAULT(1104, 676, 1.5f),
++    /** A file of this headset: as large, and nearer, for small print. */
++    FILE(1104, 676, 1.2f),
+     AGENTS(1024, 576, 1.2f);
+ 
+     final int width;
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 11a380a..bb10c8d 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -356,6 +356,7 @@ struct BrowserWorld::State {
+   void ClearWebXRControllerData();
+   void HideHeldPresses();
+   std::array<HeldPress, 8> heldPresses;  // by controller
++  std::array<FreshPress, 8> freshPresses;
+   void UpdateImmersivePanelInput();
+   void HandleControllerScroll(Controller& controller, int handle);
+   WidgetPtr GetWidget(int32_t aHandle) const;
+@@ -891,21 +892,21 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+     return false;
+   };
+   for (Controller& controller: controllers->GetControllers()) {
+-    if (!controller.enabled || (controller.index < 0)) {
++    if (!controller.enabled || controller.index < 0 || controller.index >= (int32_t) freshPresses.size()) {
+       continue;
+     }
+-    const bool menuPressed = !(controller.lastButtonState & ControllerDelegate::BUTTON_APP) &&
+-                             (controller.buttonState & ControllerDelegate::BUTTON_APP);
+-    const bool pressed = controller.buttonState & ControllerDelegate::BUTTON_TRIGGER ||
+-                         controller.buttonState & ControllerDelegate::BUTTON_A ||
+-                         controller.buttonState & ControllerDelegate::BUTTON_X;
+-    const bool wasPressed = controller.lastButtonState & ControllerDelegate::BUTTON_TRIGGER ||
+-                            controller.lastButtonState & ControllerDelegate::BUTTON_A ||
+-                            controller.lastButtonState & ControllerDelegate::BUTTON_X;
+-    // B and Y close a window, too. The world sees neither until it is let go (HeldPress).
+-    constexpr int32_t kBack = ControllerDelegate::BUTTON_B | ControllerDelegate::BUTTON_Y;
+-    const bool backPressed = controller.buttonState & ~controller.lastButtonState & kBack;
++    FreshPress& buttons = freshPresses[controller.index];
++    buttons.Frame(controller.buttonState);
+     controller.lastButtonState = controller.buttonState;
++    const uint32_t now = buttons.Now(), before = buttons.Before();
++    const bool menuPressed = now & ~before & ControllerDelegate::BUTTON_APP;
++    constexpr uint32_t kPress = ControllerDelegate::BUTTON_TRIGGER | ControllerDelegate::BUTTON_A |
++                                ControllerDelegate::BUTTON_X;
++    const bool pressed = now & kPress;
++    const bool wasPressed = before & kPress;
++    // B and Y close a window, too. The world sees neither until it is let go (HeldPress).
++    constexpr uint32_t kBack = ControllerDelegate::BUTTON_B | ControllerDelegate::BUTTON_Y;
++    const bool backPressed = now & ~before & kBack;
+     if (backPressed && !menuPressed) {
+       VRBrowser::HandleImmersivePanelBack();
+     }
+@@ -2542,6 +2543,11 @@ BrowserWorld::SetWebXRInterstitalState(const WebXRInterstialState aState) {
+ 
+ void
+ BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
++  if (aHandle && aHandle != m.immersivePanelHandle) {
++    for (FreshPress& buttons: m.freshPresses) {
++      buttons.Open();
++    }
++  }
+   if (aHandle && !m.immersivePanelHandle) {
+     // In a session the scene's origin is where the session began, so the
+     // panel is set in front of the visitor where they are now.
+diff --git a/app/src/main/cpp/HeldPress.h b/app/src/main/cpp/HeldPress.h
+index 360b029..876fb67 100644
+--- a/app/src/main/cpp/HeldPress.h
++++ b/app/src/main/cpp/HeldPress.h
+@@ -21,6 +21,33 @@ private:
+   uint64_t mOurs = 0;
+ };
+ 
++// The other way round: what was held as a panel opened isn't meant for it. A trigger still down from
++// the world would press whatever stands there, and B or Menu would close it unseen. Each button has
++// to be let go once. One a controller.
++class FreshPress {
++public:
++  // A panel opened, or took another's place.
++  void Open() { mOpened = true; }
++  // Once a picture, with the buttons as they are.
++  void Frame(uint32_t aButtons) {
++    if (mOpened) {
++      mOpened = false;
++      mHeld = aButtons;
++      mNow = mBefore = 0;
++      return;
++    }
++    mBefore = mNow;
++    mHeld &= aButtons;
++    mNow = aButtons & ~mHeld;
++  }
++  uint32_t Now() const { return mNow; }
++  uint32_t Before() const { return mBefore; }
++
++private:
++  bool mOpened = true;
++  uint32_t mHeld = 0, mNow = 0, mBefore = 0;
++};
++
+ } // namespace crow
+ 
+ #endif // VRBROWSER_HELDPRESS_H
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
+index e3c1592..7102ed6 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelCloseTest.java
+@@ -26,5 +26,6 @@ public class PanelCloseTest {
+         assertTrue(ImmersivePanelSize.DEFAULT.width == 1104 && ImmersivePanelSize.DEFAULT.height == 676);
+         assertTrue(Math.abs(ImmersivePanelSize.DEFAULT.meters - 1.38f) < 0.001f);
+         assertTrue("and stands where it does", ImmersivePanelSize.DEFAULT.distance == 1.5f);
++        assertTrue("a file stands nearer", ImmersivePanelSize.FILE.width == 1104 && ImmersivePanelSize.FILE.distance == 1.2f);
+     }
+ }
+-- 
+2.43.0
+

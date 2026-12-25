@@ -16,5 +16,29 @@ int main() {
   held.Panel(0);
   is(held.World(0) == 0, "let go before the panel closed");
   is(held.World(trigger) == 0, "nothing stays behind");
+
+  // The other way round: held as a window opens, let go, pressed again. Only the last one counts.
+  crow::FreshPress fresh;
+  const auto edge = [&](uint32_t button) { return (fresh.Now() & ~fresh.Before() & button) != 0; };
+  constexpr uint32_t b = 32, menu = 8;
+  fresh.Open();
+  for (int i = 0; i < 3; ++i) {
+    fresh.Frame(b | trigger);
+    is(!edge(b) && !edge(trigger) && fresh.Now() == 0, "held as it opened: no press on it");
+  }
+  fresh.Frame(b | trigger | menu);
+  is(edge(menu) && fresh.Now() == menu, "another button is a press at once");
+  fresh.Frame(trigger);
+  is(fresh.Now() == 0 && fresh.Before() == menu, "let go: no press either");
+  fresh.Frame(trigger | b);
+  is(edge(b) && !edge(trigger), "pressed again: counts, and the one still held doesn't");
+  fresh.Frame(trigger | b);
+  is(!edge(b), "once");
+  fresh.Open();
+  fresh.Frame(trigger | b);
+  is(fresh.Now() == 0 && fresh.Before() == 0, "a second window in the first one's place: the same again");
+  fresh.Frame(0);
+  fresh.Frame(b);
+  is(edge(b), "and pressed again there");
   std::puts("HeldPress tests passed");
 }

@@ -342,7 +342,8 @@ page reads it when it sends it.
 
 **A page's window stands where the menu stands** (wolvic 0201): 1.5 m away at eye height, so the two look the same size. B and Y do what
 its Close does. With the keyboard up the first press puts only that away, and no such press reaches the world. BitAgents' own panel
-stays at 1.2 m. 0200 is a test that still asked for the narrow window.
+and a file of the headset stay at 1.2 m. What was held as a window opened has to be let go before it counts there (0202,
+`HeldPress.h`; `tests/hold`). 0200 is a test that still asked for the narrow window.
 
 **A file from the headset's own window** (wolvic 0191) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
