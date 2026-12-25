@@ -76,6 +76,7 @@
   .place .tile { flex: none; width: 2.15em; aspect-ratio: 1; border-radius: .55em; display: grid; place-items: center;
     background: #143c56; border: 1px solid #276786; font: 700 1em var(--sans); color: var(--text) }
   .place.saved .tile { background: var(--ice); border-color: var(--ice); color: var(--on-ice) }
+  .place .tile svg { width: .85em; height: 1.2em }
   .place .words { min-width: 0; display: flex; flex-direction: column; gap: .15em }
   .place .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   .place .host { font: max(12px, .84em)/1.15 var(--sans); color: var(--soft); overflow: hidden; overflow-wrap: anywhere;
@@ -299,11 +300,13 @@ document.getElementById("search").addEventListener("submit", (e) => { e.preventD
 document.getElementById("door").addEventListener("click", () => search(true));
 // Places, written by the browser into places.js: { saved: [...], recent: [...] },
 // each { url, title, at }. The ones used last come first, saved or not, https only.
-// Six are shown; "All places" after them shows the rest.
-const SHOWN = 6;
+// "Your doors" stands first and leads to the visitor's own room in BitPortal, where the
+// doors they saved on any device hang. Nothing kept here goes there. Five places follow
+// it; "All places" after them shows the rest.
+const DOORS = "https://portal.bitblocks.network/walk/";
+const SHOWN = 5;
 (function places() {
-  const P = window.BITBROWSER_PLACES;
-  if (!P || typeof P !== "object") return;
+  const P = window.BITBROWSER_PLACES && typeof window.BITBROWSER_PLACES === "object" ? window.BITBROWSER_PLACES : {};
   const seen = new Set(), list = [];
   const when = (it) => it && Number.isFinite(it.at) ? it.at : 0;
   // A saved place was used when it was last visited, or when it was saved.
@@ -315,6 +318,7 @@ const SHOWN = 6;
       let host;
       try {
         const u = new URL(it.url);
+        if (kind === "recent" && (u.origin + u.pathname).replace(/\/?$/, "/") === DOORS) continue;
         host = u.hostname;
         // The door already goes there: a recent visit gives its button to another place.
         // One they saved stays, unless it is the very same address.
@@ -324,7 +328,6 @@ const SHOWN = 6;
       list.push({ kind, at: Math.max(when(it), visited.get(it.url) || 0), url: it.url, host, title: typeof it.title === "string" && it.title.trim() ? it.title.trim() : host });
     }
   }
-  if (!list.length) return;
   list.sort((a, b) => b.at - a.at);
   const nav = document.getElementById("places");
   const add = (p) => {
@@ -332,11 +335,12 @@ const SHOWN = 6;
     b.type = "button";
     b.className = "place" + (p.kind === "saved" ? " saved" : "");
     b.title = p.url;
-    b.setAttribute("aria-label", (p.kind === "saved" ? "Saved: " : "Recent: ") + p.title + ", " + p.host);
+    b.setAttribute("aria-label", (p.kind === "saved" ? "Saved: " : p.kind === "recent" ? "Recent: " : "") + p.title + ", " + (p.line || p.host));
     const tile = document.createElement("span");
     tile.className = "tile";
     const letter = p.title.replace(/^the\s+/i, "").match(/[\p{L}\p{N}]/u);
-    tile.textContent = (letter ? letter[0] : "•").toUpperCase();
+    if (p.kind === "doors") tile.append(document.querySelector(".cs svg").cloneNode(true));
+    else tile.textContent = (letter ? letter[0] : "•").toUpperCase();
     const words = document.createElement("span");
     words.className = "words";
     const name = document.createElement("span");
@@ -346,13 +350,15 @@ const SHOWN = 6;
     host.className = "host";
     // Two lines, broken at the dots. A longer one keeps its end, which says whose site it is.
     const shown = p.host.length > 40 ? "…" + p.host.slice(-39) : p.host;
-    shown.split(/(?<=\.)/).forEach((part, i) => { if (i) host.append(document.createElement("wbr")); host.append(part); });
+    if (p.line) host.textContent = p.line;
+    else shown.split(/(?<=\.)/).forEach((part, i) => { if (i) host.append(document.createElement("wbr")); host.append(part); });
     words.append(name, host);
     b.append(tile, words);
-    b.addEventListener("click", () => goThroughDoor(p.url, "Stepping into " + p.title + "…"));
+    b.addEventListener("click", () => goThroughDoor(p.url, "Stepping into " + (p.kind === "doors" ? "your room" : p.title) + "…"));
     nav.append(b);
     return b;
   };
+  add({ kind: "doors", url: DOORS, host: new URL(DOORS).hostname, title: "Your doors", line: "Your room in BitPortal" });
   list.slice(0, SHOWN).forEach(add);
   if (list.length > SHOWN) {
     const all = document.createElement("button");

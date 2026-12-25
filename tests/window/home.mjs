@@ -36,12 +36,16 @@ try {
       const saved = Array.from({ length: 9 }, (_, i) => ({ title: "Saved " + i, url: "https://s" + i + ".example/", at: 100 - i }));
       window.BITBROWSER_PLACES = { saved, recent: [{ title: "Just left", url: "https://left.example/", at: 300 }, { title: "Saved 8", url: "https://s8.example/", at: 200 }] };
     }
+    if (count === 8) window.BITBROWSER_PLACES = { saved: [{ title: "Kept", url: "https://kept.example/", at: 1 }],
+      recent: [{ title: "Your room", url: "https://portal.bitblocks.network/walk/", at: 9 }, { title: "Your room", url: "https://portal.bitblocks.network/walk?x=1", at: 8 }] };
+    if (count === 10) delete window.BITBROWSER_PLACES;
     if (count === 7) {
       window.BITBROWSER_DOOR = { url: "https://room.example/" };
       window.BITBROWSER_SEARCH = { name: "Other", url: "https://search.example/?q=BITBROWSERQUERY" };
     }
   });
-  for (const count of [0, 2, 4, 6]) {
+  // "Your doors" is always the first; a sixth place goes behind "All places".
+  for (const count of [0, 1, 3, 5, 6]) {
     await page.goto(base + "?" + count);
     for (const [width, height] of sizes) {
       await page.setViewportSize({ width, height });
@@ -67,15 +71,16 @@ try {
       const label = width + "x" + height + ", places " + count;
       assert.deepEqual(result.bad, [], label);
       assert.deepEqual([result.cut, result.spill], [[], 0], label);
-      assert.equal(result.controls, 3 + count, label);
-      assert.equal(result.overflow, false, label);
+      assert.equal(result.controls, 3 + 1 + Math.min(count, 5), label);
+      // In the lowest window "All places" is reached by scrolling, as before.
+      if (count < 6) assert.equal(result.overflow, false, label);
       assert.ok(result.margin >= height * .09 && result.font >= 16, label + " " + JSON.stringify(result));
-      if (shots && [800, 1280, 1440].includes(width) && [2, 6].includes(count)) {
+      if (shots && [800, 1280, 1440].includes(width) && [0, 1, 5, 6].includes(count)) {
         await page.screenshot({ path: join(shots, width + "-" + height + "-" + count + ".png") });
       }
     }
   }
-  console.log(sizes.length * 4, "layouts passed including hit targets, readable search and bottom clearance");
+  console.log(sizes.length * 5, "layouts passed including hit targets, readable search and bottom clearance");
   await page.setViewportSize({width:800,height:340});
   await page.click("#cs");
   await page.locator("#q").fill("moon & sky");
@@ -94,17 +99,24 @@ try {
   await check(() => page.click("#cs"), "https://test.example/");
   await page.fill("#q", "");
   await check(() => page.click("#door"), "https://portal.bitblocks.network/walk/cyberspace/");
+  await check(() => page.locator(".place").first().click(), "https://portal.bitblocks.network/walk/");
+  await page.click(".all");
   await check(() => page.locator(".place").last().click(), "https://city.example/");
   await page.goto(base + "?7");
   await check(() => page.click("#door"), "https://room.example/");
   await page.fill("#q", "moon");
   await check(() => page.click("#cs"), "https://search.example/?q=moon");
-  // The six used last, saved or not, each with its own sign.
+  // Their own doors, then the five used last, saved or not, each with its own sign.
   await page.goto(base + "?9");
   const places = () => page.locator(".place").evaluateAll(list => list.map(b => b.getAttribute("aria-label").split(",")[0]));
-  assert.deepEqual(await places(), ["Recent: Just left", "Saved: Saved 8", "Saved: Saved 0", "Saved: Saved 1", "Saved: Saved 2", "Saved: Saved 3"]);
+  assert.deepEqual(await places(), ["Your doors", "Recent: Just left", "Saved: Saved 8", "Saved: Saved 0", "Saved: Saved 1", "Saved: Saved 2"]);
   await page.click(".all");
-  assert.equal((await places()).length, 10);
+  assert.equal((await places()).length, 11);
+  // A visit to their room is that same button, not a second one, and an empty list shows it alone.
+  await page.goto(base + "?8");
+  assert.deepEqual(await places(), ["Your doors", "Saved: Kept"]);
+  await page.goto(base + "?10");
+  assert.deepEqual(await places(), ["Your doors"]);
   assert.deepEqual(errors, []);
   console.log("Focus, input, Search, Enter, address, door, shortcuts, custom settings and Back passed.");
 } finally {

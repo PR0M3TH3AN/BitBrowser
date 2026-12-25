@@ -1,0 +1,202 @@
+From e7fd43edc641a2410615e7bee8d88f09cd16f4f5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 00:39:24 -0500
+Subject: [PATCH] BitBrowser: Your doors stands first in Places and on Home
+
+Somebody who saved worlds as doors on a computer finds the way to them: the
+first row in Places, and the first button on Home, open their own room in
+BitPortal. Home shows five places after it, the rest behind "All places".
+The empty Places says that worlds saved here stay on this headset. The
+headset's own list goes nowhere.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  7 +++++-
+ .../igalia/wolvic/utils/BitBrowserPlaces.java | 25 +++++++++++++++++--
+ .../main/assets/bitbrowser/home/index.html    | 24 +++++++++++-------
+ .../wolvic/utils/BitBrowserPlacesTest.java    | 16 ++++++++++++
+ 4 files changed, 60 insertions(+), 12 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 6a1184a..c09566c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1596,8 +1596,13 @@ final class BitMenuView extends LinearLayout {
+         Session tab=activity.getWindows().getFocusedWindow()==null?null:activity.getWindows().getFocusedWindow().getSession();
+         String here=tab==null?null:tab.getCurrentUri();
+         List<BitBrowserPlaces.Place> saved=BitBrowserPlaces.saved(activity), recent=BitBrowserPlaces.recent(activity);
++        BitBrowserPlaces.Place doors=BitBrowserPlaces.doors();
++        boolean home=BitBrowserPlaces.isHere(doors,here);
++        item(bb_door_line,doors.title,home?"You’re here":"Your own room in BitPortal, where the doors you saved hang",
++                home?host::close:()->host.runAction(()->activity.goToPlace(doors)));
++        gap(body,14);
+         if(saved.isEmpty() && recent.isEmpty())
+-            note("No places yet. “Save to Places” keeps the world you’re in, and worlds you visit in VR appear here.");
++            note("Worlds you save here stay on this headset. “Save to Places” keeps the world you’re in, and worlds you visit in VR appear here.");
+         places("Saved",bb_bookmark,saved,here);
+         places("Visited lately",bb_history,recent,here);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+index 5d6682d..58dc914 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+@@ -25,6 +25,9 @@ import java.util.List;
+  * when. Clearing history clears the recent ones; saved ones stay until removed.
+  */
+ public final class BitBrowserPlaces {
++    /** The visitor's own room in BitPortal, where the doors they saved hang, on any of their devices. */
++    static final String DOORS_URL = "https://portal.bitblocks.network/walk/";
++    public static final String DOORS_NAME = "Your doors";
+     static final String PREF_RECENT = "bitbrowser_places_recent";
+     static final String PREF_SAVED = "bitbrowser_places_saved";
+     static final int MAX_RECENT = 8;
+@@ -46,6 +49,22 @@ public final class BitBrowserPlaces {
+         }
+     }
+ 
++    /** The way to the visitor's own room: always there, never one of the kept places. */
++    public static @NonNull Place doors() {
++        return new Place(DOORS_URL, DOORS_NAME, 0);
++    }
++
++    /** Whether an address is that room. Cyberspace, a step further in the address, is not. */
++    @VisibleForTesting
++    static boolean isDoors(@Nullable String url) {
++        String kept = keepable(url);
++        if (kept == null) {
++            return false;
++        }
++        String bare = Uri.parse(kept).buildUpon().clearQuery().build().toString();
++        return DOORS_URL.equals(bare.endsWith("/") ? bare : bare + "/");
++    }
++
+     /** The address as kept: https only, no fragment, no user or password; null if not kept. */
+     @VisibleForTesting
+     static @Nullable String keepable(@Nullable String url) {
+@@ -116,7 +135,9 @@ public final class BitBrowserPlaces {
+ 
+     /** The worlds entered lately that aren't among the saved ones. */
+     public static @NonNull List<Place> recent(@NonNull Context context) {
+-        return without(read(prefs(context), PREF_RECENT), saved(context));
++        List<Place> recent = without(read(prefs(context), PREF_RECENT), saved(context));
++        recent.removeIf(p -> isDoors(p.url));
++        return recent;
+     }
+ 
+     @VisibleForTesting
+@@ -127,7 +148,7 @@ public final class BitBrowserPlaces {
+ 
+     /** Whether {@code url} is this place: the world the visitor is in. */
+     public static boolean isHere(@NonNull Place place, @Nullable String url) {
+-        return place.url.equals(keepable(url));
++        return place.url.equals(DOORS_URL) ? isDoors(url) : place.url.equals(keepable(url));
+     }
+ 
+     public static void unsave(@NonNull Context context, @Nullable String url) {
+diff --git a/app/src/main/assets/bitbrowser/home/index.html b/app/src/main/assets/bitbrowser/home/index.html
+index 67ba529..13e2934 100644
+--- a/app/src/main/assets/bitbrowser/home/index.html
++++ b/app/src/main/assets/bitbrowser/home/index.html
+@@ -76,6 +76,7 @@
+   .place .tile { flex: none; width: 2.15em; aspect-ratio: 1; border-radius: .55em; display: grid; place-items: center;
+     background: #143c56; border: 1px solid #276786; font: 700 1em var(--sans); color: var(--text) }
+   .place.saved .tile { background: var(--ice); border-color: var(--ice); color: var(--on-ice) }
++  .place .tile svg { width: .85em; height: 1.2em }
+   .place .words { min-width: 0; display: flex; flex-direction: column; gap: .15em }
+   .place .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+   .place .host { font: max(12px, .84em)/1.15 var(--sans); color: var(--soft); overflow: hidden; overflow-wrap: anywhere;
+@@ -299,11 +300,13 @@ document.getElementById("search").addEventListener("submit", (e) => { e.preventD
+ document.getElementById("door").addEventListener("click", () => search(true));
+ // Places, written by the browser into places.js: { saved: [...], recent: [...] },
+ // each { url, title, at }. The ones used last come first, saved or not, https only.
+-// Six are shown; "All places" after them shows the rest.
+-const SHOWN = 6;
++// "Your doors" stands first and leads to the visitor's own room in BitPortal, where the
++// doors they saved on any device hang. Nothing kept here goes there. Five places follow
++// it; "All places" after them shows the rest.
++const DOORS = "https://portal.bitblocks.network/walk/";
++const SHOWN = 5;
+ (function places() {
+-  const P = window.BITBROWSER_PLACES;
+-  if (!P || typeof P !== "object") return;
++  const P = window.BITBROWSER_PLACES && typeof window.BITBROWSER_PLACES === "object" ? window.BITBROWSER_PLACES : {};
+   const seen = new Set(), list = [];
+   const when = (it) => it && Number.isFinite(it.at) ? it.at : 0;
+   // A saved place was used when it was last visited, or when it was saved.
+@@ -315,6 +318,7 @@ const SHOWN = 6;
+       let host;
+       try {
+         const u = new URL(it.url);
++        if (kind === "recent" && (u.origin + u.pathname).replace(/\/?$/, "/") === DOORS) continue;
+         host = u.hostname;
+         // The door already goes there: a recent visit gives its button to another place.
+         // One they saved stays, unless it is the very same address.
+@@ -324,7 +328,6 @@ const SHOWN = 6;
+       list.push({ kind, at: Math.max(when(it), visited.get(it.url) || 0), url: it.url, host, title: typeof it.title === "string" && it.title.trim() ? it.title.trim() : host });
+     }
+   }
+-  if (!list.length) return;
+   list.sort((a, b) => b.at - a.at);
+   const nav = document.getElementById("places");
+   const add = (p) => {
+@@ -332,11 +335,12 @@ const SHOWN = 6;
+     b.type = "button";
+     b.className = "place" + (p.kind === "saved" ? " saved" : "");
+     b.title = p.url;
+-    b.setAttribute("aria-label", (p.kind === "saved" ? "Saved: " : "Recent: ") + p.title + ", " + p.host);
++    b.setAttribute("aria-label", (p.kind === "saved" ? "Saved: " : p.kind === "recent" ? "Recent: " : "") + p.title + ", " + (p.line || p.host));
+     const tile = document.createElement("span");
+     tile.className = "tile";
+     const letter = p.title.replace(/^the\s+/i, "").match(/[\p{L}\p{N}]/u);
+-    tile.textContent = (letter ? letter[0] : "•").toUpperCase();
++    if (p.kind === "doors") tile.append(document.querySelector(".cs svg").cloneNode(true));
++    else tile.textContent = (letter ? letter[0] : "•").toUpperCase();
+     const words = document.createElement("span");
+     words.className = "words";
+     const name = document.createElement("span");
+@@ -346,13 +350,15 @@ const SHOWN = 6;
+     host.className = "host";
+     // Two lines, broken at the dots. A longer one keeps its end, which says whose site it is.
+     const shown = p.host.length > 40 ? "…" + p.host.slice(-39) : p.host;
+-    shown.split(/(?<=\.)/).forEach((part, i) => { if (i) host.append(document.createElement("wbr")); host.append(part); });
++    if (p.line) host.textContent = p.line;
++    else shown.split(/(?<=\.)/).forEach((part, i) => { if (i) host.append(document.createElement("wbr")); host.append(part); });
+     words.append(name, host);
+     b.append(tile, words);
+-    b.addEventListener("click", () => goThroughDoor(p.url, "Stepping into " + p.title + "…"));
++    b.addEventListener("click", () => goThroughDoor(p.url, "Stepping into " + (p.kind === "doors" ? "your room" : p.title) + "…"));
+     nav.append(b);
+     return b;
+   };
++  add({ kind: "doors", url: DOORS, host: new URL(DOORS).hostname, title: "Your doors", line: "Your room in BitPortal" });
+   list.slice(0, SHOWN).forEach(add);
+   if (list.length > SHOWN) {
+     const all = document.createElement("button");
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
+index ab45326..e00f97a 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
+@@ -77,4 +77,20 @@ public class BitBrowserPlacesTest {
+         org.junit.Assert.assertFalse(BitBrowserPlaces.isHere(grove, "https://grove.example/"));
+         org.junit.Assert.assertFalse(BitBrowserPlaces.isHere(grove, null));
+     }
++
++    @Test
++    public void yourDoorsIsTheVisitorsOwnRoomAndNotCyberspace() throws Exception {
++        String room = BitBrowserPlaces.doors().url;
++        org.junit.Assert.assertTrue(BitBrowserPlaces.isDoors(room));
++        org.junit.Assert.assertTrue(BitBrowserPlaces.isDoors("https://portal.bitblocks.network/walk?x=1#back"));
++        org.junit.Assert.assertTrue(BitBrowserPlaces.isHere(BitBrowserPlaces.doors(), room + "#back"));
++        org.junit.Assert.assertFalse(BitBrowserPlaces.isDoors(room + "cyberspace/"));
++        org.junit.Assert.assertFalse(BitBrowserPlaces.isDoors("https://portal.bitblocks.network/walker/"));
++        org.junit.Assert.assertFalse(BitBrowserPlaces.isDoors("https://other.example/walk/"));
++        org.junit.Assert.assertFalse(BitBrowserPlaces.isDoors(null));
++        // Home is a page of its own and says the same address.
++        String home = new String(java.nio.file.Files.readAllBytes(java.nio.file.Paths.get(
++                System.getProperty("home", "src/main/assets/bitbrowser/home/index.html"))), "UTF-8");
++        org.junit.Assert.assertTrue(home.contains("const DOORS = \"" + room + "\";"));
++    }
+ }
+-- 
+2.43.0
+
