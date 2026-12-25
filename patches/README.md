@@ -333,8 +333,12 @@ say, and the Agents bar says what Dictate will do.
 **PDFs open in a tab** (wolvic 0185): from Files, and where a link to one was pressed. The page is Mozilla's pdf.js with
 a bar of ours, in a frame without an origin: no network, no saved data, no other file. The app hands it the one PDF its
 tab's address names, in pieces, over a message port. Scripts inside PDFs don't run. A linked PDF is known by its address
-ending in ".pdf" and fetched without the site's cookies, as downloads are; over a world a link downloads as before.
-Test: `tests/pdf`, and `PdfReaderTest` in the app.
+ending in ".pdf" and fetched without the site's cookies, as downloads are. Test: `tests/pdf`, and `PdfReaderTest` in the
+app.
+
+**A download comes to its own tab, and opens with one press** (wolvic 0186): the engine names a download by its address
+alone, to one tab; `DownloadTabs` finds the tab that was going there. The note after a download opens the file. A PDF
+saved under another name is known by how it begins. Over a world a PDF link opens above it.
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

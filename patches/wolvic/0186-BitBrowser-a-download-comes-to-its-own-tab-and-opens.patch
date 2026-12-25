@@ -1,0 +1,535 @@
+From 0e048564d5298cafa12bc44f8e2e015a89524ceb Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 11:35:52 -0500
+Subject: [PATCH] BitBrowser: a download comes to its own tab, and opens with
+ one press
+
+The engine tells one tab of every download, by its address alone. With
+two tabs loading at once the wrong one could be told, and since a PDF
+now opens in a tab, open it there. Each tab learns that where it was
+going is a file; the two are matched by address (DownloadTabs).
+
+The note after a download opens the file where BitBrowser shows such
+files. A second note replaces the first and has its whole time. Over a
+world, where the dock isn't, a line says that the file is in Files.
+
+A file is a PDF by its name or by how it begins, so one whose address
+didn't end in ".pdf" opens from the note and from Files too.
+
+A PDF link pressed in a world opens over it, with Close above; pressed
+in a page over a world, in that page's place.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  | 21 ++++++
+ .../api/impl/TabWebContentsObserver.java      |  6 ++
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 27 +++++++-
+ .../com/igalia/wolvic/browser/PdfReader.java  | 19 ++++-
+ .../igalia/wolvic/browser/engine/Session.java |  6 ++
+ .../igalia/wolvic/downloads/DownloadTabs.java | 69 +++++++++++++++++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  2 +-
+ .../ui/widgets/ImmersivePanelWidget.java      |  9 +++
+ .../igalia/wolvic/ui/widgets/MenuLibrary.java |  6 ++
+ .../ui/widgets/NotificationManager.java       |  2 +
+ .../wolvic/ui/widgets/PanelAddressWidget.java |  3 +-
+ .../igalia/wolvic/ui/widgets/TrayWidget.java  | 30 ++++++--
+ .../wolvic/ui/widgets/WindowWidget.java       |  7 +-
+ .../igalia/wolvic/browser/PdfReaderTest.java  | 12 +++-
+ .../wolvic/downloads/DownloadTabsTest.java    | 59 ++++++++++++++++
+ 15 files changed, 263 insertions(+), 15 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/downloads/DownloadTabs.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/downloads/DownloadTabsTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index b398c13..072fbfa 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -437,6 +437,7 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+     @Override
+     public void close() {
+         mRuntime.unregisterCallback(mReadyCallback);
++        DOWNLOADS.closed(this);
+         if (mTab == null) return;
+         mSettings.setWebContents(null);
+         mTab.destroy();
+@@ -786,8 +787,28 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+     @Nullable
+     public TabWebContentsDelegate.FindInPageDelegate getFindInPageDelegate() { return mSessionFinder; }
+ 
++    // BitBrowser: the engine tells one session of every download. It belongs to the tab that was
++    // going there, if one was; a file for a tab nobody sees is offered here, but a PDF opens there.
++    static final com.igalia.wolvic.downloads.DownloadTabs<SessionImpl> DOWNLOADS =
++            new com.igalia.wolvic.downloads.DownloadTabs<>();
++
+     @Override
+     public void newDownload(String url) {
++        SessionImpl tab = DOWNLOADS.take(url, android.os.SystemClock.elapsedRealtime());
++        if (tab != null && tab != this && tab.isOpen() && tab.mContentDelegate != null
++                && (tab.isShown() || com.igalia.wolvic.browser.PdfReader.takes(url))) {
++            tab.offerDownload(url);
++        } else {
++            offerDownload(url);
++        }
++    }
++
++    private boolean isShown() {
++        WebContents page = mTab == null ? null : mTab.getActiveWebContents();
++        return page != null && !page.isDestroyed() && page.getVisibility() == Visibility.VISIBLE;
++    }
++
++    private void offerDownload(String url) {
+         if (mContentDelegate == null)
+             return;
+         // Since we only have the URL, we have to use default values for the rest of the web
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index 3235694..6f99b76 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -112,6 +112,9 @@ public class TabWebContentsObserver extends WebContentsObserver {
+     public void didStartNavigationInPrimaryMainFrame(NavigationHandle navigationHandle) {
+         BitBrowserDebugLog.record("nav-start", describe(navigationHandle));
+         super.didStartNavigationInPrimaryMainFrame(navigationHandle);
++        // BitBrowser: so that a download is offered in the tab it was pressed in.
++        if (!navigationHandle.isSameDocument())
++            SessionImpl.DOWNLOADS.started(mSession, navigationHandle.getUrl().getSpec());
+ 
+         // Rewrite mobile YouTube watch URLs to their desktop variant before the request
+         // is initiated. The load is deferred because starting a navigation synchronously
+@@ -182,6 +185,9 @@ public class TabWebContentsObserver extends WebContentsObserver {
+                 + " committed=" + navigationHandle.hasCommitted() + " error=" + navigationHandle.errorCode()
+                 + " http=" + navigationHandle.httpStatusCode() + " errorPage=" + navigationHandle.isErrorPage()
+                 + " download=" + navigationHandle.isDownload());
++        if (!navigationHandle.isSameDocument())
++            SessionImpl.DOWNLOADS.finished(mSession, navigationHandle.getUrl().getSpec(),
++                    navigationHandle.isDownload(), android.os.SystemClock.elapsedRealtime());
+         WSession.NavigationDelegate navigationDelegate = mSession.getNavigationDelegate();
+         if (navigationDelegate == null)
+             return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 56bc34d..603d031 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -818,11 +818,30 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void openMenuFile(java.io.File file) {
+         if (mWindows == null || mWindows.isInPrivateMode()) return;
+         String url = Uri.fromFile(file).toString();
+-        if (com.igalia.wolvic.browser.PdfReader.takes(url)) url = com.igalia.wolvic.browser.PdfReader.forFile(this, file);
++        if (com.igalia.wolvic.browser.PdfReader.isPdf(file)) url = com.igalia.wolvic.browser.PdfReader.forFile(this, file);
+         if (!isWebXRPresenting()) openNewTabForeground(url);
+         else if (openInVr(url, ImmersivePanelSize.DEFAULT) != null) mImmersivePanel.showsFile(file.getName());
+     }
+ 
++    /** Whether this is the page shown over the world, not the world itself. */
++    public boolean isPanelOver(com.igalia.wolvic.browser.api.WSession page) {
++        return isWebXRPresenting() && mImmersivePanel != null && mImmersivePanel.shows(page);
++    }
++
++    /** A link to a PDF, pressed in a world: the PDF over it, with Close above. False: not over a world. */
++    public boolean openPdfOverWorld(String link) {
++        if (!isWebXRPresenting()) return false;
++        if (openInVr(com.igalia.wolvic.browser.PdfReader.forLink(this, link), ImmersivePanelSize.DEFAULT,
++                mWindows != null && mWindows.isInPrivateMode()) != null)
++            mImmersivePanel.showsFile("PDF");
++        return true;
++    }
++
++    /** A download that ended while a world runs. The dock, which says it otherwise, isn't there. */
++    public void sayDownloaded(String name) {
++        new com.igalia.wolvic.ui.widgets.SignedInWidget(this).say(name + " is downloaded. It\u2019s in Menu, under Files.");
++    }
++
+     /** Close, above a file over a world: it asks nothing of the page, which may be stuck or gone. */
+     public void closeImmersivePanel() {
+         if (mImmersivePanel != null) mImmersivePanel.close();
+@@ -2872,8 +2891,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     /** wolvic 0071: a page of ours (Agents, the report page) as the trusted panel over a
+      *  world, or a window beside the one in front. */
+     private @Nullable Session openInVr(@NonNull String url, ImmersivePanelSize size) {
++        return openInVr(url, size, false);
++    }
++
++    private @Nullable Session openInVr(@NonNull String url, ImmersivePanelSize size, boolean secret) {
+         if (isWebXRPresenting()) {
+-            Session panel = SessionStore.get().createSession(false);
++            Session panel = SessionStore.get().createSession(secret);
+             panel.loadUri(url);
+             if (!showImmersivePanel(panel, size)) {
+                 SessionStore.get().destroySession(panel);
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PdfReader.java b/app/src/common/shared/com/igalia/wolvic/browser/PdfReader.java
+index de4297f..a3dae40 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PdfReader.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PdfReader.java
+@@ -58,6 +58,19 @@ public final class PdfReader {
+                 && path != null && path.toLowerCase(Locale.ROOT).endsWith(".pdf");
+     }
+ 
++    /** Whether a file here is a PDF: by its name or, saved under another, by how it begins. */
++    public static boolean isPdf(@Nullable File file) {
++        if (file == null || !file.isFile()) return false;
++        if (file.getName().toLowerCase(Locale.ROOT).endsWith(".pdf")) return true;
++        byte[] start = new byte[1024];
++        try (InputStream in = new FileInputStream(file)) {
++            int n = in.read(start);
++            return n >= 8 && PdfSource.startsAsPdf(start, n);
++        } catch (IOException e) {
++            return false;
++        }
++    }
++
+     public static boolean isReader(@Nullable String address) {
+         return address != null && address.startsWith("file:///data/") && address.contains(PAGE)
+                 && address.indexOf(PAGE) < address.indexOf('?');
+@@ -66,11 +79,13 @@ public final class PdfReader {
+     /** The file of this headset it shows, or null. Never one of the app's own. */
+     static @Nullable File file(@NonNull Context context, String address) {
+         String path = part(address, "file");
+-        if (path == null || !path.toLowerCase(Locale.ROOT).endsWith(".pdf")) return null;
++        if (path == null) return null;
+         try {
+             File file = new File(path).getCanonicalFile();
+             String own = context.getApplicationContext().getDataDir().getCanonicalPath() + "/";
+-            return file.getPath().startsWith(own) ? null : file;
++            if (file.getPath().startsWith(own)) return null;
++            // One that is gone is said to be gone.
++            return isPdf(file) || !file.exists() ? file : null;
+         } catch (IOException e) {
+             return null;
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 932475a..90ac959 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -1714,6 +1714,12 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+ 
+     @Override
+     public void onExternalResponse(@NonNull WSession aSession, @NonNull WWebResponse webResponseInfo) {
++        // BitBrowser: pressed here, and another tab came to the front since. It's here on coming back.
++        if (!mState.isActive() && com.igalia.wolvic.browser.PdfReader.takes(webResponseInfo.uri())
++                && !UrlUtils.isFileUri(webResponseInfo.uri())) {
++            aSession.loadUri(com.igalia.wolvic.browser.PdfReader.forLink(mContext, webResponseInfo.uri()));
++            return;
++        }
+         for (WSession.ContentDelegate listener : mContentListeners) {
+             listener.onExternalResponse(aSession, webResponseInfo);
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/DownloadTabs.java b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadTabs.java
+new file mode 100644
+index 0000000..54d56d1
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/DownloadTabs.java
+@@ -0,0 +1,69 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.downloads;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.ArrayList;
++import java.util.Iterator;
++import java.util.List;
++
++/**
++ * BitBrowser: which tab a download came from. The engine tells of a download by its address alone,
++ * to one tab. Each tab does learn that where it was going turned out to be a file, so the two are
++ * matched here by address. Only on the UI thread.
++ */
++public final class DownloadTabs<T> {
++    private static final long KEPT = 30_000;
++
++    private static final class Trip<T> {
++        final T tab;
++        String url;
++        long filed = -1; // when it turned out to be a file; before that, on its way
++
++        Trip(T tab, String url) { this.tab = tab; this.url = url; }
++    }
++
++    private final List<Trip<T>> trips = new ArrayList<>();
++
++    /** The tab goes somewhere: whatever it was on its way to before, it isn't any more. */
++    public void started(@NonNull T tab, @NonNull String url) {
++        trips.removeIf(trip -> trip.tab == tab && trip.filed < 0);
++        trips.add(new Trip<>(tab, bare(url)));
++    }
++
++    /** It got there, after any redirects, or was told that this is a file. */
++    public void finished(@NonNull T tab, @NonNull String url, boolean file, long now) {
++        for (Iterator<Trip<T>> all = trips.iterator(); all.hasNext(); ) {
++            Trip<T> trip = all.next();
++            if (trip.tab != tab || trip.filed >= 0) continue;
++            if (file) {
++                trip.url = bare(url);
++                trip.filed = now;
++            } else {
++                all.remove();
++            }
++        }
++    }
++
++    public void closed(@NonNull T tab) { trips.removeIf(trip -> trip.tab == tab); }
++
++    /** The tab this download is from, once; null if no tab was going there. */
++    public @Nullable T take(@NonNull String url, long now) {
++        trips.removeIf(trip -> trip.filed >= 0 && now - trip.filed > KEPT);
++        String address = bare(url);
++        for (boolean file : new boolean[]{true, false}) {
++            for (Trip<T> trip : trips) {
++                if (trip.filed >= 0 != file || !trip.url.equals(address)) continue;
++                trips.remove(trip);
++                return trip.tab;
++            }
++        }
++        return null;
++    }
++
++    private static String bare(String url) {
++        int at = url.indexOf('#');
++        return at < 0 ? url : url.substring(0, at);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 5303d67..6f71f91 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1315,7 +1315,7 @@ final class BitMenuView extends LinearLayout {
+         java.io.File here=file.path==null?null:new java.io.File(file.path);
+         String cannot=MenuLibrary.cannotOpen(here);
+         if(cannot!=null) why=cannot;
+-        else switch(MenuLibrary.opens(here.getName())) {
++        else switch(MenuLibrary.opens(here)) {
+             case PAGE: {
+                 host.runAction(()->activity.openMenuFile(here));
+                 return;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index 9fd7990..2a630c1 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -138,6 +138,15 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         return mSession != null;
+     }
+ 
++    public boolean shows(WSession page) { return mSession != null && page != null && mSession.getWSession() == page; }
++
++    /** A PDF pressed in the panel's own page takes its place there. A window's page has its window do it. */
++    @Override
++    public void onExternalResponse(@NonNull WSession page, @NonNull com.igalia.wolvic.browser.api.WWebResponse file) {
++        if (!mArrival && shows(page) && com.igalia.wolvic.browser.PdfReader.takes(file.uri()) && !file.uri().startsWith("file:"))
++            page.loadUri(com.igalia.wolvic.browser.PdfReader.forLink(getContext(), file.uri()));
++    }
++
+     /** Shows `aSession`, a window the VR page opened, as the panel. */
+     public void open(@NonNull Session aSession, @NonNull ImmersivePanelSize size) {
+         if (mSession != null) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+index e0a5944..af42fd2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+@@ -98,6 +98,12 @@ final class MenuLibrary {
+         }
+     }
+ 
++    /** The same for a file that is here. A PDF is one whatever it was saved as. */
++    static Opens opens(java.io.File file) {
++        Opens how = opens(file.getName());
++        return how == Opens.ELSEWHERE && com.igalia.wolvic.browser.PdfReader.isPdf(file) ? Opens.PAGE : how;
++    }
++
+     /** "film", "sound" or "" for the sign in front of its name. */
+     static String medium(String name) {
+         switch (name.substring(name.lastIndexOf('.') + 1).toLowerCase(Locale.ROOT)) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
+index b6600f3..d6496f5 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
+@@ -220,6 +220,8 @@ public class NotificationManager {
+ 
+     private static void hideNotification(@NonNull NotificationData data) {
+         data.mNotificationView.removeCallbacks(data.mHideTask);
++        // BitBrowser: it was given to this view. Left there, it would hide the next note of the kind early.
++        if (data.mNotification.mView != null) data.mNotification.mView.removeCallbacks(data.mHideTask);
+ 
+         data.mNotificationView.hide(UIWidget.REMOVE_WIDGET);
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+index f0d24cd..9a52747 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelAddressWidget.java
+@@ -150,7 +150,8 @@ public class PanelAddressWidget extends UIWidget {
+         show(KEEP_FOCUS);
+     }
+ 
+-    public void setAddress(@Nullable String aUrl) {
++    public void setAddress(@Nullable String aAddress) {
++        String aUrl = com.igalia.wolvic.browser.PdfReader.shown(aAddress);
+         boolean lock = false;
+         SpannableStringBuilder b = new SpannableStringBuilder();
+         Uri uri = aUrl != null ? Uri.parse(aUrl) : null;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+index db25434..e067d68 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TrayWidget.java
+@@ -619,10 +619,21 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+         showNotification(WEB_APP_ADDED_NOTIFICATION_ID, mBinding.dockBrowser, R.string.web_apps_saved_notification);
+     }
+ 
+-    public void showDownloadCompletedNotification(String filename) {
+-        showNotification(DOWNLOAD_COMPLETED_NOTIFICATION_ID,
+-                mBinding.dockFiles,
+-                getContext().getString(R.string.download_completed_notification, filename));
++    public void showDownloadCompletedNotification(@NonNull Download download) {
++        VRBrowserActivity activity = (VRBrowserActivity) getContext();
++        java.io.File file = download.getOutputFile();
++        // One more replaces the last: the note is about the newest.
++        NotificationManager.hide(DOWNLOAD_COMPLETED_NOTIFICATION_ID);
++        if (activity.isWebXRPresenting()) {
++            activity.sayDownloaded(download.getFilename());
++        } else if (file != null && MenuLibrary.cannotOpen(file) == null && MenuLibrary.opens(file) == MenuLibrary.Opens.PAGE) {
++            showNotification(DOWNLOAD_COMPLETED_NOTIFICATION_ID, mBinding.dockFiles,
++                    "Downloaded. Open " + download.getFilename(), () -> activity.openMenuFile(file));
++        } else {
++            showNotification(DOWNLOAD_COMPLETED_NOTIFICATION_ID,
++                    mBinding.dockFiles,
++                    getContext().getString(R.string.download_completed_notification, download.getFilename()));
++        }
+     }
+ 
+     private void showNotification(int notificationId, View button, int stringRes) {
+@@ -630,8 +641,15 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+     }
+ 
+     private void showNotification(int notificationId, View button, String string) {
++        showNotification(notificationId, button, string, null);
++    }
++
++    private void showNotification(int notificationId, View button, String string, @Nullable Runnable press) {
+         if (isVisible()) {
+-            NotificationManager.Notification notification = new NotificationManager.Builder(this)
++            NotificationManager.Builder builder = new NotificationManager.Builder(this);
++            // One that can be pressed stays long enough to be reached.
++            if (press != null) builder.withPress(press).withDuration(6000);
++            NotificationManager.Notification notification = builder
+                     .withView(button)
+                     .withDensity(R.dimen.tray_tooltip_density)
+                     .withString(string)
+@@ -681,7 +699,7 @@ public class TrayWidget extends UIWidget implements WidgetManagerDelegate.Update
+ 
+     @Override
+     public void onDownloadCompleted(@NonNull Download download) {
+-        if (!privateWindow()) showDownloadCompletedNotification(download.getFilename());
++        if (!privateWindow()) showDownloadCompletedNotification(download);
+     }
+ 
+     private void updateTime() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+index 8a164c5..54de93e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WindowWidget.java
+@@ -2249,9 +2249,12 @@ public class WindowWidget extends UIWidget implements SessionChangeListener,
+ 
+     @Override
+     public void onExternalResponse(@NonNull WSession aSession, @NonNull WWebResponse webResponseInfo) {
+-        // BitBrowser: a PDF opens where its link was pressed. Over a world it is downloaded, as before.
+-        if (PdfReader.takes(webResponseInfo.uri()) && !mWidgetManager.isWebXRPresenting()) {
++        // BitBrowser: a PDF opens where its link was pressed, or over the world it was pressed in.
++        if (PdfReader.takes(webResponseInfo.uri())) {
+             closeWebResponseBodyInputStream(webResponseInfo.body());
++            VRBrowserActivity activity = (VRBrowserActivity) getContext();
++            if (!activity.isPanelOver(aSession) && !UrlUtils.isFileUri(webResponseInfo.uri())
++                    && activity.openPdfOverWorld(webResponseInfo.uri())) return;
+             Uri pdf = Uri.parse(webResponseInfo.uri());
+             aSession.loadUri("file".equals(pdf.getScheme()) ? PdfReader.forFile(getContext(), new File(pdf.getPath()))
+                     : PdfReader.forLink(getContext(), webResponseInfo.uri()));
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/PdfReaderTest.java b/app/src/test/java/com/igalia/wolvic/browser/PdfReaderTest.java
+index 32a4b20..a999089 100644
+--- a/app/src/test/java/com/igalia/wolvic/browser/PdfReaderTest.java
++++ b/app/src/test/java/com/igalia/wolvic/browser/PdfReaderTest.java
+@@ -68,10 +68,20 @@ public class PdfReaderTest {
+         assertEquals(outside.getCanonicalFile(), PdfReader.file(context, PAGE + "file=" + Uri.encode(outside.getPath())));
+         for (File own : new File[]{new File(context.getFilesDir(), "x.pdf"), new File(context.getDataDir(), "../" + context.getDataDir().getName() + "/x.pdf")})
+             assertNull(PdfReader.file(context, PAGE + "file=" + Uri.encode(own.getPath())));
+-        assertNull(PdfReader.file(context, PAGE + "file=" + Uri.encode("/sdcard/Download/notes.txt")));
+         assertNull(PdfReader.file(context, "https://a.example/reader.html?file=%2Fsdcard%2Fx.pdf"));
+     }
+ 
++    @Test public void aPdfIsOneWhateverItWasSavedAs() throws Exception {
++        File odd = File.createTempFile("1706", ".03762"), page = File.createTempFile("page", ".bin");
++        try (FileOutputStream out = new FileOutputStream(odd)) { out.write("%PDF-1.7 hello".getBytes()); }
++        try (FileOutputStream out = new FileOutputStream(page)) { out.write("<!doctype html>".getBytes()); }
++        assertTrue(PdfReader.isPdf(odd));
++        assertEquals(odd.getCanonicalFile(), PdfReader.file(context, PAGE + "file=" + Uri.encode(odd.getPath())));
++        assertFalse(PdfReader.isPdf(page));
++        assertNull(PdfReader.file(context, PAGE + "file=" + Uri.encode(page.getPath())));
++        assertFalse(PdfReader.isPdf(new File("/sdcard/gone.pdf")));
++    }
++
+     @Test public void remembersWhereItWasLeftUntilForgotten() {
+         assertEquals(1, PdfReader.page(context, "a"));
+         for (int i = 0; i < 110; i++) PdfReader.left(context, "k" + i, i + 2, i);
+diff --git a/app/src/test/java/com/igalia/wolvic/downloads/DownloadTabsTest.java b/app/src/test/java/com/igalia/wolvic/downloads/DownloadTabsTest.java
+new file mode 100644
+index 0000000..1ee99f7
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/downloads/DownloadTabsTest.java
+@@ -0,0 +1,59 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.downloads;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
++
++import org.junit.Test;
++
++public class DownloadTabsTest {
++    private final DownloadTabs<String> tabs = new DownloadTabs<>();
++
++    @Test public void twoTabsAtOnceEachGetTheirOwn() {
++        tabs.started("one", "https://a.example/x.pdf#page=2");
++        tabs.started("two", "https://a.example/y.pdf");
++        // The second answers first, and neither is the last that was pressed any more.
++        tabs.started("three", "https://a.example/");
++        tabs.finished("two", "https://a.example/y.pdf", true, 5);
++        tabs.finished("one", "https://a.example/x.pdf#page=2", true, 6);
++        tabs.finished("three", "https://a.example/", false, 7);
++        assertEquals("one", tabs.take("https://a.example/x.pdf", 8));
++        assertEquals("two", tabs.take("https://a.example/y.pdf", 9));
++        assertNull(tabs.take("https://a.example/y.pdf", 10));
++    }
++
++    @Test public void theSameFileInTwoTabsComesToBoth() {
++        for (String tab : new String[]{"one", "two"}) {
++            tabs.started(tab, "https://a.example/x.pdf");
++            tabs.finished(tab, "https://a.example/x.pdf", true, 1);
++        }
++        assertEquals("one", tabs.take("https://a.example/x.pdf", 2));
++        assertEquals("two", tabs.take("https://a.example/x.pdf", 2));
++    }
++
++    @Test public void redirectsCountByWhereTheyEnd() {
++        tabs.started("one", "https://a.example/get?id=1");
++        tabs.finished("one", "https://files.example/x.pdf", true, 1);
++        assertNull(tabs.take("https://a.example/get?id=1", 2));
++        assertEquals("one", tabs.take("https://files.example/x.pdf", 2));
++    }
++
++    @Test public void theDownloadMayBeToldBeforeTheTabIs() {
++        tabs.started("one", "https://a.example/x.zip");
++        assertEquals("one", tabs.take("https://a.example/x.zip", 1));
++        tabs.finished("one", "https://a.example/x.zip", true, 2);
++        assertNull(tabs.take("https://a.example/x.zip", 3));
++    }
++
++    @Test public void nobodysDownloadIsNobodys() {
++        tabs.started("one", "https://a.example/page");
++        assertNull("a page on its way takes no file", tabs.take("https://a.example/x.zip", 1));
++        tabs.started("one", "https://a.example/other");
++        assertNull("it goes elsewhere now", tabs.take("https://a.example/page", 1));
++        tabs.finished("one", "https://a.example/other", true, 1);
++        assertNull("long ago", tabs.take("https://a.example/other", 60_000));
++        tabs.started("two", "https://a.example/z.zip");
++        tabs.closed("two");
++        assertNull("closed", tabs.take("https://a.example/z.zip", 1));
++    }
++}
+-- 
+2.43.0
+

@@ -1,8 +1,8 @@
 // BitBrowser's PDF page in Chrome, with this script in the app's place. Offline.
 //   NSWP=<checkout with playwright-core> CHROME=<chrome> node tests/pdf/reader.mjs <wolvic tree> [scratch folder]
 // The scratch folder gets the made PDFs and the pictures. With LONG=<a pdf> that one is read
-// from end to end and the memory of the page is written out; LONG=made makes one of 320 pages
-// with a photograph on each.
+// from end to end and the memory of the page is written out; LONG=made makes one of 640 pages,
+// with 320 photographs.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
