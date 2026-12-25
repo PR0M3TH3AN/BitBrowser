@@ -1,8 +1,8 @@
-From 59d610ff63f7b9df5f677a55354c692f29cfcbbc Mon Sep 17 00:00:00 2001
+From acf7ae43dfbb272fc9ddb7d449f04984b1e9e9b6 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 23:52:39 -0500
-Subject: [PATCH 183/183] One Menu button, behind a switch: the door goes home,
- Menu is in the dock
+Subject: [PATCH] One Menu button, behind a switch: the door goes home, Menu is
+ in the dock
 
 "One Menu button" in Settings, Display & comfort, off at first and for
 trying only. On:
@@ -17,6 +17,7 @@ trying only. On:
   message leads there when pressed.
 - Where the dock is away, Menu stands in the address bar, in the bar of a
   page that fills the window, and in the controls of a film all around.
+  Those controls grow wider by one button; the buttons keep their size.
 
 A world's own bar is unchanged.
 
@@ -27,16 +28,17 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../wolvic/ui/widgets/AbstractTabsBar.java    |  2 +
  .../igalia/wolvic/ui/widgets/BitMenuView.java | 11 ++-
  .../wolvic/ui/widgets/HorizontalTabsBar.java  | 16 +++-
- .../ui/widgets/MediaControlsWidget.java       | 11 +++
+ .../ui/widgets/MediaControlsWidget.java       | 32 +++++++
  .../ui/widgets/NavigationBarWidget.java       | 33 +++++++-
  .../com/igalia/wolvic/ui/widgets/OneMenu.java | 84 +++++++++++++++++++
  .../igalia/wolvic/ui/widgets/TrayWidget.java  | 34 ++++++--
  .../wolvic/ui/widgets/VrMenuWidget.java       |  3 +-
- app/src/main/res/layout/media_controls.xml    | 11 +++
+ app/src/main/res/layout/media_controls.xml    | 12 +++
  .../res/layout/navigation_bar_fullscreen.xml  |  8 ++
  .../res/layout/navigation_bar_navigation.xml  |  4 +-
+ app/src/main/res/values/dimen.xml             |  1 +
  .../igalia/wolvic/ui/widgets/OneMenuTest.java | 66 +++++++++++++++
- 14 files changed, 337 insertions(+), 13 deletions(-)
+ 15 files changed, 360 insertions(+), 13 deletions(-)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/OneMenu.java
  create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/OneMenuTest.java
 
@@ -229,20 +231,28 @@ index 6a97785..35b5615 100644
      protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
          Context context = getContext();
 diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MediaControlsWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MediaControlsWidget.java
-index 298f52c..1acb4ea 100644
+index 298f52c..5bf80a8 100644
 --- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MediaControlsWidget.java
 +++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MediaControlsWidget.java
-@@ -121,6 +121,9 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
+@@ -14,6 +14,7 @@ import android.util.AttributeSet;
+ import android.view.LayoutInflater;
+ import android.view.MotionEvent;
+ import android.view.View;
++import android.view.ViewGroup;
+ import android.widget.FrameLayout;
+ 
+ import androidx.annotation.NonNull;
+@@ -121,6 +122,9 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
              mBinding.mediaVolumeButton.requestFocusFromTouch();
          });
  
-+        mBinding.mediaMenuButton.setVisibility(mMenu == null ? View.GONE : View.VISIBLE);
++        showMenu();
 +        mBinding.mediaMenuButton.setOnClickListener(v -> { if (mMenu != null) mMenu.run(); });
 +
          mBinding.mediaBackButton.setOnClickListener(v -> {
              if (mBackHandler != null) {
                  mBackHandler.run();
-@@ -329,6 +332,14 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
+@@ -329,6 +333,34 @@ public class MediaControlsWidget extends UIWidget implements WMediaSession.Deleg
          mProjectionMenu = aWidget;
      }
  
@@ -251,7 +261,27 @@ index 298f52c..1acb4ea 100644
 +    /** BitBrowser: a way into the menu from a film all around, where the dock is away. Null for none. */
 +    public void setMenu(Runnable menu) {
 +        mMenu = menu;
-+        mBinding.mediaMenuButton.setVisibility(menu == null ? View.GONE : View.VISIBLE);
++        showMenu();
++    }
++
++    /** One button more makes the bar wider, not the buttons smaller. */
++    private void showMenu() {
++        mBinding.mediaMenuButton.setVisibility(mMenu == null ? View.GONE : View.VISIBLE);
++        Context context = getContext();
++        int more = mMenu == null ? 0 : WidgetPlacement.dpDimension(context, R.dimen.media_controls_button);
++        int normal = WidgetPlacement.dpDimension(context, R.dimen.media_controls_container_width);
++        int panel = WidgetPlacement.dpDimension(context, R.dimen.media_controls_panel_width);
++        widen(mBinding.getRoot(), normal + more);
++        widen(mBinding.mediaControlsPanel, panel + more);
++        mWidgetPlacement.width = normal + more;
++        mWidgetPlacement.worldWidth = WidgetPlacement.floatDimension(context, R.dimen.media_controls_world_width)
++                * (normal + more) / normal;
++    }
++
++    private void widen(View view, int width) {
++        ViewGroup.LayoutParams params = view.getLayoutParams();
++        params.width = WidgetPlacement.convertDpToPixel(getContext(), width);
++        view.setLayoutParams(params);
 +    }
 +
      public void setBackHandler(Runnable aRunnable) {
@@ -546,10 +576,18 @@ index ac38601..2ea6481 100644
              if (isOpen()) { close(); return; }
              mWidgetPlacement.parentHandle = window.getHandle();
 diff --git a/app/src/main/res/layout/media_controls.xml b/app/src/main/res/layout/media_controls.xml
-index 3cf6293..0e98007 100644
+index 3cf6293..b1eae82 100644
 --- a/app/src/main/res/layout/media_controls.xml
 +++ b/app/src/main/res/layout/media_controls.xml
-@@ -45,6 +45,17 @@
+@@ -13,6 +13,7 @@
+         android:layout_width="@dimen/media_controls_container_width"
+         android:layout_height="@dimen/media_controls_container_height">
+         <LinearLayout
++            android:id="@+id/mediaControlsPanel"
+             android:layout_width="@dimen/media_controls_panel_width"
+             android:layout_height="@dimen/media_controls_panel_height"
+             android:layout_gravity="left"
+@@ -45,6 +46,17 @@
                      app:tooltipPosition="bottom"
                      app:tooltipLayout="@layout/tooltip_tray"/>
  
@@ -608,6 +646,18 @@ index 27deed7..b55d41b 100644
          <ImageButton
              android:id="@+id/profileButton"
              android:layout_width="44dp"
+diff --git a/app/src/main/res/values/dimen.xml b/app/src/main/res/values/dimen.xml
+index f822b68..2c46241 100644
+--- a/app/src/main/res/values/dimen.xml
++++ b/app/src/main/res/values/dimen.xml
+@@ -100,6 +100,7 @@
+     <dimen name="media_controls_container_width">324dp</dimen>
+     <dimen name="media_controls_container_height">105dp</dimen>
+     <dimen name="media_controls_panel_width">284dp</dimen>
++    <dimen name="media_controls_button">44dp</dimen>
+     <dimen name="media_controls_panel_height">85dp</dimen>
+     <dimen name="media_controls_rounded_corners">15dp</dimen>
+     <dimen name="media_controls_seek_bar_padding">30dp</dimen>
 diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/OneMenuTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/OneMenuTest.java
 new file mode 100644
 index 0000000..ed8721d

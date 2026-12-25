@@ -71,6 +71,8 @@ assert "!tray.homeDoor" in nav["homeButton"].get(app + "visibleGone")
 assert "!tray.oneMenu" in nav["downloadsButton"].get(app + "visibleGone")
 assert "fullScreenMenuButton" in views("navigation_bar_fullscreen")
 assert "mediaMenuButton" in views("media_controls")
+# A seventh button in a film's controls widens the bar by one button: six fill it today.
+assert dp(dims["media_controls_panel_width"]) - 2 * 10 == 6 * dp(dims["media_controls_button"])
 assert "!tray.isVisible" in nav["moveBar"].get(android + "visibility")
 url = views("navigation_url")
 assert {"tracking", "insecureIcon", "drm", "popup", "webxr", "microphoneButton", "bookmarkButton", "urlEditText"} <= url.keys()
