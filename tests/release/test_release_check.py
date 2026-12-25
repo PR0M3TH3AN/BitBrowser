@@ -52,6 +52,18 @@ class ReleaseCheck(unittest.TestCase):
         feed = {"name": "bitbrowser-dev-2027-01-01-bad.apk", "url": "u"}
         self.assertEqual(2, len(list(rc.site(rc.table(ROWS), feed, "another file"))))
 
+    def test_somebody_new_gets_the_newest_build_that_was_seen_starting(self):
+        def first(name, rows=ROWS):
+            page = f'<h2 id="first">x</h2><a href="u/bitbrowser-dev-{name}.apk"></section> v/bitbrowser-dev-2027-01-02-new.apk'
+            return list(rc.first_time(rc.table(rows), page))
+        self.assertEqual([], first("2027-01-01"))
+        self.assertIn("hasn't been seen starting", first("2027-01-02-new")[0])
+        self.assertIn("hasn't been seen starting", first("2027-01-01-bad")[0])
+        started = ROWS.replace("| 30 | own | pass | 0 | untried | |", "| 30 | own | pass | 2 | confirmed | the owner |")
+        self.assertIn("2027-01-02-new is newer", first("2027-01-01", started)[0])
+        self.assertEqual([], first("2027-01-02-new", started))
+        self.assertEqual(1, len(list(rc.first_time(rc.table(ROWS), "no list"))))
+
     def test_engine_and_app_apart(self):
         self.assertTrue(rc.mixed(["patches/chromium/1.patch", "patches/wolvic/2.patch"]))
         self.assertFalse(rc.mixed(["patches/wolvic/2.patch", "docs/a.md"]))

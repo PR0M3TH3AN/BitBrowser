@@ -3,7 +3,7 @@
 
   release-check.py
       The table in docs/releases.md is sound, what the feed and the test page offer isn't known to
-      crash, and the landing page is the one made from its source.
+      crash, "First time" there is the newest build that has been seen starting, and the landing page is the one made from its source.
   release-check.py offer BUILD --way-back BUILD [--first-try] [--since COMMIT] [--together WHY]
       May BUILD be offered? --first-try: it is offered to be tried, and the offer says that nobody
       has started it. Its number must then be above those of the builds on origin/main's page.
@@ -68,6 +68,23 @@ def site(rows, feed, page):
         yield f"the feed offers {name}, which crashes at startup"
     if feed["url"] not in page:
         yield "the test page (site/test/index.html) and the feed don't offer the same file"
+
+
+def first_time(rows, page):
+    """Somebody new gets the newest build that has been seen starting, never one to be tried."""
+    part = re.search(r'id="first".*?</section>', page, re.S)
+    names = set(re.findall(r"/bitbrowser-dev-(20[0-9a-z-]+)\.apk", part[0])) if part else set()
+    if len(names) != 1:
+        yield 'the test page\'s "First time" list doesn\'t offer one build'
+        return
+    name = names.pop()
+    if rows.get(name, {}).get("state") != "confirmed":
+        yield f'"First time" offers {name}, which hasn\'t been seen starting'
+        return
+    for other, r in rows.items():
+        # A way back has a high number and old code, so only a build of its own is newer.
+        if r["state"] == "confirmed" and r["of"] == "own" and int(r["code"]) > int(rows[name]["code"]):
+            yield f'"First time" offers {name}, but {other} is newer and has been seen starting too'
 
 
 def source(page, text):
@@ -175,8 +192,9 @@ def main():
                 if mixed(names) and not args.together:
                     found.append(f"engine and app both changed since {args.since}: one of them at a time")
         elif not found:
-            found += site(rows, json.loads((root / "site/updates/dev.json").read_text()),
-                          (root / "site/test/index.html").read_text())
+            page = (root / "site/test/index.html").read_text()
+            found += site(rows, json.loads((root / "site/updates/dev.json").read_text()), page)
+            found += first_time(rows, page)
             found += source((root / "site/index.html").read_text(), (root / "site/index.html.in").read_text())
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as e:
         found = [str(e)]
