@@ -1,0 +1,390 @@
+From 6cbcad287203bdd2d4eb1b7d3e73d9fb89a77302 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 15:34:29 -0500
+Subject: [PATCH] BitBrowser: a window that a panel opens over a world stands
+ in front, and the panel is back after it
+
+A window opened by a page in a panel over a world (BitLogin's, from
+BitAgents) was never shown: a press that did nothing. And a window that
+the world opened while a panel was up destroyed the panel, a draft in it
+too.
+
+Now either one stands in front, with Close. The panel waits beneath it,
+awake and silent, and is back as it was when the window closes. A second
+window of the same page takes the first one's place. A door closes all of
+them. If VR ends, the window goes to the flat browser and the panel stays
+open as a tab.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   4 +-
+ .../ui/widgets/ImmersivePanelWidget.java      | 189 +++++++++++++-----
+ .../wolvic/ui/widgets/PanelWindows.java       |  19 ++
+ .../wolvic/ui/widgets/PanelWindowsTest.java   |  26 +++
+ 4 files changed, 187 insertions(+), 51 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelWindows.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/PanelWindowsTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 6433476..562a1ff 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1781,7 +1781,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             }
+             mWindows.exitImmersiveMode();
+             if (handed != null && mWindows.getFocusedWindow() != null) {
+-                handed.setOpenedOverVr(true);
++                // One of the world's own: when it closes, the world may go back into VR.
++                Session world = mWindows.getFocusedWindow().getSession();
++                handed.setOpenedOverVr(world != null && world.getId().equals(handed.getParentId()));
+                 mWindows.getFocusedWindow().onStackSession(handed);
+             }
+             for (WebXRListener listener: mWebXRListeners) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+index 5673f02..0c6b047 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/ImmersivePanelWidget.java
+@@ -32,7 +32,7 @@ import com.igalia.wolvic.browser.engine.SessionStore;
+  * summon the browser's own layer.
+  */
+ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDelegate,
+-        WSession.NavigationDelegate {
++        WSession.NavigationDelegate, com.igalia.wolvic.browser.SessionChangeListener {
+     private static final String LOGTAG = "BitBrowserPanel";
+ 
+     private static final float PANEL_DISTANCE_METERS = 1.2f;
+@@ -41,6 +41,18 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     // wolvic 0052: the panel shows a window's own page that arrived through a crossing; it borrows
+     // it, and never closes it.
+     private boolean mArrival;
++    // BitBrowser: what stood here when a page opened a window in front of it, the last one on top.
++    private final java.util.ArrayDeque<Under> mUnder = new java.util.ArrayDeque<>();
++    private ImmersivePanelSize mSize = ImmersivePanelSize.DEFAULT;
++    private String mFile;
++
++    private static final class Under {
++        final Session session; final ImmersivePanelSize size; final boolean pageOpened; final String file;
++        Under(Session session, ImmersivePanelSize size, boolean pageOpened, String file) {
++            this.session = session; this.size = size; this.pageOpened = pageOpened; this.file = file;
++        }
++    }
++
+     // BitBrowser: the window's address, drawn by the browser over the panel.
+     private PanelAddressWidget mAddress;
+     private Surface mSurface;
+@@ -131,7 +143,9 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+ 
+     /** The panel shows a file of this headset: its name and Close stand above it from the start. */
+     public void showsFile(String name) {
+-        if (mAddress != null && mSession != null) mAddress.setFile(name, mSession.getCurrentUri());
++        if (mAddress == null || mSession == null) return;
++        mFile = name;
++        mAddress.setFile(name, mSession.getCurrentUri());
+     }
+ 
+     public boolean isOpen() {
+@@ -141,19 +155,73 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     /** Shows `aSession`, a window the VR page opened, as the panel. */
+     public void open(@NonNull Session aSession, @NonNull ImmersivePanelSize size) {
+         // One that a page opened has Close above it: it is there for one question.
+-        open(aSession, size, aSession.getParentId() != null);
++        boolean byPage = aSession.getParentId() != null;
++        if (mSession != null && byPage && !mArrival) {
++            // What stands here waits beneath it, a draft in it too, and is back when it closes. A
++            // second window of the same page takes the first one's place.
++            if (PanelWindows.replaces(mSession.getParentId(), aSession.getParentId(), mUnder.size())) close(false);
++            else setAside();
++        } else if (mSession != null) {
++            close();
++        }
++        open(aSession, size, byPage);
++    }
++
++    /** Waits beneath the window that comes: awake, for it waits for that window's answer, but silent. */
++    private void setAside() {
++        closeMenu();
++        final Under under = new Under(mSession, mSize, mPageOpened, mFile);
++        detach();
++        mUnder.push(under);
++        // It may still close itself, or open another window.
++        under.session.addContentListener(this);
++        under.session.addSessionChangeListener(this);
++        under.session.setActive(false);
++        if (under.session.getWSession() != null) under.session.getWSession().keepAwakeUnderWindow();
++    }
++
++    /** The window in front is gone: what waited beneath it is back as it was. */
++    private void back() {
++        final Under under = mSession == null ? mUnder.poll() : null;
++        if (under == null) return;
++        forget(under);
++        open(under.session, under.size, under.pageOpened);
++        if (under.file != null) showsFile(under.file);
++    }
++
++    private void forget(Under under) {
++        under.session.removeContentListener(this);
++        under.session.removeSessionChangeListener(this);
++    }
++
++    /** The panel's page, or one that waits beneath it, opened a window. Not from inside the engine's own call. */
++    @Override
++    public void onStackSession(Session aSession) {
++        // An arrival is its window's page, and that window brings it here (WindowWidget).
++        if (mSession == null || mArrival) return;
++        post(() -> {
++            if (mSession != null && !mArrival && isHere(aSession.getParentId())) open(aSession, ImmersivePanelSize.DEFAULT);
++            else SessionStore.get().destroySession(aSession);
++        });
++    }
++
++    private boolean isHere(@Nullable String id) {
++        if (id == null) return false;
++        if (mSession != null && id.equals(mSession.getId())) return true;
++        for (Under one : mUnder) if (id.equals(one.session.getId())) return true;
++        return false;
+     }
+ 
+     private void open(@NonNull Session aSession, @NonNull ImmersivePanelSize size, boolean aCloses) {
+-        if (mSession != null) {
+-            close();
+-        }
+         // The widget is reused for sign-in and arrivals after the Agents panel closes.
+         setSize(mWidgetPlacement, size);
+         mArrival = false;
+         mSession = aSession;
+         mPageOpened = aCloses;
+         mAskedAt = 0;
++        mSize = size;
++        mFile = null;
++        mSession.addSessionChangeListener(this);
+         mSession.addContentListener(this);
+         mSession.addNavigationListener(this);
+         mSession.setActive(true);
+@@ -220,7 +288,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         if (mSession == null || !mPageOpened || mSession.getWSession() == null ||
+                 !WorkspacePolicy.mayStay(mSession.getCurrentUri(),
+                         com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL, 0)) {
+-            close();
++            closeTop(false);
+             return;
+         }
+         final Session session = mSession;
+@@ -236,7 +304,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         postDelayed(() -> {
+             if (answered[0]) return;
+             page.stopAskingToClose();
+-            if (mSession == session) close();
++            if (mSession == session) closeTop(false);
+         }, ANSWER_MS);
+     }
+ 
+@@ -247,7 +315,7 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+                 android.os.SystemClock.elapsedRealtime() - mAskedAt)) {
+             if (mAddress != null) mAddress.stays("BitLogin is still finishing. Close again in a moment.");
+         } else {
+-            close();
++            closeTop(false);
+         }
+     }
+ 
+@@ -286,25 +354,34 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         });
+     }
+ 
+-    /** Closes the panel and the window it shows, whatever the page has under way. */
+-    public void close() { close(false); }
+-
+-    private void close(boolean aByPage) {
+-        if (mSession == null) {
+-            return;
++    /** Something else takes the panel's place: it closes, and all that waited beneath it. */
++    public void close() {
++        final java.util.List<Under> under = new java.util.ArrayList<>(mUnder);
++        mUnder.clear();
++        close(false);
++        for (Under one : under) {
++            forget(one);
++            end(one.session, one.pageOpened);
+         }
+-        closeMenu();
+-        if (mArrival) {
+-            // A borrowed page: Menu, or the page closing itself, leaves VR; the flat window
+-            // shows it (the engine ends the hold, which hands the page back here).
+-            Session session = mSession;
+-            WSession wsession = session.getWSession();
+-            handOff();
+-            if (wsession != null) {
+-                wsession.endImmersiveHold();
+-            }
+-            return;
++    }
++
++    /** The window in front closes, and what waited beneath it is back. */
++    private void closeTop(boolean aByPage) {
++        close(aByPage);
++        back();
++    }
++
++    private static void end(Session session, boolean pageOpened) {
++        if (pageOpened && session.getWSession() != null && WorkspacePolicy.mayStay(session.getCurrentUri(),
++                com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL, 0)) {
++            letGo(session);
++        } else {
++            SessionStore.get().destroySession(session);
+         }
++    }
++
++    /** The panel is taken down; its page goes on. */
++    private Session detach() {
+         Session session = mSession;
+         mSession = null;
+         // BitBrowser (wolvic 0090): the Agents page's place, for the next time it's opened.
+@@ -321,14 +398,30 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+         hide(REMOVE_WIDGET);
+         session.removeContentListener(this);
+         session.removeNavigationListener(this);
++        session.removeSessionChangeListener(this);
+         session.surfaceDestroyed();
+         mSurface = null;
+-        if (mPageOpened && !aByPage && session.getWSession() != null && WorkspacePolicy.mayStay(session.getCurrentUri(),
+-                com.igalia.wolvic.utils.BitBrowserBitLogin.ACCOUNT_URL, 0)) {
+-            letGo(session);
+-        } else {
+-            SessionStore.get().destroySession(session);
++        return session;
++    }
++
++    private void close(boolean aByPage) {
++        if (mSession == null) {
++            return;
++        }
++        closeMenu();
++        if (mArrival) {
++            // A borrowed page: Menu, or the page closing itself, leaves VR; the flat window
++            // shows it (the engine ends the hold, which hands the page back here).
++            Session session = mSession;
++            WSession wsession = session.getWSession();
++            handOff();
++            if (wsession != null) {
++                wsession.endImmersiveHold();
++            }
++            return;
+         }
++        final boolean opened = mPageOpened && !aByPage;
++        end(detach(), opened);
+         Log.i(LOGTAG, "panel closed");
+     }
+ 
+@@ -344,25 +437,11 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+             return null;
+         }
+         closeMenu();
+-        Session session = mSession;
+-        mSession = null;
+-        // BitBrowser (wolvic 0090): the Agents page's place, for the next time it's opened.
+-        com.igalia.wolvic.utils.BitBrowserAgents.keepAddress(getContext(), session.getCurrentUri());
+         mArrival = false;
+-        if (mWidgetManager != null) {
+-            if (mWidgetManager.getKeyboard() != null) {
+-                mWidgetManager.getKeyboard().detachFromPanel();
+-            }
+-            mWidgetManager.setImmersivePanel(0);
+-        }
+-        if (mAddress != null) {
+-            mAddress.hide(REMOVE_WIDGET);
+-        }
+-        hide(REMOVE_WIDGET);
+-        session.removeContentListener(this);
+-        session.removeNavigationListener(this);
+-        session.surfaceDestroyed();
+-        mSurface = null;
++        // What waited beneath it stays open as a tab: a window goes back to it when it closes.
++        for (Under one : mUnder) forget(one);
++        mUnder.clear();
++        Session session = detach();
+         Log.i(LOGTAG, "panel handed to the flat browser: " + session.getCurrentUri());
+         return session;
+     }
+@@ -488,8 +567,18 @@ public class ImmersivePanelWidget extends UIWidget implements WSession.ContentDe
+     public void onCloseRequest(@NonNull WSession aSession) {
+         if (mSession != null && mSession.getWSession() == aSession) {
+             post(() -> {
+-                if (mSession != null && mSession.getWSession() == aSession) close(true);
++                if (mSession != null && mSession.getWSession() == aSession) closeTop(true);
+             });
++            return;
+         }
++        // One that waits beneath closed itself: there is nothing to come back to.
++        post(() -> {
++            for (Under one : mUnder) {
++                if (one.session.getWSession() != aSession) continue;
++                mUnder.remove(one);
++                SessionStore.get().destroySession(one.session);
++                return;
++            }
++        });
+     }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelWindows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelWindows.java
+new file mode 100644
+index 0000000..48d247a
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelWindows.java
+@@ -0,0 +1,19 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic.ui.widgets;
++
++/** BitBrowser: windows that pages open over a world, one in front of the other. */
++final class PanelWindows {
++    /** More than this in a row is nothing anybody asked for. */
++    static final int MOST = 3;
++
++    private PanelWindows() {}
++
++    /**
++     * Whether a new window takes the place of the one in front instead of standing before it: the
++     * same page opened both, or too many wait already.
++     */
++    static boolean replaces(String frontOpenedBy, String newOpenedBy, int waiting) {
++        return waiting >= MOST || (newOpenedBy != null && newOpenedBy.equals(frontOpenedBy));
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelWindowsTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelWindowsTest.java
+new file mode 100644
+index 0000000..19bff5c
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/PanelWindowsTest.java
+@@ -0,0 +1,26 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++/** Which window over a world waits beneath the next one, and which one gives way. */
++public class PanelWindowsTest {
++    @Test public void thePanelWaitsBeneathAWindow() {
++        assertFalse("BitAgents opened by the visitor, BitLogin by its page", PanelWindows.replaces(null, "agents", 0));
++        assertFalse("a window of the world's over BitAgents", PanelWindows.replaces(null, "world", 0));
++        assertFalse("a window opened by a window", PanelWindows.replaces("agents", "bitlogin", 1));
++    }
++
++    @Test public void aSecondWindowOfTheSamePageTakesTheFirstOnesPlace() {
++        assertTrue(PanelWindows.replaces("world", "world", 0));
++        assertTrue(PanelWindows.replaces("agents", "agents", 1));
++    }
++
++    @Test public void neverAnEndlessRow() {
++        assertFalse(PanelWindows.replaces("b", "c", PanelWindows.MOST - 1));
++        assertTrue(PanelWindows.replaces("b", "c", PanelWindows.MOST));
++    }
++}
+-- 
+2.43.0
+
