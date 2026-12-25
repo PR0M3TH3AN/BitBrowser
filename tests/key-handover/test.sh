@@ -13,17 +13,65 @@ mkdir -p "$D/src" "$D/o"
 cat > "$D/src/A.java" <<J
 package $APP;
 public class A extends android.app.Activity {
+    private static final String T = "KeyHandover", KEY = "sealed";
     @Override protected void onCreate(android.os.Bundle b) {
         super.onCreate(b);
-        android.content.SharedPreferences p = getSharedPreferences("p", 0);
-        if (!p.contains("mark")) p.edit().putString("mark", getIntent().getStringExtra("mark")).commit();
-        android.util.Log.i("KeyHandover", "mark=" + p.getString("mark", ""));
+        // The first start stores four things; every later one only reads them.
+        String mark = getIntent().getStringExtra("mark");
+        boolean first = "kept".equals(mark);
+        android.util.Log.i(T, "setting=" + tried(() -> setting(first ? mark : null)));
+        android.util.Log.i(T, "file=" + tried(() -> file(first ? mark : null)));
+        android.util.Log.i(T, "database=" + tried(() -> database(first ? mark : null)));
+        android.util.Log.i(T, "keystore=" + tried(() -> sealed(first ? mark : null)));
         try {
             android.content.pm.SigningInfo s = getPackageManager().getPackageInfo(getPackageName(),
                     android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES).signingInfo;
             android.util.Log.i("KeyHandover", "key=" + names(s.getApkContentsSigners()) + "; before and now="
                     + names(s.getSigningCertificateHistory()));
         } catch (Exception e) { android.util.Log.i("KeyHandover", "key unknown: " + e); }
+    }
+    interface Try { String run() throws Exception; }
+    private static String tried(Try what) {
+        try { return what.run(); } catch (Exception e) { return "LOST (" + e + ")"; }
+    }
+    private String setting(String put) {
+        android.content.SharedPreferences p = getSharedPreferences("p", 0);
+        if (put != null) p.edit().putString("mark", put).commit();
+        return p.getString("mark", "LOST");
+    }
+    private String file(String put) throws Exception { return new String(bytes("f", put == null ? null : put.getBytes())); }
+    private byte[] bytes(String name, byte[] put) throws Exception {
+        java.io.File f = new java.io.File(getFilesDir(), name);
+        if (put != null) java.nio.file.Files.write(f.toPath(), put);
+        return java.nio.file.Files.readAllBytes(f.toPath());
+    }
+    private String database(String put) {
+        android.database.sqlite.SQLiteDatabase d = openOrCreateDatabase("d", 0, null);
+        try {
+            d.execSQL("CREATE TABLE IF NOT EXISTS t (v TEXT)");
+            if (put != null) d.execSQL("INSERT INTO t VALUES (?)", new Object[]{put});
+            android.database.Cursor c = d.rawQuery("SELECT v FROM t", null);
+            try { return c.moveToFirst() ? c.getString(0) : "LOST"; } finally { c.close(); }
+        } finally { d.close(); }
+    }
+    /** Sealed with a key that never leaves the headset's own key store. */
+    private String sealed(String put) throws Exception {
+        java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
+        store.load(null);
+        javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        if (put != null) {
+            javax.crypto.KeyGenerator g = javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore");
+            g.init(new android.security.keystore.KeyGenParameterSpec.Builder(KEY, 3) // encrypt and decrypt
+                    .setBlockModes("GCM").setEncryptionPaddings("NoPadding").build());
+            c.init(javax.crypto.Cipher.ENCRYPT_MODE, g.generateKey());
+            bytes("iv", c.getIV());
+            bytes("s", c.doFinal(put.getBytes()));
+        }
+        java.security.Key key = store.getKey(KEY, null);
+        if (key == null) return "LOST (no key)";
+        c = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding");
+        c.init(javax.crypto.Cipher.DECRYPT_MODE, key, new javax.crypto.spec.GCMParameterSpec(128, bytes("iv", null)));
+        return new String(c.doFinal(bytes("s", null)));
     }
     private static String names(android.content.pm.Signature[] all) throws Exception {
         StringBuilder out = new StringBuilder();
@@ -34,7 +82,7 @@ public class A extends android.app.Activity {
     }
 }
 J
-javac -nowarn -source 8 -target 8 -cp "$P" -d "$D/o" "$D/src/A.java" 2>/dev/null
+javac -nowarn -source 8 -target 8 -cp "$P" -d "$D/o" "$D/src/A.java" 2>"$D/javac" || { cat "$D/javac"; exit 1; }
 "$T/d8" --min-api 28 --lib "$P" --output "$D" "$D"/o/network/bitblocks/keyhandover/*.class
 for k in old new; do
     keytool -genkeypair -keystore "$D/$k.p12" -storetype PKCS12 -alias k -keyalg RSA -keysize 2048 \
@@ -61,13 +109,18 @@ for v in 1 2 3 4; do make $v v$v; done
     --new-signer --ks "$D/new.p12" --ks-pass env:PW
 sign v1 test --ks "$D/old.p12"
 sign v2 stranger --ks "$D/new.p12"
-# The new key counts from Android 9 (API 28) on; left alone, the tool would use it only from Android 13.
+# The new key counts from Android 9 (API 28) on. Left alone, the tool uses it only from Android 13, in a second block,
+# and Android 11 would still see the old one: green without ever having changed the key.
 sign v2 public --ks "$D/new.p12" --lineage "$D/lineage" --rotation-min-sdk-version 28 \
     --v1-signing-enabled false --v2-signing-enabled false  # those formats would need the old key too
 sign v3 oldagain --ks "$D/old.p12"
 sign v4 later --ks "$D/new.p12"
 says test old; says public new; says later new
-"$T/apksigner" verify --min-sdk-version 28 --max-sdk-version 30 --print-certs "$D/public.apk" | grep "certificate DN"
+for api in 28 30 32 33 34 36; do
+    who=$("$T/apksigner" verify --min-sdk-version $api --max-sdk-version $api --print-certs "$D/public.apk" | sed -n 's/.*certificate DN: //p')
+    echo "     In the public file, API $api sees: $who"
+    [ "$who" = "CN=throwaway new" ] || exit 1
+done
 echo "Files: the public one needs only the new key and the lineage."
 [ $# -gt 0 ] || { echo "No emulator given: nothing was installed."; exit 0; }
 
@@ -82,9 +135,11 @@ mark() {
     adb logcat -c; adb shell am start -S -W -n $APP/.A --es mark "$1" >/dev/null; sleep 3
     adb logcat -d -s KeyHandover:I | tr -d '\r' > "$D/log"
     sed -n 's/.*KeyHandover: /     Android says: /p' "$D/log"
-    grep -q "mark=kept" "$D/log" || { echo "FAILED: what the app had stored is gone"; exit 1; }
+    for what in setting file database keystore; do
+        grep -q "$what=kept" "$D/log" || { echo "FAILED: $what: what the app had stored is gone"; exit 1; }
+    done
     grep -q "key=CN=throwaway $2;" "$D/log" || { echo "FAILED: Android doesn't see the $2 key"; exit 1; }
-    echo "ok   what it had stored is there, and the key is the $2 one"
+    echo "ok   setting, file, database and key store are readable, and the key is the $2 one"
 }
 echo "Android $(adb shell getprop ro.build.version.release | tr -d '\r'), API $(adb shell getprop ro.build.version.sdk | tr -d '\r')"
 yes_ test; mark kept old
