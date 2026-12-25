@@ -28,8 +28,9 @@ Draw it again when the door changes.
 
 ## The dev build and its update file
 
-- `test/index.html` offers the newest dev release and the way back from it, with
-  their sizes and SHA-256. Change them together at each dev release.
+- `test/index.html` offers the newest dev release, the way back from it, and
+  under "First time" the newest one that has been seen starting on a headset,
+  with their sizes and SHA-256. Change them together at each dev release.
   "Nobody has started this build yet" stays only while docs/releases.md says 0.
   Old links to `/#download` and `/#check` lead there.
 - `updates/dev.json` is what testers' dev builds (wolvic 0040) ask once a day

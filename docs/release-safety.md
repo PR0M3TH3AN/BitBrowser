@@ -22,6 +22,8 @@ them on 23 December 2026).
 5. **After two early stops BitBrowser opens without last time's tabs, Room layout or measuring** (wolvic 0152, in every
    build from the first that has it). It doesn't help if the app stops before its own code runs.
 6. **The download page offers a build whose code is known to open,** beside the newest if they differ.
+   "First time" on the test page offers the newest build that has been seen starting on a headset; the newest one to be
+   tried stands under "I have it already" and in Updates.
 7. **A build that keeps something new on the headset adds it to `OldDataTest`,** as it writes it.
 
 ## The steps
@@ -31,12 +33,13 @@ them on 23 December 2026).
 3. While the emulator is set up on the desktop: the new build is installed over the one on the page, and the way back over
    the new one. For builds from wolvic 0152 on, the start mark is there after a start.
 4. `python3 tools/release-check.py offer <build> --way-back <build> --first-try --since <commit of the build before>`
-5. The build is offered to be tried. After two starts that stay up, its line says so.
+5. The build is offered to be tried. After two starts that stay up, its line says so, and "First time" on the test page
+   moves to it in the same pull request (the script asks for it).
 6. The same command without `--first-try`. Only now does it count as the build to go back to.
 7. If it doesn't open: the way back goes out at once, and the line says `crashed`.
 
-Without arguments the script checks the table, that the site doesn't offer a build that is known to crash, and that the page is the one
-made from `site/index.html.in`.
+Without arguments the script checks the table, that the site doesn't offer a build that is known to crash, that "First time"
+offers the newest build seen starting, and that the page is the one made from `site/index.html.in`.
 
 ## Which engine changes need their app half
 
