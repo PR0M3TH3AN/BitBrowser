@@ -1,0 +1,390 @@
+From 6f6a7e9c4cdde52cb183184262ded20fd6e5c1ce Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 23:24:29 -0500
+Subject: [PATCH] BitBrowser: a file pressed in Files opens, and there is one
+ list
+
+A press led to a page with the file's size and no way to open it; an
+older list, behind "Manage downloads" and the arrow in the address bar,
+could. Now a press opens it: pictures, film, sound, text and pages in a
+tab, or in a panel over a world; an app in the headset's installer;
+anything else in another app of the headset, or a line says that nothing
+opens it. The engine shows no PDF, so that is one of the others.
+
+The button beside a file has its size and date, Open, Delete (asks
+first) and Cancel for a running download. The arrow and the library's
+Downloads tab lead to the same list.
+
+Over a world the Tabs row says that another tab leaves VR.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  6 ++
+ .../wolvic/ui/views/library/LibraryPanel.java |  4 +
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 98 +++++++++++++++----
+ .../wolvic/ui/widgets/HeadsetDownloads.java   | 47 ++++++++-
+ .../igalia/wolvic/ui/widgets/MenuLibrary.java | 33 ++++++-
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  2 +
+ .../com/igalia/wolvic/ui/widgets/Windows.java |  7 +-
+ .../wolvic/ui/widgets/MenuLibraryTest.java    | 14 +++
+ 8 files changed, 184 insertions(+), 27 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 3f28d15..314dd8b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -777,6 +777,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         openBrowserMenu(page);
+     }
+ 
++    /** The files on this headset: the one list of them. */
++    public void openDownloads() {
++        openBrowserMenu(Page.BROWSER);
++        if (mFlatMenu != null && mFlatMenu.isOpen()) mFlatMenu.restoreDownloads();
++    }
++
+     public void openBrowserMenu(Page page) {
+         if (isWebXRPresenting() || mWindows == null || mWindows.getFocusedWindow() == null) return;
+         if (mFlatMenu == null) mFlatMenu = new VrMenuWidget.Flat(this);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/library/LibraryPanel.java b/app/src/common/shared/com/igalia/wolvic/ui/views/library/LibraryPanel.java
+index 08cff42..dc5a70a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/library/LibraryPanel.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/library/LibraryPanel.java
+@@ -120,6 +120,10 @@ public class LibraryPanel extends FrameLayout {
+             @Override
+             public void onButtonClick(Windows.ContentType contentType) {
+                 requestFocus();
++                if (contentType == Windows.ContentType.DOWNLOADS) {
++                    ((com.igalia.wolvic.VRBrowserActivity) getContext()).openDownloads();
++                    return;
++                }
+                 if (mController != null) {
+                     mController.setPanelContent(contentType);
+                 }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index c9e5a03..909dda9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1207,21 +1207,22 @@ final class BitMenuView extends LinearLayout {
+                     :"No matching downloads. Choose All downloads to see other files.");
+         for (MenuLibrary.Entry file : files.subList(start,end)) {
+             int symbol=file.category==MenuLibrary.IMAGES?bb_image:file.category==MenuLibrary.ARCHIVES?bb_folder:bb_file;
+-            item(symbol,file.name,file.status+"  ·  "+fileSize(file),()->{
+-                backToList=()->showFiles(library,files,start);
+-                body.removeAllViews();
+-                scroller.scrollTo(0,0);
+-                add(body,button(bb_back,"Back to files",false,backToList),WRAP_CONTENT,52);
+-                gap(body,20);
+-                TextView name=label(file.name,24,TEXT,true);
+-                name.setMaxLines(12);
+-                add(body,name,MATCH_PARENT,WRAP_CONTENT);
+-                gap(body,16);
+-                note(file.status+"  ·  "+fileSize(file)+"\n"+fileDate(file));
+-                note(file.fromHistory?"BitBrowser download history":"Headset storage  /  Download");
+-                if(!vr && file.fromHistory)
+-                    action(bb_folder,"Manage downloads",()->host.runAction(activity.getWindows()::onDownloadsClicked));
+-            });
++            Runnable about=()->aboutFile(library,files,start,file,null);
++            LinearLayout row=group(false);
++            LinearLayout whole=group(true);
++            addItem(whole,symbol,file.name,file.status+"  ·  "+fileSize(file),
++                    file.finished()?()->openFile(library,files,start,file):about);
++            fill(row,whole);
++            gap(row,8);
++            ImageView more=icon(bb_info,SOFT);
++            click(more,CARD,LINE,about);
++            more.setContentDescription("About "+file.name);
++            pad(more,18,18,18,18);
++            LayoutParams side=new LayoutParams(dp(64),dp(78));
++            side.bottomMargin=dp(8);
++            side.gravity=Gravity.TOP;
++            row.addView(more,side);
++            add(body,row,MATCH_PARENT,WRAP_CONTENT);
+         }
+         if (start>0 || end<files.size()) {
+             LinearLayout paging=group(false);
+@@ -1232,7 +1233,70 @@ final class BitMenuView extends LinearLayout {
+             if(end<files.size()) add(paging,button(bb_next,"Next",false,
+                     ()->showFiles(library,files,end)),WRAP_CONTENT,52);
+         }
+-        if(!vr) action(bb_folder,"Manage downloads",()->host.runAction(activity.getWindows()::onDownloadsClicked));
++    }
++
++    /** A press on a file: it opens, or a line says why it doesn't. */
++    private void openFile(MenuLibrary library,List<MenuLibrary.Entry> files,int start,MenuLibrary.Entry file) {
++        String why;
++        java.io.File here=file.path==null?null:new java.io.File(file.path);
++        if(here==null || !here.exists()) why="This file isn’t on the headset any more.";
++        else switch(MenuLibrary.opens(here.getName())) {
++            case PAGE: {
++                String at=android.net.Uri.fromFile(here).toString();
++                host.runAction(()->activity.openMenuPage(at));
++                return;
++            }
++            case INSTALLER:
++                if(vr) { why="Leave VR to install this app."; break; }
++                if(HeadsetDownloads.handOver(activity,file)) return;
++                why="The headset didn’t open its installer for this file.";
++                break;
++            default:
++                if(vr) { why="BitBrowser can’t show this file. Leave VR to try another app on this headset."; break; }
++                if(HeadsetDownloads.handOver(activity,file)) return;
++                why="Nothing on this headset opens this file.";
++        }
++        aboutFile(library,files,start,file,why);
++    }
++
++    private void aboutFile(MenuLibrary library,List<MenuLibrary.Entry> files,int start,MenuLibrary.Entry file,String why) {
++        backToList=()->showFiles(library,files,start);
++        body.removeAllViews();
++        scroller.scrollTo(0,0);
++        add(body,button(bb_back,"Back to files",false,backToList),WRAP_CONTENT,52);
++        gap(body,20);
++        TextView name=label(file.name,24,TEXT,true);
++        name.setMaxLines(12);
++        add(body,name,MATCH_PARENT,WRAP_CONTENT);
++        gap(body,16);
++        if(why!=null) note(why);
++        note(file.status+"  ·  "+fileSize(file)+"\n"+fileDate(file));
++        if(file.finished() && why==null) action(bb_file,"Open",()->openFile(library,files,start,file));
++        if(file.id<0) return;
++        gap(body,12);
++        String words=file.finished()?"Delete":file.status.equals("Failed")?"Remove":"Cancel download";
++        add(body,button(bb_x,words,false,()->{
++            if(file.finished()) askToDelete(library,files,start,file);
++            else delete(library,files,start,file);
++        }),MATCH_PARENT,55);
++    }
++
++    private void askToDelete(MenuLibrary library,List<MenuLibrary.Entry> files,int start,MenuLibrary.Entry file) {
++        backToList=()->aboutFile(library,files,start,file,null);
++        body.removeAllViews();
++        scroller.scrollTo(0,0);
++        title("Delete this file?");
++        note(file.name+"\nIt goes from the headset. This can’t be undone.");
++        LinearLayout answers=group(false);
++        add(body,answers,MATCH_PARENT,55);
++        answers.addView(button(0,"Keep it",true,backToList),new LayoutParams(0,MATCH_PARENT,1));
++        gap(answers,12);
++        answers.addView(button(0,"Delete",false,()->delete(library,files,start,file)),new LayoutParams(0,MATCH_PARENT,1));
++    }
++
++    private void delete(MenuLibrary library,List<MenuLibrary.Entry> files,int start,MenuLibrary.Entry file) {
++        if(HeadsetDownloads.delete(activity.getApplicationContext(),file)) select(Page.FILES,state.section());
++        else aboutFile(library,files,start,file,"The headset didn’t delete this file.");
+     }
+ 
+     private void wallet() {
+@@ -1472,7 +1536,7 @@ final class BitMenuView extends LinearLayout {
+                 item(bb_bot,"BitAgents","Conversations, computers and voice",()->select(Page.AGENTS,0));
+             if(host.micOff!=null) item(bb_mic,"Turn off microphone","Microphone access is allowed for this world",()->host.runAction(host.micOff));
+             if(host.save!=null) item(bb_bookmark,host.saved?"Remove from Places":"Save to Places","This world",()->host.runAction(host.save));
+-            item(bb_tabs,"Tabs","Switch tabs or open a new one",()->host.runAction(host.tabs));
++            item(bb_tabs,"Tabs","Another tab leaves VR",()->host.runAction(host.tabs));
+             if(host.report!=null) item(bb_shield,"Report this world","Review before sending",()->host.runAction(host.report));
+             return;
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HeadsetDownloads.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HeadsetDownloads.java
+index 10fc4ab..b1f38df 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/HeadsetDownloads.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/HeadsetDownloads.java
+@@ -9,7 +9,7 @@ import android.os.Build;
+ import android.provider.MediaStore;
+ import android.provider.MediaStore.MediaColumns;
+ 
+-/** Reads metadata only, on a worker thread, without requesting shared storage access. */
++/** Reads what is there on a worker thread, and opens or deletes one file at a press. Asks for no shared storage access. */
+ final class HeadsetDownloads {
+     private HeadsetDownloads() {}
+ 
+@@ -40,6 +40,8 @@ final class HeadsetDownloads {
+             int date = c.getColumnIndexOrThrow(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP);
+             int status = c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS);
+             int media = c.getColumnIndex(DownloadManager.COLUMN_MEDIAPROVIDER_URI);
++            int own = c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID);
++            int local = c.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI);
+             while (c.moveToNext()) {
+                 long id = -1;
+                 if (media >= 0 && !c.isNull(media)) {
+@@ -61,7 +63,7 @@ final class HeadsetDownloads {
+                     default: state = "Unavailable";
+                 }
+                 result.addHistory(new MenuLibrary.Entry(c.getString(title), c.getLong(size),
+-                        c.getLong(date), state, true), id);
++                        c.getLong(date), state, true).at(c.getLong(own), path(c.getString(local))), id);
+             }
+         }
+     }
+@@ -69,7 +71,8 @@ final class HeadsetDownloads {
+     @androidx.annotation.RequiresApi(29)
+     private static void published(Context app, MenuLibrary result) {
+         String[] fields = {MediaColumns._ID, MediaColumns.DISPLAY_NAME, MediaColumns.SIZE,
+-                MediaColumns.DATE_MODIFIED, MediaColumns.OWNER_PACKAGE_NAME, MediaColumns.IS_PENDING};
++                MediaColumns.DATE_MODIFIED, MediaColumns.OWNER_PACKAGE_NAME, MediaColumns.IS_PENDING,
++                MediaColumns.DATA};
+         String filter = MediaColumns.OWNER_PACKAGE_NAME + " = ? AND " + MediaColumns.IS_PENDING + " = 0";
+         String owner = app.getPackageName();
+         try (Cursor c = app.getContentResolver().query(
+@@ -79,8 +82,44 @@ final class HeadsetDownloads {
+             while (c.moveToNext()) {
+                 result.addPublished(owner, c.getString(4), c.isNull(5) || c.getInt(5) != 0,
+                         c.getLong(0), new MenuLibrary.Entry(c.getString(1), c.isNull(2) ? -1 : c.getLong(2),
+-                                c.getLong(3) * 1000L, "Saved", false));
++                                c.getLong(3) * 1000L, "Saved", false).at(c.getLong(0), c.getString(6)));
+             }
+         }
+     }
++
++    private static String path(String local) {
++        Uri uri = local == null ? null : Uri.parse(local);
++        return uri != null && "file".equals(uri.getScheme()) ? uri.getPath() : null;
++    }
++
++    /** Hands the file to another app, the headset's installer for an app. False: nothing here takes it. */
++    static boolean handOver(Context context, MenuLibrary.Entry file) {
++        try {
++            // By its real name: the one in the list can be a title without an ending.
++            String name = new java.io.File(file.path).getName();
++            String type = MenuLibrary.opens(name) == MenuLibrary.Opens.INSTALLER
++                    ? "application/vnd.android.package-archive"
++                    : java.net.URLConnection.guessContentTypeFromName(name);
++            Uri uri = androidx.core.content.FileProvider.getUriForFile(context,
++                    context.getPackageName() + ".provider", new java.io.File(file.path));
++            context.startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW)
++                    .setDataAndType(uri, type == null ? "application/octet-stream" : type)
++                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
++                            | android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
++            return true;
++        } catch (RuntimeException nobody) { // no app for it, or a place that can't be shared
++            return false;
++        }
++    }
++
++    /** Deletes the file, or stops its download. False: it is still there. */
++    static boolean delete(Context app, MenuLibrary.Entry file) {
++        try {
++            if (file.fromHistory) return app.getSystemService(DownloadManager.class).remove(file.id) == 1;
++            return app.getContentResolver().delete(android.content.ContentUris.withAppendedId(
++                    MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), file.id), null, null) == 1;
++        } catch (RuntimeException refused) {
++            return false;
++        }
++    }
+ }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+index 303ad45..611be59 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/MenuLibrary.java
+@@ -8,7 +8,7 @@ import java.util.List;
+ import java.util.Locale;
+ import java.util.Set;
+ 
+-/** A menu snapshot. No source URLs, paths, file handles or persistent index. */
++/** A menu snapshot, gone with the menu. Where a file lies is kept to open it, and never shown. */
+ final class MenuLibrary {
+     static final int ALL = 1, DOCUMENTS = 2, IMAGES = 3, ARCHIVES = 4, CLOUD = 5;
+     static final int PAGE_SIZE = 4;
+@@ -21,6 +21,18 @@ final class MenuLibrary {
+         final long size, changed;
+         final int category;
+         final boolean fromHistory;
++        /** Its number in the download history, or in Android's Downloads for a file a page made. */
++        long id = -1;
++        /** Its path on this headset, or null while there is none. */
++        String path;
++
++        Entry at(long id, String path) {
++            this.id = id;
++            this.path = path;
++            return this;
++        }
++
++        boolean finished() { return "Saved".equals(status); }
+ 
+         Entry(String title, long size, long changed, String status, boolean fromHistory) {
+             this.name = displayName(title);
+@@ -43,6 +55,25 @@ final class MenuLibrary {
+         }
+     }
+ 
++    enum Opens {
++        /** As a page: in a tab, or in a panel over a world. */ PAGE,
++        /** By the headset's installer. */ INSTALLER,
++        /** By another app, if the headset has one for it. */ ELSEWHERE
++    }
++
++    /** What a press on a file of this name does. The engine shows no PDF. */
++    static Opens opens(String name) {
++        int dot = name.lastIndexOf('.');
++        switch (dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT)) {
++            case "jpg": case "jpeg": case "png": case "webp": case "gif": case "avif": case "svg": case "bmp":
++            case "mp4": case "m4v": case "webm": case "mp3": case "m4a": case "aac": case "wav":
++            case "ogg": case "oga": case "opus": case "flac":
++            case "html": case "htm": case "txt": case "json": return Opens.PAGE;
++            case "apk": return Opens.INSTALLER;
++            default: return Opens.ELSEWHERE;
++        }
++    }
++
+     static String displayName(String raw) {
+         if (raw == null || raw.contains("://")) return "Download";
+         String name = raw.substring(Math.max(raw.lastIndexOf('/'),raw.lastIndexOf('\\')) + 1)
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 7b71dd4..8243f85 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -131,6 +131,8 @@ public class VrMenuWidget extends UIWidget {
+         if (content != null) content.select(page, section);
+     }
+ 
++    public void restoreDownloads() { restore(Page.FILES, MenuLibrary.ALL); }
++
+     void openPage(String url) {
+         runAction(() -> activity().openMenuPage(url));
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index e2d38e0..abf3bb4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -1428,11 +1428,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+ 
+     @Override
+     public void onDownloadsClicked() {
+-        if (mFocusedWindow.getCurrentContentType() == ContentType.DOWNLOADS) {
+-            mFocusedWindow.closeLibrary();
+-        } else {
+-            mFocusedWindow.showLibrary(ContentType.DOWNLOADS);
+-        }
++        // BitBrowser: Files in the menu is the one list of what was downloaded.
++        ((com.igalia.wolvic.VRBrowserActivity) mContext).openDownloads();
+     }
+ 
+     @Override
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+index b467c6b..f6ff15a 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/MenuLibraryTest.java
+@@ -48,6 +48,20 @@ public class MenuLibraryTest {
+         assertTrue(library.matching(CLOUD).isEmpty());
+     }
+ 
++    @Test public void aPressOpensWhatTheBrowserShowsAndHandsOnTheRest() {
++        for (String name : new String[]{"pic.PNG","a.b.jpeg","film.mp4","voice.webm","song.mp3","page.html","notes.txt"})
++            assertEquals(name,Opens.PAGE,opens(name));
++        assertEquals(Opens.INSTALLER,opens("BitBrowser.apk"));
++        for (String name : new String[]{"paper.pdf","letter.docx","all.zip","photo.heic","file","photo.jpg.tmp",""})
++            assertEquals(name,Opens.ELSEWHERE,opens(name));
++    }
++
++    @Test public void onlyAFinishedFileIsPressedOpen() {
++        assertTrue(new Entry("a.png",1,1,"Saved",true).finished());
++        for (String state : new String[]{"Downloading","Paused","Waiting","Failed","Unavailable"})
++            assertFalse(state,new Entry("a.png",1,1,state,true).finished());
++    }
++
+     @Test public void namesOmitPathsUrlsAndDirectionOverrides() {
+         assertEquals("Download",displayName("https://example.test/download?token=sample"));
+         assertEquals("file.pdf",displayName("/sdcard/Download/file.pdf"));
+-- 
+2.43.0
+
