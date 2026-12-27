@@ -1,0 +1,66 @@
+From 5c817212564957323eab3af42109003afe879585 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 05:48:41 -0500
+Subject: [PATCH] BitBrowser: the test of files saved from a page runs as
+ Android 9
+
+SavedByPages.read gives nothing below Android 10, and the unit tests run
+as Android 9, so three of its five tests could never pass. What reads the
+list is now a method of its own that names nothing Android 9 lacks, and
+the tests call that. On a headset nothing changes: the same question to
+the same address.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../shared/com/igalia/wolvic/downloads/SavedByPages.java | 9 +++++++--
+ .../com/igalia/wolvic/downloads/SavedByPagesTest.java    | 6 ++++--
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/downloads/SavedByPages.java b/app/src/common/shared/com/igalia/wolvic/downloads/SavedByPages.java
+index 0127e16..9ac61b9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/downloads/SavedByPages.java
++++ b/app/src/common/shared/com/igalia/wolvic/downloads/SavedByPages.java
+@@ -29,9 +29,14 @@ public final class SavedByPages {
+ 
+     @NonNull
+     public static List<FileUploadItem> read(@NonNull Context app) {
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return new ArrayList<>();
++        return read(app, MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
++    }
++
++    /** Holds nothing that Android 9 lacks, so that the tests, which run as Android 9, reach it. */
++    @NonNull
++    static List<FileUploadItem> read(@NonNull Context app, @NonNull Uri downloads) {
+         List<FileUploadItem> items = new ArrayList<>();
+-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return items;
+-        Uri downloads = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+         String[] fields = {MediaColumns._ID, MediaColumns.DISPLAY_NAME, MediaColumns.MIME_TYPE,
+                 MediaColumns.SIZE, MediaColumns.DATE_MODIFIED, MediaColumns.DATA};
+         try (Cursor c = app.getContentResolver().query(downloads, fields,
+diff --git a/app/src/test/java/com/igalia/wolvic/downloads/SavedByPagesTest.java b/app/src/test/java/com/igalia/wolvic/downloads/SavedByPagesTest.java
+index 33124ce..51e0f3f 100644
+--- a/app/src/test/java/com/igalia/wolvic/downloads/SavedByPagesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/downloads/SavedByPagesTest.java
+@@ -53,7 +53,9 @@ public class SavedByPagesTest {
+         rows = new MatrixCursor(new String[]{"_id", "_display_name", "mime_type", "_size", "date_modified", "_data"});
+     }
+ 
+-    private List<FileUploadItem> read() { return SavedByPages.read(RuntimeEnvironment.getApplication()); }
++    private static final String DOWNLOADS = "content://media/external_primary/downloads";
++
++    private List<FileUploadItem> read() { return SavedByPages.read(RuntimeEnvironment.getApplication(), Uri.parse(DOWNLOADS)); }
+ 
+     @Test public void aSavedSoundIsListedByItsPath() throws Exception {
+         File wav = folder.newFile("sentences.wav");
+@@ -81,7 +83,7 @@ public class SavedByPagesTest {
+ 
+     @Test public void onlyThisAppsFinishedDownloadsAreAskedFor() {
+         read();
+-        assertTrue(asked.toString().endsWith("/downloads"));
++        assertEquals(DOWNLOADS, asked.toString());
+         assertTrue(where.contains("owner_package_name = ?") && where.contains("is_pending = 0"));
+         assertArrayEquals(new String[]{RuntimeEnvironment.getApplication().getPackageName()}, whose);
+     }
+-- 
+2.43.0
+

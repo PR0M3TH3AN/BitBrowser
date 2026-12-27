@@ -327,6 +327,8 @@ shows through. If the headset's own window ends a world, the sky or the room fol
 
 **What was held as a window opened** (wolvic 0184) has to be let go before it counts there (`HeldPress.h`; `tests/hold`).
 
+**The test of files saved from a page** (wolvic 0185) runs as Android 9, as the others do; the app does the same as before (`SavedByPages.java`).
+
 **A file from the headset's own window** (wolvic 0182) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
 picker that goes away unanswered tells the page that nothing was chosen.
