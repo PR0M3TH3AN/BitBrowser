@@ -345,6 +345,8 @@ its Close does. With the keyboard up the first press puts only that away, and no
 and a file of the headset stay at 1.2 m. What was held as a window opened has to be let go before it counts there (0202,
 `HeldPress.h`; `tests/hold`). 0200 is a test that still asked for the narrow window.
 
+**The test of files saved from a page** (wolvic 0203) runs as Android 9, as the others do; the app does the same as before (`SavedByPages.java`).
+
 **A file from the headset's own window** (wolvic 0191) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
 picker that goes away unanswered tells the page that nothing was chosen.
