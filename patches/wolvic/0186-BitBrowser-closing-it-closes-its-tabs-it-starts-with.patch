@@ -1,0 +1,268 @@
+From c00e3cad9f1676229a165380e09101a458acbb7c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 18:58:24 -0500
+Subject: [PATCH] BitBrowser: closing it closes its tabs; it starts with
+ Cyberspace, and BitAgents beside it
+
+The owner, 2026-12-28: tabs are closed by default when BitBrowser is closed, and only Cyberspace and
+BitAgents are open at launch. Both have their switch: last time's tabs in Privacy, BitAgents at
+startup in Settings. The window in front keeps its size. A link opens as before. BitBrowser's own
+restart, for a setting, brings the tabs back once. A plain start has the home page alone.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  4 +-
+ .../igalia/wolvic/browser/SettingsStore.java  | 18 +++++++-
+ .../com/igalia/wolvic/ui/widgets/Windows.java | 28 ++++++++++++-
+ .../widgets/dialogs/RestartDialogWidget.java  |  1 +
+ .../igalia/wolvic/utils/BitBrowserAgents.java |  4 +-
+ app/src/main/res/values/strings.xml           |  2 +-
+ .../wolvic/browser/TabsAtLaunchTest.java      | 42 +++++++++++++++++++
+ .../wolvic/utils/BitBrowserAgentsTest.java    |  6 +--
+ 8 files changed, 94 insertions(+), 11 deletions(-)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/TabsAtLaunchTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 9628d3a..b0faee4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -515,7 +515,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+         mWindows.restoreSessions();
+         // BitBrowser (wolvic 0089): the Agents tab, when it's on, opens with BitBrowser.
+-        if (com.igalia.wolvic.utils.BitBrowserAgents.isTabOn(this)) {
++        if (com.igalia.wolvic.utils.BitBrowserAgents.isTabOn(this) && !com.igalia.wolvic.utils.StartGuard.isPlain()) {
+             showAgentsTab(true);
+         }
+     }
+@@ -1298,7 +1298,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 }
+             }
+         } else if (mWindows.getFocusedWindow().isCurrentUriBlank()) {
+-            mWindows.getFocusedWindow().loadHome();
++            mWindows.loadLaunchPage();
+         }
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+index ee6f5e7..e8714d0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/SettingsStore.java
+@@ -192,7 +192,8 @@ public class SettingsStore {
+     public final static boolean HISTORY_SYNC_DEFAULT = true;
+     public final static boolean WHATS_NEW_DISPLAYED = false;
+     public final static long FXA_LAST_SYNC_NEVER = 0;
+-    public final static boolean RESTORE_TABS_ENABLED = true;
++    // BitBrowser: closing it closes its tabs. The switch in Privacy brings last time's back.
++    public final static boolean RESTORE_TABS_ENABLED = false;
+     public final static boolean BYPASS_CACHE_ON_RELOAD = false;
+     public final static int DOWNLOADS_SORTING_ORDER_DEFAULT = SortingContextMenuWidget.SORT_DATE_DESC;
+     public final static boolean AUTOCOMPLETE_ENABLED = true;
+@@ -1215,6 +1216,21 @@ public class SettingsStore {
+         editor.apply();
+     }
+ 
++    private static final String PREF_TABS_ONCE = "bitbrowser_tabs_once";
++
++    /** BitBrowser starts itself again, for a setting: that isn't closing it, so the tabs come back this once. */
++    public void keepTabsOnce() {
++        // commit(): the restart ends the process at once.
++        mPrefs.edit().putBoolean(PREF_TABS_ONCE, true).commit();
++    }
++
++    /** Whether the tabs come back this once. Asked at the start only: asking uses it up. */
++    public boolean takeTabsOnce() {
++        boolean once = mPrefs.getBoolean(PREF_TABS_ONCE, false);
++        if (once) mPrefs.edit().remove(PREF_TABS_ONCE).commit();
++        return once;
++    }
++
+     public boolean isRestoreTabsEnabled() {
+         return mPrefs.getBoolean(mContext.getString(R.string.settings_key_restore_tabs), RESTORE_TABS_ENABLED);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index abf3bb4..9c022df 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -109,6 +109,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     private WindowsStateStore mStateStore;
+     private WindowsState mWindowsState;
+     private boolean mIsRestoreEnabled;
++    private boolean mTabsOnce;
+     private boolean mAfterRestore;
+     private String mAddedTabUri;
+     private @NewTabLocation int mAddedTabLocation = OPEN_IN_FOREGROUND;
+@@ -197,7 +198,8 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         mPrefs = PreferenceManager.getDefaultSharedPreferences(mContext);
+         mPrefs.registerOnSharedPreferenceChangeListener(mPreferencesListener);
+ 
+-        mIsRestoreEnabled = SettingsStore.getInstance(mContext).isRestoreTabsEnabled()
++        mTabsOnce = SettingsStore.getInstance(mContext).takeTabsOnce();
++        mIsRestoreEnabled = (mTabsOnce || SettingsStore.getInstance(mContext).isRestoreTabsEnabled())
+                 && !com.igalia.wolvic.utils.StartGuard.isPlain();
+         mStateStore = new WindowsStateStore(mContext);
+         mWindowsState = mStateStore.read();
+@@ -832,6 +834,15 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+                 focusWindow(windowToFocus);
+             }
+ 
++        } else if (mWindowsState != null && !com.igalia.wolvic.utils.StartGuard.isPlain()) {
++            // BitBrowser: the tabs are closed, but the window in front keeps the size it was given.
++            for (WindowState windowState : mWindowsState.regularWindowsState) {
++                if (windowState.placement != WindowPlacement.FRONT) continue;
++                windowState.contentType = ContentType.WEB_CONTENT;
++                WindowWidget front = addRestoredWindow(windowState, null);
++                if (front != null) focusWindow(front);
++                break;
++            }
+         }
+         if (getCurrentWindows().size() == 0) {
+             WindowWidget window = addWindow();
+@@ -841,6 +852,19 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         updateViews();
+     }
+ 
++    /**
++     * BitBrowser: the first page of a start with no tabs from last time: Cyberspace, or the door the
++     * visitor picked in its place. A plain start (StartGuard) has the home page, which runs no world.
++     */
++    public void loadLaunchPage() {
++        if (mFocusedWindow == null || mFocusedWindow.getSession() == null) return;
++        if (mIsRestoreEnabled || mPrivateMode || com.igalia.wolvic.utils.StartGuard.isPlain()) {
++            mFocusedWindow.loadHome();
++        } else {
++            mFocusedWindow.getSession().loadUri(SettingsStore.getInstance(mContext).getBitBrowserDoor());
++        }
++    }
++
+     public void restoreSessions() {
+         if (mIsRestoreEnabled && mWindowsState != null) {
+             ArrayList<Session> restoredSessions = new ArrayList<>();
+@@ -883,7 +907,7 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+         if (mAddedTabUri != null) {
+             openNewTab(mAddedTabUri, mAddedTabLocation);
+             mAddedTabUri = null;
+-        } else if (!mPrivateMode && mIsRestoreEnabled && mWindowsState != null
++        } else if (!mPrivateMode && mIsRestoreEnabled && !mTabsOnce && mWindowsState != null
+                 && mWindowsState.tabs != null && !mWindowsState.tabs.isEmpty()) {
+             // BitBrowser: start on the home page; the tabs from last time are kept, a click away.
+             // An open home page tab is reused rather than adding another each launch.
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/RestartDialogWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/RestartDialogWidget.java
+index a936aec..dafd447 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/RestartDialogWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/RestartDialogWidget.java
+@@ -36,6 +36,7 @@ public class RestartDialogWidget extends PromptDialogWidget {
+             if (index == PromptDialogWidget.NEGATIVE) {
+                 hide(REMOVE_WIDGET);
+             } else if (index == PromptDialogWidget.POSITIVE) {
++                com.igalia.wolvic.browser.SettingsStore.getInstance(getContext()).keepTabsOnce();
+                 mWidgetManager.saveState();
+                 postDelayed(() -> SystemUtils.restart(getContext()), 500);
+             } else if (index == PromptDialogWidget.BACK) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+index 51d3d96..bb18530 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserAgents.java
+@@ -49,7 +49,7 @@ public final class BitBrowserAgents {
+         return PANEL_URL;
+     }
+ 
+-    // wolvic 0089: the Agents tab, a setting in Settings › BitLogin, off by default. On, BitPortal's
++    // wolvic 0089: the Agents tab, a setting in Settings › BitLogin, on by default. On, BitPortal's
+     // Agents page is a tab of its own, and opens again each time BitBrowser starts, where it was
+     // left. Still BitPortal's page: the browser keeps only the setting and the page's last address.
+ 
+@@ -58,7 +58,7 @@ public final class BitBrowserAgents {
+     private static final int MAX_ADDRESS = 2048;
+ 
+     public static boolean isTabOn(@NonNull Context context) {
+-        return isReady() && PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_TAB, false);
++        return isReady() && PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_TAB, true);
+     }
+ 
+     public static void setTabOn(@NonNull Context context, boolean on) {
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 5d40c25..7534e0c 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -931,7 +931,7 @@
+ 
+     <!-- This string labels an Allow/Don't Allow switch in the Privacy and Security settings dialog
+      and is used to enable or disable the tabs restoration after a fresh app start. -->
+-    <string name="security_options_restore_tabs">Restore tabs and windows after restart</string>
++    <string name="security_options_restore_tabs">Open last time\'s tabs when BitBrowser starts</string>
+ 
+     <!-- This string labels an Allow/Don't Allow switch in the Privacy and Security settings dialog
+      and is used to enable or disable the address bar autocomplete. -->
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/TabsAtLaunchTest.java b/app/src/test/java/com/igalia/wolvic/browser/TabsAtLaunchTest.java
+new file mode 100644
+index 0000000..945938b
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/TabsAtLaunchTest.java
+@@ -0,0 +1,42 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.browser;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import androidx.test.core.app.ApplicationProvider;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++
++/** BitBrowser: closing it closes its tabs; its own restart, for a setting, brings them back once. */
++@RunWith(RobolectricTestRunner.class)
++public class TabsAtLaunchTest {
++    private SettingsStore settings() {
++        return SettingsStore.getInstance(ApplicationProvider.getApplicationContext());
++    }
++
++    @Test
++    public void lastTimesTabsStayClosedUnlessAskedFor() {
++        assertFalse(settings().isRestoreTabsEnabled());
++        settings().setRestoreTabsEnabled(true);
++        assertTrue(settings().isRestoreTabsEnabled());
++        settings().setRestoreTabsEnabled(false);
++    }
++
++    @Test
++    public void itsOwnRestartKeepsThemOnce() {
++        assertFalse(settings().takeTabsOnce());
++        settings().keepTabsOnce();
++        assertTrue(settings().takeTabsOnce());
++        assertFalse(settings().takeTabsOnce());
++        assertFalse(settings().isRestoreTabsEnabled());
++    }
++
++    @Test
++    public void theFirstPageIsCyberspace() {
++        assertEquals("https://portal.bitblocks.network/walk/cyberspace/", settings().getBitBrowserDoor());
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+index e335787..85c1aa6 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserAgentsTest.java
+@@ -49,13 +49,13 @@ public class BitBrowserAgentsTest {
+     // wolvic 0089: the Agents tab.
+ 
+     @Test
+-    public void theAgentsTabIsOffUntilTurnedOn() {
++    public void theAgentsTabIsOnUntilTurnedOff() {
+         Context context = ApplicationProvider.getApplicationContext();
+-        assertFalse(BitBrowserAgents.isTabOn(context));
+-        BitBrowserAgents.setTabOn(context, true);
+         assertTrue(BitBrowserAgents.isTabOn(context));
+         BitBrowserAgents.setTabOn(context, false);
+         assertFalse(BitBrowserAgents.isTabOn(context));
++        BitBrowserAgents.setTabOn(context, true);
++        assertTrue(BitBrowserAgents.isTabOn(context));
+     }
+ 
+     @Test
+-- 
+2.43.0
+

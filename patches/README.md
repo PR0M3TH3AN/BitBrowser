@@ -329,6 +329,8 @@ shows through. If the headset's own window ends a world, the sky or the room fol
 
 **The test of files saved from a page** (wolvic 0185) runs as Android 9, as the others do; the app does the same as before (`SavedByPages.java`).
 
+0186: closing BitBrowser closes its tabs, and it starts with Cyberspace in front and BitAgents beside it (switches: Privacy, and BitAgents at startup). Not built and not run on a headset yet.
+
 **A file from the headset's own window** (wolvic 0182) reaches the page: the menu under the picker stays meanwhile. Over a
 world the picker opens no window of the headset's, and its question about pictures comes by a press, in the room. A
 picker that goes away unanswered tells the page that nothing was chosen.
