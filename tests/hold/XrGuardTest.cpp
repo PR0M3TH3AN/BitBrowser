@@ -69,6 +69,18 @@ int main() {
     check(!g.takeClose(), "two failures aren't enough, however long they took");
   }
   {
+    // The end of a round is the last call of all, after its count: it closes the world just the same.
+    XrGuard g;
+    int64_t t = 1;
+    int closes = 0;
+    for (int i = 0; i < 100; ++i, t += kRound) {
+      g.roundDone(t, true);
+      if (g.takeClose()) ++closes;
+      g.failed(t);
+    }
+    check(closes == 1, "a world whose pictures never arrive is closed once");
+  }
+  {
     XrGuard g;
     check(g.failed(5), "the first failure is in the log");
     check(!g.failed(6), "the next one right after isn't");

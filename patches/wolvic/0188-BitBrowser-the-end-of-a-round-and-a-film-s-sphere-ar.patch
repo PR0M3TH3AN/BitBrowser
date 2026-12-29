@@ -1,0 +1,76 @@
+From a55f17b489477b6d8d6d6788eeb89e2dc31717e5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:37:01 -0500
+Subject: [PATCH] BitBrowser: the end of a round and a film's sphere are
+ guarded too
+
+xrEndFrame's failures were only written down: a world whose pictures never arrived stayed up, black
+or still. They count now, with the next round. A film's sphere is made under the guard in both
+places, and never shown without pictures.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp | 10 ++++++----
+ app/src/openxr/cpp/OpenXRLayers.cpp         |  4 +++-
+ 2 files changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 830c731..5891f46 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -1891,7 +1891,7 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   };
+ 
+   // This limit is valid at least for Pico and Meta.
+-  auto submitEndFrame = [&layers, displayTime, session = m.session, blendMode = pickEnvironmentBlendMode(m.renderMode), distance = m.furthestHitDistance]() {
++  auto submitEndFrame = [this, &layers, displayTime, session = m.session, blendMode = pickEnvironmentBlendMode(m.renderMode), distance = m.furthestHitDistance]() {
+       XrFrameEndInfo frameEndInfo{XR_TYPE_FRAME_END_INFO};
+       frameEndInfo.displayTime = displayTime;
+       frameEndInfo.environmentBlendMode = blendMode;
+@@ -1905,7 +1905,9 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+             frameEndInfo.next = &frameEndInfoML;
+       }
+ 
+-      MessageXrResult(xrEndFrame(session, &frameEndInfo));
++      // BitBrowser: no picture reaches the eyes without it, so it counts too: with the next round, as
++      // this one's count is closed above.
++      m.Guarded("the end of a round", true, [&] { CHECK_XRCMD(xrEndFrame(session, &frameEndInfo)); });
+   };
+ 
+   auto canAddLayers = [&layers, maxLayers = m.systemProperties.graphicsProperties.maxLayerCount]() {
+@@ -2174,7 +2176,7 @@ DeviceDelegateOpenXR::CreateLayerEquirect(const VRLayerPtr &aSource) {
+   m.equirectLayer = OpenXRLayerEquirect::Create(result, source);
+   if (m.session != XR_NULL_HANDLE) {
+     vrb::RenderContextPtr context = m.context.lock();
+-    m.equirectLayer->Init(m.javaContext->env, m.session, context);
++    m.Guarded("a film's sphere", false, [&] { m.equirectLayer->Init(m.javaContext->env, m.session, context); });
+   }
+   return result;
+ }
+@@ -2369,7 +2371,7 @@ DeviceDelegateOpenXR::EnterVR(const crow::BrowserEGLContext& aEGLContext) {
+     m.Guarded("the sky", false, [&] { m.cubeLayer->Init(m.javaContext->env, m.session, context); });
+   }
+   if (m.equirectLayer) {
+-    m.equirectLayer->Init(m.javaContext->env, m.session, context);
++    m.Guarded("a film's sphere", false, [&] { m.equirectLayer->Init(m.javaContext->env, m.session, context); });
+   }
+ 
+   m.UpdateClockLevels();
+diff --git a/app/src/openxr/cpp/OpenXRLayers.cpp b/app/src/openxr/cpp/OpenXRLayers.cpp
+index de08291..4c3573f 100644
+--- a/app/src/openxr/cpp/OpenXRLayers.cpp
++++ b/app/src/openxr/cpp/OpenXRLayers.cpp
+@@ -220,7 +220,9 @@ OpenXRLayerEquirect::Destroy() {
+ bool
+ OpenXRLayerEquirect::IsDrawRequested() const {
+   OpenXRLayerPtr source = sourceLayer.lock();
+-  return source && source->GetSwapChain() && source->IsComposited() && layer->IsDrawRequested();
++  // BitBrowser: and never one without pictures: the headset would refuse the whole round.
++  return source && source->GetSwapChain() && source->GetSwapChain()->SwapChain() != XR_NULL_HANDLE &&
++         source->IsComposited() && layer->IsDrawRequested();
+ }
+ 
+ void
+-- 
+2.43.0
+

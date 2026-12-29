@@ -355,6 +355,11 @@ say, and the Agents bar says what Dictate will do.
 world, and "VR closed" says so; the app goes on. If the headset takes its session back, the app closes in
 good order. Tried without a headset in `tests/hold`.
 
+The end of a round and a film's sphere are under the same guard (0188).
+
+**The headset's name** (wolvic 0189): the user agent ends with the model, "(Quest 3S)", if it is one of four we
+know, so a speed test knows where it ran. A desktop site is asked for without it.
+
 **A page's question always gets an answer** (wolvic 0239): a window that closed in its first second kept the
 place where all pages' permission questions arrive, and the next question stopped the app. The place now
 goes back to the page behind it, and no answer counts as no answer.
