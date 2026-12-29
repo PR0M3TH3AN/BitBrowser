@@ -122,6 +122,6 @@ print("Dock glyphs have an enabled resting color and upper inset")
 # A page is told when its question goes away, however that happens: left waiting, it can never ask again.
 java = Path(sys.argv[1]) / "app/src/common/shared/com/igalia/wolvic/ui/widgets"
 dialog = (java / "dialogs/UIDialog.java").read_text().split("public void cancelMenuChoice() {")[1].split("}")[0]
-assert "onDismiss();" in dialog and "if (" not in dialog
+assert "ifWaiting(mDialogs, this, this::onDismiss);" in dialog and "if (" not in dialog and "isVisible" not in dialog
 picker = (java / "prompts/FilePromptWidget.java").read_text().split("public void hide(int aHideFlags) {")[1].split("\n    }")[0]
 assert "if (unanswered && mPromptDelegate != null) mPromptDelegate.dismiss();" in picker

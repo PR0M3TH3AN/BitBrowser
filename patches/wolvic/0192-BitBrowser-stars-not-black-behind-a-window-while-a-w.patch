@@ -1,0 +1,534 @@
+From 5f4384c7b6ed8e25fee0807cb2607c2a1bfcfb8a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:52:44 -0500
+Subject: [PATCH] BitBrowser: stars, not black, behind a window while a world
+ loads, and a question is answered once
+
+The loading view was plain black behind a window of ours. It now has the stars, so it can be told from
+a held world, which has one calm colour around it. The loading card is drawn into the eyes' picture: as a
+layer it lay under the stars, which are opaque. It is no longer drawn along with a world that has its picture.
+
+Closing the menu also dismisses a hidden question; one that was answered has left the line and is never
+dismissed again. The counts beside Last crash say at which kind of window a hand last pointed as the view
+went wrong, newest first.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  6 ++-
+ .../igalia/wolvic/ui/widgets/PanelKind.java   | 22 ++++++++++
+ .../ui/widgets/WebXRInterstitialWidget.java   |  8 ++--
+ .../wolvic/ui/widgets/WidgetPlacement.java    |  5 ++-
+ .../wolvic/ui/widgets/dialogs/UIDialog.java   |  7 ++-
+ .../com/igalia/wolvic/utils/PanelNotes.java   | 22 +++++++---
+ app/src/main/cpp/BrowserWorld.cpp             | 44 +++++++++++++------
+ app/src/main/cpp/PanelWatch.h                 | 30 +++++++------
+ app/src/main/cpp/WidgetPlacement.cpp          |  2 +
+ app/src/main/cpp/WidgetPlacement.h            |  3 +-
+ .../ui/widgets/dialogs/AnsweredOnceTest.java  | 33 ++++++++++++++
+ .../igalia/wolvic/utils/PanelNotesTest.java   | 12 +++--
+ 12 files changed, 149 insertions(+), 45 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelKind.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/dialogs/AnsweredOnceTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 4d975a4..1e0aa69 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2152,6 +2152,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         ((View)aWidget).setVisibility(aWidget.getPlacement().visible ? View.VISIBLE : View.GONE);
+         final int handle = aWidget.getHandle();
+         final WidgetPlacement clone = aWidget.getPlacement().clone();
++        // Kept after the window has gone: its counts are read later.
++        mPanelKinds.put(handle, com.igalia.wolvic.ui.widgets.PanelKind.of(aWidget));
+         queueRunnable(() -> addWidgetNative(handle, clone));
+         updateActiveDialog(aWidget);
+     }
+@@ -2912,6 +2914,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     }
+ 
+     private @Nullable Runnable mImmersivePanelDismiss;
++    private final Map<Integer, String> mPanelKinds = new java.util.concurrent.ConcurrentHashMap<>();
+     private volatile boolean mImmersivePanelUp;
+     // The world itself is drawn (true from its first frame, not at the loading door).
+     private volatile boolean mWorldDrawn;
+@@ -2934,7 +2937,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mImmersivePanelUp = aHandle != 0;
+         mWebXRInterstitial.setPanelUp(aHandle != 0);
+         queueRunnable(() -> {
+-            if (aHandle == 0) com.igalia.wolvic.utils.PanelNotes.closed(getApplicationContext(), panelCountsNative());
++            if (aHandle == 0) com.igalia.wolvic.utils.PanelNotes.closed(getApplicationContext(), panelCountsNative(),
++                    window -> mPanelKinds.getOrDefault(window, "other"));
+             setImmersivePanelNative(aHandle);
+         });
+         // The world under the panel is told it is "visible-blurred" meanwhile.
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelKind.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelKind.java
+new file mode 100644
+index 0000000..9f11eca
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelKind.java
+@@ -0,0 +1,22 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import androidx.annotation.NonNull;
++
++import com.igalia.wolvic.ui.widgets.dialogs.UIDialog;
++import com.igalia.wolvic.ui.widgets.prompts.FilePromptWidget;
++
++/** BitBrowser: a fixed word for each kind of window we draw over a world. Never a page's name. */
++public final class PanelKind {
++    private PanelKind() {}
++
++    public static @NonNull String of(@NonNull Widget aWidget) {
++        if (aWidget instanceof AgentsSurface) return "app page";
++        if (aWidget instanceof KeyboardWidget) return "keyboard";
++        if (aWidget instanceof FilePromptWidget) return "attachments";
++        if (aWidget instanceof UIDialog || aWidget instanceof VrQuestionWidget) return "question";
++        if (aWidget instanceof VrMenuWidget) return "menu";
++        if (aWidget instanceof ImmersivePanelWidget || aWidget instanceof PanelAddressWidget) return "page window";
++        return "other";
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
+index bcc45f7..7cb8212 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WebXRInterstitialWidget.java
+@@ -31,7 +31,7 @@ public class WebXRInterstitialWidget extends UIWidget implements WidgetManagerDe
+     @Override
+     protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+         Context context = getContext();
+-        aPlacement.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
++        aPlacement.scene = WidgetPlacement.SCENE_LOADING_CARD;
+         aPlacement.width = WidgetPlacement.dpDimension(context, R.dimen.webxr_interstitial_width);
+         aPlacement.height = WidgetPlacement.dpDimension(context, R.dimen.webxr_interstitial_height);
+         aPlacement.translationY = WidgetPlacement.unitFromMeters(context, R.dimen.webxr_interstitial_world_y);
+@@ -40,10 +40,8 @@ public class WebXRInterstitialWidget extends UIWidget implements WidgetManagerDe
+         aPlacement.anchorY = 0.5f;
+         aPlacement.cylinder = false;
+         aPlacement.visible = false;
+-        // FIXME: we temporarily disable the creation of a layer for this widget in order to
+-        // limit the amount of layers we create, as Pico's runtime only allows 16 at a given time.
+-        if (DeviceType.isPicoXR())
+-            aPlacement.layer = false;
++        // Drawn into the eyes' picture: a layer of its own lies under that, and the stars are opaque.
++        aPlacement.layer = false;
+     }
+ 
+     private void initialize() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+index c216eb8..ff36b3e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+@@ -20,13 +20,16 @@ import com.igalia.wolvic.browser.SettingsStore;
+ public class WidgetPlacement {
+     static final float WORLD_DPI_RATIO = 2.0f/720.0f;
+ 
+-    @IntDef(value = { SCENE_ROOT_TRANSPARENT, SCENE_ROOT_OPAQUE, SCENE_WEBXR_INTERSTITIAL, SCENE_WORLD_OVERLAY})
++    @IntDef(value = { SCENE_ROOT_TRANSPARENT, SCENE_ROOT_OPAQUE, SCENE_WEBXR_INTERSTITIAL, SCENE_WORLD_OVERLAY,
++            SCENE_LOADING_CARD})
+     public @interface Scene {}
+     public static final int SCENE_ROOT_TRANSPARENT = 0;
+     public static final int SCENE_ROOT_OPAQUE = 1;
+     public static final int SCENE_WEBXR_INTERSTITIAL = 2;
+     /** BitBrowser (wolvic 0076): drawn over a world while it renders, and over its door; no input. */
+     public static final int SCENE_WORLD_OVERLAY = 3;
++    /** BitBrowser: only while a world loads, behind our windows; never over a world that is drawn. */
++    public static final int SCENE_LOADING_CARD = 4;
+ 
+     @IntDef(value = { GRAVITY_DEFAULT, GRAVITY_CENTER_X, GRAVITY_CENTER_Y, GRAVITY_CENTER })
+     public @interface ParentAnchorGravity {}
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
+index 5b99ba0..36a8b36 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
+@@ -124,7 +124,12 @@ public abstract class UIDialog extends UIWidget implements WidgetManagerDelegate
+     /** BitBrowser: the menu this dialog is in front of closes it, as a press beside it does. */
+     public void cancelMenuChoice() {
+         // Also when another dialog has it hidden: a page left without an answer can't ask again.
+-        onDismiss();
++        ifWaiting(mDialogs, this, this::onDismiss);
++    }
++
++    /** One that was answered has left the line, and is never answered a second time. */
++    static <T> void ifWaiting(java.util.Collection<T> aLine, T aDialog, Runnable aDismiss) {
++        if (aLine.contains(aDialog)) aDismiss.run();
+     }
+ 
+     /** BitBrowser: what opening in front of the menu does to the focus. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/PanelNotes.java b/app/src/common/shared/com/igalia/wolvic/utils/PanelNotes.java
+index 2485013..561652b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/PanelNotes.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/PanelNotes.java
+@@ -24,27 +24,37 @@ public final class PanelNotes {
+ 
+     /** The order is PanelWatch.h's. */
+     static final int OPEN = 0, POINTED = 1, HOLDS = 2, LONGEST_HOLD = 3, HELD = 4, LOADINGS = 5, LOADING = 6,
+-            NOTHINGS = 7, NOTHING = 8, LEFT = 9, RIGHT = 10, COUNTS = 11;
++            NOTHINGS = 7, NOTHING = 8, LEFT = 9, RIGHT = 10, WINDOW = 11, COUNTS = 12;
+ 
+     private PanelNotes() {}
+ 
+     /** Any thread. Null when no world ran under the window. */
+-    public static void closed(@NonNull Context aContext, @Nullable int[] aCounts) {
++    public static void closed(@NonNull Context aContext, @Nullable int[] aCounts,
++                              @NonNull java.util.function.IntFunction<String> aKind) {
+         if (!wentWrong(aCounts)) return;
+         LastCrash.keepLine(new File(aContext.getFilesDir(), FILE),
+-                line(new SimpleDateFormat("d MMM HH:mm:ss", Locale.US).format(new Date()), BuildConfig.VERSION_NAME, aCounts));
++                line(new SimpleDateFormat("d MMM HH:mm:ss", Locale.US).format(new Date()), BuildConfig.VERSION_NAME, aCounts,
++                        aCounts[WINDOW] == 0 ? null : aKind.apply(aCounts[WINDOW])));
+     }
+ 
+     static boolean wentWrong(@Nullable int[] c) {
+         return c != null && c.length == COUNTS && c[HOLDS] + c[LOADINGS] + c[NOTHINGS] > 0;
+     }
+ 
+-    static @NonNull String line(@NonNull String aWhen, @NonNull String aBuild, @NonNull int[] c) {
++    static @NonNull String line(@NonNull String aWhen, @NonNull String aBuild, @NonNull int[] c,
++                                @Nullable String aKind) {
+         return aWhen + "  " + aBuild + "  Open " + seconds(c[OPEN]) + ", pointed at for " + seconds(c[POINTED]) + "."
+                 + " World held: " + c[HOLDS] + ", longest " + seconds(c[LONGEST_HOLD]) + ", " + seconds(c[HELD]) + " in all."
+                 + " Loading view: " + c[LOADINGS] + ", " + seconds(c[LOADING]) + "."
+                 + " Nothing asked for: " + c[NOTHINGS] + ", " + seconds(c[NOTHING]) + "."
+-                + " Began while pointing: left " + c[LEFT] + ", right " + c[RIGHT] + ".";
++                + " Began while pointing: left " + c[LEFT] + ", right " + c[RIGHT]
++                + (aKind == null ? "." : ", last at: " + aKind + ".");
++    }
++
++    static @NonNull String newestFirst(@NonNull String aKept) {
++        java.util.List<String> lines = java.util.Arrays.asList(aKept.split("\n"));
++        java.util.Collections.reverse(lines);
++        return String.join("\n", lines);
+     }
+ 
+     private static String seconds(long aMs) {
+@@ -54,7 +64,7 @@ public final class PanelNotes {
+     static @NonNull String read(@NonNull Context aContext) {
+         File file = new File(aContext.getFilesDir(), FILE);
+         try {
+-            return file.exists() ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
++            return file.exists() ? newestFirst(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8)) : "";
+         } catch (Exception ignored) {
+             return "";
+         }
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 48d5bba..cea90a8 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -190,6 +190,7 @@ struct BrowserWorld::State {
+   TransformPtr rootOpaque;
+   TransformPtr rootTransparent;
+   TransformPtr rootWebXRInterstitial;
++  TransformPtr rootLoadingCard;  // BitBrowser: drawn in the loading view only, behind our windows
+   // BitBrowser (wolvic 0076): the frame-rate badge and one-line notices, drawn over a world while
+   // it renders (the interstitial's scene isn't drawn then) and over its door.
+   TransformPtr rootWorldOverlay;
+@@ -297,7 +298,7 @@ struct BrowserWorld::State {
+   void PlaceImmersiveControllers();
+   BoxWatch box;
+   PanelWatch panelWatch;
+-  int32_t HandsOnPanel() const;
++  int32_t HandsOnPanel(int32_t& aWindow) const;
+   double lastBatteryLevelUpdate = -1.0;
+   bool reorientRequested = false;
+   LockMode lockMode = LockMode::NO_LOCK;
+@@ -327,6 +328,7 @@ struct BrowserWorld::State {
+     rootOpaqueParent = Group::Create(create);
+     rootOpaqueParent->AddNode(rootOpaque);
+     rootWebXRInterstitial = Transform::Create(create);
++    rootLoadingCard = Transform::Create(create);
+     rootWorldOverlay = Transform::Create(create);
+     //rootOpaque->AddLight(light);
+     //rootTransparent->AddLight(light);
+@@ -1783,6 +1785,9 @@ BrowserWorld::AddWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement) {
+       case WidgetPlacement::Scene::WORLD_OVERLAY:
+         m.rootWorldOverlay->AddNode(widget->GetRoot());
+         break;
++      case WidgetPlacement::Scene::LOADING_CARD:
++        m.rootLoadingCard->AddNode(widget->GetRoot());
++        break;
+   }
+ 
+   m.widgets.push_back(widget);
+@@ -2583,10 +2588,12 @@ BrowserWorld::BoxCounts() {
+ }
+ 
+ int32_t
+-BrowserWorld::State::HandsOnPanel() const {
++BrowserWorld::State::HandsOnPanel(int32_t& aWindow) const {
+   int32_t hands = 0;
+   for (const Controller& controller: controllers->GetControllers()) {
+-    if (controller.enabled && controller.widget) hands |= controller.leftHanded ? PanelWatch::kLeft : PanelWatch::kRight;
++    if (!controller.enabled || !controller.widget) continue;
++    hands |= controller.leftHanded ? PanelWatch::kLeft : PanelWatch::kRight;
++    if (!aWindow || !controller.leftHanded) aWindow = controller.widget;
+   }
+   return hands;
+ }
+@@ -2932,7 +2939,7 @@ BrowserWorld::TickImmersive() {
+     }
+   } else {
+     m.crossingSaid = -1;
+-    m.flight.end();
++    if (!m.immersivePanelHandle) m.flight.end();  // with a window of ours open, only a picture ends it
+   }
+   m.externalVR->GetFrameResult(surfaceHandle, textureWidth, textureHeight, leftEye, rightEye);
+   ExternalVR::VRState state = m.externalVR->GetVRState();
+@@ -3006,7 +3013,10 @@ BrowserWorld::TickImmersive() {
+         TickWebXRInterstitial();
+       } else {
+         seen = PanelWatch::Seen::Picture;
+-        if (!covering) m.door.picture(BitBrowserPerf::Now());
++        if (!covering) {
++          m.door.picture(BitBrowserPerf::Now());
++          m.flight.end();
++        }
+         m.SayDoor();
+         if (!m.wasWebXRRendering) {
+           // Disable Spinner animation in Java to avoid triggering superfluous Android Draw calls.
+@@ -3035,7 +3045,9 @@ BrowserWorld::TickImmersive() {
+     }
+     TickWebXRInterstitial();
+   }
+-  m.panelWatch.Round(BitBrowserPerf::Now(), seen, m.HandsOnPanel());
++  int32_t window = 0;
++  const int32_t hands = m.HandsOnPanel(window);
++  m.panelWatch.Round(BitBrowserPerf::Now(), seen, hands, window);
+ }
+ 
+ void
+@@ -3100,7 +3112,8 @@ BrowserWorld::TickWebXRInterstitial() {
+   if (!m.device->ShouldRender())
+     return;
+   const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
+-  if (covering) {
++  // Among the stars between two worlds, and whenever a window of ours is open: never plain black behind it.
++  if (covering || m.immersivePanelHandle) {
+     const double day = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+     if (!m.flight.flying()) {
+       const vrb::Matrix head = m.device->GetHeadTransform();
+@@ -3113,10 +3126,12 @@ BrowserWorld::TickWebXRInterstitial() {
+     } else {
+       m.flight.step(day, m.context->GetTimestamp());
+     }
+-    m.door.picture(BitBrowserPerf::Now());
++    if (covering) m.door.picture(BitBrowserPerf::Now());
+   }
+-  m.rootWebXRInterstitial->SetTransform(m.immersivePanelHandle ? m.immersivePanelAnchor
+-                                        : covering ? m.doorAnchor : m.device->GetReorientTransform());
++  const vrb::Matrix place = m.immersivePanelHandle ? m.immersivePanelAnchor
++                            : covering ? m.doorAnchor : m.device->GetReorientTransform();
++  m.rootWebXRInterstitial->SetTransform(place);
++  m.rootLoadingCard->SetTransform(place);
+   m.drawHandler = [=](device::Eye eye) {
+       DrawWebXRInterstitial(eye);
+   };
+@@ -3128,15 +3143,18 @@ BrowserWorld::DrawWebXRInterstitial(crow::device::Eye aEye) {
+   const CameraPtr camera = aEye == device::Eye::Left ? m.leftCamera : m.rightCamera;
+   // BindEye clears the whole OpenXR swapchain: with the stars' own ground, so that nothing is dark
+   // even without them.
+-  const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
+-  if (covering) m.device->SetClearColor(vrb::Color(Stars::kGround[0], Stars::kGround[1], Stars::kGround[2], 1.f));
++  const bool stars = m.flight.flying();
++  if (stars) m.device->SetClearColor(vrb::Color(Stars::kGround[0], Stars::kGround[1], Stars::kGround[2], 1.f));
+   m.device->BindEye(aEye);
+-  if (covering) {
++  if (stars) {
+     m.device->SetClearColor(vrb::Color(0, 0, 0, 0));
+     m.stars->Draw(*camera, m.flight, m.starsStill);
+   }
+   VRB_GL_CHECK(glDepthMask(GL_FALSE));
+   m.drawList->Reset();
++  m.rootLoadingCard->Cull(*m.cullVisitor, *m.drawList);
++  m.drawList->Draw(*camera);
++  m.drawList->Reset();
+   m.rootWebXRInterstitial->Cull(*m.cullVisitor, *m.drawList);
+   m.drawList->Draw(*camera);
+   m.DrawWorldOverlay(camera, m.device->GetReorientTransform());
+diff --git a/app/src/main/cpp/PanelWatch.h b/app/src/main/cpp/PanelWatch.h
+index c71e5e6..368fc2a 100644
+--- a/app/src/main/cpp/PanelWatch.h
++++ b/app/src/main/cpp/PanelWatch.h
+@@ -13,15 +13,15 @@ namespace crow {
+ // whether a controller was on that window as it went wrong. Counts only. Render thread only.
+ class PanelWatch {
+ public:
+-  // What a round showed: a new picture of the world, its last one again, the loading view (black but
+-  // for our window), or nothing, as the headset asked for none.
++  // What a round showed: a new picture of the world, its last one again, the loading view (stars
++  // behind our window), or nothing, as the headset asked for none.
+   enum class Seen { Picture, Held, Loading, Nothing };
+   static constexpr int32_t kLeft = 1, kRight = 2;  // which hands' rays are on the window
+ 
+   // Open; of that with a ray on the window; holds, the longest, all; loading views, all; times nothing
+-  // was asked for, all; and how many of these three began with the left, the right ray on the window.
+-  // Times in ms.
+-  using Counts = std::array<int32_t, 11>;
++  // was asked for, all; and how many of these three began with the left, the right ray on the window;
++  // and which window that was, the last time. Times in ms.
++  using Counts = std::array<int32_t, 12>;
+ 
+   bool On() const { return mOn; }
+   void Start(int64_t aNowNs) {
+@@ -29,7 +29,7 @@ public:
+     mOn = true;
+     mStart = mLastRound = mLastPicture = aNowNs;
+   }
+-  void Round(int64_t aNowNs, Seen aSeen, int32_t aHands) {
++  void Round(int64_t aNowNs, Seen aSeen, int32_t aHands, int32_t aWindow) {
+     if (!mOn) return;
+     const int64_t gap = aNowNs - mLastRound;
+     mLastRound = aNowNs;
+@@ -37,30 +37,33 @@ public:
+     if (aSeen != Seen::Held) EndHold(aNowNs);
+     if (aSeen == Seen::Picture) {
+       // A late picture counts though no round of its own said so.
+-      if (mSeen == Seen::Picture && gap >= kHoldNs) { mHolding = true; mHoldHands = mHands; EndHold(aNowNs); }
++      if (mSeen == Seen::Picture && gap >= kHoldNs) { Hold(); EndHold(aNowNs); }
+       mLastPicture = aNowNs;
+     } else if (aSeen == Seen::Held) {
+-      if (!mHolding) { mHolding = true; mHoldHands = mHands; }
++      if (!mHolding) Hold();
+     } else {
+       Black& black = aSeen == Seen::Loading ? mLoading : mNothing;
+-      if (mSeen != aSeen) { ++black.times; Began(mHands); } else { black.all += gap; }
++      if (mSeen != aSeen) { ++black.times; Began(mHands, mWindow); } else { black.all += gap; }
+       mLastPicture = aNowNs;
+     }
+     mSeen = aSeen;
+     mHands = aHands;
++    mWindow = aWindow;
+   }
+   Counts Stop(int64_t aNowNs) {
+     EndHold(aNowNs);
+     mOn = false;
+     return {Ms(aNowNs - mStart), Ms(mPointed), mHolds, Ms(mLongestHold), Ms(mHeld), mLoading.times, Ms(mLoading.all),
+-            mNothing.times, Ms(mNothing.all), mLeft, mRight};
++            mNothing.times, Ms(mNothing.all), mLeft, mRight, mBeganOn};
+   }
+ 
+ private:
+   static constexpr int64_t kHoldNs = 250000000;  // as long as the shell waits for a world's picture
+   struct Black { int32_t times = 0; int64_t all = 0; };
+   static int32_t Ms(int64_t aNs) { return (int32_t) std::min<int64_t>(aNs / 1000000, INT32_MAX); }
+-  void Began(int32_t aHands) {
++  void Hold() { mHolding = true; mHoldHands = mHands; mHoldWindow = mWindow; }
++  void Began(int32_t aHands, int32_t aWindow) {
++    if (aHands) mBeganOn = aWindow;
+     if (aHands & kLeft) ++mLeft;
+     if (aHands & kRight) ++mRight;
+   }
+@@ -70,14 +73,15 @@ private:
+       ++mHolds;
+       mHeld += held;
+       mLongestHold = std::max(mLongestHold, held);
+-      Began(mHoldHands);
++      Began(mHoldHands, mHoldWindow);
+     }
+     mHolding = false;
+   }
+   bool mOn = false, mHolding = false;
+   Seen mSeen = Seen::Picture;
+   Black mLoading, mNothing;
+-  int32_t mHands = 0, mHoldHands = 0, mHolds = 0, mLeft = 0, mRight = 0;
++  int32_t mHands = 0, mHoldHands = 0, mHolds = 0, mLeft = 0, mRight = 0,
++          mWindow = 0, mHoldWindow = 0, mBeganOn = 0;
+   int64_t mStart = 0, mLastRound = 0, mLastPicture = 0, mPointed = 0, mLongestHold = 0, mHeld = 0;
+ };
+ 
+diff --git a/app/src/main/cpp/WidgetPlacement.cpp b/app/src/main/cpp/WidgetPlacement.cpp
+index 4df92b0..034083c 100644
+--- a/app/src/main/cpp/WidgetPlacement.cpp
++++ b/app/src/main/cpp/WidgetPlacement.cpp
+@@ -116,6 +116,8 @@ WidgetPlacement::GetScene() const {
+         return Scene::WEBXR_INTERSTITIAL;
+       case 3:
+         return Scene::WORLD_OVERLAY;
++      case 4:
++        return Scene::LOADING_CARD;
+     default:
+         return Scene::ROOT_TRANSPARENT;
+   }
+diff --git a/app/src/main/cpp/WidgetPlacement.h b/app/src/main/cpp/WidgetPlacement.h
+index cb07e34..9268230 100644
+--- a/app/src/main/cpp/WidgetPlacement.h
++++ b/app/src/main/cpp/WidgetPlacement.h
+@@ -21,7 +21,8 @@ struct WidgetPlacement {
+     ROOT_TRANSPARENT,
+     ROOT_OPAQUE,
+     WEBXR_INTERSTITIAL,
+-    WORLD_OVERLAY
++    WORLD_OVERLAY,
++    LOADING_CARD
+   };
+ 
+   int32_t width;
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/dialogs/AnsweredOnceTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/dialogs/AnsweredOnceTest.java
+new file mode 100644
+index 0000000..7fbf51c
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/dialogs/AnsweredOnceTest.java
+@@ -0,0 +1,33 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets.dialogs;
++
++import static org.junit.Assert.assertEquals;
++
++import org.junit.Test;
++
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.LinkedList;
++import java.util.List;
++
++public class AnsweredOnceTest {
++    private final LinkedList<String> line = new LinkedList<>(Arrays.asList("in front", "picker behind it"));
++    private final List<String> answers = new ArrayList<>();
++
++    private void cancel(String dialog) {
++        UIDialog.ifWaiting(line, dialog, () -> { line.remove(dialog); answers.add("nothing chosen"); });
++    }
++
++    @Test public void aHiddenOneIsAnsweredOnce() {
++        cancel("picker behind it");
++        cancel("picker behind it");
++        assertEquals(Arrays.asList("nothing chosen"), answers);
++    }
++
++    @Test public void aChosenFileIsNotTakenBack() {
++        answers.add("a file");
++        line.remove("picker behind it");
++        cancel("picker behind it");
++        assertEquals(Arrays.asList("a file"), answers);
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/PanelNotesTest.java b/app/src/test/java/com/igalia/wolvic/utils/PanelNotesTest.java
+index 41338ca..1d285c3 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/PanelNotesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/PanelNotesTest.java
+@@ -10,14 +10,18 @@ import org.junit.Test;
+ public class PanelNotesTest {
+     @Test public void aWorldHeldWhilePointing() {
+         assertEquals("t  b  Open 41.0 s, pointed at for 12.5 s. World held: 2, longest 1.1 s, 1.6 s in all."
+-                        + " Loading view: 1, 0.3 s. Nothing asked for: 0, 0.0 s. Began while pointing: left 0, right 3.",
+-                PanelNotes.line("t", "b", new int[] {41000, 12500, 2, 1100, 1600, 1, 300, 0, 0, 0, 3}));
++                        + " Loading view: 1, 0.3 s. Nothing asked for: 0, 0.0 s. Began while pointing: left 0, right 3, last at: attachments.",
++                PanelNotes.line("t", "b", new int[] {41000, 12500, 2, 1100, 1600, 1, 300, 0, 0, 0, 3, 17}, "attachments"));
++    }
++
++    @Test public void theNewestIsReadFirst() {
++        assertEquals("c\nb\na", PanelNotes.newestFirst("a\nb\nc"));
+     }
+ 
+     @Test public void onlyWhatWentWrongIsKept() {
+         assertFalse(PanelNotes.wentWrong(null));
+         assertFalse(PanelNotes.wentWrong(new int[] {1, 2}));
+-        assertFalse(PanelNotes.wentWrong(new int[] {41000, 12500, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
+-        assertTrue(PanelNotes.wentWrong(new int[] {41000, 0, 0, 0, 0, 0, 0, 1, 14, 0, 0}));
++        assertFalse(PanelNotes.wentWrong(new int[] {41000, 12500, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
++        assertTrue(PanelNotes.wentWrong(new int[] {41000, 0, 0, 0, 0, 0, 0, 1, 14, 0, 0, 0}));
+     }
+ }
+-- 
+2.43.0
+
