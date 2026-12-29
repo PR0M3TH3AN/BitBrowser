@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "BoxWatch.h"
+#include "PanelWatch.h"
 #include "Surround.h"
 #include <cstdio>
 #include <cstdlib>
@@ -29,6 +30,34 @@ int main() {
   box.Round(now + 9000 * ms, false);
   box.Start(now);
   is(box.Stop(now) == BoxWatch::Counts{0, 0, 0, -1, 0, 0}, "closed, nothing counts, and each box starts from nothing");
+
+  // A window of ours over a world: what went wrong, and whose ray was on it as it began.
+  using crow::PanelWatch;
+  using Seen = PanelWatch::Seen;
+  PanelWatch panel;
+  panel.Round(5 * ms, Seen::Held, PanelWatch::kRight);
+  is(!panel.On(), "not open, nothing counts");
+  now = 0;
+  const auto shown = [&](int64_t took, Seen seen, int32_t hands) { now += took * ms; panel.Round(now, seen, hands); };
+  panel.Start(0);
+  for (int i = 0; i < 100; ++i) shown(33, Seen::Picture, 0);
+  is(panel.On() && panel.Stop(now) == PanelWatch::Counts{3300, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, "thirty pictures a second, all well");
+  now = 0;
+  panel.Start(0);
+  shown(33, Seen::Picture, PanelWatch::kRight);
+  shown(250, Seen::Held, PanelWatch::kRight);
+  shown(250, Seen::Held, 0);
+  shown(100, Seen::Picture, 0);
+  shown(14, Seen::Held, 0);
+  shown(14, Seen::Picture, PanelWatch::kLeft);
+  shown(14, Seen::Loading, PanelWatch::kLeft);
+  shown(14, Seen::Loading, 0);
+  shown(14, Seen::Nothing, 0);
+  shown(14, Seen::Picture, 0);
+  shown(300, Seen::Picture, 0);
+  shown(260, Seen::Held, 0);
+  is(panel.Stop(now) == PanelWatch::Counts{1277, 528, 3, 600, 1160, 1, 14, 1, 0, 1, 1},
+     "held while the right ray was on it, one short wait that is none, the loading view under the left ray, nothing asked for once");
 
   // The wider view and the wider drawing have to agree: the picture's own edge stays where it is.
   float left = -0.94f, right = 0.70f;

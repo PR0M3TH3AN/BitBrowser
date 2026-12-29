@@ -356,11 +356,10 @@ world, and "VR closed" says so; the app goes on. If the headset takes its sessio
 good order. Tried without a headset in `tests/hold`.
 
 The end of a round and a film's sphere are under the same guard (0188).
-Only failures while the headset asks for pictures count: never with it off or asleep, or its own menu open (0190).
-A page's file box is always answered when the menu closes, and one that can't be opened leaves a line saying why (0191).
-
-**The headset's name** (wolvic 0189): the user agent ends with the model, "(Quest 3S)", if it is one of four we
-know, so a speed test knows where it ran. A desktop site is asked for without it.
+Only failures while the headset asks for pictures count: never with it off or asleep, or its own menu open (0189).
+A page's file box is always answered when the menu closes, and one that can't be opened leaves a line saying why (0190).
+While a window of ours is open over a world, a held world, the loading view and rounds without a picture are
+counted, with whose ray was on the window; one line beside Last crash, only when something went wrong (0191).
 
 **A page's question always gets an answer** (wolvic 0239): a window that closed in its first second kept the
 place where all pages' permission questions arrive, and the next question stopped the app. The place now

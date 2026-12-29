@@ -1,0 +1,373 @@
+From 7c5859473a26eb41b348b206bc128ad2f74b629b Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:43:36 -0500
+Subject: [PATCH] BitBrowser: counts what the view did while a window of ours
+ was open over a world
+
+A world held, the loading view, or a headset that asks for no picture: how
+often, how long, and whether the left or the right ray was on the window as it
+began. One line beside Last crash, only when something went wrong. On the
+headset only.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  6 +-
+ .../com/igalia/wolvic/utils/LastCrash.java    |  2 +
+ .../com/igalia/wolvic/utils/PanelNotes.java   | 62 +++++++++++++
+ app/src/main/cpp/BrowserWorld.cpp             | 34 +++++++-
+ app/src/main/cpp/BrowserWorld.h               |  3 +
+ app/src/main/cpp/PanelWatch.h                 | 86 +++++++++++++++++++
+ .../igalia/wolvic/utils/PanelNotesTest.java   | 23 +++++
+ 7 files changed, 214 insertions(+), 2 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/PanelNotes.java
+ create mode 100644 app/src/main/cpp/PanelWatch.h
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/PanelNotesTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index af941fa..4d975a4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2933,7 +2933,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void setImmersivePanel(int aHandle) {
+         mImmersivePanelUp = aHandle != 0;
+         mWebXRInterstitial.setPanelUp(aHandle != 0);
+-        queueRunnable(() -> setImmersivePanelNative(aHandle));
++        queueRunnable(() -> {
++            if (aHandle == 0) com.igalia.wolvic.utils.PanelNotes.closed(getApplicationContext(), panelCountsNative());
++            setImmersivePanelNative(aHandle);
++        });
+         // The world under the panel is told it is "visible-blurred" meanwhile.
+         if (mWindows != null && mWindows.getFocusedWindow() != null
+                 && mWindows.getFocusedWindow().getSession() != null) {
+@@ -3591,6 +3594,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void setWebXRIntersitialStateNative(@WebXRInterstitialState int aState);
+     private native void setImmersivePanelNative(int aHandle);
+     private native int[] watchBoxNative(boolean aOpen);
++    private native int[] panelCountsNative();
+     private native void setIsServo(boolean aIsServo);
+     private native void setPointerModeNative(@PointerMode int aMode);
+     private native void setHandTrackingEnabledNative(boolean value);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index c486591..64054dd 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -129,6 +129,8 @@ public final class LastCrash {
+         }
+         String boxes = BoxNotes.read(aContext);
+         if (!boxes.isEmpty()) found.add("Attachments and dictation, latest\n" + boxes);
++        String panels = PanelNotes.read(aContext);
++        if (!panels.isEmpty()) found.add("Windows over a world, when the view went wrong\n" + panels);
+         return String.join("\n\n", found);
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/PanelNotes.java b/app/src/common/shared/com/igalia/wolvic/utils/PanelNotes.java
+new file mode 100644
+index 0000000..2485013
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/PanelNotes.java
+@@ -0,0 +1,62 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import android.content.Context;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import com.igalia.wolvic.BuildConfig;
++
++import java.io.File;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.text.SimpleDateFormat;
++import java.util.Date;
++import java.util.Locale;
++
++/**
++ * BitBrowser: one line for each time the view went wrong while a window of ours was open over a world,
++ * to read in the menu beside Last crash. On the headset only: times and counts, never a page or a file.
++ */
++public final class PanelNotes {
++    private static final String FILE = "last-panels.txt";
++
++    /** The order is PanelWatch.h's. */
++    static final int OPEN = 0, POINTED = 1, HOLDS = 2, LONGEST_HOLD = 3, HELD = 4, LOADINGS = 5, LOADING = 6,
++            NOTHINGS = 7, NOTHING = 8, LEFT = 9, RIGHT = 10, COUNTS = 11;
++
++    private PanelNotes() {}
++
++    /** Any thread. Null when no world ran under the window. */
++    public static void closed(@NonNull Context aContext, @Nullable int[] aCounts) {
++        if (!wentWrong(aCounts)) return;
++        LastCrash.keepLine(new File(aContext.getFilesDir(), FILE),
++                line(new SimpleDateFormat("d MMM HH:mm:ss", Locale.US).format(new Date()), BuildConfig.VERSION_NAME, aCounts));
++    }
++
++    static boolean wentWrong(@Nullable int[] c) {
++        return c != null && c.length == COUNTS && c[HOLDS] + c[LOADINGS] + c[NOTHINGS] > 0;
++    }
++
++    static @NonNull String line(@NonNull String aWhen, @NonNull String aBuild, @NonNull int[] c) {
++        return aWhen + "  " + aBuild + "  Open " + seconds(c[OPEN]) + ", pointed at for " + seconds(c[POINTED]) + "."
++                + " World held: " + c[HOLDS] + ", longest " + seconds(c[LONGEST_HOLD]) + ", " + seconds(c[HELD]) + " in all."
++                + " Loading view: " + c[LOADINGS] + ", " + seconds(c[LOADING]) + "."
++                + " Nothing asked for: " + c[NOTHINGS] + ", " + seconds(c[NOTHING]) + "."
++                + " Began while pointing: left " + c[LEFT] + ", right " + c[RIGHT] + ".";
++    }
++
++    private static String seconds(long aMs) {
++        return String.format(Locale.US, "%.1f s", aMs / 1000.0);
++    }
++
++    static @NonNull String read(@NonNull Context aContext) {
++        File file = new File(aContext.getFilesDir(), FILE);
++        try {
++            return file.exists() ? new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8) : "";
++        } catch (Exception ignored) {
++            return "";
++        }
++    }
++}
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index d9f5d18..48d5bba 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -296,6 +296,8 @@ struct BrowserWorld::State {
+   vrb::Matrix immersivePanelAnchor = vrb::Matrix::Identity();
+   void PlaceImmersiveControllers();
+   BoxWatch box;
++  PanelWatch panelWatch;
++  int32_t HandsOnPanel() const;
+   double lastBatteryLevelUpdate = -1.0;
+   bool reorientRequested = false;
+   LockMode lockMode = LockMode::NO_LOCK;
+@@ -2560,6 +2562,7 @@ BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
+     const vrb::Vector at = head.GetTranslation();
+     VRB_LOG("BitBrowser panel: opened at head %.2f,%.2f,%.2f yaw %.2f", at.x(), at.y(), at.z(), yaw);
+   }
++  if (aHandle && m.externalVR->IsPresenting() && !m.panelWatch.On()) m.panelWatch.Start(BitBrowserPerf::Now());
+   m.immersivePanelHandle = aHandle;
+ }
+ 
+@@ -2568,11 +2571,26 @@ BrowserWorld::WatchBox() {
+   m.box.Start(BitBrowserPerf::Now());
+ }
+ 
++std::optional<PanelWatch::Counts>
++BrowserWorld::PanelCounts() {
++  if (!m.panelWatch.On()) return std::nullopt;
++  return m.panelWatch.Stop(BitBrowserPerf::Now());
++}
++
+ BoxWatch::Counts
+ BrowserWorld::BoxCounts() {
+   return m.box.Stop(BitBrowserPerf::Now());
+ }
+ 
++int32_t
++BrowserWorld::State::HandsOnPanel() const {
++  int32_t hands = 0;
++  for (const Controller& controller: controllers->GetControllers()) {
++    if (controller.enabled && controller.widget) hands |= controller.leftHanded ? PanelWatch::kLeft : PanelWatch::kRight;
++  }
++  return hands;
++}
++
+ // BitBrowser: in a session the engine leaves the controller models at the
+ // origin (the page draws its own hands). While the panel is up they are moved
+ // to the hands' pointing poses, so the beam the visitor sees is the one used.
+@@ -2951,8 +2969,11 @@ BrowserWorld::TickImmersive() {
+          {rightEye.mX, rightEye.mY, rightEye.mWidth, rightEye.mHeight}))) {
+     state = ExternalVR::VRState::Loading;
+   }
++  auto seen = !m.device->ShouldRender() ? PanelWatch::Seen::Nothing : PanelWatch::Seen::Loading;
+   if (state == ExternalVR::VRState::Rendering) {
+-    if (!aDiscardFrame) {
++    if (aDiscardFrame) {
++      if (m.device->ShouldRender()) seen = PanelWatch::Seen::Held;
++    } else {
+       m.device->PlaceForPagePicture();
+       if (textureWidth > 0 && textureHeight > 0) {
+         m.device->SetImmersiveSize((uint32_t) textureWidth/2, (uint32_t) textureHeight);
+@@ -2984,6 +3005,7 @@ BrowserWorld::TickImmersive() {
+       if (!acquired || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+         TickWebXRInterstitial();
+       } else {
++        seen = PanelWatch::Seen::Picture;
+         if (!covering) m.door.picture(BitBrowserPerf::Now());
+         m.SayDoor();
+         if (!m.wasWebXRRendering) {
+@@ -3013,6 +3035,7 @@ BrowserWorld::TickImmersive() {
+     }
+     TickWebXRInterstitial();
+   }
++  m.panelWatch.Round(BitBrowserPerf::Now(), seen, m.HandsOnPanel());
+ }
+ 
+ void
+@@ -3445,6 +3468,15 @@ JNI_METHOD(void, setImmersivePanelNative)
+   crow::BrowserWorld::Instance().SetImmersivePanel(aHandle);
+ }
+ 
++JNI_METHOD(jintArray, panelCountsNative)
++(JNIEnv* aEnv, jobject) {
++  const auto counts = crow::BrowserWorld::Instance().PanelCounts();
++  if (!counts) return nullptr;
++  jintArray result = aEnv->NewIntArray((jsize) counts->size());
++  if (result) aEnv->SetIntArrayRegion(result, 0, (jsize) counts->size(), counts->data());
++  return result;
++}
++
+ JNI_METHOD(jintArray, watchBoxNative)
+ (JNIEnv* aEnv, jobject, jboolean aOpen) {
+   if (aOpen) {
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index ab94256..40d0c12 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -10,9 +10,11 @@
+ #include "vrb/MacroUtils.h"
+ 
+ #include "BoxWatch.h"
++#include "PanelWatch.h"
+ #include "DeviceDelegate.h"
+ 
+ #include <jni.h>
++#include <optional>
+ #include <memory>
+ 
+ namespace crow {
+@@ -93,6 +95,7 @@ public:
+   void SetImmersivePanel(const int32_t aHandle);
+   void WatchBox();
+   BoxWatch::Counts BoxCounts();
++  std::optional<PanelWatch::Counts> PanelCounts();
+   void SetIsServo(const bool aIsServo);
+   void SetPointerMode(crow::DeviceDelegate::PointerMode);
+   void SetHandTrackingEnabled(bool);
+diff --git a/app/src/main/cpp/PanelWatch.h b/app/src/main/cpp/PanelWatch.h
+new file mode 100644
+index 0000000..c71e5e6
+--- /dev/null
++++ b/app/src/main/cpp/PanelWatch.h
+@@ -0,0 +1,86 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_PANELWATCH_H
++#define VRBROWSER_PANELWATCH_H
++
++#include <algorithm>
++#include <array>
++#include <cstdint>
++
++namespace crow {
++
++// BitBrowser: what the view does while a window of ours is open over a world (PanelNotes.java), and
++// whether a controller was on that window as it went wrong. Counts only. Render thread only.
++class PanelWatch {
++public:
++  // What a round showed: a new picture of the world, its last one again, the loading view (black but
++  // for our window), or nothing, as the headset asked for none.
++  enum class Seen { Picture, Held, Loading, Nothing };
++  static constexpr int32_t kLeft = 1, kRight = 2;  // which hands' rays are on the window
++
++  // Open; of that with a ray on the window; holds, the longest, all; loading views, all; times nothing
++  // was asked for, all; and how many of these three began with the left, the right ray on the window.
++  // Times in ms.
++  using Counts = std::array<int32_t, 11>;
++
++  bool On() const { return mOn; }
++  void Start(int64_t aNowNs) {
++    *this = PanelWatch();
++    mOn = true;
++    mStart = mLastRound = mLastPicture = aNowNs;
++  }
++  void Round(int64_t aNowNs, Seen aSeen, int32_t aHands) {
++    if (!mOn) return;
++    const int64_t gap = aNowNs - mLastRound;
++    mLastRound = aNowNs;
++    if (mHands) mPointed += gap;
++    if (aSeen != Seen::Held) EndHold(aNowNs);
++    if (aSeen == Seen::Picture) {
++      // A late picture counts though no round of its own said so.
++      if (mSeen == Seen::Picture && gap >= kHoldNs) { mHolding = true; mHoldHands = mHands; EndHold(aNowNs); }
++      mLastPicture = aNowNs;
++    } else if (aSeen == Seen::Held) {
++      if (!mHolding) { mHolding = true; mHoldHands = mHands; }
++    } else {
++      Black& black = aSeen == Seen::Loading ? mLoading : mNothing;
++      if (mSeen != aSeen) { ++black.times; Began(mHands); } else { black.all += gap; }
++      mLastPicture = aNowNs;
++    }
++    mSeen = aSeen;
++    mHands = aHands;
++  }
++  Counts Stop(int64_t aNowNs) {
++    EndHold(aNowNs);
++    mOn = false;
++    return {Ms(aNowNs - mStart), Ms(mPointed), mHolds, Ms(mLongestHold), Ms(mHeld), mLoading.times, Ms(mLoading.all),
++            mNothing.times, Ms(mNothing.all), mLeft, mRight};
++  }
++
++private:
++  static constexpr int64_t kHoldNs = 250000000;  // as long as the shell waits for a world's picture
++  struct Black { int32_t times = 0; int64_t all = 0; };
++  static int32_t Ms(int64_t aNs) { return (int32_t) std::min<int64_t>(aNs / 1000000, INT32_MAX); }
++  void Began(int32_t aHands) {
++    if (aHands & kLeft) ++mLeft;
++    if (aHands & kRight) ++mRight;
++  }
++  void EndHold(int64_t aNowNs) {
++    const int64_t held = aNowNs - mLastPicture;
++    if (mHolding && held >= kHoldNs) {
++      ++mHolds;
++      mHeld += held;
++      mLongestHold = std::max(mLongestHold, held);
++      Began(mHoldHands);
++    }
++    mHolding = false;
++  }
++  bool mOn = false, mHolding = false;
++  Seen mSeen = Seen::Picture;
++  Black mLoading, mNothing;
++  int32_t mHands = 0, mHoldHands = 0, mHolds = 0, mLeft = 0, mRight = 0;
++  int64_t mStart = 0, mLastRound = 0, mLastPicture = 0, mPointed = 0, mLongestHold = 0, mHeld = 0;
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_PANELWATCH_H
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/PanelNotesTest.java b/app/src/test/java/com/igalia/wolvic/utils/PanelNotesTest.java
+new file mode 100644
+index 0000000..41338ca
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/PanelNotesTest.java
+@@ -0,0 +1,23 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++public class PanelNotesTest {
++    @Test public void aWorldHeldWhilePointing() {
++        assertEquals("t  b  Open 41.0 s, pointed at for 12.5 s. World held: 2, longest 1.1 s, 1.6 s in all."
++                        + " Loading view: 1, 0.3 s. Nothing asked for: 0, 0.0 s. Began while pointing: left 0, right 3.",
++                PanelNotes.line("t", "b", new int[] {41000, 12500, 2, 1100, 1600, 1, 300, 0, 0, 0, 3}));
++    }
++
++    @Test public void onlyWhatWentWrongIsKept() {
++        assertFalse(PanelNotes.wentWrong(null));
++        assertFalse(PanelNotes.wentWrong(new int[] {1, 2}));
++        assertFalse(PanelNotes.wentWrong(new int[] {41000, 12500, 0, 0, 0, 0, 0, 0, 0, 0, 0}));
++        assertTrue(PanelNotes.wentWrong(new int[] {41000, 0, 0, 0, 0, 0, 0, 1, 14, 0, 0}));
++    }
++}
+-- 
+2.43.0
+
