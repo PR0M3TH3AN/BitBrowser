@@ -1,0 +1,94 @@
+From def1220429539fa293eb5a2dabb521e9f29f2a07 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 22:26:25 -0500
+Subject: [PATCH] BitBrowser: a page's file box is answered when the menu
+ closes, even while another question hides it
+
+A page whose box went away without an answer can't open another one until it is loaded again. A box that
+can't be opened leaves one line beside Last crash, on the headset only, with the reason in our own words.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/browser/PromptDelegate.java      | 10 +++++++++-
+ .../com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java |  5 ++++-
+ .../shared/com/igalia/wolvic/utils/BoxNotes.java       | 10 ++++++++++
+ .../java/com/igalia/wolvic/utils/BoxNotesTest.java     |  5 +++++
+ 4 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+index 3622b43..504c743 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PromptDelegate.java
+@@ -201,7 +201,15 @@ public class PromptDelegate implements
+     // of the menu; on the window it would be behind it, taking every press. If it can't be shown
+     // (a world is running, or another question is already up) the page is told no at once.
+     private void ask(@NonNull PromptWidget aPrompt) {
+-        ask(aPrompt, UIWidget.REQUEST_FOCUS, aPrompt::refuse);
++        ask(aPrompt, UIWidget.REQUEST_FOCUS, () -> {
++            if (aPrompt instanceof FilePromptWidget) {
++                // For the visitor's own eyes, beside Last crash: a press that did nothing says why.
++                com.igalia.wolvic.utils.BoxNotes.refused(mContext, "Attachments",
++                        mWidgetManager.workspaceActive() ? "another question was open, or the page had changed"
++                                : mAttachedWindow == null ? "its window was gone" : "a world was running");
++            }
++            aPrompt.refuse();
++        });
+     }
+ 
+     private void ask(@NonNull com.igalia.wolvic.ui.widgets.dialogs.UIDialog aDialog, int aFlags,
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
+index c87da1f..5b99ba0 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/dialogs/UIDialog.java
+@@ -122,7 +122,10 @@ public abstract class UIDialog extends UIWidget implements WidgetManagerDelegate
+     }
+ 
+     /** BitBrowser: the menu this dialog is in front of closes it, as a press beside it does. */
+-    public void cancelMenuChoice() { if (isVisible()) onDismiss(); }
++    public void cancelMenuChoice() {
++        // Also when another dialog has it hidden: a page left without an answer can't ask again.
++        onDismiss();
++    }
+ 
+     /** BitBrowser: what opening in front of the menu does to the focus. */
+     public int menuFocus() { return REQUEST_FOCUS; }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+index 641594a..95e081c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+@@ -116,6 +116,16 @@ public final class BoxNotes {
+         }
+     }
+ 
++    /** A box that was asked for and couldn't be shown. */
++    public static void refused(@NonNull Context aContext, @NonNull String aName, @NonNull String aWhy) {
++        final String when = new SimpleDateFormat("d MMM HH:mm:ss", Locale.US).format(new Date());
++        LastCrash.keepLine(new File(aContext.getFilesDir(), FILE), refusedLine(when, BuildConfig.VERSION_NAME, aName, aWhy));
++    }
++
++    static @NonNull String refusedLine(@NonNull String aWhen, @NonNull String aBuild, @NonNull String aName, @NonNull String aWhy) {
++        return aWhen + "  " + aBuild + "  " + aName + ", not opened: " + aWhy + ".";
++    }
++
+     private static String work() {
+         StringBuilder all = new StringBuilder();
+         synchronized (sWork) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+index b7d1967..6c5874b 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+@@ -21,6 +21,11 @@ public class BoxNotesTest {
+                 BoxNotes.line("t", "b", "Attachments", 2000, "", 0, null));
+     }
+ 
++    @Test public void aBoxThatWasNotOpened() {
++        assertEquals("t  b  Attachments, not opened: its window was gone.",
++                BoxNotes.refusedLine("t", "b", "Attachments", "its window was gone"));
++    }
++
+     /** With no shell there is nothing to count, and heavy work then leaves no trace. */
+     @Test public void nothingWithoutABox() {
+         BoxNotes.opened(this, "Attachments", null);
+-- 
+2.43.0
+
