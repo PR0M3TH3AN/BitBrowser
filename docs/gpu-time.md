@@ -38,7 +38,7 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `width`, `height` | one eye's drawn size |
 | `samples` | 1, 2 or 4; `null` on a projection layer, where the page chooses |
 | `resolve` | how smoothing becomes one picture: `"inPlace"` in the chip's own memory, or `"copy"` |
-| `foveation` | softer edges asked of the driver: 0 off, 1 low, 2 medium, 3 high, or `"refused"` |
+| `foveation` | softer edges asked of the driver: 0 off, 1 low, 2 medium, 3 high, or `"refused"`; `null` when not known |
 | `foveationDriver` | what the driver holds for the world's picture: that level, or 0; `null` while off |
 | `foveationTest` | how much of a fine pattern was left at the edge of a test picture, in percent; 100 is nothing saved; `null` while off or not known, and at low when nothing was saved there, for a driver may round low up to whole |
 | `pointTest` | how wide a point came out at that edge, in percent of its right size; 400 is four times or more; `null` while off or not known |

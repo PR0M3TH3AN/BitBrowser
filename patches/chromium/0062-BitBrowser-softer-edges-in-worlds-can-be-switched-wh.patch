@@ -1,4 +1,4 @@
-From 5340b32a77072f402393c4ac3b8c531744587ac1 Mon Sep 17 00:00:00 2001
+From 5603d9287ed32d1f235aba1f190594364af6f0d8 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 00:23:26 -0500
 Subject: [PATCH] BitBrowser: softer edges in worlds can be switched while a
@@ -53,11 +53,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  wolvic/bitbrowser/nswp_foveation.h            |  26 ++
  wolvic/browser/tab_jni.cc                     |   6 +
  wolvic/java/org/chromium/wolvic/Tab.java      |   9 +
- wolvic/renderer/bitbrowser_nswp_bridge.cc     |  66 ++++-
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |  72 ++++-
  wolvic/renderer/bitbrowser_nswp_bridge.h      |   4 +
  .../browser_exposed_renderer_interfaces.cc    |  22 ++
  wolvic/wolvic_content_browser_client.cc       |  11 +-
- 30 files changed, 977 insertions(+), 59 deletions(-)
+ 30 files changed, 981 insertions(+), 61 deletions(-)
  create mode 100644 third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
  create mode 100644 third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h
  create mode 100644 wolvic/bitbrowser/nswp_foveation.cc
@@ -1500,7 +1500,7 @@ index 6afbcb9172..0759045465 100644
          void nswpDoorDeclined(WebContents webContents);
          void nswpScanResult(WebContents webContents, String text);
 diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
-index b2a4f5c080..c55b8816b1 100644
+index b2a4f5c080..c4e623ff03 100644
 --- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
 +++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
 @@ -85,7 +85,7 @@ void Can(const v8::FunctionCallbackInfo<v8::Value>& info) {
@@ -1520,8 +1520,16 @@ index b2a4f5c080..c55b8816b1 100644
    bridge->Host()->GpuTime(
        info[0].As<v8::Int32>()->Value(),
        base::BindOnce(
-@@ -361,6 +362,27 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
-                            ? word("refused")
+@@ -357,10 +358,33 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+                        : drawn.resolve == Resolve::kCopy  ? word("copy")
+                                                           : null);
+               SetField(isolate, context, object, "foveation",
+-                       drawn.foveation_refused
+-                           ? word("refused")
++                       drawn.foveation_refused ? word("refused")
++                       : drawn.route != Drawn::Route::kBase
++                           // Not known, which isn't "off".
++                           ? null
                             : v8::Integer::New(isolate, drawn.foveation)
                                   .As<v8::Value>());
 +              // chromium 0062: what the driver holds, and what was left at the
@@ -1548,7 +1556,7 @@ index b2a4f5c080..c55b8816b1 100644
                SetField(isolate, context, object, "backend",
                         backend.empty() ? null : word(backend.c_str()));
                value = object;
-@@ -373,6 +395,26 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -373,6 +397,26 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
            v8::Global<v8::Promise::Resolver>(isolate, resolver)));
  }
  
@@ -1575,7 +1583,7 @@ index b2a4f5c080..c55b8816b1 100644
  // load("start" | "step" | "end" | "now") (chromium 0048): one of our own pages
  // asks how hard the headset is working, over a whole test or for one reading.
  // load("device") (chromium 0050): which headset it is.
-@@ -535,7 +577,24 @@ void AddMethod(v8::Local<v8::Context> context,
+@@ -535,7 +579,24 @@ void AddMethod(v8::Local<v8::Context> context,
  BitBrowserNswpBridge::BitBrowserNswpBridge(content::RenderFrame* render_frame)
      : content::RenderFrameObserver(render_frame) {}
  
@@ -1601,7 +1609,7 @@ index b2a4f5c080..c55b8816b1 100644
  
  void BitBrowserNswpBridge::DidCreateScriptContext(
      v8::Local<v8::Context> context,
-@@ -549,6 +608,8 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+@@ -549,6 +610,8 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
    if (!frame) {
      return;
    }
@@ -1610,7 +1618,7 @@ index b2a4f5c080..c55b8816b1 100644
    blink::WebSecurityOrigin origin = frame->GetSecurityOrigin();
    if (origin.IsOpaque() || !origin.IsPotentiallyTrustworthy()) {
      return;
-@@ -592,6 +653,7 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+@@ -592,6 +655,7 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
    // chromium 0044: only on our own speed tests' pages.
    if (bitbrowser::IsGpuTimePage(GURL(frame->GetDocument().Url()))) {
      AddMethod(context, nswp, "gpuTime", &GpuTime, this);
