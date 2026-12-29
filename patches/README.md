@@ -385,8 +385,8 @@ leads to the world before, not into the same one again. /go/ is no longer kept a
 
 **Small mends after the reports** (wolvic 0253-0255): Last crash keeps the last five faults in the app's code
 instead of one; a page that asks for the microphone, the camera or an Android permission after its window has
-gone hears no instead of nothing; the note on reports counts as seen only when it was up for all its time, and
-it says that a stop's report has the kind of fault and whether VR was on.
+gone hears no instead of nothing; the note on reports counts as seen after 8 seconds in one go, waits for the
+next start when it was taken away before, and says that a stop's report has the kind of fault and whether VR was on.
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
