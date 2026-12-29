@@ -378,6 +378,17 @@ is in front, and nothing from before it is sent (0249).
 In a private window and on sign-in and payment pages neither the world nor VR is said (0250).
 In this line several menu pages may be kept; keptPage says it for all of them (0246).
 
+**Softer edges in worlds** (chromium 0056, 0057, 0062, angle 0001, wolvic 0251), for a build of its own: fixed foveation.
+Off at first. The switch is in the menu over a world and in Settings, Display & comfort; a running world
+follows from its next picture. On is medium, and that is the most a world gets: a page can ask for less
+with `XRWebGLLayer.fixedFoveation`, never for more. No strength is coarser than a floor of its own.
+`nswp.gpuTime` says what was asked (`foveation`, 0 to 3 or "refused"), what the driver holds for the world's
+picture (`foveationDriver`, null while off) and how much of a fine pattern was left at the edge of a test picture
+(`foveationTest`, percent, 100 is nothing saved). A driver may hold the setting and still draw everything, so
+only the last two and the graphics time together say that it works. Point sizes and lines made from
+neighbouring pixels aren't corrected at the edge. The numbers 0052 to 0055 and 0058 to 0061 belong to other lines.
+**angle 0001** is for ANGLE, a repository of its own inside Chromium's ([RECIPE](../build/RECIPE.md)).
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

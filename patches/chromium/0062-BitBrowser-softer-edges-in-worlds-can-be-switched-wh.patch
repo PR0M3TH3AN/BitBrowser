@@ -1,0 +1,924 @@
+From ed24e3a251b569ba5463b56fb5eef7749c62fa31 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:23:26 -0500
+Subject: [PATCH] BitBrowser: softer edges in worlds can be switched while a
+ world runs, and the headset's own answer is told
+
+The app's switch (Tab.setMostFoveation) reaches every running page's process
+and counts from its next picture. chromium 0057 read it once, at the start.
+
+nswp.gpuTime gains foveationDriver, what the driver holds for the world's
+picture, and foveationTest: a fine pattern drawn once per strength into a
+picture of our own, and how much of it is left at the edge in percent. The
+extension lets a driver draw everything and still hold the setting, so the
+first alone proves nothing.
+
+No strength is coarser than a floor of its own, so that thin lines at the
+edge crawl less.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ gpu/command_buffer/common/gles2_cmd_utils.cc  |   4 +
+ .../service/bitbrowser_foveation.cc           |  27 ++-
+ .../service/bitbrowser_foveation.h            |   6 +
+ .../service/gles2_cmd_decoder.cc              |   7 +
+ .../gles2_cmd_decoder_passthrough_doers.cc    |  12 ++
+ .../public/platform/bitbrowser_world_frame.h  |  12 ++
+ .../renderer/modules/xr/xr_webgl_layer.cc     |   2 +
+ third_party/blink/renderer/platform/BUILD.gn  |   2 +
+ .../exported/bitbrowser_world_frame.cc        |  24 +++
+ .../gpu/bitbrowser_foveation_check.cc         | 163 ++++++++++++++++++
+ .../graphics/gpu/bitbrowser_foveation_check.h |  32 ++++
+ .../graphics/gpu/xr_webgl_drawing_buffer.cc   |  66 ++++---
+ .../graphics/gpu/xr_webgl_drawing_buffer.h    |   9 +-
+ wolvic/BUILD.gn                               |   2 +
+ wolvic/bitbrowser/nswp.mojom                  |   7 +
+ wolvic/bitbrowser/nswp_foveation.cc           |  55 ++++++
+ wolvic/bitbrowser/nswp_foveation.h            |  26 +++
+ wolvic/browser/tab_jni.cc                     |   6 +
+ wolvic/java/org/chromium/wolvic/Tab.java      |   9 +
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |  12 ++
+ .../browser_exposed_renderer_interfaces.cc    |  22 +++
+ wolvic/wolvic_content_browser_client.cc       |  11 +-
+ 22 files changed, 481 insertions(+), 35 deletions(-)
+ create mode 100644 third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
+ create mode 100644 third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h
+ create mode 100644 wolvic/bitbrowser/nswp_foveation.cc
+ create mode 100644 wolvic/bitbrowser/nswp_foveation.h
+
+diff --git a/gpu/command_buffer/common/gles2_cmd_utils.cc b/gpu/command_buffer/common/gles2_cmd_utils.cc
+index f758338558..89d8200d49 100644
+--- a/gpu/command_buffer/common/gles2_cmd_utils.cc
++++ b/gpu/command_buffer/common/gles2_cmd_utils.cc
+@@ -19,6 +19,7 @@
+ #include "base/check_op.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_math.h"
++#include "gpu/command_buffer/common/bitbrowser_foveation.h"
+ #include "gpu/command_buffer/common/gles2_cmd_utils.h"
+ #include "ui/gl/gl_enums.h"
+ 
+@@ -465,6 +466,9 @@ int GLES2Util::GLGetNumValuesReturned(int id) const {
+       return 1;
+     case GL_TEXTURE_IMMUTABLE_LEVELS:
+       return 1;
++    // BitBrowser (chromium 0062): what the driver holds of our foveation.
++    case GL_TEXTURE_FIXED_FOVEATION_BITBROWSER:
++      return 1;
+     case GL_TEXTURE_MAX_ANISOTROPY_EXT:
+       return 1;
+     case GL_TEXTURE_SWIZZLE_R:
+diff --git a/gpu/command_buffer/service/bitbrowser_foveation.cc b/gpu/command_buffer/service/bitbrowser_foveation.cc
+index 5b3c4d4574..64e913ee10 100644
+--- a/gpu/command_buffer/service/bitbrowser_foveation.cc
++++ b/gpu/command_buffer/service/bitbrowser_foveation.cc
+@@ -22,6 +22,9 @@
+ #ifndef GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM
+ #define GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM 0x8BFB
+ #endif
++#ifndef GL_TEXTURE_FOVEATED_MIN_PIXEL_DENSITY_QCOM
++#define GL_TEXTURE_FOVEATED_MIN_PIXEL_DENSITY_QCOM 0x8BFC
++#endif
+ #ifndef GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM
+ #define GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM 0x8BFD
+ #endif
+@@ -61,12 +64,15 @@ TextureFoveationParametersQCOMProc TextureFoveationParameters() {
+ struct LevelParameters {
+   float gain;
+   float fovea_area;
++  // Never coarser than this, so that thin rails and text at the edge crawl less
++  // (chromium 0062).
++  float least_density;
+ };
+ constexpr LevelParameters kLevels[] = {
+-    {0.0f, 0.0f},   // off: gain 0 is full density everywhere
+-    {1.5f, 0.30f},  // low
+-    {2.0f, 0.40f},  // medium
+-    {2.5f, 0.25f},  // high
++    {0.0f, 0.0f, 0.0f},     // off: gain 0 is full density everywhere
++    {1.5f, 0.30f, 0.5f},    // low
++    {2.0f, 0.40f, 0.25f},   // medium
++    {2.5f, 0.25f, 0.125f},  // high
+ };
+ 
+ enum class Outcome {
+@@ -202,6 +208,8 @@ void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
+   // half the texture's width, so the x gain is doubled to fall off at the
+   // same rate, per eye, as the y gain.
+   const LevelParameters& p = kLevels[asked];
++  api->glTexParameterfFn(target, GL_TEXTURE_FOVEATED_MIN_PIXEL_DENSITY_QCOM,
++                         p.least_density);
+   set_focal_point(static_cast<GLuint>(texture), /*layer=*/0, /*focal_point=*/0,
+                   -0.5f, 0.0f, 2.0f * p.gain, p.gain, p.fovea_area);
+   set_focal_point(static_cast<GLuint>(texture), /*layer=*/0, /*focal_point=*/1,
+@@ -211,4 +219,15 @@ void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
+           passthrough, asked, bits, focal_points);
+ }
+ 
++GLint BitBrowserFoveationHeld(gl::GLApi* api, bool has_qcom, GLenum target) {
++  if (!has_qcom || target != GL_TEXTURE_2D) {
++    return 0;
++  }
++  GLint bits = 0;
++  api->glGetTexParameterivFn(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
++                             &bits);
++  ClearErrors(api);
++  return bits & GL_FOVEATION_ENABLE_BIT_QCOM ? 1 : 0;
++}
++
+ }  // namespace gpu::gles2
+diff --git a/gpu/command_buffer/service/bitbrowser_foveation.h b/gpu/command_buffer/service/bitbrowser_foveation.h
+index 7db661257b..4b3a14a725 100644
+--- a/gpu/command_buffer/service/bitbrowser_foveation.h
++++ b/gpu/command_buffer/service/bitbrowser_foveation.h
+@@ -39,6 +39,12 @@ void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
+                                    GLenum target,
+                                    GLint level);
+ 
++// chromium 0062: 1 if the texture bound at `target` is held as foveated, else 0.
++// With patches/angle 0001 ANGLE's OpenGL backend answers with what the driver
++// said, once the texture was attached to a framebuffer. The same rule for
++// pending errors applies.
++GLint BitBrowserFoveationHeld(gl::GLApi* api, bool has_qcom, GLenum target);
++
+ }  // namespace gpu::gles2
+ 
+ #endif  // GPU_COMMAND_BUFFER_SERVICE_BITBROWSER_FOVEATION_H_
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder.cc b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+index 2e2ecc5a7f..38046fde7e 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder.cc
+@@ -10794,6 +10794,13 @@ void GLES2DecoderImpl::DoGetTexParameteriv(GLenum target,
+                                            GLenum pname,
+                                            GLint* params,
+                                            GLsizei params_size) {
++  // BitBrowser (chromium 0062): what the driver holds of our foveation.
++  if (pname == GL_TEXTURE_FIXED_FOVEATION_BITBROWSER) {
++    *params = BitBrowserFoveationHeld(
++        api(), feature_info_->feature_flags().bitbrowser_qcom_texture_foveated,
++        target);
++    return;
++  }
+   GetTexParameterImpl(target, pname, nullptr, params, "glGetTexParameteriv");
+ }
+ 
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index e2f3c6bf60..7287e7325f 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -1840,6 +1840,18 @@ error::Error GLES2DecoderPassthroughImpl::DoGetTexParameteriv(GLenum target,
+                                                               GLsizei bufsize,
+                                                               GLsizei* length,
+                                                               GLint* params) {
++  // BitBrowser (chromium 0062): what the driver holds of our foveation.
++  if (pname == GL_TEXTURE_FIXED_FOVEATION_BITBROWSER) {
++    if (bufsize < 1) {
++      return error::kOutOfBounds;
++    }
++    FlushErrors();
++    *params = BitBrowserFoveationHeld(
++        api(), feature_info_->feature_flags().bitbrowser_qcom_texture_foveated,
++        target);
++    *length = 1;
++    return error::kNoError;
++  }
+   api()->glGetTexParameterivRobustANGLEFn(target, pname, bufsize, length,
+                                           params);
+   return error::kNoError;
+diff --git a/third_party/blink/public/platform/bitbrowser_world_frame.h b/third_party/blink/public/platform/bitbrowser_world_frame.h
+index 07bc8031dc..c8d9a4b7a5 100644
+--- a/third_party/blink/public/platform/bitbrowser_world_frame.h
++++ b/third_party/blink/public/platform/bitbrowser_world_frame.h
+@@ -32,6 +32,13 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+   int foveation = 0;
+   // The driver refused a foveated picture, so the world goes on without.
+   bool foveation_refused = false;
++  // What the driver holds for the world's picture, read back from it (chromium
++  // 0062): the level asked, or 0. -1: not asked of it yet. It may hold a level
++  // and still draw everything, so there is foveation_test as well.
++  int foveation_held = -1;
++  // How much of a fine pattern was left at the edge of a test picture drawn the
++  // same way, in percent: 100 means the headset saved nothing. -1: not known.
++  int foveation_test = -1;
+ 
+   // A layer handed over for the frame being made.
+   static void AddLayer(const BitBrowserWorldFrame& layer);
+@@ -40,6 +47,11 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+   static void FrameDone(bool sent);
+   // The last frame sent, or unknown if none was in the last two seconds.
+   static BitBrowserWorldFrame Last();
++
++  // chromium 0062: the most foveation a world may have (0 to 3), from the
++  // visitor. A page may ask for less, never for more.
++  static void SetMostFoveation(int most);
++  static int MostFoveation();
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+index ddd6d77f1b..a6c364e690 100644
+--- a/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
++++ b/third_party/blink/renderer/modules/xr/xr_webgl_layer.cc
+@@ -440,6 +440,8 @@ void XRWebGLLayer::OnFrameEnd() {
+         }
+         drawn.foveation = drawing_buffer_->foveation();
+         drawn.foveation_refused = drawing_buffer_->foveation_refused();
++        drawn.foveation_held = drawing_buffer_->foveation_held();
++        drawn.foveation_test = drawing_buffer_->foveation_test();
+         BitBrowserWorldFrame::AddLayer(drawn);
+       }
+ 
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index 5929d1ce81..7be09db4db 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1061,6 +1061,8 @@ component("platform") {
+     "graphics/gpu/xr_frame_transport_delegate.h",
+     "graphics/gpu/xr_gpu_frame_transport_delegate.cc",
+     "graphics/gpu/xr_gpu_frame_transport_delegate.h",
++    "graphics/gpu/bitbrowser_foveation_check.cc",
++    "graphics/gpu/bitbrowser_foveation_check.h",
+     "graphics/gpu/xr_webgl_drawing_buffer.cc",
+     "graphics/gpu/xr_webgl_drawing_buffer.h",
+     "graphics/gpu/xr_webgl_frame_transport_delegate.cc",
+diff --git a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+index 67e0f268ff..07bfacf5a9 100644
+--- a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
++++ b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "third_party/blink/public/platform/bitbrowser_world_frame.h"
+ 
++#include <string>
++
++#include "base/command_line.h"
+ #include "base/time/time.h"
+ 
+ namespace blink {
+@@ -15,8 +18,29 @@ int g_layers = 0;
+ BitBrowserWorldFrame g_last;
+ base::TimeTicks g_last_at;
+ 
++// What it was when this process began; the browser tells of each change.
++int& Most() {
++  static int most = [] {
++    const std::string said =
++        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
++            "bitbrowser-foveation");
++    return said == "low" ? 1 : said == "medium" ? 2 : said == "high" ? 3 : 0;
++  }();
++  return most;
++}
++
+ }  // namespace
+ 
++// static
++void BitBrowserWorldFrame::SetMostFoveation(int most) {
++  Most() = most >= 1 && most <= 3 ? most : 0;
++}
++
++// static
++int BitBrowserWorldFrame::MostFoveation() {
++  return Most();
++}
++
+ // static
+ void BitBrowserWorldFrame::AddLayer(const BitBrowserWorldFrame& layer) {
+   g_making = layer;
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
+new file mode 100644
+index 0000000000..95be3b63e2
+--- /dev/null
++++ b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
+@@ -0,0 +1,163 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h"
++
++#include <array>
++#include <cstdlib>
++#include <memory>
++
++#include "base/compiler_specific.h"
++#include "base/logging.h"
++#include "base/task/single_thread_task_runner.h"
++#include "gpu/GLES2/gl2extchromium.h"
++#include "gpu/command_buffer/client/gles2_interface.h"
++#include "gpu/command_buffer/common/bitbrowser_foveation.h"
++#include "third_party/blink/public/platform/web_graphics_context_3d_provider.h"
++#include "third_party/blink/renderer/platform/graphics/gpu/extensions_3d_util.h"
++#include "third_party/blink/renderer/platform/graphics/web_graphics_context_3d_provider_util.h"
++#include "third_party/blink/renderer/platform/weborigin/kurl.h"
++#include "third_party/blink/renderer/platform/wtf/functional.h"
++
++namespace blink {
++
++namespace {
++
++constexpr int kLevels = gpu::kBitBrowserFoveationHigh + 1;
++constexpr int kPixels = 64;
++
++std::array<bool, kLevels> g_asked = {};
++std::array<int, kLevels> g_left = {-1, -1, -1, -1};
++
++// One triangle over the whole picture; every second column of pixels is white.
++constexpr char kVertex[] =
++    "#version 300 es\n"
++    "void main() {\n"
++    "  vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));\n"
++    "  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
++    "}\n";
++constexpr char kFragment[] =
++    "#version 300 es\n"
++    "precision highp float;\n"
++    "out vec4 color;\n"
++    "void main() {\n"
++    "  color = vec4(vec3(mod(floor(gl_FragCoord.x), 2.0)), 1.0);\n"
++    "}\n";
++
++GLuint Shader(gpu::gles2::GLES2Interface* gl, GLenum type, const char* text) {
++  GLuint shader = gl->CreateShader(type);
++  gl->ShaderSource(shader, 1, &text, nullptr);
++  gl->CompileShader(shader);
++  return shader;
++}
++
++int StepsAt(gpu::gles2::GLES2Interface* gl, int x, int y) {
++  std::array<unsigned char, kPixels * 4> row = {};
++  gl->ReadPixels(x, y, kPixels, 1, GL_RGBA, GL_UNSIGNED_BYTE, row.data());
++  return BitBrowserStepsLeft(row.data(), kPixels);
++}
++
++int Draw(int level, int width, int height, int samples) {
++  Platform::WebGLContextInfo info;
++  std::unique_ptr<WebGraphicsContext3DProvider> provider =
++      CreateWebGLGraphicsContextProvider(
++          /*prefer_low_power_gpu=*/false,
++          /*fail_if_major_performance_caveat=*/false,
++          Platform::kWebGL2ContextType, &info, KURL());
++  if (!provider || !provider->BindToCurrentSequence()) {
++    return -1;
++  }
++  gpu::gles2::GLES2Interface* gl = provider->ContextGL();
++  if (samples > 1) {
++    std::unique_ptr<Extensions3DUtil> extensions = Extensions3DUtil::Create(gl);
++    if (!extensions->IsValid() ||
++        !extensions->EnsureExtensionEnabled(
++            "GL_EXT_multisampled_render_to_texture")) {
++      return -1;
++    }
++  }
++
++  GLuint program = gl->CreateProgram();
++  gl->AttachShader(program, Shader(gl, GL_VERTEX_SHADER, kVertex));
++  gl->AttachShader(program, Shader(gl, GL_FRAGMENT_SHADER, kFragment));
++  gl->LinkProgram(program);
++  GLint linked = 0;
++  gl->GetProgramiv(program, GL_LINK_STATUS, &linked);
++  if (!linked) {
++    return -1;
++  }
++
++  GLuint texture = 0;
++  gl->GenTextures(1, &texture);
++  gl->BindTexture(GL_TEXTURE_2D, texture);
++  gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++  gl->TexStorage2DEXT(GL_TEXTURE_2D, 1, GL_RGBA8_OES, width, height);
++  gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_FIXED_FOVEATION_BITBROWSER,
++                    level);
++  GLuint framebuffer = 0;
++  gl->GenFramebuffers(1, &framebuffer);
++  gl->BindFramebuffer(GL_FRAMEBUFFER, framebuffer);
++  if (samples > 1) {
++    gl->FramebufferTexture2DMultisampleEXT(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                                           GL_TEXTURE_2D, texture, 0, samples);
++  } else {
++    gl->FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
++                             GL_TEXTURE_2D, texture, 0);
++  }
++  if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
++    return -1;
++  }
++  gl->Viewport(0, 0, width, height);
++  gl->ClearColor(0, 0, 0, 1);
++  gl->Clear(GL_COLOR_BUFFER_BIT);
++  gl->UseProgram(program);
++  gl->DrawArrays(GL_TRIANGLES, 0, 3);
++
++  // The left eye's own middle must be whole, or the picture says nothing.
++  const int middle = StepsAt(gl, width / 4 - kPixels / 2, height / 2);
++  const int edge = StepsAt(gl, 0, height / 2);
++  LOG(WARNING) << "BitBrowser fov: test picture " << width << "x" << height
++               << " samples=" << samples << " level=" << level
++               << " left in the middle " << middle << "%, at the edge " << edge
++               << "%";
++  if (gl->GetError() != GL_NO_ERROR || middle < 90) {
++    return -1;
++  }
++  return edge;
++  // The context goes with the provider, and all of the above with it.
++}
++
++}  // namespace
++
++int BitBrowserStepsLeft(const unsigned char* rgba, int pixels) {
++  int steps = 0;
++  for (int i = 1; i < pixels; ++i) {
++    // The caller's row holds 4 bytes a pixel.
++    const int before = UNSAFE_BUFFERS(rgba[(i - 1) * 4]);
++    const int here = UNSAFE_BUFFERS(rgba[i * 4]);
++    steps += std::abs(here - before) > 127;
++  }
++  return pixels < 2 ? 0 : (steps * 100 + (pixels - 1) / 2) / (pixels - 1);
++}
++
++void CheckBitBrowserFoveation(int level, int width, int height, int samples) {
++  if (level <= 0 || level >= kLevels || g_asked[level] ||
++      width < 4 * kPixels || height < 2) {
++    return;
++  }
++  g_asked[level] = true;
++  // After the picture being made, not within it.
++  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, BindOnce(
++                     [](int level, int width, int height, int samples) {
++                       g_left[level] = Draw(level, width, height, samples);
++                     },
++                     level, width, height, samples));
++}
++
++int BitBrowserFoveationCheck(int level) {
++  return level <= 0 || level >= kLevels ? -1 : g_left[level];
++}
++
++}  // namespace blink
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h
+new file mode 100644
+index 0000000000..9e8cb6b6bc
+--- /dev/null
++++ b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h
+@@ -0,0 +1,32 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0062): does the headset really draw fewer pixels when a
++// picture is foveated?
++//
++// GL_QCOM_texture_foveated lets a driver draw everything and still hold the
++// setting, and has no way to ask per picture. So a fine pattern is drawn once
++// per strength into a picture of our own, on a context of our own, by the same
++// way and in the same size as the world's, and read back at the edge. The
++// world's picture and its GL state aren't touched. Not covered: that the
++// world's picture is shared with the app. gpuMs has the last word.
++
++#ifndef THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_GPU_BITBROWSER_FOVEATION_CHECK_H_
++#define THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_GPU_BITBROWSER_FOVEATION_CHECK_H_
++
++namespace blink {
++
++// Asks once per `level` and process, in a task of its own. Main thread.
++void CheckBitBrowserFoveation(int level, int width, int height, int samples);
++
++// How much of the pattern was left at the edge, in percent: 100 when nothing
++// was saved. -1: not known (not run yet, or the picture didn't come out).
++int BitBrowserFoveationCheck(int level);
++
++// The share of neighbouring pixels in a row of RGBA that differ, in percent.
++int BitBrowserStepsLeft(const unsigned char* rgba, int pixels);
++
++}  // namespace blink
++
++#endif  // THIRD_PARTY_BLINK_RENDERER_PLATFORM_GRAPHICS_GPU_BITBROWSER_FOVEATION_CHECK_H_
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index b300bc5abe..d2a817903a 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -5,7 +5,6 @@
+ #include "third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h"
+ 
+ #include <algorithm>
+-#include <string>
+ 
+ #include "base/command_line.h"
+ #include "base/functional/callback_helpers.h"
+@@ -19,7 +18,9 @@
+ #include "gpu/command_buffer/client/shared_image_interface.h"
+ #include "gpu/command_buffer/common/shared_image_usage.h"
+ #include "gpu/config/gpu_driver_bug_workaround_type.h"
++#include "third_party/blink/public/platform/bitbrowser_world_frame.h"
+ #include "third_party/blink/renderer/platform/graphics/accelerated_static_bitmap_image.h"
++#include "third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/drawing_buffer.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/extensions_3d_util.h"
+ #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
+@@ -46,22 +47,6 @@ int SamplesFromVisitor() {
+   return samples;
+ }
+ 
+-// BitBrowser (chromium 0057): the most foveation a world may have, from the
+-// visitor's setting. Off unless they turned it on: three.js asks for the most
+-// in every world, so what a page wants can't be the default.
+-int MostFoveation() {
+-  static const int most = [] {
+-    const std::string said =
+-        base::CommandLine::ForCurrentProcess()->GetSwitchValueASCII(
+-            "bitbrowser-foveation");
+-    return said == "low"      ? gpu::kBitBrowserFoveationLow
+-           : said == "medium" ? gpu::kBitBrowserFoveationMedium
+-           : said == "high"   ? gpu::kBitBrowserFoveationHigh
+-                              : gpu::kBitBrowserFoveationOff;
+-  }();
+-  return most;
+-}
+-
+ class ScopedPixelLocalStorageInterrupt {
+  public:
+   explicit ScopedPixelLocalStorageInterrupt(
+@@ -354,11 +339,29 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+   // BitBrowser: nobody promises that a driver takes foveation together with
+   // smoothing in tile memory and a shared picture. If it refuses, this one
+   // frame is lost and the world goes on without: each frame's texture is new.
+-  if (foveation() != gpu::kBitBrowserFoveationOff && !foveation_checked_) {
+-    foveation_checked_ = true;
++  // Asked once for each strength the visitor switches to (chromium 0062): these
++  // two questions wait for the GPU process.
++  if (const int level = foveation();
++      level != gpu::kBitBrowserFoveationOff && level != foveation_checked_) {
++    foveation_checked_ = level;
++    foveation_held_ = 0;
+     if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+       foveation_refused_ = true;
+       LOG(WARNING) << "BitBrowser fov: the driver refuses the picture, off";
++    } else {
++      // The setting reached the driver as the picture was attached, so now it
++      // can say what it holds.
++      GLint held = 0;
++      gl->BindTexture(GL_TEXTURE_2D,
++                      shared_buffer_scoped_access_->texture_id());
++      gl->GetTexParameteriv(GL_TEXTURE_2D,
++                            GL_TEXTURE_FIXED_FOVEATION_BITBROWSER, &held);
++      if (DrawingBuffer::Client* client = drawing_buffer_->client()) {
++        client->DrawingBufferClientRestoreTexture2DBinding();
++      }
++      foveation_held_ = held == 1 ? level : 0;
++      CheckBitBrowserFoveation(level, size_.width(), size_.height(),
++                               sample_count());
+     }
+   }
+ 
+@@ -399,7 +402,22 @@ int XRWebGLDrawingBuffer::foveation() const {
+   if (foveation_refused_ || WantExplicitResolve()) {
+     return gpu::kBitBrowserFoveationOff;
+   }
+-  return std::min(fixed_foveation_level_, MostFoveation());
++  return std::min(fixed_foveation_level_,
++                  BitBrowserWorldFrame::MostFoveation());
++}
++
++int XRWebGLDrawingBuffer::foveation_held() const {
++  if (foveation_refused_) {
++    return 0;
++  }
++  return foveation() != gpu::kBitBrowserFoveationOff &&
++                 foveation() == foveation_checked_
++             ? foveation_held_
++             : -1;
++}
++
++int XRWebGLDrawingBuffer::foveation_test() const {
++  return BitBrowserFoveationCheck(foveation());
+ }
+ 
+ void XRWebGLDrawingBuffer::SendFixedFoveation(gpu::gles2::GLES2Interface* gl,
+@@ -409,17 +427,21 @@ void XRWebGLDrawingBuffer::SendFixedFoveation(gpu::gles2::GLES2Interface* gl,
+   // save nothing. (Not this build's Android path: without Graphite, GLES has
+   // GL_EXT_multisampled_render_to_texture, so an antialiased layer draws
+   // straight into the texture.)
++  // While it is off nothing is sent. Once it was on in this world, "off" is
++  // sent too, in case a picture comes back that still has it.
++  const int level = foveation();
+   if (foveation_refused_ || WantExplicitResolve() ||
+-      MostFoveation() == gpu::kBitBrowserFoveationOff) {
++      (level == gpu::kBitBrowserFoveationOff && !foveation_sent_)) {
+     return;
+   }
++  foveation_sent_ = true;
+   // A private pname, consumed by the GPU process's decoder
+   // (gpu/command_buffer/service/bitbrowser_foveation.h): it applies Qualcomm's
+   // texture foveation when its GL offers it, and nothing otherwise. It sets
+   // no GL error either way. Sent every frame: each frame's texture is new.
+   gl->BindTexture(GL_TEXTURE_2D, texture);
+   gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_FIXED_FOVEATION_BITBROWSER,
+-                    foveation());
++                    level);
+   if (DrawingBuffer::Client* client = drawing_buffer_->client()) {
+     client->DrawingBufferClientRestoreTexture2DBinding();
+   }
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+index d5c33eb04c..3545d701a3 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+@@ -66,6 +66,10 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+   // visitor allows. Whether the driver follows can only be measured.
+   int foveation() const;
+   bool foveation_refused() const { return foveation_refused_; }
++  // chromium 0062: what the driver holds for the level asked now (that level,
++  // or 0), and what a test picture kept at the edge, in percent. -1: not known.
++  int foveation_held() const;
++  int foveation_test() const;
+ 
+   GLuint GetCurrentColorBufferTextureId();
+ 
+@@ -196,7 +200,10 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+   // BitBrowser (chromium 0057): XRWebGLLayer's fixedFoveation, mapped. High
+   // until the page says otherwise.
+   int fixed_foveation_level_ = gpu::kBitBrowserFoveationHigh;
+-  bool foveation_checked_ = false;
++  // The level the driver was last asked about, and its answer.
++  int foveation_checked_ = gpu::kBitBrowserFoveationOff;
++  int foveation_held_ = 0;
++  bool foveation_sent_ = false;
+   bool foveation_refused_ = false;
+ 
+   base::flat_set<scoped_refptr<ColorBuffer>> exported_color_buffers_;
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 0beab2449e..77ea85ecb5 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -120,6 +120,8 @@ shared_library("libcontent_native") {
+     "bitbrowser/nswp_carried.h",
+     "bitbrowser/nswp_destination.cc",
+     "bitbrowser/nswp_destination.h",
++    "bitbrowser/nswp_foveation.cc",
++    "bitbrowser/nswp_foveation.h",
+     "bitbrowser/nswp_gpu_time.h",
+     "bitbrowser/nswp_headset.h",
+     "bitbrowser/nswp_host.cc",
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 3d620b1bba..e2470f79eb 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -66,6 +66,13 @@ interface NswpHost {
+   Load(string what) => (string? answer_json);
+ };
+ 
++// chromium 0062: from the browser to every page's process: the most foveation a
++// world in VR may have (0 off, 1 low, 2 medium, 3 high), from the visitor's
++// switch. It counts from the next picture. A page can neither reach nor read it.
++interface WorldDrawing {
++  SetMostFoveation(int32 most);
++};
++
+ // The kit meter's summary of a visit (NSWP @nswp/core, "nswp-meter-visit/1"),
+ // handed by `window.nswp.meter` as the page is hidden or left. Its own pipe,
+ // bound when the document begins and held by the browser apart from the
+diff --git a/wolvic/bitbrowser/nswp_foveation.cc b/wolvic/bitbrowser/nswp_foveation.cc
+new file mode 100644
+index 0000000000..4a5b754b0a
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_foveation.cc
+@@ -0,0 +1,55 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "wolvic/bitbrowser/nswp_foveation.h"
++
++#include "base/command_line.h"
++#include "content/public/browser/browser_thread.h"
++#include "content/public/browser/render_process_host.h"
++#include "content/public/common/content_switches.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "wolvic/bitbrowser/nswp.mojom.h"
++
++namespace bitbrowser {
++
++namespace {
++
++// Read in third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc.
++constexpr char kFoveationSwitch[] = "bitbrowser-foveation";
++
++int g_most = 0;
++
++}  // namespace
++
++void SetMostFoveation(int most) {
++  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
++  most = most >= 1 && most <= 3 ? most : 0;
++  if (most == g_most) {
++    return;
++  }
++  g_most = most;
++  for (auto it = content::RenderProcessHost::AllHostsIterator(); !it.IsAtEnd();
++       it.Advance()) {
++    content::RenderProcessHost* host = it.GetCurrentValue();
++    if (!host->IsInitializedAndNotDead()) {
++      continue;
++    }
++    // What was sent still arrives after this end is closed.
++    mojo::Remote<mojom::WorldDrawing> drawing;
++    host->BindReceiver(drawing.BindNewPipeAndPassReceiver());
++    drawing->SetMostFoveation(most);
++  }
++}
++
++void AppendFoveationSwitch(base::CommandLine* command_line) {
++  if (g_most > 0 && command_line->GetSwitchValueASCII(switches::kProcessType) ==
++                        switches::kRendererProcess) {
++    command_line->AppendSwitchASCII(kFoveationSwitch,
++                                    g_most == 1   ? "low"
++                                    : g_most == 2 ? "medium"
++                                                  : "high");
++  }
++}
++
++}  // namespace bitbrowser
+diff --git a/wolvic/bitbrowser/nswp_foveation.h b/wolvic/bitbrowser/nswp_foveation.h
+new file mode 100644
+index 0000000000..bd041c67e8
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_foveation.h
+@@ -0,0 +1,26 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0062): the visitor's switch for softer edges in worlds
++// (fixed foveation, chromium 0057), from the app to every page's process.
++
++#ifndef WOLVIC_BITBROWSER_NSWP_FOVEATION_H_
++#define WOLVIC_BITBROWSER_NSWP_FOVEATION_H_
++
++namespace base {
++class CommandLine;
++}  // namespace base
++
++namespace bitbrowser {
++
++// 0 off, 1 low, 2 medium, 3 high; anything else is off. Running worlds follow
++// from their next picture. UI thread.
++void SetMostFoveation(int most);
++
++// For a page's process that starts later.
++void AppendFoveationSwitch(base::CommandLine* command_line);
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_FOVEATION_H_
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index d9c65296f0..5e5802f1e8 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -16,6 +16,7 @@
+ #include "content/public/common/page_zoom.h"
+ #include "third_party/blink/public/common/page/page_zoom.h"
+ #include "url/gurl.h"
++#include "wolvic/bitbrowser/nswp_foveation.h"
+ #include "wolvic/bitbrowser/nswp_host.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
+@@ -146,6 +147,11 @@ void JNI_Tab_SetMeterOn(JNIEnv* env, jboolean on) {
+   bitbrowser::NswpMeterImpl::SetOn(on);
+ }
+ 
++// BitBrowser (chromium 0062): the visitor's switch for softer edges in worlds.
++void JNI_Tab_SetMostFoveation(JNIEnv* env, jint most) {
++  bitbrowser::SetMostFoveation(most);
++}
++
+ // BitBrowser (chromium 0031): a trial build's stand-in BitLogin may scan.
+ void JNI_Tab_SetScanTestOrigin(JNIEnv* env,
+                                const jni_zero::JavaRef<jstring>& origin) {
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 6afbcb9172..0759045465 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -254,6 +254,14 @@ public class Tab {
+         TabJni.get().setMeterOn(on);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0062): the most a world in VR may soften the edges of view to draw
++     * faster: 0 off, 1 low, 2 medium, 3 high. Running worlds follow from their next picture.
++     */
++    public static void setMostFoveation(int most) {
++        TabJni.get().setMostFoveation(most);
++    }
++
+     /**
+      * BitBrowser (chromium 0031): a trial build's stand-in BitLogin (an https origin on the test
+      * runner, never live), whose /headset/ and /connect/ pages may scan too. Set only by a debug
+@@ -355,6 +363,7 @@ public class Tab {
+         void setSignInSites(String[] origins);
+         void setDoorAddress(String door);
+         void setMeterOn(boolean on);
++        void setMostFoveation(int most);
+         void setScanTestOrigin(String origin);
+         void nswpDoorDeclined(WebContents webContents);
+         void nswpScanResult(WebContents webContents, String text);
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index b2a4f5c080..b60255e339 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -361,6 +361,18 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+                            ? word("refused")
+                            : v8::Integer::New(isolate, drawn.foveation)
+                                  .As<v8::Value>());
++              // chromium 0062: what the driver holds, and what was left at the
++              // edge of a test picture (percent; 100 is nothing saved).
++              SetField(isolate, context, object, "foveationDriver",
++                       drawn.foveation_held < 0
++                           ? null
++                           : v8::Integer::New(isolate, drawn.foveation_held)
++                                 .As<v8::Value>());
++              SetField(isolate, context, object, "foveationTest",
++                       drawn.foveation_test < 0
++                           ? null
++                           : v8::Integer::New(isolate, drawn.foveation_test)
++                                 .As<v8::Value>());
+               SetField(isolate, context, object, "backend",
+                        backend.empty() ? null : word(backend.c_str()));
+               value = object;
+diff --git a/wolvic/renderer/browser_exposed_renderer_interfaces.cc b/wolvic/renderer/browser_exposed_renderer_interfaces.cc
+index 70c7f3ff70..909110c3a0 100644
+--- a/wolvic/renderer/browser_exposed_renderer_interfaces.cc
++++ b/wolvic/renderer/browser_exposed_renderer_interfaces.cc
+@@ -8,14 +8,36 @@
+ #include "base/task/single_thread_task_runner.h"
+ #include "components/visitedlink/renderer/visitedlink_reader.h"
+ #include "mojo/public/cpp/bindings/binder_map.h"
++#include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#include "third_party/blink/public/platform/bitbrowser_world_frame.h"
++#include "wolvic/bitbrowser/nswp.mojom.h"
+ 
+ namespace wolvic {
+ 
++namespace {
++
++// BitBrowser (chromium 0062): the visitor's switch for softer edges in worlds.
++class WorldDrawingImpl : public bitbrowser::mojom::WorldDrawing {
++ public:
++  void SetMostFoveation(int32_t most) override {
++    blink::BitBrowserWorldFrame::SetMostFoveation(most);
++  }
++};
++
++}  // namespace
++
+ void ExposeRendererInterfacesToBrowser(WolvicContentRendererClient* client,
+                                        mojo::BinderMap* binders) {
+   binders->Add<visitedlink::mojom::VisitedLinkNotificationSink>(
+       client->visited_link_reader()->GetBindCallback(),
+       base::SingleThreadTaskRunner::GetCurrentDefault());
++  binders->Add<bitbrowser::mojom::WorldDrawing>(
++      base::BindRepeating(
++          [](mojo::PendingReceiver<bitbrowser::mojom::WorldDrawing> receiver) {
++            mojo::MakeSelfOwnedReceiver(std::make_unique<WorldDrawingImpl>(),
++                                        std::move(receiver));
++          }),
++      base::SingleThreadTaskRunner::GetCurrentDefault());
+ }
+ 
+ }  // namespace wolvic
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index 0874e47cb7..db1bf98082 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -25,6 +25,7 @@
+ #include "wolvic/browser/dialogs/http_auth_manager.h"
+ #include "wolvic/browser/service_tab_launcher.h"
+ #include "wolvic/browser/session_settings.h"
++#include "wolvic/bitbrowser/nswp_foveation.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/wolvic_browser_interface_binders.h"
+@@ -44,8 +45,6 @@ constexpr char kNoCodeCacheSwitch[] = "bitbrowser-no-code-cache";
+ 
+ // Samples for worlds in VR: 0, 2 or 4 (read in xr_webgl_drawing_buffer.cc).
+ constexpr char kXrSamplesSwitch[] = "bitbrowser-xr-samples";
+-// chromium 0057: the most foveation a world may have, "low", "medium" or "high".
+-constexpr char kFoveationSwitch[] = "bitbrowser-foveation";
+ 
+ // The most each of the two caches (JavaScript, WebAssembly) may hold on disk.
+ constexpr int kCodeCacheBytes = 64 * 1024 * 1024;
+@@ -109,12 +108,8 @@ void WolvicContentBrowserClient::AppendExtraCommandLineSwitches(
+     command_line->AppendSwitchASCII(kXrSamplesSwitch,
+                                     own.GetSwitchValueASCII(kXrSamplesSwitch));
+   }
+-  if (own.HasSwitch(kFoveationSwitch) &&
+-      command_line->GetSwitchValueASCII(switches::kProcessType) ==
+-          switches::kRendererProcess) {
+-    command_line->AppendSwitchASCII(kFoveationSwitch,
+-                                    own.GetSwitchValueASCII(kFoveationSwitch));
+-  }
++  // chromium 0062: the most foveation a world may have, as it stands now.
++  bitbrowser::AppendFoveationSwitch(command_line);
+   // chromium 0033: whether BitLogin's frames have their saved data in every
+   // world, for BitLogin's own pages to read (nswp.storageAccess).
+   if (command_line->GetSwitchValueASCII(switches::kProcessType) ==
+-- 
+2.43.0
+

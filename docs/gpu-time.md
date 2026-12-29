@@ -37,6 +37,10 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `route` | `"base"` or `"projection"`: the layer the world draws on |
 | `width`, `height` | one eye's drawn size |
 | `samples` | 1, 2 or 4; `null` on a projection layer, where the page chooses |
+| `resolve` | how smoothing becomes one picture: `"inPlace"` in the chip's own memory, or `"copy"` |
+| `foveation` | softer edges asked of the driver: 0 off, 1 low, 2 medium, 3 high, or `"refused"` |
+| `foveationDriver` | what the driver holds for the world's picture: that level, or 0; `null` while off |
+| `foveationTest` | how much of a fine pattern was left at the edge of a test picture, in percent; 100 is nothing saved; `null` while off or not known |
 | `backend` | `"opengles"`, `"vulkan"` or `"other"` |
 | `readings` | each second in order: `{gpuMs, gpuPct, gpuMHz, stale}` |
 

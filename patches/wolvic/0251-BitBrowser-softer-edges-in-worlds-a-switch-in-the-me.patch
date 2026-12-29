@@ -1,0 +1,143 @@
+From fe19f24e903d4119eb1f1c667be29ab05205657f Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 00:38:41 -0500
+Subject: [PATCH] BitBrowser: softer edges in worlds, a switch in the menu, off
+ at first
+
+In the menu over a world and in Settings, Display & comfort. It asks the
+engine for medium foveation at most (chromium 0057, 0062), from the next
+picture, and the menu stays open so that both can be compared.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SessionImpl.java  |  6 ++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 12 +++++++
+ .../igalia/wolvic/utils/BitBrowserPerf.java   | 17 ++++++++++
+ .../igalia/wolvic/utils/SofterEdgesTest.java  | 32 +++++++++++++++++++
+ 4 files changed, 67 insertions(+)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/SofterEdgesTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+index cd6e69d..2b15c89 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SessionImpl.java
+@@ -110,7 +110,13 @@ public class SessionImpl implements WSession, DownloadManagerBridge.Delegate {
+         org.chromium.wolvic.WolvicWebContentsDelegate.setScanGoneListener(
+                 () -> com.igalia.wolvic.utils.BitBrowserQrScan.cancel("the page went away"));
+         final String key = app.getString(com.igalia.wolvic.R.string.settings_key_bitbrowser_door);
++        // BitBrowser (wolvic 0251): softer edges in worlds, now and at each press of the switch.
++        org.chromium.wolvic.Tab.setMostFoveation(com.igalia.wolvic.utils.BitBrowserPerf.mostFoveation(app));
+         sDoorListener = (prefs, changed) -> {
++            // Null: everything was cleared.
++            if (changed == null || com.igalia.wolvic.utils.BitBrowserPerf.PREF_SOFTER_EDGES.equals(changed)) {
++                org.chromium.wolvic.Tab.setMostFoveation(com.igalia.wolvic.utils.BitBrowserPerf.mostFoveation(app));
++            }
+             if (key.equals(changed)) {
+                 org.chromium.wolvic.Tab.setDoorAddress(
+                         com.igalia.wolvic.browser.SettingsStore.getInstance(app).getBitBrowserDoor());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 3dc5205..fb930c6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1585,6 +1585,7 @@ final class BitMenuView extends LinearLayout {
+             gap(body,18);
+             if(state.allows(Page.AGENTS) && BitBrowserAgents.isReady())
+                 item(bb_bot,"BitAgents","Conversations, computers and voice",()->select(Page.AGENTS,0));
++            softerEdges(Page.BROWSER,0);
+             if(host.micOff!=null) item(bb_mic,"Turn off microphone","Microphone access is allowed for this world",()->host.runAction(host.micOff));
+             if(host.save!=null) item(bb_bookmark,host.saved?"Remove from Places":"Save to Places","This world",()->host.runAction(host.save));
+             item(bb_tabs,"Tabs","Another tab leaves VR",()->host.runAction(host.tabs));
+@@ -1685,6 +1686,16 @@ final class BitMenuView extends LinearLayout {
+     int selectedSection() { return state.section(); }
+     Page selectedPage() { return state.page(); }
+ 
++    /** The menu stays open, so a world can be seen with it on and off. */
++    private void softerEdges(Page page,int section) {
++        boolean on=com.igalia.wolvic.utils.BitBrowserPerf.softensEdges(activity);
++        item(bb_eye,"Softer edges in worlds",on?"On · less sharp at the edge of your view, to run smoother"
++                :"Off · turn on if a world runs slowly",()->{
++            com.igalia.wolvic.utils.BitBrowserPerf.setSoftensEdges(activity,!on);
++            select(page,section);
++        });
++    }
++
+     private void setting(int icon, String text, String detail, SettingViewType target) {
+         item(icon,text,detail,()->host.settings(target));
+     }
+@@ -1758,6 +1769,7 @@ final class BitMenuView extends LinearLayout {
+                 }
+                 setting(bb_screen,"Browser display","Window and text size",SettingViewType.DISPLAY);
+                 setting(bb_image,"Environment","Choose a background",SettingViewType.ENVIRONMENT);
++                softerEdges(Page.SETTINGS,2);
+                 item(bb_phone,"View phone","Open a window into your room",()->select(Page.PHONE,0));
+                 break;
+             case 3:
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+index 2cff18b..77e1e38 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -77,6 +77,23 @@ public final class BitBrowserPerf {
+         return sLastFps;
+     }
+ 
++    // wolvic 0251: worlds may draw the edges of view with fewer pixels (chromium 0057, 0062). The
++    // engine follows from the next picture of a running world.
++    public static final String PREF_SOFTER_EDGES = "bitbrowser_softer_edges";
++
++    public static boolean softensEdges(@NonNull Context context) {
++        return android.preference.PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_SOFTER_EDGES, false);
++    }
++
++    public static void setSoftensEdges(@NonNull Context context, boolean on) {
++        android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit().putBoolean(PREF_SOFTER_EDGES, on).apply();
++    }
++
++    /** The engine's number for it: 0 off, 2 medium. */
++    public static int mostFoveation(@NonNull Context context) {
++        return softensEdges(context) ? 2 : 0;
++    }
++
+     private static final String PREF_OVERLAP_FRAMES = "bitbrowser_overlap_frames";
+ 
+     /** Whether a world may start its next frame before the last one is shown. Off unless switched on; read as VR starts. */
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SofterEdgesTest.java b/app/src/test/java/com/igalia/wolvic/utils/SofterEdgesTest.java
+new file mode 100644
+index 0000000..536e64d
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/SofterEdgesTest.java
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++
++import android.content.Context;
++
++import androidx.test.core.app.ApplicationProvider;
++
++import com.igalia.wolvic.VRBrowserApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++/** wolvic 0251: off until the visitor asks, and medium at most. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = VRBrowserApplication.class)
++public class SofterEdgesTest {
++    @Test
++    public void offAtFirstAndMediumWhenOn() {
++        Context context = ApplicationProvider.getApplicationContext();
++        assertFalse(BitBrowserPerf.softensEdges(context));
++        assertEquals(0, BitBrowserPerf.mostFoveation(context));
++        BitBrowserPerf.setSoftensEdges(context, true);
++        assertEquals(2, BitBrowserPerf.mostFoveation(context));
++        BitBrowserPerf.setSoftensEdges(context, false);
++        assertEquals(0, BitBrowserPerf.mostFoveation(context));
++    }
++}
+-- 
+2.43.0
+
