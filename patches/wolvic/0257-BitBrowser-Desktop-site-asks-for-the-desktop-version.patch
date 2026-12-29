@@ -1,0 +1,223 @@
+From bb53869af63c2b3421d8b3cccc43522ed34eb57e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:33:09 -0500
+Subject: [PATCH] BitBrowser: "Desktop site" asks for the desktop version at
+ once
+
+A request takes the text that stands when its load begins, and Session writes the new one only as it begins.
+So the first load after the press still went out as a headset's, and a site could answer with its headset
+page until a reload. The engine's own text now follows the mode as soon as it changes, in both directions;
+a site's own text stays. Mode and text go to the engine together, so a loading page isn't loaded again twice.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SettingsImpl.java | 36 +++++---
+ .../com/igalia/wolvic/utils/HeadsetName.java  |  2 +-
+ .../browser/api/impl/SettingsImplTest.java    | 90 +++++++++++++++++++
+ .../igalia/wolvic/utils/HeadsetNameTest.java  | 12 +--
+ 4 files changed, 115 insertions(+), 25 deletions(-)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/api/impl/SettingsImplTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
+index b1bcd3d..d5e7c88 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
+@@ -12,7 +12,7 @@ public class SettingsImpl implements WSessionSettings {
+     private SessionSettings mSessionSettings = new SessionSettings();
+     // BitBrowser: as Session asked; what the engine gets may have the headset's name behind it.
+     private @Nullable String mUserAgentOverride;
+-    private boolean mBound;
++    private @Nullable WebContents mWebContents;
+ 
+     // TODO: move these fields to the Chromium backend once they are supported.
+     boolean mPrivateMode;
+@@ -30,15 +30,25 @@ public class SettingsImpl implements WSessionSettings {
+     /** Binds the settings to the WebContents of the session, or unbinds them. */
+     public void setWebContents(@Nullable WebContents webContents) {
+         // Before the first load: its request takes the text that stands here then.
+-        mBound = webContents != null;
+-        if (mBound) nameHeadset(mSessionSettings.getUserAgentMode());
+-        mSessionSettings.setWebContents(webContents);
+-    }
+-
+-    private void nameHeadset(SessionSettings.UserAgentMode mode) {
+-        mSessionSettings.setUserAgentOverride(HeadsetName.agent(mUserAgentOverride,
+-                mSessionSettings.getDefaultUserAgent(mode), mode == SessionSettings.UserAgentMode.DESKTOP,
+-                android.os.Build.MODEL));
++        mWebContents = webContents;
++        send(mSessionSettings.getUserAgentMode());
++    }
++
++    /** Mode and text in one go: a page that is loading loads again at once with what stands then. */
++    private void send(SessionSettings.UserAgentMode mode) {
++        mSessionSettings.setWebContents(null);
++        mSessionSettings.setUserAgentMode(mode);
++        if (mWebContents == null) return;
++        String own = mSessionSettings.getDefaultUserAgent(mode);
++        String asked = mUserAgentOverride;
++        // Session asks for the engine's own text at each load. Left from the mode before, it isn't what the
++        // visitor just chose, and the next load would still go out with it.
++        for (SessionSettings.UserAgentMode other : SessionSettings.UserAgentMode.values()) {
++            if (mSessionSettings.getDefaultUserAgent(other).equals(asked)) asked = own;
++        }
++        mSessionSettings.setUserAgentOverride(HeadsetName.agent(asked, own,
++                mode == SessionSettings.UserAgentMode.DESKTOP, android.os.Build.MODEL));
++        mSessionSettings.setWebContents(mWebContents);
+     }
+ 
+     @Override
+@@ -92,9 +102,7 @@ public class SettingsImpl implements WSessionSettings {
+ 
+     @Override
+     public void setUserAgentMode(int mode) {
+-        // The text first: a page that is loading loads again at once, and a desktop site mustn't hear the name.
+-        if (mBound) nameHeadset(toUserAgentMode(mode));
+-        mSessionSettings.setUserAgentMode(toUserAgentMode(mode));
++        send(toUserAgentMode(mode));
+     }
+ 
+     @Override
+@@ -138,7 +146,7 @@ public class SettingsImpl implements WSessionSettings {
+     @Override
+     public void setUserAgentOverride(@Nullable String value) {
+         mUserAgentOverride = value;
+-        if (mBound) nameHeadset(mSessionSettings.getUserAgentMode());
++        send(mSessionSettings.getUserAgentMode());
+     }
+ 
+     @Nullable
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/HeadsetName.java b/app/src/common/shared/com/igalia/wolvic/utils/HeadsetName.java
+index 5c7749d..f7c6a28 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/HeadsetName.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/HeadsetName.java
+@@ -19,7 +19,7 @@ public final class HeadsetName {
+     /**
+      * What to send in place of aAsked: null is the engine's own for the page's mode, which is aOwn. The name
+      * goes only at the end of that one. A desktop site is asked for as before, and so is a site with a text
+-     * of its own; a text left from another mode isn't touched either.
++     * of its own.
+      */
+     public static @Nullable String agent(@Nullable String aAsked, @NonNull String aOwn, boolean aDesktop,
+                                          @Nullable String aModel) {
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/api/impl/SettingsImplTest.java b/app/src/test/java/com/igalia/wolvic/browser/api/impl/SettingsImplTest.java
+new file mode 100644
+index 0000000..f155164
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/api/impl/SettingsImplTest.java
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.browser.api.impl;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++
++import com.igalia.wolvic.TestApplication;
++import com.igalia.wolvic.browser.api.WSessionSettings;
++
++import org.chromium.content_public.browser.WebContents;
++import org.chromium.wolvic.SessionSettings;
++import org.chromium.wolvic.SessionSettingsJni;
++import org.junit.After;
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++import org.robolectric.util.ReflectionHelpers;
++
++import java.lang.reflect.Proxy;
++
++/** The text a request takes with it is the one that stands when its load begins. */
++@RunWith(RobolectricTestRunner.class)
++@Config(manifest = Config.NONE, application = TestApplication.class)
++public class SettingsImplTest {
++    private static final String[] OWN = {"Mobile BitBrowser/1", "X11; Linux BitBrowser/1", "Mobile VR BitBrowser/1"};
++    private static final int VR = WSessionSettings.USER_AGENT_MODE_VR, DESKTOP = WSessionSettings.USER_AGENT_MODE_DESKTOP;
++
++    private int mMode = -1, mSent;
++    private String mText;
++    private final SettingsImpl mSettings = new SettingsImpl(false);
++
++    @Before public void anEngineAndAHeadset() {
++        SessionSettingsJni.setInstanceForTesting(new SessionSettings.Natives() {
++            @Override public void apply(WebContents page, int mode, String text) {
++                mMode = mode;
++                mText = text == null ? OWN[mode] : text;
++                mSent++;
++            }
++            @Override public String getDefaultUserAgent(int mode) { return OWN[mode]; }
++        });
++        ReflectionHelpers.setStaticField(android.os.Build.class, "MODEL", "Quest 3S");
++        mSettings.setUserAgentMode(VR);
++        mSettings.setUserAgentOverride(null);
++        mSettings.setWebContents((WebContents) Proxy.newProxyInstance(getClass().getClassLoader(),
++                new Class<?>[] {WebContents.class}, (proxy, method, args) -> null));
++    }
++
++    @After public void theRealOnes() {
++        SessionSettingsJni.setInstanceForTesting(null);
++    }
++
++    /** What Session does as a load begins: too late for that load's own request. */
++    private void loadBegins(int mode) {
++        mSettings.setUserAgentOverride(mSettings.getDefaultUserAgent(mode));
++    }
++
++    @Test public void theFirstLoadNamesTheHeadset() {
++        assertEquals("Mobile VR BitBrowser/1 (Quest 3S)", mText);
++        loadBegins(VR);
++        assertEquals("Mobile VR BitBrowser/1 (Quest 3S)", mText);
++        assertEquals(OWN[2], mSettings.getUserAgentOverride());
++    }
++
++    @Test public void desktopSiteFromItsFirstRequest() {
++        loadBegins(VR);
++        int before = mSent;
++        mSettings.setUserAgentMode(DESKTOP);
++        assertEquals("the desktop's text, and nothing of the headset", OWN[1], mText);
++        assertEquals(1, mMode);
++        assertEquals("told once: a loading page would load again each time", before + 1, mSent);
++        loadBegins(DESKTOP);
++        assertEquals("a reload", OWN[1], mText);
++        assertFalse(mText.contains("Quest") || mText.contains("Mobile"));
++    }
++
++    @Test public void andBack() {
++        mSettings.setUserAgentMode(DESKTOP);
++        loadBegins(DESKTOP);
++        mSettings.setUserAgentMode(VR);
++        assertEquals("Mobile VR BitBrowser/1 (Quest 3S)", mText);
++        assertEquals(2, mMode);
++    }
++
++    @Test public void aSiteWithATextOfItsOwn() {
++        mSettings.setUserAgentOverride("its own");
++        assertEquals("its own", mText);
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/HeadsetNameTest.java b/app/src/test/java/com/igalia/wolvic/utils/HeadsetNameTest.java
+index 705fcf3..06603c3 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/HeadsetNameTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/HeadsetNameTest.java
+@@ -26,16 +26,8 @@ public class HeadsetNameTest {
+     }
+ 
+     @Test public void aDesktopSiteNeverHearsIt() {
+-        String[] asked = {
+-                VR,       // "Desktop site" was just pressed: the text of the mode before is still there
+-                DESKTOP,  // its load, and every reload
+-                null};    // a window that opens as a desktop site
+-        for (String text : asked) {
+-            assertEquals(text, HeadsetName.agent(text, DESKTOP, true, "Quest 3S"));
+-        }
+-        // And back: until its first load the page has the desktop's text, without the name.
+-        assertEquals(DESKTOP, HeadsetName.agent(DESKTOP, VR, false, "Quest 3S"));
+-        assertEquals(VR + " (Quest 3S)", HeadsetName.agent(VR, VR, false, "Quest 3S"));
++        assertEquals(DESKTOP, HeadsetName.agent(DESKTOP, DESKTOP, true, "Quest 3S"));
++        assertNull(HeadsetName.agent(null, DESKTOP, true, "Quest 3S"));
+     }
+ 
+     @Test public void aSiteWithATextOfItsOwnKeepsIt() {
+-- 
+2.43.0
+

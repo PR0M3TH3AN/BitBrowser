@@ -390,6 +390,7 @@ next start when it was taken away before, and says that a stop's report has the 
 
 **The headset's name** (wolvic 0256): the user agent ends in "(Quest 3S)", "(Quest 3)", "(Quest Pro)" or
 "(Quest 2)"; any other model isn't named. The desktop version of a site is asked for without it, as before.
+"Desktop site" (0257) asks for the desktop version from its first request on, not only after a reload.
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
