@@ -1,0 +1,95 @@
+From 6241e98f82c58b0480a0eafd17c64bce1858887d Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:51:17 -0500
+Subject: [PATCH] BitBrowser: a call that fails counts only while the headset
+ asks for pictures
+
+With the headset off or asleep, its own menu open or its boundary drawn anew, BitBrowser isn't in front or no
+picture is wanted. Failures then are normal and never add up to closing the world. Every change of that begins
+the count anew, so a failure before the headset came off and one after are never one second.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/XrGuard.h                  | 21 +++++++++++++++++++--
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp |  5 ++++-
+ 2 files changed, 23 insertions(+), 3 deletions(-)
+
+diff --git a/app/src/main/cpp/XrGuard.h b/app/src/main/cpp/XrGuard.h
+index e2818d9..b2539ca 100644
+--- a/app/src/main/cpp/XrGuard.h
++++ b/app/src/main/cpp/XrGuard.h
+@@ -6,15 +6,30 @@ namespace crow {
+ 
+ // BitBrowser: what happens when a call to the headset fails. One failed round is a picture left out,
+ // and nobody notices. When none has come through for a second, the world is closed, once, and the
+-// visitor is told. The app itself goes on. No OpenXR here, so it is tried on any computer (tests/hold).
++// visitor is told. The app itself goes on. Only while the headset asks for pictures: with it taken off
++// or asleep, its own menu open or its boundary drawn anew, no failure counts. No OpenXR here,
++// so it is tried on any computer (tests/hold).
+ class XrGuard {
+ public:
+   static constexpr int64_t kLong = 1000000000;  // a second, in nanoseconds
+   static constexpr int kRounds = 5;             // and never for fewer than this many
+ 
++  // The headset says how BitBrowser stands: in front, or not. Whatever was counted before is over.
++  void state(const bool aInFront) {
++    mInFront = aInFront;
++    mWanted = true;  // until a round says otherwise
++    mBad = false;
++    mRounds = 0;
++  }
++
++  // Whether the headset wants a picture for this round.
++  void wants(const bool aPicture) {
++    mWanted = aPicture;
++  }
++
+   // A call failed in this round. True: say it in the log, at most once a second.
+   bool failed(const int64_t aNow) {
+-    mBad = true;
++    if (mInFront && mWanted) mBad = true;
+     return say(aNow);
+   }
+ 
+@@ -48,6 +63,8 @@ public:
+   }
+ 
+ private:
++  bool mInFront = false;
++  bool mWanted = true;
+   bool mBad = false;
+   bool mAsked = false;
+   bool mClose = false;
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 5891f46..212b231 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -201,7 +201,8 @@ struct DeviceDelegateOpenXR::State {
+       return true;
+     } catch (const XrFailure& failure) {
+       if (failure.result == XR_ERROR_SESSION_LOST || failure.result == XR_ERROR_INSTANCE_LOST) Lost();
+-      Failed(aWhere, aPicture, failure.what());
++      // Not running: the headset has stopped the session, and its event is on the way. Nothing is wrong.
++      Failed(aWhere, aPicture && failure.result != XR_ERROR_SESSION_NOT_RUNNING, failure.what());
+     } catch (const std::exception& failure) {
+       Failed(aWhere, aPicture, failure.what());
+     }
+@@ -923,6 +924,7 @@ struct DeviceDelegateOpenXR::State {
+         return;
+       }
+     }
++    guard.state(sessionState == XR_SESSION_STATE_FOCUSED);
+ 
+     switch (sessionState) {
+       case XR_SESSION_STATE_READY: {
+@@ -1537,6 +1539,7 @@ DeviceDelegateOpenXR::WaitAndBegin(XrFrameState& frameState) {
+     CHECK_XRCMD(xrWaitFrame(m.session, &frameWaitInfo, &frameState));
+     m.waitedState = frameState;
+     m.waited = true;
++    m.guard.wants(frameState.shouldRender);
+   }
+ 
+   // BitBrowser: the frame rate as the runtime sees it, for the debug log (BitBrowserPerf.h).
+-- 
+2.43.0
+
