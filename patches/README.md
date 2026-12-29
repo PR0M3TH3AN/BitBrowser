@@ -388,6 +388,9 @@ instead of one; a page that asks for the microphone, the camera or an Android pe
 gone hears no instead of nothing; the note on reports counts as seen after 8 seconds in one go, waits for the
 next start when it was taken away before, and says that a stop's report has the kind of fault and whether VR was on.
 
+**The headset's name** (wolvic 0256): the user agent ends in "(Quest 3S)", "(Quest 3)", "(Quest Pro)" or
+"(Quest 2)"; any other model isn't named. The desktop version of a site is asked for without it, as before.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

@@ -1,0 +1,176 @@
+From 55605055cd93440da99cf585b5d4c3ad5683917c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 11:29:59 -0500
+Subject: [PATCH] BitBrowser: names the headset at the end of the user agent,
+ as the Quest's own browser does
+
+"(Quest 3S)" and nothing after it; only the four models by name, any other says nothing. A speed test in a
+world can then tell where it ran, and a sign-in list which headset it is.
+
+A desktop site is asked for exactly as before, on its first load too: the request takes the text that stands
+when the load begins, so the name is only ever put behind the text of the other two modes. The engine keeps
+the client hints of a text that begins with its own.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/SettingsImpl.java | 20 ++++++++-
+ .../com/igalia/wolvic/utils/HeadsetName.java  | 29 ++++++++++++
+ .../igalia/wolvic/utils/HeadsetNameTest.java  | 44 +++++++++++++++++++
+ 3 files changed, 91 insertions(+), 2 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/HeadsetName.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/HeadsetNameTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
+index 505abcc..b1bcd3d 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/SettingsImpl.java
+@@ -3,12 +3,16 @@ package com.igalia.wolvic.browser.api.impl;
+ import androidx.annotation.Nullable;
+ 
+ import com.igalia.wolvic.browser.api.WSessionSettings;
++import com.igalia.wolvic.utils.HeadsetName;
+ 
+ import org.chromium.content_public.browser.WebContents;
+ import org.chromium.wolvic.SessionSettings;
+ 
+ public class SettingsImpl implements WSessionSettings {
+     private SessionSettings mSessionSettings = new SessionSettings();
++    // BitBrowser: as Session asked; what the engine gets may have the headset's name behind it.
++    private @Nullable String mUserAgentOverride;
++    private boolean mBound;
+ 
+     // TODO: move these fields to the Chromium backend once they are supported.
+     boolean mPrivateMode;
+@@ -25,9 +29,18 @@ public class SettingsImpl implements WSessionSettings {
+ 
+     /** Binds the settings to the WebContents of the session, or unbinds them. */
+     public void setWebContents(@Nullable WebContents webContents) {
++        // Before the first load: its request takes the text that stands here then.
++        mBound = webContents != null;
++        if (mBound) nameHeadset(mSessionSettings.getUserAgentMode());
+         mSessionSettings.setWebContents(webContents);
+     }
+ 
++    private void nameHeadset(SessionSettings.UserAgentMode mode) {
++        mSessionSettings.setUserAgentOverride(HeadsetName.agent(mUserAgentOverride,
++                mSessionSettings.getDefaultUserAgent(mode), mode == SessionSettings.UserAgentMode.DESKTOP,
++                android.os.Build.MODEL));
++    }
++
+     @Override
+     public void setUseTrackingProtection(boolean value) {
+         mUseTrackingProtection = value;
+@@ -79,6 +92,8 @@ public class SettingsImpl implements WSessionSettings {
+ 
+     @Override
+     public void setUserAgentMode(int mode) {
++        // The text first: a page that is loading loads again at once, and a desktop site mustn't hear the name.
++        if (mBound) nameHeadset(toUserAgentMode(mode));
+         mSessionSettings.setUserAgentMode(toUserAgentMode(mode));
+     }
+ 
+@@ -122,13 +137,14 @@ public class SettingsImpl implements WSessionSettings {
+ 
+     @Override
+     public void setUserAgentOverride(@Nullable String value) {
+-        mSessionSettings.setUserAgentOverride(value);
++        mUserAgentOverride = value;
++        if (mBound) nameHeadset(mSessionSettings.getUserAgentMode());
+     }
+ 
+     @Nullable
+     @Override
+     public String getUserAgentOverride() {
+-        return mSessionSettings.getUserAgentOverride();
++        return mUserAgentOverride;
+     }
+ 
+     public String getDefaultUserAgent(int mode) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/HeadsetName.java b/app/src/common/shared/com/igalia/wolvic/utils/HeadsetName.java
+new file mode 100644
+index 0000000..5c7749d
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/HeadsetName.java
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.util.Arrays;
++import java.util.List;
++
++/**
++ * BitBrowser: the headset's model at the end of the user agent, "(Quest 3S)", as the Quest's own browser
++ * names it. A speed test then knows where it ran. A model that isn't one of these four is never named.
++ */
++public final class HeadsetName {
++    private static final List<String> KNOWN = Arrays.asList("Quest 3S", "Quest 3", "Quest Pro", "Quest 2");
++
++    private HeadsetName() {}
++
++    /**
++     * What to send in place of aAsked: null is the engine's own for the page's mode, which is aOwn. The name
++     * goes only at the end of that one. A desktop site is asked for as before, and so is a site with a text
++     * of its own; a text left from another mode isn't touched either.
++     */
++    public static @Nullable String agent(@Nullable String aAsked, @NonNull String aOwn, boolean aDesktop,
++                                         @Nullable String aModel) {
++        return !aDesktop && KNOWN.contains(aModel) && (aAsked == null || aAsked.equals(aOwn))
++                ? aOwn + " (" + aModel + ")" : aAsked;
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/HeadsetNameTest.java b/app/src/test/java/com/igalia/wolvic/utils/HeadsetNameTest.java
+new file mode 100644
+index 0000000..705fcf3
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/HeadsetNameTest.java
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
++
++import org.junit.Test;
++
++public class HeadsetNameTest {
++    private static final String NAMES = " BitBrowser/1.5-2026-12-28-files Wolvic/1.5-2026-12-28-files";
++    private static final String VR = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) "
++            + "Chrome/150.0.0.0 Safari/537.36 Mobile VR" + NAMES;
++    private static final String DESKTOP = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
++            + "Chrome/150.0.0.0 Safari/537.36" + NAMES;
++
++    @Test public void theFourAreNamedLastAndNoOther() {
++        for (String model : new String[] {"Quest 3S", "Quest 3", "Quest Pro", "Quest 2"}) {
++            // At a window's first load nothing was asked yet; then Session asks for the engine's own.
++            assertEquals(VR + " (" + model + ")", HeadsetName.agent(null, VR, false, model));
++            assertEquals(VR + " (" + model + ")", HeadsetName.agent(VR, VR, false, model));
++        }
++        for (String model : new String[] {null, "", "Quest", "Quest 4", "quest 3s", "Quest 3S ", "A9210", "Quest 3S) x"}) {
++            assertNull(HeadsetName.agent(null, VR, false, model));
++            assertEquals(VR, HeadsetName.agent(VR, VR, false, model));
++        }
++    }
++
++    @Test public void aDesktopSiteNeverHearsIt() {
++        String[] asked = {
++                VR,       // "Desktop site" was just pressed: the text of the mode before is still there
++                DESKTOP,  // its load, and every reload
++                null};    // a window that opens as a desktop site
++        for (String text : asked) {
++            assertEquals(text, HeadsetName.agent(text, DESKTOP, true, "Quest 3S"));
++        }
++        // And back: until its first load the page has the desktop's text, without the name.
++        assertEquals(DESKTOP, HeadsetName.agent(DESKTOP, VR, false, "Quest 3S"));
++        assertEquals(VR + " (Quest 3S)", HeadsetName.agent(VR, VR, false, "Quest 3S"));
++    }
++
++    @Test public void aSiteWithATextOfItsOwnKeepsIt() {
++        assertEquals("Mozilla/5.0 its own", HeadsetName.agent("Mozilla/5.0 its own", VR, false, "Quest 3S"));
++    }
++}
+-- 
+2.43.0
+

@@ -100,7 +100,12 @@ page, its glow breathing and bright bits rising through it. It replaces
 Wolvic's orange hexagons (`res/drawable/webxr_spinner.xml`, an animated
 vector). Sites now see `BitBrowser/<version> Wolvic/<version>` in the user
 agent; Wolvic's token stays for the sites that look for it to know a headset
-browser is visiting.
+browser is visiting. Since wolvic 0256 the text ends in the headset's model, for
+example `(Quest 3S)`; a model other than Quest 3S, 3, Pro and 2 isn't named, and
+the desktop version of a site is asked for without it.
+
+**For people:** Websites can see which Quest you use, as they can in the Quest's
+own browser. When you ask for a site's desktop version, the name is left out.
 
 ## The cyberspace room
 

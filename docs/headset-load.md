@@ -38,8 +38,8 @@ part. Wait for each answer before the next call. `"end"` takes about 0.4 seconds
 changes nothing about it (chromium 0050). `device` is `"Quest 3S"`, `"Quest 3"`,
 `"Quest Pro"`, `"Quest 2"`, or `null` for any other. The whole answer is `null` in
 an older build, so `nswp.can("load")` doesn't say whether it is there. It is for the person to read
-beside their result; our pages don't send it to BitPulse. No other site can ask,
-and the user agent still names no headset.
+beside their result; our pages don't send it to BitPulse. No other site can ask
+here; since wolvic 0256 the user agent names the same four.
 
 ## The answer
 
