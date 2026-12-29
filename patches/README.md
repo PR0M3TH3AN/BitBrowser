@@ -361,7 +361,7 @@ A page's file box is always answered when the menu closes, and one that can't be
 While a window of ours is open over a world, a held world, the loading view and rounds without a picture are
 counted, with whose ray was on the window; one line beside Last crash, only when something went wrong (0191).
 While a world loads behind one of our windows there are stars, not black, and the loading card is drawn over
-the stars instead of as a layer under them; a question that was answered is never dismissed again (0192).
+the stars instead of as a layer under them; a question that was answered is never dismissed again (0192). A pause is not counted as a held world (0193).
 
 **A page's question always gets an answer** (wolvic 0239): a window that closed in its first second kept the
 place where all pages' permission questions arrive, and the next question stopped the app. The place now
