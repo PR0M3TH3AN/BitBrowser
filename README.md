@@ -52,6 +52,12 @@ from nowhere else.
 - **Once a day they ask for a newer build** at browser.bitblocks.network. That
   request carries nothing about you, and a switch in Settings, Privacy turns it
   off ([docs/updates.md](docs/updates.md)).
+- **From 2026-12-29-reports on they send reports to BitBlocks by themselves:**
+  why BitBrowser last stopped, and how long pages take to load. They name only
+  BitBlocks' own worlds, never another site, an address, a name or anything you
+  typed. A note tells you before the first one goes, and "Share speed and crash
+  reports" in Settings, Privacy turns them off. Builds made as a way back, such
+  as 2026-12-29-noreports, send none.
 
 The public version waits for a release signed with BitBrowser's own key,
 published here with its source. The landing page will say when.
