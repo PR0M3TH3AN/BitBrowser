@@ -1,4 +1,4 @@
-From b844cdd509343751597315b40c30acf98e4da41a Mon Sep 17 00:00:00 2001
+From 6995041dea0c13c42ec75ead9bd86c15f8d0be0a Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 23:32:30 -0500
 Subject: [PATCH] GL: pass GL_QCOM_texture_foveated on to the driver
@@ -6,26 +6,35 @@ Subject: [PATCH] GL: pass GL_QCOM_texture_foveated on to the driver
 The front end already checks and keeps a texture's foveation; only the
 Vulkan half used it. Now the OpenGL half offers the extension where the
 driver has it, and sets the texture's values just before it is attached
-to a framebuffer. Where the driver offers fewer focal points than the
-front end promises, the texture stays as it is.
+to a framebuffer.
 
-Asked for the feature bits, the front end now answers 0 for a texture
-whose driver doesn't hold them after that.
+The densest focal point counts, and one that was never set asks for full
+density everywhere. So all of the driver's further points repeat the first
+that was set.
+
+A driver that offers too little or refuses costs no draw and leaves no
+error: the texture is drawn in full, and the front end answers 0 when asked
+for the feature bits.
+
+Two gaps in the front end: a layer beyond the one it keeps is refused, and a
+change of the least density alone reaches the framebuffer.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  .../OpenGL_dispatch_table.json                |  6 +-
- src/libANGLE/Texture.cpp                      |  3 +-
+ src/libANGLE/ErrorStrings.h                   |  1 +
+ src/libANGLE/Texture.cpp                      |  8 +-
  src/libANGLE/renderer/TextureImpl.h           |  4 +
- .../renderer/gl/DispatchTableGL_autogen.cpp   |  5 ++
+ .../renderer/gl/DispatchTableGL_autogen.cpp   |  5 +
  .../renderer/gl/DispatchTableGL_autogen.h     |  3 +
- src/libANGLE/renderer/gl/FramebufferGL.cpp    |  5 ++
- src/libANGLE/renderer/gl/TextureGL.cpp        | 79 ++++++++++++++++++-
+ src/libANGLE/renderer/gl/FramebufferGL.cpp    |  5 +
+ src/libANGLE/renderer/gl/TextureGL.cpp        | 98 +++++++++++++++++++
  src/libANGLE/renderer/gl/TextureGL.h          |  7 ++
- .../renderer/gl/functionsgl_typedefs.h        | 10 +++
- .../renderer/gl/gl_bindings_data.json         |  5 ++
+ .../renderer/gl/functionsgl_typedefs.h        | 10 ++
+ .../renderer/gl/gl_bindings_data.json         |  5 +
  src/libANGLE/renderer/gl/renderergl_utils.cpp |  4 +
- 11 files changed, 125 insertions(+), 6 deletions(-)
+ src/libANGLE/validationESEXT.cpp              |  7 ++
+ 13 files changed, 159 insertions(+), 4 deletions(-)
 
 diff --git a/scripts/code_generation_hashes/OpenGL_dispatch_table.json b/scripts/code_generation_hashes/OpenGL_dispatch_table.json
 index dea39df746..2761cac272 100644
@@ -48,8 +57,20 @@ index dea39df746..2761cac272 100644
    "third_party/OpenGL-Registry/src/xml/gl.xml":
      "1eb37882507017323d5e447e42e74f62"
  }
+diff --git a/src/libANGLE/ErrorStrings.h b/src/libANGLE/ErrorStrings.h
+index 4d8bae2812..48c4790832 100644
+--- a/src/libANGLE/ErrorStrings.h
++++ b/src/libANGLE/ErrorStrings.h
+@@ -163,6 +163,7 @@ inline constexpr const char *kFormatNotRenderable = "Internal format is not rend
+ inline constexpr const char *kFoveatedTextureCannotDisable = "Cannot disable foveation on a foveated texture.";
+ inline constexpr const char *kFoveatedTextureInvalidParameters = "Invalid parameters given for GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM.";
+ inline constexpr const char *kFoveatedTextureInvalidPixelDensity = "Pixel density must be between 0.0 and 1.0.";
++inline constexpr const char *kIndexExceedsMaxFoveatedLayers = "Layer exceeds the number of layers that can be foveated.";
+ inline constexpr const char *kFoveatedTextureQcomExtensionRequired = "GL_QCOM_texture_foveated not enabled.";
+ inline constexpr const char *kFragDataBindingIndexOutOfRange = "Fragment output color index must be zero or one.";
+ inline constexpr const char *kFragmentInputTypeNotFloatingPoint = "Fragment input type is not a floating point scalar or vector.";
 diff --git a/src/libANGLE/Texture.cpp b/src/libANGLE/Texture.cpp
-index 6741738503..74b9a62665 100644
+index 6741738503..95140e8da2 100644
 --- a/src/libANGLE/Texture.cpp
 +++ b/src/libANGLE/Texture.cpp
 @@ -1291,7 +1291,8 @@ bool Texture::isMipmapComplete() const
@@ -62,6 +83,19 @@ index 6741738503..74b9a62665 100644
  }
  
  void Texture::setFoveatedFeatureBits(const GLuint features)
+@@ -1316,7 +1317,12 @@ GLfloat Texture::getMinPixelDensity() const
+ 
+ void Texture::setMinPixelDensity(const GLfloat density)
+ {
++    if (mState.mFoveationState.getMinPixelDensity() == density)
++    {
++        return;
++    }
+     mState.mFoveationState.setMinPixelDensity(density);
++    onStateChange(angle::SubjectMessage::FoveatedRenderingStateChanged);
+ }
+ 
+ void Texture::setFocalPoint(uint32_t layer,
 diff --git a/src/libANGLE/renderer/TextureImpl.h b/src/libANGLE/renderer/TextureImpl.h
 index 2690e125c1..a6f90198c8 100644
 --- a/src/libANGLE/renderer/TextureImpl.h
@@ -124,21 +158,19 @@ index 5dd66c9169..adde3d8b7b 100644
                                                static_cast<GLenum>(GL_COLOR_ATTACHMENT0 + index),
                                                newAttachment, GetFeaturesGL(context));
 diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
-index 6d54431203..a4be3278ea 100644
+index 6d54431203..f1855f8650 100644
 --- a/src/libANGLE/renderer/gl/TextureGL.cpp
 +++ b/src/libANGLE/renderer/gl/TextureGL.cpp
-@@ -522,8 +522,8 @@ angle::Result TextureGL::setSubImagePaddingWorkaround(const gl::Context *context
-     const gl::InternalFormat &glFormat = gl::GetInternalFormatInfo(format, type);
-     GLuint rowBytes                    = 0;
-     GLuint imageBytes                  = 0;
--    bool useTexImage3D = nativegl::UseTexImage3D(getType());
--    GLuint skipBytes   = 0;
-+    bool useTexImage3D                 = nativegl::UseTexImage3D(getType());
-+    GLuint skipBytes                   = 0;
+@@ -12,6 +12,8 @@
  
-     ANGLE_CHECK_GL_MATH(contextGL, glFormat.computeRowDepthSkipBytes(
-                                        type, area.width, area.height, unpack, useTexImage3D,
-@@ -2214,6 +2214,9 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
+ #include "libANGLE/renderer/gl/TextureGL.h"
+ 
++#include <atomic>
++
+ #include "common/bitset_utils.h"
+ #include "common/debug.h"
+ #include "common/utilities.h"
+@@ -2214,6 +2216,9 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
      mAppliedBaseLevel = 0;
      mAppliedBaseLevel = gl::kInitialMaxLevel;
  
@@ -148,7 +180,7 @@ index 6d54431203..a4be3278ea 100644
      mLocalDirtyBits = mAllModifiedDirtyBits;
  
      onStateChange(angle::SubjectMessage::SubjectChanged);
-@@ -2221,6 +2224,78 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
+@@ -2221,6 +2226,99 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
      return angle::Result::Continue;
  }
  
@@ -168,58 +200,79 @@ index 6d54431203..a4be3278ea 100644
 +    const GLenum target = ToGLenum(getType());
 +    stateManager->bindTexture(getType(), mTextureID);
 +
-+    if ((mAppliedFoveation.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) == 0)
++    // The driver may offer less than the front end promises. A texture that lacks a focal point
++    // would be coarse where it should be sharp, so it is left as it is. Nothing the driver answers
++    // here is the application's error, and none of it may cost a draw.
++    ANGLE_GL_CLEAR_ERRORS(functions);
++    GLint features    = 0;
++    GLint focalPoints = 0;
++    functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM, &features);
++    functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_NUM_FOCAL_POINTS_QUERY_QCOM,
++                                 &focalPoints);
++    static_assert(gl::IMPLEMENTATION_MAX_NUM_LAYERS == 1);
++    mFoveationRefused = (features & GL_FOVEATION_ENABLE_BIT_QCOM) == 0 ||
++                        focalPoints < static_cast<GLint>(gl::IMPLEMENTATION_MAX_FOCAL_POINTS);
++    if (!mFoveationRefused)
 +    {
-+        // The driver may offer less than the front end promises. A texture that lacks a focal point
-+        // would be coarse where it should be sharp, so it is left as it is.
-+        GLint features    = 0;
-+        GLint focalPoints = 0;
-+        ANGLE_GL_TRY(context, functions->getTexParameteriv(
-+                                  target, GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM, &features));
-+        ANGLE_GL_TRY(context,
-+                     functions->getTexParameteriv(
-+                         target, GL_TEXTURE_FOVEATED_NUM_FOCAL_POINTS_QUERY_QCOM, &focalPoints));
-+        if ((features & GL_FOVEATION_ENABLE_BIT_QCOM) == 0 ||
-+            focalPoints < static_cast<GLint>(gl::IMPLEMENTATION_MAX_FOCAL_POINTS))
++        if ((mAppliedFoveation.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) == 0)
++        {
++            functions->texParameteri(
++                target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
++                features & (GL_FOVEATION_ENABLE_BIT_QCOM | GL_FOVEATION_SCALED_BIN_METHOD_BIT_QCOM));
++        }
++        functions->texParameterf(target, GL_TEXTURE_FOVEATED_MIN_PIXEL_DENSITY_QCOM,
++                                 foveation.getMinPixelDensity());
++
++        // The densest of all focal points counts, and one that was never set asks for full density
++        // everywhere. So the driver's further points, and one the application left alone, repeat
++        // the first that was set.
++        auto isSet = [](const gl::FocalPoint &point) {
++            return point.gainX != 0.0f || point.gainY != 0.0f;
++        };
++        uint32_t firstSet = 0;
++        while (firstSet + 1 < gl::IMPLEMENTATION_MAX_FOCAL_POINTS &&
++               !isSet(foveation.getFocalPoint(0, firstSet)))
++        {
++            ++firstSet;
++        }
++        for (GLint index = 0; index < focalPoints; ++index)
++        {
++            const bool own = index < static_cast<GLint>(gl::IMPLEMENTATION_MAX_FOCAL_POINTS) &&
++                             isSet(foveation.getFocalPoint(0, index));
++            const gl::FocalPoint &point = foveation.getFocalPoint(0, own ? index : firstSet);
++            functions->textureFoveationParametersQCOM(mTextureID, 0, index, point.focalX,
++                                                      point.focalY, point.gainX, point.gainY,
++                                                      point.foveaArea);
++        }
++
++        // What the driver holds now, for whoever asks.
++        GLint held = 0;
++        functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM, &held);
++        mFoveationRefused = functions->getError() != GL_NO_ERROR ||
++                            (held & GL_FOVEATION_ENABLE_BIT_QCOM) == 0;
++        if (mFoveationRefused)
++        {
++            // The driver may have kept a part of it: no gain asks for full density.
++            for (GLint index = 0; index < focalPoints; ++index)
++            {
++                functions->textureFoveationParametersQCOM(mTextureID, 0, index, 0.0f, 0.0f, 0.0f,
++                                                          0.0f, 0.0f);
++            }
++        }
++    }
++    if (mFoveationRefused)
++    {
++        ANGLE_GL_CLEAR_ERRORS(functions);
++        // A picture may be a new texture each time: once is enough.
++        static std::atomic<bool> told{false};
++        if (!told.exchange(true))
 +        {
 +            WARN() << "The driver can't foveate this texture: features " << features
 +                   << ", focal points " << focalPoints;
-+            mFoveationRefused = true;
-+            return angle::Result::Continue;
-+        }
-+        ANGLE_GL_TRY(context,
-+                     functions->texParameteri(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
-+                                              GL_FOVEATION_ENABLE_BIT_QCOM));
-+    }
-+
-+    if (foveation.getMinPixelDensity() != mAppliedFoveation.getMinPixelDensity())
-+    {
-+        ANGLE_GL_TRY(context,
-+                     functions->texParameterf(target, GL_TEXTURE_FOVEATED_MIN_PIXEL_DENSITY_QCOM,
-+                                              foveation.getMinPixelDensity()));
-+    }
-+
-+    for (uint32_t layer = 0; layer < gl::IMPLEMENTATION_MAX_NUM_LAYERS; ++layer)
-+    {
-+        for (uint32_t index = 0; index < gl::IMPLEMENTATION_MAX_FOCAL_POINTS; ++index)
-+        {
-+            const gl::FocalPoint &point = foveation.getFocalPoint(layer, index);
-+            if (point == mAppliedFoveation.getFocalPoint(layer, index))
-+            {
-+                continue;
-+            }
-+            ANGLE_GL_TRY(context, functions->textureFoveationParametersQCOM(
-+                                      mTextureID, layer, index, point.focalX, point.focalY,
-+                                      point.gainX, point.gainY, point.foveaArea));
 +        }
 +    }
 +
-+    // What the driver holds now, for whoever asks.
-+    GLint held = 0;
-+    ANGLE_GL_TRY(context, functions->getTexParameteriv(
-+                              target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM, &held));
-+    mFoveationRefused = (held & GL_FOVEATION_ENABLE_BIT_QCOM) == 0;
-+
++    // Refused or not, the same values aren't tried again on this texture.
 +    mAppliedFoveation = foveation;
 +    return angle::Result::Continue;
 +}
@@ -304,6 +357,24 @@ index 328b788204..69a3f197bd 100644
      // GL_QCOM_tiled_rendering
      extensions->tiledRenderingQCOM = !features.disableTiledRendering.enabled &&
                                       functions->hasGLESExtension("GL_QCOM_tiled_rendering");
+diff --git a/src/libANGLE/validationESEXT.cpp b/src/libANGLE/validationESEXT.cpp
+index 33b02a2d40..5381ccf1cd 100644
+--- a/src/libANGLE/validationESEXT.cpp
++++ b/src/libANGLE/validationESEXT.cpp
+@@ -4167,6 +4167,13 @@ bool ValidateTextureFoveationParametersQCOM(const Context *context,
+         return false;
+     }
+ 
++    // The front end keeps this many layers; the array behind it holds no more.
++    if (layer >= IMPLEMENTATION_MAX_NUM_LAYERS)
++    {
++        ANGLE_VALIDATION_ERROR(GL_INVALID_VALUE, kIndexExceedsMaxFoveatedLayers);
++        return false;
++    }
++
+     return true;
+ }
+ 
 -- 
 2.43.0
 
