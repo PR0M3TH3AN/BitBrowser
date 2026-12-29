@@ -1,0 +1,128 @@
+From 2810d941b513847e7c2167c6fcb7fcaf6ae10d7f Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 03:53:43 -0500
+Subject: [PATCH] BitBrowser: Last crash keeps the last five faults in the
+ app's code
+
+Each took the place of the one before, so a second stop wiped out what the first had said. Android's own
+records are shown five deep too. The report still takes the newest only. The file is written whole or not at all.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/utils/LastCrash.java    | 32 ++++++++++++-------
+ .../igalia/wolvic/utils/LastCrashTest.java    | 12 +++++++
+ .../wolvic/utils/ReportsStopNothingTest.java  |  6 ++++
+ 3 files changed, 39 insertions(+), 11 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 0a5fcd9..fa52901 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -32,7 +32,7 @@ public final class LastCrash {
+     private static final String FILE = "last-crash.txt";
+     private static final int MOST_BYTES = 4 * 1024 * 1024;
+     private static final int FRAMES = 10, NOTICED = 4;
+-    private static final int SHOWN = 4;
++    private static final int SHOWN = 5;
+     static final String APP = "BitBrowser", GRAPHICS = "The graphics part", PAGE = "A page";
+ 
+     private static final String STEPS = "last-microphone.txt";
+@@ -72,6 +72,21 @@ public final class LastCrash {
+         return String.join("\n", java.util.Arrays.copyOfRange(lines, Math.max(0, lines.length - MOST_STEPS), lines.length));
+     }
+ 
++    /** The newest first, a blank line between two. One stop doesn't take the one before it away. */
++    static @NonNull String withThrown(@NonNull String aKept, @NonNull String aNew) {
++        String[] all = (aKept.isEmpty() ? aNew : aNew + "\n\n" + aKept).split("\n\n");
++        return String.join("\n\n", java.util.Arrays.copyOf(all, Math.min(all.length, SHOWN)));
++    }
++
++    /** Empty when there is none, or it can't be read. */
++    private static @NonNull String thrown(@NonNull File aFile) {
++        try {
++            return aFile.exists() ? new String(Files.readAllBytes(aFile.toPath()), StandardCharsets.UTF_8) : "";
++        } catch (Exception e) {
++            return "";
++        }
++    }
++
+     /** Keeps where an uncaught exception came from: Android's own record leaves that out. */
+     public static void watch(@NonNull Context aContext) {
+         sSteps = new File(aContext.getFilesDir(), STEPS);
+@@ -79,8 +94,7 @@ public final class LastCrash {
+         final Thread.UncaughtExceptionHandler next = Thread.getDefaultUncaughtExceptionHandler();
+         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+             try {
+-                Files.write(file.toPath(), (when(System.currentTimeMillis()) + "\n" + places(error))
+-                        .getBytes(StandardCharsets.UTF_8));
++                WholeFile.write(file, withThrown(thrown(file), when(System.currentTimeMillis()) + "\n" + places(error)));
+             } catch (Throwable ignored) {
+                 // Never stand between the app and its own crash handling.
+             }
+@@ -141,13 +155,9 @@ public final class LastCrash {
+     /** The latest stops that weren't the visitor's doing, newest first; empty for none. Reads files. */
+     public static @NonNull String read(@NonNull Context aContext) {
+         List<String> found = new ArrayList<>();
+-        File file = new File(aContext.getFilesDir(), FILE);
+-        try {
+-            if (file.exists()) {
+-                found.add("App code, " + new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+-            }
+-        } catch (Exception ignored) {
+-            // Android's own records may still be there.
++        String thrown = thrown(new File(aContext.getFilesDir(), FILE));
++        if (!thrown.isEmpty()) {
++            for (String one : thrown.split("\n\n")) found.add("App code, " + one);
+         }
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+             try {
+@@ -252,7 +262,7 @@ public final class LastCrash {
+         try {
+             long before = aStopped - file.lastModified();
+             return before < -1000 || before > 10_000 ? ""
+-                    : new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
++                    : thrown(file).split("\n\n")[0];
+         } catch (Exception e) {
+             return "";
+         }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+index 4f47d3e..a81d73e 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+@@ -129,4 +129,16 @@ public class LastCrashTest {
+         for (int i = 0; i < 20; i++) kept = LastCrash.latest(kept, "step " + i);
+         assertTrue(kept.startsWith("step 8\n") && kept.endsWith("\nstep 19"));
+     }
++
++    @Test public void oneStopDoesNotTakeTheOneBeforeAway() {
++        // As an earlier build left it: one entry.
++        String kept = "1 Dec 10:00\njava.lang.Error\n  a.B.c(B.java:1)";
++        for (int i = 2; i < 9; i++) kept = LastCrash.withThrown(kept, i + " Dec 10:00\na.E" + i + "\n  a.B.c(B.java:" + i + ")");
++        String[] all = kept.split("\n\n");
++        assertEquals(5, all.length);
++        assertTrue(all[0].startsWith("8 Dec") && all[4].startsWith("4 Dec"));
++        assertEquals("a.E8", String.join(" ", LastCrash.exceptionsOf(all[0])));
++        assertEquals(2, LastCrash.withThrown("1 Dec\nx", "2 Dec\ny").split("\n\n").length);
++        assertEquals("2 Dec\ny", LastCrash.withThrown("", "2 Dec\ny"));
++    }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java b/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
+index ce042ec..65e2bb2 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
+@@ -94,6 +94,12 @@ public class ReportsStopNothingTest {
+         assertEquals("Android still hears of it", Collections.singletonList(error), mStopped);
+         String noted = new String(Files.readAllBytes(new File(mContext.getFilesDir(), "last-crash.txt").toPath()));
+         assertTrue(noted.contains("java.lang.Error") && !noted.contains("words"));
++
++        ours.uncaughtException(Thread.currentThread(), new IllegalStateException("words"));
++        String shown = LastCrash.read(mContext);
++        assertTrue("both are shown", shown.contains("java.lang.Error") && shown.contains("java.lang.IllegalStateException"));
++        assertEquals("the report takes the newest only", Collections.singletonList("java.lang.IllegalStateException"),
++                LastCrash.exceptionsOf(LastCrash.thrownAt(mContext, System.currentTimeMillis())));
+     }
+ 
+     @Test public void theWorkBehindIt() throws Exception {
+-- 
+2.43.0
+

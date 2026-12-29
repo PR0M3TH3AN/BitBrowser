@@ -1,0 +1,100 @@
+From 8ac0ee027e6a73069080ec7e3cab351fb7942b86 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 03:53:43 -0500
+Subject: [PATCH] BitBrowser: a page whose window has gone gets an answer about
+ microphone and camera
+
+Asked for the microphone, the camera or Android's own permission with nobody there to ask, Session said nothing
+and the page waited for good. It now hears no for this time; nothing is remembered.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/browser/engine/Session.java | 22 ++++++-------
+ .../browser/engine/NobodyToAskTest.java       | 32 +++++++++++++++++++
+ 2 files changed, 43 insertions(+), 11 deletions(-)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/engine/NobodyToAskTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 412a637..aee5304 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -2004,27 +2004,27 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+     }
+ 
+     // PermissionDelegate
++    // BitBrowser: a question that comes when nobody is there to ask hears no for this time, as WSession answers
++    // by itself. Left without an answer the page waited for good.
++    static final WSession.PermissionDelegate NOBODY = new WSession.PermissionDelegate() {};
++
++    private @NonNull WSession.PermissionDelegate asks(@NonNull WSession aSession) {
++        return mState.mSession == aSession && mPermissionDelegate != null ? mPermissionDelegate : NOBODY;
++    }
++
+     @Override
+     public void onAndroidPermissionsRequest(@NonNull WSession aSession, @Nullable String[] strings, @NonNull Callback callback) {
+-        if (mState.mSession == aSession && mPermissionDelegate != null) {
+-            mPermissionDelegate.onAndroidPermissionsRequest(aSession, strings, callback);
+-        }
++        asks(aSession).onAndroidPermissionsRequest(aSession, strings, callback);
+     }
+ 
+     @Override
+     public WResult<Integer> onContentPermissionRequest(@NonNull WSession aSession, ContentPermission perm) {
+-        if (mState.mSession == aSession && mPermissionDelegate != null) {
+-            return mPermissionDelegate.onContentPermissionRequest(aSession, perm);
+-        }
+-        // BitBrowser: nobody here to ask. 0 is no answer the engine's side knows, and it stopped the app.
+-        return WResult.fromValue(ContentPermission.VALUE_PROMPT);
++        return asks(aSession).onContentPermissionRequest(aSession, perm);
+     }
+ 
+     @Override
+     public void onMediaPermissionRequest(@NonNull WSession aSession, @NonNull String s, @Nullable MediaSource[] mediaSources, @Nullable MediaSource[] mediaSources1, @NonNull MediaCallback mediaCallback) {
+-        if (mState.mSession == aSession && mPermissionDelegate != null) {
+-            mPermissionDelegate.onMediaPermissionRequest(aSession, s, mediaSources, mediaSources1, mediaCallback);
+-        }
++        asks(aSession).onMediaPermissionRequest(aSession, s, mediaSources, mediaSources1, mediaCallback);
+     }
+ 
+ 
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/engine/NobodyToAskTest.java b/app/src/test/java/com/igalia/wolvic/browser/engine/NobodyToAskTest.java
+new file mode 100644
+index 0000000..dd4acf7
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/engine/NobodyToAskTest.java
+@@ -0,0 +1,32 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.browser.engine;
++
++import static org.junit.Assert.assertEquals;
++
++import com.igalia.wolvic.browser.api.WSession.PermissionDelegate.Callback;
++import com.igalia.wolvic.browser.api.WSession.PermissionDelegate.MediaCallback;
++import com.igalia.wolvic.browser.api.WSession.PermissionDelegate.MediaSource;
++
++import org.junit.Test;
++
++/** A page whose window has gone hears no, once, and at once. */
++public class NobodyToAskTest {
++    private int mNo;
++
++    @Test public void theMicrophoneAndTheCamera() {
++        Session.NOBODY.onMediaPermissionRequest(null, "https://world.example/", null, null, new MediaCallback() {
++            @Override public void grant(String video, String audio) { throw new AssertionError(); }
++            @Override public void grant(MediaSource video, MediaSource audio) { throw new AssertionError(); }
++            @Override public void reject() { mNo++; }
++        });
++        assertEquals(1, mNo);
++    }
++
++    @Test public void androidsOwnPermission() {
++        Session.NOBODY.onAndroidPermissionsRequest(null, new String[] {"android.permission.CAMERA"}, new Callback() {
++            @Override public void grant() { throw new AssertionError(); }
++            @Override public void reject() { mNo++; }
++        });
++        assertEquals(1, mNo);
++    }
++}
+-- 
+2.43.0
+

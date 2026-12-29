@@ -383,6 +383,11 @@ portal's /go/, which finds the world. The world now takes that page's place in t
 leads to the world before, not into the same one again. /go/ is no longer kept among the recent worlds.
 0251 is another line's number.
 
+**Small mends after the reports** (wolvic 0253-0255): Last crash keeps the last five faults in the app's code
+instead of one; a page that asks for the microphone, the camera or an Android permission after its window has
+gone hears no instead of nothing; the note on reports counts as seen only when it was up for all its time, and
+it says that a stop's report has the kind of fault and whether VR was on.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
