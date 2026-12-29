@@ -330,6 +330,11 @@ trusted panel follow [docs/design.md](../docs/design.md) (wolvic 0115). The
 Airlock says what goes with you as its box is ticked, panels in VR fit what they
 say, and the Agents bar says what Dictate will do.
 
+**BitBrowser's own reports** (wolvic 0240-0247): why it last stopped, and how long pages take to load,
+go to BitBlocks by themselves, after a notice and with one switch in Settings, Privacy (on at first in
+Dev builds). No page address, name or time of day. The engine here can't time a world for them, so
+that part is off. After two early stops nothing is measured.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
