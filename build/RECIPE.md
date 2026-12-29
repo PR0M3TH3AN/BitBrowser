@@ -73,6 +73,9 @@ git switch -c bitbrowser 2b07fb42803a2a0e3d0ef9c42d149af2bf882acb   # Chromium 1
 git -c user.name=BitBrowser -c user.email=PR0M3TH3AN@users.noreply.github.com \
   am ~/Documents/GitHub/BitBrowser/patches/chromium/*.patch
 gclient sync -D --nohooks --no-history
+# ANGLE is a repository of its own inside Chromium's; its patches go on after the sync
+git -C third_party/angle -c user.name=build -c user.email=build@localhost \
+  am ~/Documents/GitHub/BitBrowser/patches/angle/*.patch
 gclient runhooks
 ```
 

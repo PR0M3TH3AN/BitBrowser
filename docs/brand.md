@@ -107,6 +107,10 @@ the desktop version of a site is asked for without it.
 **For people:** Websites can see which Quest you use, as they can in the Quest's
 own browser. When you ask for a site's desktop version, the name is left out.
 
+**Known limit:** a few sites are always shown in their desktop version. BitBrowser
+only switches once such a site has answered, so its first request is still a
+headset's, with the name.
+
 ## The cyberspace room
 
 `brand/make_cyberspace.py` draws the six 1024 px cube faces Wolvic reads

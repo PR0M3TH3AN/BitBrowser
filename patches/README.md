@@ -381,7 +381,6 @@ In this line several menu pages may be kept; keptPage says it for all of them (0
 **Go back past the look-up** (wolvic 0252): a door that names only a Nostr address goes through the
 portal's /go/, which finds the world. The world now takes that page's place in the tab's history, so Go back
 leads to the world before, not into the same one again. /go/ is no longer kept among the recent worlds.
-0251 is another line's number.
 
 **Small mends after the reports** (wolvic 0253-0255): Last crash keeps the last five faults in the app's code
 instead of one; a page that asks for the microphone, the camera or an Android permission after its window has
@@ -391,6 +390,17 @@ next start when it was taken away before, and says that a stop's report has the 
 **The headset's name** (wolvic 0256): the user agent ends in "(Quest 3S)", "(Quest 3)", "(Quest Pro)" or
 "(Quest 2)"; any other model isn't named. The desktop version of a site is asked for without it, as before.
 "Desktop site" (0257) asks for the desktop version from its first request on, not only after a reload.
+
+**Softer edges in worlds** (chromium 0056, 0057, 0062, angle 0001, wolvic 0251), for a build of its own: fixed foveation.
+Off at first, then medium or strong. The row is in the menu over a world and in Settings, Display & comfort; a running world
+follows from its next picture. It is the most a world gets: a page can ask for less with `XRWebGLLayer.fixedFoveation`,
+never for more. Our own speed tests' pages can set it for the length of a test. The sharp spot of each eye lies where that eye looks straight ahead, from the view the headset gives for
+it. No strength is coarser than a floor of its own.
+A driver may hold the setting and still draw everything, so `nswp.gpuTime` tells several things
+([docs/gpu-time.md](../docs/gpu-time.md)): only a test picture and the graphics time together say that it works. Point sizes and
+lines made from neighbouring pixels aren't corrected at the edge. A world on a projection layer isn't touched.
+The numbers 0052 to 0055 and 0058 to 0061 belong to other lines.
+**angle 0001** is for ANGLE, a repository of its own inside Chromium's ([RECIPE](../build/RECIPE.md)).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

@@ -37,6 +37,12 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `route` | `"base"` or `"projection"`: the layer the world draws on |
 | `width`, `height` | one eye's drawn size |
 | `samples` | 1, 2 or 4; `null` on a projection layer, where the page chooses |
+| `resolve` | how smoothing becomes one picture: `"inPlace"` in the chip's own memory, or `"copy"` |
+| `foveation` | softer edges asked of the driver: 0 off, 1 low, 2 medium, 3 high, or `"refused"`; `null` when not known |
+| `foveationDriver` | what the driver holds for the world's picture: that level, or 0; `null` while off |
+| `foveationTest` | how much of a fine pattern was left at the edge of a test picture, in percent; 100 is nothing saved; `null` while off or not known, and at low when nothing was saved there, for a driver may round low up to whole |
+| `pointTest` | how wide a point came out at that edge, in percent of its right size; 400 is four times or more; `null` while off or not known |
+| `interrupted` | how often something else in the engine's graphics process came in the middle of a picture, in hundredths a picture; the app's own drawing isn't seen; `null` when fewer than 40 pictures were drawn in the call |
 | `backend` | `"opengles"`, `"vulkan"` or `"other"` |
 | `readings` | each second in order: `{gpuMs, gpuPct, gpuMHz, stale}` |
 
@@ -45,6 +51,31 @@ second, not a slow frame. Compare `gpuMs` only between runs at a like `gpuMHz`:
 the headset changes the clock, and the same work takes longer at a lower one.
 `route`, `width`, `height` and `samples` describe the last frame sent; with more
 than one layer in a frame they are `null`.
+
+One second can't be asked for with success: two whole one-second readings have to fit inside the call, and they begin when
+the headset likes. Ask for at least 3 for the picture's facts alone, `samples` and `resolve` among them. `samples` is the
+count really in use, whatever the visitor chose, and `4` is only ever given where the chip smooths in its own memory.
+
+`interrupted` is counted over the first 40 pictures of the call, not over all of it.
+
+## Softer edges for the length of a test
+
+```js
+if (nswp.can("testSofterEdges")) {
+  nswp.testSofterEdges(2);    // 0 off, 1 low, 2 medium, 3 strong; true if it took
+  // leave out a second, then await nswp.gpuTime(5)
+  nswp.testSofterEdges(null); // the visitor's own choice again
+}
+```
+
+Only the pages above have it, and only while they draw a world in VR; else it says `false`. It takes the place of the
+visitor's switch, which stays as it is, from the next picture on. A page that asks for less with `fixedFoveation` still gets
+less. It ends with `null`, when the page goes and when VR ends. Ten minutes after the first setting it ends
+for the rest of that visit, and so it does when the visitor changes their switch once a test began, between two parts too;
+from then on the call says `false`. After a `null`, the next setting begins a new ten minutes.
+
+The test picture behind `foveationTest` and `pointTest` is drawn once for each strength in a page's process and holds the
+page up for a moment: right after `testSofterEdges`, or else at the start of the first `gpuTime` at that strength.
 
 ## Where the figures come from
 
