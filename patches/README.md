@@ -334,7 +334,7 @@ say, and the Agents bar says what Dictate will do.
 place where all pages' permission questions arrive, and the next question stopped the app. The place now
 goes back to the page behind it, and no answer counts as no answer.
 
-**BitBrowser's own reports** (wolvic 0240-0249): why it last stopped, and how long pages take to load,
+**BitBrowser's own reports** (wolvic 0240-0250): why it last stopped, and how long pages take to load,
 go to BitBlocks by themselves, after a notice and with one switch in Settings, Privacy (on at first in
 Dev builds). No page address, name or time of day. The engine here can't time a world for them, so
 that part is off. After two early stops nothing is measured.
@@ -342,6 +342,7 @@ The report on a stop keeps the places where it began, not only those that notice
 fault by its class name, never its message, whether it was in VR, and which of our own worlds was open (0249).
 Whatever goes wrong in a report ends there and never stops the app; the notice counts only while BitBrowser
 is in front, and nothing from before it is sent (0249).
+In a private window and on sign-in and payment pages neither the world nor VR is said (0250).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

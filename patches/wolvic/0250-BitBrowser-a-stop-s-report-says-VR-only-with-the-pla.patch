@@ -1,0 +1,302 @@
+From afaca68bd1fcf7d37939d822868ad5b9ec7daa6c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:54:11 -0500
+Subject: [PATCH] BitBrowser: a stop's report says VR only with the place, and
+ never an old place
+
+In a private window and on sign-in and payment pages it says neither. After a fault in measuring, when a note
+can't be written, and when another tab or window comes in front without a page being loaded, the place noted
+before no longer stands in.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../api/impl/TabWebContentsObserver.java      |  2 ++
+ .../wolvic/browser/engine/SessionStore.java   |  1 +
+ .../com/igalia/wolvic/utils/LastPlace.java    | 17 ++++++---
+ .../com/igalia/wolvic/utils/SpeedReports.java | 35 ++++++++++++++-----
+ .../igalia/wolvic/utils/LastPlaceTest.java    | 20 +++++++++--
+ .../wolvic/utils/ReportsStopNothingTest.java  | 22 ++++++++++--
+ .../igalia/wolvic/utils/SpeedReportsTest.java |  2 +-
+ 7 files changed, 79 insertions(+), 20 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index 1ffe704..9b50d7c 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -197,6 +197,8 @@ public class TabWebContentsObserver extends WebContentsObserver {
+                             navigationHandle.isDownload());
+                 }
+             });
++        } else {
++            com.igalia.wolvic.utils.SpeedReports.pageInFront();
+         }
+         WSession.NavigationDelegate navigationDelegate = mSession.getNavigationDelegate();
+         if (navigationDelegate == null)
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+index 136b6e1..7498763 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/SessionStore.java
+@@ -329,6 +329,7 @@ public class SessionStore implements
+             aSession.setActive(true);
+         }
+         mActiveSession = aSession;
++        com.igalia.wolvic.utils.SpeedReports.pageInFront();
+     }
+ 
+     public void setActiveSession(@NonNull String sessionId) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java b/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
+index 2340a77..979212a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
+@@ -22,14 +22,19 @@ final class LastPlace {
+     static final int MOST = 60;
+ 
+     static final class Place {
+-        @Nullable String word;
++        @NonNull String word = "";
+         boolean vr;
+     }
+ 
+     private LastPlace() {}
+ 
++    /** The word for a page, or null where nothing is said, not even VR: a private window, a sign-in or payment page. */
++    static @Nullable String word(boolean aPrivate, @Nullable String aAddress) {
++        return aPrivate ? null : SpeedPlace.of(aAddress);
++    }
++
+     static @NonNull String note(int aProcess, @Nullable String aPlace, boolean aVr) {
+-        return aProcess + " " + (aPlace == null ? NONE : aPlace) + " " + (aVr ? 1 : 0);
++        return aProcess + " " + (aPlace == null ? NONE + " 0" : aPlace + (aVr ? " 1" : " 0"));
+     }
+ 
+     /** Not for the main thread. */
+@@ -40,7 +45,8 @@ final class LastPlace {
+             WholeFile.write(new File(aFolder, FILE),
+                     String.join("\n", lines.subList(Math.max(0, lines.size() - MOST), lines.size())) + "\n");
+         } catch (IOException | RuntimeException ignored) {
+-            // The place is then not known.
++            // The place is then not known, and an older one must not stand in for it.
++            forget(aFolder);
+         }
+     }
+ 
+@@ -57,7 +63,7 @@ final class LastPlace {
+     }
+ 
+     /**
+-     * The place at a stop, or null. {@code aProcess}: the app's, or 0 for a part of it. A stop never gets
++     * The place at a stop, or null: not known, or nothing is said of it. {@code aProcess}: the app's, or 0 for a part of it. A stop never gets
+      * the place of another run: the process must be the same, or no end of the app may lie between.
+      */
+     static @Nullable Place at(@NonNull List<String> aLines, long aStop, int aProcess, @NonNull List<Long> aAppEnds) {
+@@ -70,8 +76,9 @@ final class LastPlace {
+                 for (long end : aAppEnds) {
+                     if (end > at && end < aStop) return null;
+                 }
++                if (parts[2].equals(NONE)) return null;
+                 Place place = new Place();
+-                place.word = parts[2].equals(NONE) ? null : parts[2];
++                place.word = parts[2];
+                 place.vr = parts[3].equals("1");
+                 return place;
+             } catch (NumberFormatException ignored) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+index 6303f5d..06bb78e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+@@ -22,6 +22,7 @@ import com.igalia.wolvic.browser.engine.SessionStore;
+ import com.igalia.wolvic.ui.widgets.AgentsSurface;
+ import com.igalia.wolvic.ui.widgets.WindowWidget;
+ 
++import java.io.File;
+ import java.io.IOException;
+ import java.net.HttpURLConnection;
+ import java.net.URL;
+@@ -43,6 +44,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     private static volatile @Nullable SpeedReports sReports;
+ 
+     private final VRBrowserActivity mActivity;
++    private final File mFolder;
+     private final Executor mWork;
+     private final Handler mHandler = new Handler(Looper.getMainLooper());
+     private final SpeedQueue mQueue;
+@@ -57,8 +59,9 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+ 
+     private SpeedReports(@NonNull VRBrowserActivity aActivity, @NonNull Executor aWork) {
+         mActivity = aActivity;
++        mFolder = aActivity.getFilesDir();
+         mWork = aWork;
+-        mQueue = new SpeedQueue(aActivity.getFilesDir());
++        mQueue = new SpeedQueue(mFolder);
+         mLoads = new PageLoads(this);
+         mDay = new SpeedDay(prefs().getString(PREF_COUNTS, ""));
+         mStretch = new SpeedStretch(this, new SpeedStretch.Later() {
+@@ -71,10 +74,11 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+         mStretch.notBefore(mDay.untilNextMs(System.currentTimeMillis()));
+     }
+ 
+-    // Only for a test: nothing in it works.
+-    private SpeedReports() {
++    // Only for a test: it measures nothing, every call goes wrong.
++    private SpeedReports(File aFolder, Executor aWork) {
+         mActivity = null;
+-        mWork = null;
++        mFolder = aFolder;
++        mWork = aWork;
+         mQueue = null;
+         mLoads = null;
+         mStretch = null;
+@@ -83,8 +87,8 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+ 
+     /** One in which every call goes wrong. True: it is still the one in use. */
+     @VisibleForTesting
+-    static @NonNull java.util.function.BooleanSupplier broken() {
+-        SpeedReports broken = new SpeedReports();
++    static @NonNull java.util.function.BooleanSupplier broken(@NonNull File aFolder, @NonNull Executor aWork) {
++        SpeedReports broken = new SpeedReports(aFolder, aWork);
+         sReports = broken;
+         return () -> sReports == broken;
+     }
+@@ -96,6 +100,8 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+         }
+         if (sReports == this) {
+             sReports = null;
++            // From here on nobody notes where the visitor is: a later stop must not get the last place.
++            Quietly.run(() -> notePlace(null, false));
+         }
+         Quietly.run(() -> mStretch.left());
+         Quietly.run(() -> mLoads.forget());
+@@ -168,6 +174,14 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+         });
+     }
+ 
++    /** Another page is in front without one having been loaded: a tab or window was changed, or the page went on by itself. */
++    public static void pageInFront() {
++        // A moment later: whoever calls is still changing it.
++        tell(r -> r.mHandler.post(() -> r.guard(() -> {
++            if (sReports == r) r.notePlace();
++        })));
++    }
++
+     public static void pagePainted(@NonNull WSession aTab) {
+         tell(r -> r.mLoads.painted(aTab, now()));
+     }
+@@ -252,12 +266,15 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+ 
+     private void notePlace(@Nullable String aAddress) {
+         Session session = session();
+-        String place = session == null || session.isPrivateMode() ? null : SpeedPlace.of(aAddress);
+-        String note = LastPlace.note(android.os.Process.myPid(), place, mInVr);
++        notePlace(LastPlace.word(session == null || session.isPrivateMode(), aAddress), mInVr);
++    }
++
++    private void notePlace(@Nullable String aPlace, boolean aVr) {
++        String note = LastPlace.note(android.os.Process.myPid(), aPlace, aVr);
+         if (note.equals(mNoted)) return;
+         mNoted = note;
+         long at = System.currentTimeMillis();
+-        mWork.execute(() -> LastPlace.add(mActivity.getFilesDir(), at, note));
++        mWork.execute(() -> LastPlace.add(mFolder, at, note));
+     }
+ 
+     private static long now() {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+index a834b55..3d1a437 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+@@ -32,7 +32,21 @@ public class LastPlaceTest {
+         assertFalse(at(220, 7).vr);
+         assertNull("before the first", at(50, 7));
+         assertNull("another run", at(300, 9));
+-        assertNull("nothing to name", at(950, 8).word);
++        assertNull("nothing to name", at(950, 8));
++    }
++
++    @Test
++    public void nothingIsSaidOfAPrivateWindowOrASignInPage() {
++        String[] none = {LastPlace.word(true, "https://forge.bitblocks.network/"), LastPlace.word(false, "https://bitlogin.network/"),
++                LastPlace.word(false, "https://bitunlock.network/pay"), LastPlace.word(false, "https://portal.bitblocks.network/account/")};
++        for (int i = 0; i < none.length; i++) {
++            String note = LastPlace.note(7, none[i], true);
++            assertEquals("not even that it was in VR", LastPlace.note(7, null, false), note);
++            // It was somewhere we may name just before.
++            assertNull(LastPlace.at(Arrays.asList("100 7 forge 1", "200 " + note), 300, 7, Collections.emptyList()));
++        }
++        assertEquals("forge", LastPlace.word(false, "https://forge.bitblocks.network/"));
++        assertEquals("other", LastPlace.word(false, "https://example.com/"));
+     }
+ 
+     @Test
+@@ -47,10 +61,10 @@ public class LastPlaceTest {
+         File dir = folder.getRoot();
+         assertEquals(Collections.emptyList(), LastPlace.read(dir));
+         for (int i = 0; i < LastPlace.MOST + 5; i++) {
+-            LastPlace.add(dir, i, LastPlace.note(7, null, i % 2 == 1));
++            LastPlace.add(dir, i, LastPlace.note(7, "other", i % 2 == 1));
+         }
+         assertEquals(LastPlace.MOST, LastPlace.read(dir).size());
+-        assertEquals("5 7 - 1", LastPlace.read(dir).get(0));
++        assertEquals("5 7 other 1", LastPlace.read(dir).get(0));
+         LastPlace.forget(dir);
+         assertEquals(Collections.emptyList(), LastPlace.read(dir));
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java b/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
+index 57135f2..ce042ec 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
+@@ -4,6 +4,7 @@ package com.igalia.wolvic.utils;
+ import static org.junit.Assert.assertEquals;
+ import static org.junit.Assert.assertFalse;
+ import static org.junit.Assert.assertNotSame;
++import static org.junit.Assert.assertNull;
+ import static org.junit.Assert.assertTrue;
+ 
+ import android.content.Context;
+@@ -55,12 +56,29 @@ public class ReportsStopNothingTest {
+                 () -> SpeedReports.pagePainted(null), () -> SpeedReports.pageReady(null),
+                 SpeedReports::door, SpeedReports::vrPressed, SpeedReports::vrEntered, SpeedReports::worldDrew, SpeedReports::worldLeft,
+                 () -> SpeedReports.worldCovered(true), SpeedReports::pageMeasures, SpeedReports::vrEnded,
+-                SpeedReports::paused, SpeedReports::sendWaiting);
++                SpeedReports::paused);
+         for (int i = 0; i < all.size(); i++) {
+-            BooleanSupplier measures = SpeedReports.broken();
++            BooleanSupplier measures = SpeedReports.broken(mContext.getFilesDir(), Quietly::run);
+             all.get(i).run();
+             assertFalse(i + ": after a fault nothing more is measured", measures.getAsBoolean());
+         }
++        // These go wrong a moment later, or in the background.
++        SpeedReports.broken(mContext.getFilesDir(), Quietly::run);
++        SpeedReports.pageInFront();
++        SpeedReports.sendWaiting();
++    }
++
++    @Test public void afterAFaultNoStopGetsTheLastPlace() {
++        File dir = mContext.getFilesDir();
++        int process = android.os.Process.myPid();
++        long before = System.currentTimeMillis() - 1000;
++        LastPlace.add(dir, before, LastPlace.note(process, "forge", true));
++        assertEquals("forge", LastPlace.at(LastPlace.read(dir), before + 500, process, Collections.emptyList()).word);
++        SpeedReports.broken(dir, Quietly::run);
++        SpeedReports.worldDrew();
++        assertNull(LastPlace.at(LastPlace.read(dir), System.currentTimeMillis() + 1000, process, Collections.emptyList()));
++        // A stop from before the fault keeps its own.
++        assertEquals("forge", LastPlace.at(LastPlace.read(dir), before + 500, process, Collections.emptyList()).word);
+     }
+ 
+     @Test public void theStartGoesOnAndAFaultInItIsNoted() throws Exception {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+index c6f77ae..a3fef38 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+@@ -472,7 +472,7 @@ public class SpeedReportsTest {
+         LastPlace.add(mFolder.getRoot(), 1, LastPlace.note(7, "forge", true));
+         assertTrue(new java.io.File(mFolder.getRoot(), "last-place.txt.new/full").mkdirs());
+         LastPlace.add(mFolder.getRoot(), 2, LastPlace.note(7, null, false));
+-        assertEquals(java.util.Collections.singletonList("1 7 forge 1"), LastPlace.read(mFolder.getRoot()));
++        assertTrue("better none than an old one", LastPlace.read(mFolder.getRoot()).isEmpty());
+     }
+ 
+     @Test public void vrStopsWhatStillWaits() {
+-- 
+2.43.0
+
