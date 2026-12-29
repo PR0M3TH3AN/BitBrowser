@@ -330,6 +330,10 @@ trusted panel follow [docs/design.md](../docs/design.md) (wolvic 0115). The
 Airlock says what goes with you as its box is ticked, panels in VR fit what they
 say, and the Agents bar says what Dictate will do.
 
+**A page's question always gets an answer** (wolvic 0239): a window that closed in its first second kept the
+place where all pages' permission questions arrive, and the next question stopped the app. The place now
+goes back to the page behind it, and no answer counts as no answer.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

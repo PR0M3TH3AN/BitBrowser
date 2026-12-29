@@ -1,0 +1,207 @@
+From 54e2cb95c1a53be04a8e14c8facc8bc7b5ebdfcd Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:20:30 -0500
+Subject: [PATCH] BitBrowser: a page's question always gets an answer, and
+ never one that stops the app
+
+The engine has one place for all pages' permission questions. A window closed in its first second,
+or before it had opened, stayed in that place with nobody behind it. The next question, from any
+page, got 0, which is no answer the engine's side knows, and the app stopped.
+
+A session on its way out now gives the place back, so the page behind it is asked again. An answer
+that is none counts as "nobody answered", and the app goes on.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../api/impl/ChromiumPermissionDelegate.java  | 15 +++-
+ .../igalia/wolvic/browser/engine/Session.java | 16 +++-
+ .../api/impl/PermissionAnswerTest.java        | 90 +++++++++++++++++++
+ 3 files changed, 116 insertions(+), 5 deletions(-)
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/api/impl/PermissionAnswerTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
+index 4ee2276..11eace9 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
+@@ -1,5 +1,7 @@
+ package com.igalia.wolvic.browser.api.impl;
+ 
++import android.util.Log;
++
+ import androidx.annotation.Nullable;
+ 
+ import com.igalia.wolvic.browser.api.WResult;
+@@ -14,6 +16,7 @@ import java.util.List;
+ import java.util.Objects;
+ 
+ public class ChromiumPermissionDelegate implements PermissionManagerBridge.Delegate {
++    private static final String LOGTAG = "ChromiumPermissions";
+     private static final String SESSION_ID = "WOLVIC_SESSION_ID";
+     private static final String OFF_THE_RECORD_SESSION_ID = "WOLVIC_OFF_THE_RECORD_SESSION_ID";
+ 
+@@ -78,8 +81,13 @@ public class ChromiumPermissionDelegate implements PermissionManagerBridge.Deleg
+                 isOffTheRecord ? OFF_THE_RECORD_SESSION_ID : SESSION_ID);
+     }
+ 
+-    private static @PermissionManagerBridge.PermissionStatus int fromPermissionValue(
+-            @WSession.PermissionDelegate.ContentPermission.Value int value) {
++    static @PermissionManagerBridge.PermissionStatus int fromPermissionValue(
++            @Nullable Integer value) {
++        // BitBrowser: anything that isn't an answer means nobody answered. The page hears no this
++        // time, nothing is remembered, and the app goes on.
++        if (value == null) {
++            return PermissionManagerBridge.PermissionStatus.PROMPT;
++        }
+         switch (value) {
+             case WSession.PermissionDelegate.ContentPermission.VALUE_ALLOW:
+                 return PermissionManagerBridge.PermissionStatus.ALLOW;
+@@ -88,7 +96,8 @@ public class ChromiumPermissionDelegate implements PermissionManagerBridge.Deleg
+             case WSession.PermissionDelegate.ContentPermission.VALUE_PROMPT:
+                 return PermissionManagerBridge.PermissionStatus.PROMPT;
+         }
+-        throw new IllegalArgumentException("Invalid value: " + value);
++        Log.e(LOGTAG, "A permission question came back without an answer: " + value);
++        return PermissionManagerBridge.PermissionStatus.PROMPT;
+     }
+ 
+     private static int toWolvicMediaSourceType(
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+index 99d7023..449595d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
++++ b/app/src/common/shared/com/igalia/wolvic/browser/engine/Session.java
+@@ -334,6 +334,12 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+ 
+     public void setPermissionDelegate(WSession.PermissionDelegate aDelegate) {
+         mPermissionDelegate = aDelegate;
++        // BitBrowser: a session on its way out answers no more questions. The engine has one place
++        // for all pages' questions, and a window closed in its first second, or before it opened,
++        // stayed there with nobody behind it: the next page's question found no answer.
++        if (aDelegate == null && mState != null && mState.mSession != null) {
++            mState.mSession.setPermissionDelegate(null);
++        }
+     }
+ 
+     public void setPromptDelegate(WSession.PromptDelegate aDelegate) {
+@@ -631,7 +637,12 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+     }
+ 
+     private void closeSession(@NonNull SessionState aState) {
+-        if (aState.mSession == null || !aState.mSession.isOpen()) {
++        if (aState.mSession == null) {
++            return;
++        }
++        if (!aState.mSession.isOpen()) {
++            // BitBrowser: never opened, or closed by its page: it is let go here all the same.
++            aState.mSession.setPermissionDelegate(null);
+             return;
+         }
+         cleanSessionListeners(aState.mSession);
+@@ -2004,7 +2015,8 @@ public class Session implements WContentBlocking.Delegate, WSession.NavigationDe
+         if (mState.mSession == aSession && mPermissionDelegate != null) {
+             return mPermissionDelegate.onContentPermissionRequest(aSession, perm);
+         }
+-        return WResult.fromValue(0);
++        // BitBrowser: nobody here to ask. 0 is no answer the engine's side knows, and it stopped the app.
++        return WResult.fromValue(ContentPermission.VALUE_PROMPT);
+     }
+ 
+     @Override
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/api/impl/PermissionAnswerTest.java b/app/src/test/java/com/igalia/wolvic/browser/api/impl/PermissionAnswerTest.java
+new file mode 100644
+index 0000000..88d9615
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/api/impl/PermissionAnswerTest.java
+@@ -0,0 +1,90 @@
++package com.igalia.wolvic.browser.api.impl;
++
++import static org.junit.Assert.assertArrayEquals;
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertSame;
++
++import com.igalia.wolvic.TestApplication;
++import com.igalia.wolvic.browser.api.WResult;
++import com.igalia.wolvic.browser.api.WSession;
++
++import org.chromium.wolvic.PermissionManagerBridge;
++import org.chromium.wolvic.PermissionManagerBridge.ContentPermissionType;
++import org.chromium.wolvic.PermissionManagerBridge.PermissionStatus;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++import org.robolectric.shadows.ShadowLooper;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.Proxy;
++
++/** A page's question always gets an answer, and never one that stops the app (28 December 2026). */
++@RunWith(RobolectricTestRunner.class)
++@Config(manifest = Config.NONE, application = TestApplication.class)
++public class PermissionAnswerTest {
++
++    private static WSession session() {
++        return (WSession) Proxy.newProxyInstance(WSession.class.getClassLoader(),
++                new Class<?>[]{WSession.class}, (proxy, method, args) -> {
++                    switch (method.getName()) {
++                        case "equals": return proxy == args[0];
++                        case "hashCode": return System.identityHashCode(proxy);
++                        case "toString": return "a session";
++                        default: throw new UnsupportedOperationException(method.getName());
++                    }
++                });
++    }
++
++    private static WSession.PermissionDelegate answering(Integer value) {
++        return new WSession.PermissionDelegate() {
++            @Override
++            public WResult<Integer> onContentPermissionRequest(WSession session, ContentPermission perm) {
++                return WResult.fromValue(value);
++            }
++        };
++    }
++
++    private static int ask(PermissionManagerBridge.Delegate delegate) {
++        final int[][] heard = new int[1][];
++        delegate.onContentPermissionRequest(new int[]{ContentPermissionType.XR},
++                "https://world.example/", false, results -> heard[0] = results);
++        ShadowLooper.idleMainLooper();
++        assertEquals(1, heard[0].length);
++        return heard[0][0];
++    }
++
++    private static Object asked() throws Exception {
++        Field field = PermissionManagerBridge.class.getDeclaredField("mDelegate");
++        field.setAccessible(true);
++        return field.get(PermissionManagerBridge.get());
++    }
++
++    @Test public void anAnswerThatIsNoneDoesNotStopTheApp() {
++        final WSession session = session();
++        assertEquals(PermissionStatus.PROMPT, ask(new ChromiumPermissionDelegate(session, answering(0))));
++        assertEquals(PermissionStatus.PROMPT, ask(new ChromiumPermissionDelegate(session, answering(null))));
++        new ChromiumPermissionDelegate(session, null);
++    }
++
++    @Test public void theThreeAnswersArriveAsTheyWere() {
++        assertArrayEquals(new int[]{PermissionStatus.ALLOW, PermissionStatus.DENY, PermissionStatus.PROMPT},
++                new int[]{ChromiumPermissionDelegate.fromPermissionValue(WSession.PermissionDelegate.ContentPermission.VALUE_ALLOW),
++                        ChromiumPermissionDelegate.fromPermissionValue(WSession.PermissionDelegate.ContentPermission.VALUE_DENY),
++                        ChromiumPermissionDelegate.fromPermissionValue(WSession.PermissionDelegate.ContentPermission.VALUE_PROMPT)});
++    }
++
++    /** The world is asked again once the window over it has gone. */
++    @Test public void aWindowThatGoesGivesThePlaceBack() throws Exception {
++        final WSession world = session();
++        final WSession window = session();
++        final ChromiumPermissionDelegate worlds = new ChromiumPermissionDelegate(world,
++                answering(WSession.PermissionDelegate.ContentPermission.VALUE_ALLOW));
++        new ChromiumPermissionDelegate(window, answering(0));
++        new ChromiumPermissionDelegate(window, null);
++        assertSame(worlds, asked());
++        assertEquals(PermissionStatus.ALLOW, ask((PermissionManagerBridge.Delegate) asked()));
++        new ChromiumPermissionDelegate(world, null);
++    }
++}
+-- 
+2.43.0
+
