@@ -1,0 +1,403 @@
+From bca89cea5fd685855b66001ac6ca953195809604 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:13:58 -0500
+Subject: [PATCH] BitBrowser: the reports without the newer engine: stops and
+ pages, 60 pages a day
+
+This engine can't time a world for them, so nothing says it does, and measuring a world never starts.
+After two early stops a start measures nothing and asks nothing: only the report on the stop goes,
+once that start has held. Where BitBrowser was when it stopped, as one word, is kept on the headset
+and isn't sent yet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 21 ++---
+ .../wolvic/utils/BitBrowserReports.java       | 17 +++-
+ .../com/igalia/wolvic/utils/LastExit.java     |  8 ++
+ .../com/igalia/wolvic/utils/LastPlace.java    | 83 +++++++++++++++++++
+ .../com/igalia/wolvic/utils/SpeedQueue.java   |  2 +-
+ .../com/igalia/wolvic/utils/SpeedReports.java | 24 +++++-
+ .../igalia/wolvic/utils/LastPlaceTest.java    | 67 +++++++++++++++
+ 7 files changed, 205 insertions(+), 17 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 32b59da..1deaec7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1658,7 +1658,7 @@ final class BitMenuView extends LinearLayout {
+                 item(bb_info,"Using BitBrowser","Menu, phone and world controls",()->select(Page.SETTINGS,7));
+                 item(bb_reload,"Last crash","If BitBrowser closed by itself, see why",()->select(Page.SETTINGS,9));
+                 if(BitBrowserReports.OPEN)
+-                    item(bb_info,"Last speed reports","How a world ran, and how a page loaded",()->select(Page.SETTINGS,10));
++                    item(bb_info,"Last speed reports","How a page loaded",()->select(Page.SETTINGS,10));
+                 item(bb_headset,"VR steps","If VR didn't start, see where it stopped",()->select(Page.SETTINGS,8));
+                 setting(bb_shield,"Privacy policy","Wolvic's policy. What BitBlocks gets is in Privacy, What is shared",SettingViewType.PRIVACY_POLICY);
+                 setting(bb_file,"Terms of service","Read the terms",SettingViewType.TERMS_OF_SERVICE);
+@@ -1735,20 +1735,15 @@ final class BitMenuView extends LinearLayout {
+     private void shared() {
+         title("What is shared");
+         nothingGoes();
+-        note("BitBrowser sends three kinds of report to BitBlocks by itself: soon after a start or after you leave VR. "
++        note("BitBrowser sends two kinds of report to BitBlocks by itself: soon after a start or after you leave VR. "
+                 +"It never starts one while you are in VR. It tells you before the first one.");
+         part("Why BitBrowser last stopped");
+         note("What stopped, the day and the reason, whether its first window had been open for 3 seconds, the build, the headset model, "
+                 +"the Android version, how much memory it used, and up to ten places in the code where it stopped.");
+-        part("How a world ran");
+-        note("One minute in VR, at most every ten minutes and six a day: how long pictures took and how many were late, "
+-                +"how old the hand and head positions were, and how busy, warm and full the headset was.");
+-        note("Also whether it was charging, its settings for drawing, whether a page such as Agents was left open in the "
+-                +"background, and about how long you had been in VR.");
+         part("How a page loaded");
+-        note("Up to 20 pages a day: how it was opened, whether it arrived, how long each part took, and how smoothly VR began if "
++        note("Up to 60 pages a day: how it was opened, whether it arrived, and how long each part took, VR included if "
+                 +"you went in.");
+-        note("The last two also hold the day, whether it was the first that day, the build, the headset model, the Android version, "
++        note("Also the day, whether it was the first that day, the build, the headset model, the Android version, "
+                 +"and which of BitBlocks' own worlds it was. Any other site is only \"other\". Every report has a random "
+                 +"number, new each time.");
+         part("Never in a report");
+@@ -1762,13 +1757,13 @@ final class BitMenuView extends LinearLayout {
+         note("Reports are deleted after 90 days, and backups can hold them for up to 30 more. Cloudflare handles the "
+                 +"connection, including your IP. BitBlocks doesn't store it.");
+         part("Turning it off");
+-        note("Turn off Share speed and crash reports, or turn on Do Not Track. Then BitBrowser measures nothing by itself and "
++        note("Turn off Share speed and crash reports. Then BitBrowser measures nothing by itself and "
+                 +"sends no reports, and what was waiting is deleted. A speed test you start yourself in Forge is separate. A "
+-                +"speed report that can't be sent is deleted after three days.");
++                +"page's report that can't be sent is deleted after three days.");
+         item(bb_shield,"Share speed and crash reports",BitBrowserReports.state(activity)
+                         +(BitBrowserReports.isDoNotTrack(activity)?"":". Change it in Privacy"),()->select(Page.SETTINGS,1));
+         item(bb_reload,"Last crash","The last report on a stop, whole",()->select(Page.SETTINGS,9));
+-        item(bb_info,"Last speed reports","The last report on a world and on a page, whole",()->select(Page.SETTINGS,10));
++        item(bb_info,"Last speed reports","The last report on a page, whole",()->select(Page.SETTINGS,10));
+     }
+ 
+     private void part(String name) {
+@@ -1804,7 +1799,7 @@ final class BitMenuView extends LinearLayout {
+         nothingGoes();
+         boolean none=last[0]==null && last[1]==null;
+         if(none && BitBrowserReports.isOn(activity))
+-            note("Nothing has been measured yet. Open a page, or stay in a world in VR for two minutes.");
++            note("Nothing has been measured yet. Open a page, then another.");
+         String[] heads={"A minute in a world","A page that loaded"};
+         for(int i=0;i<2;i++) {
+             if(last[i]==null) continue;
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+index ddbbcd0..0edc9d7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -38,8 +38,8 @@ public final class BitBrowserReports {
+     static final boolean ON_AT_FIRST = BuildConfig.DEBUG;
+ 
+     /** One more than before whenever something new goes: everyone is then told again first. */
+-    static final int NOTICE = 3;
+-    public static final String NOTICE_TEXT = "BitBrowser Dev shares how fast worlds run, how long pages take to load, and why it last stopped.\n"
++    static final int NOTICE = 4;
++    public static final String NOTICE_TEXT = "BitBrowser Dev now shares why it last stopped, and how long pages take to load.\n"
+             + "It names our own worlds, never another site or you.\n"
+             + "Turn it off in Settings, Privacy. Choose this note to read exactly what is shared.";
+     private static final String PREF_ON = "bitbrowser_share_reports";
+@@ -96,6 +96,7 @@ public final class BitBrowserReports {
+     private static void forget(Context aContext) {
+         Context app = aContext.getApplicationContext();
+         sWork.execute(() -> LastExit.forgetWaiting(app));
++        sWork.execute(() -> LastPlace.forget(app.getFilesDir()));
+         SpeedReports.stop(app, sWork);
+     }
+ 
+@@ -120,6 +121,11 @@ public final class BitBrowserReports {
+             return;
+         }
+         sStarted = true;
++        if (StartGuard.isPlain()) {
++            // It has just stopped twice: only that goes, and only once this start has held.
++            if (may(aActivity)) later(() -> sendStop(aActivity), StartGuard.HELD_MS + SEND_AFTER_MS);
++            return;
++        }
+         if (may(aActivity)) {
+             // Measuring begins with the start after the notice, too.
+             SpeedReports.start(aActivity, sWork);
+@@ -156,6 +162,13 @@ public final class BitBrowserReports {
+         }, NOTICE_MS);
+     }
+ 
++    private static void sendStop(VRBrowserActivity aActivity) {
++        outsideVr(() -> gone(aActivity), aActivity::isWebXRPresenting, BitBrowserReports::later, () -> {
++            Context app = aActivity.getApplicationContext();
++            sWork.execute(() -> LastExit.send(app));
++        });
++    }
++
+     private static void send(VRBrowserActivity aActivity) {
+         outsideVr(() -> gone(aActivity), aActivity::isWebXRPresenting, BitBrowserReports::later, () -> {
+             Context app = aActivity.getApplicationContext();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+index e064880..596669b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+@@ -72,6 +72,10 @@ public final class LastExit {
+         Integer androidReason, android, memoryMiB;
+         Boolean opened;
+         List<String> places = Collections.emptyList();
++        /** Where it was, see LastPlace. BitBlocks doesn't take them yet, and refuses a report for good
++         * over a field it doesn't know: so json() leaves them out. */
++        @Nullable String place;
++        @Nullable Boolean vr;
+         String state = WAITS;
+ 
+         public boolean isSent() { return state.equals(SENT_STATE); }
+@@ -346,6 +350,10 @@ public final class LastExit {
+                     return null;
+                 }
+                 if (report != null) {
++                    LastPlace.Place was = LastPlace.at(LastPlace.read(aContext.getFilesDir()), exit.getTimestamp(),
++                            app ? exit.getPid() : 0, appEnds);
++                    report.place = was == null ? null : was.word;
++                    report.vr = was == null ? null : (Boolean) was.vr;
+                     number(aContext, report);
+                     return report;
+                 }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java b/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
+new file mode 100644
+index 0000000..2514870
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.util.ArrayList;
++import java.util.Collections;
++import java.util.List;
++
++/**
++ * BitBrowser: which place was in front, and whether in VR, for the report on a stop. One line each time
++ * that changes: when, the app's process, the word ({@link SpeedPlace}, "-" for none) and VR. Never an
++ * address. It stays on the headset; {@link BitBrowserReports} off deletes it.
++ */
++final class LastPlace {
++    private static final String FILE = "last-place.txt", NONE = "-";
++    static final int MOST = 60;
++
++    static final class Place {
++        @Nullable String word;
++        boolean vr;
++    }
++
++    private LastPlace() {}
++
++    static @NonNull String note(int aProcess, @Nullable String aPlace, boolean aVr) {
++        return aProcess + " " + (aPlace == null ? NONE : aPlace) + " " + (aVr ? 1 : 0);
++    }
++
++    /** Not for the main thread. */
++    static void add(@NonNull File aFolder, long aAt, @NonNull String aNote) {
++        List<String> lines = new ArrayList<>(read(aFolder));
++        lines.add(aAt + " " + aNote);
++        try {
++            Files.write(new File(aFolder, FILE).toPath(),
++                    lines.subList(Math.max(0, lines.size() - MOST), lines.size()), StandardCharsets.UTF_8);
++        } catch (IOException | RuntimeException ignored) {
++            // The place is then not known.
++        }
++    }
++
++    static @NonNull List<String> read(@NonNull File aFolder) {
++        try {
++            return Files.readAllLines(new File(aFolder, FILE).toPath(), StandardCharsets.UTF_8);
++        } catch (IOException | RuntimeException e) {
++            return Collections.emptyList();
++        }
++    }
++
++    static void forget(@NonNull File aFolder) {
++        new File(aFolder, FILE).delete();
++    }
++
++    /**
++     * The place at a stop, or null. {@code aProcess}: the app's, or 0 for a part of it. A stop never gets
++     * the place of another run: the process must be the same, or no end of the app may lie between.
++     */
++    static @Nullable Place at(@NonNull List<String> aLines, long aStop, int aProcess, @NonNull List<Long> aAppEnds) {
++        for (int i = aLines.size() - 1; i >= 0; i--) {
++            String[] parts = aLines.get(i).split(" ");
++            try {
++                long at = Long.parseLong(parts[0]);
++                if (parts.length != 4 || at > aStop) continue;
++                if (aProcess != 0 && Integer.parseInt(parts[1]) != aProcess) return null;
++                for (long end : aAppEnds) {
++                    if (end > at && end < aStop) return null;
++                }
++                Place place = new Place();
++                place.word = parts[2].equals(NONE) ? null : parts[2];
++                place.vr = parts[3].equals("1");
++                return place;
++            } catch (NumberFormatException ignored) {
++                // Not a line of ours.
++            }
++        }
++        return null;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+index e615e7c..bba3e44 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+@@ -21,7 +21,7 @@ import java.util.function.BooleanSupplier;
+  */
+ final class SpeedQueue {
+     /** The most a headset sends in a day, by kind. */
+-    static final int STRETCHES = 6, LOADINGS = 20;
++    static final int STRETCHES = 30, LOADINGS = 60;
+     static final int DAYS = 3;
+     static final int MOST = (STRETCHES + LOADINGS) * (DAYS + 1);
+     static final int MOST_BYTES = 2048;
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+index 2c391c4..789ba6a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+@@ -49,6 +49,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     // Written with the reports.
+     private final SpeedDay mDay;
+     private volatile boolean mInVr;
++    private @Nullable String mNoted;
+     // Of the stretch that runs, at its start.
+     private @Nullable String mKeptPage;
+ 
+@@ -122,7 +123,10 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+ 
+     public static void pageAnswered(@NonNull WSession aTab, long aId, @Nullable String aAddress, boolean aFailed) {
+         SpeedReports r = sReports;
+-        if (r != null) r.mLoads.answered(aTab, aId, SpeedPlace.of(aAddress), aFailed, now());
++        if (r == null) return;
++        r.mLoads.answered(aTab, aId, SpeedPlace.of(aAddress), aFailed, now());
++        // Only the page in front: it is the one a stop is asked about.
++        if (aTab == r.tab()) r.notePlace(aAddress);
+     }
+ 
+     public static void pagePainted(@NonNull WSession aTab) {
+@@ -154,6 +158,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+         SpeedReports r = sReports;
+         if (r == null) return;
+         r.mInVr = true;
++        r.notePlace();
+         r.mStretch.entered();
+     }
+ 
+@@ -189,6 +194,7 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+         if (r == null) return;
+         r.mStretch.left();
+         r.mInVr = false;
++        r.notePlace();
+         WSession tab = r.tab();
+         if (tab != null) r.mLoads.vrOver(tab);
+         r.keep();
+@@ -204,6 +210,22 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+         r.keep();
+     }
+ 
++    // For the report on a stop, see LastPlace. The word and VR only, never the address.
++    private void notePlace() {
++        Session session = session();
++        notePlace(session == null ? null : session.getCurrentUri());
++    }
++
++    private void notePlace(@Nullable String aAddress) {
++        Session session = session();
++        String place = session == null || session.isPrivateMode() ? null : SpeedPlace.of(aAddress);
++        String note = LastPlace.note(android.os.Process.myPid(), place, mInVr);
++        if (note.equals(mNoted)) return;
++        mNoted = note;
++        long at = System.currentTimeMillis();
++        mWork.execute(() -> LastPlace.add(mActivity.getFilesDir(), at, note));
++    }
++
+     private static long now() {
+         return SystemClock.elapsedRealtime();
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+new file mode 100644
+index 0000000..7f4d0bb
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+@@ -0,0 +1,67 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Rule;
++import org.junit.Test;
++import org.junit.rules.TemporaryFolder;
++
++import java.io.File;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++
++public class LastPlaceTest {
++    @Rule public TemporaryFolder folder = new TemporaryFolder();
++
++    private static final List<String> LINES = Arrays.asList(
++            "100 7 bitblocks 0", "200 7 forge 0", "250 7 forge 1", "900 8 - 0");
++
++    private static LastPlace.Place at(long stop, int process, Long... ends) {
++        return LastPlace.at(LINES, stop, process, Arrays.asList(ends));
++    }
++
++    @Test
++    public void aStopHasThePlaceOfItsOwnRun() {
++        assertEquals("forge", at(300, 7).word);
++        assertTrue(at(300, 7).vr);
++        assertFalse(at(220, 7).vr);
++        assertNull("before the first", at(50, 7));
++        assertNull("another run", at(300, 9));
++        assertNull("nothing to name", at(950, 8).word);
++    }
++
++    @Test
++    public void aPartsStopIsNeverGivenAnEarlierRunsPlace() {
++        assertEquals("forge", at(300, 0).word);
++        assertNull("the app ended in between", at(800, 0, 400L));
++        assertEquals("forge", at(400, 0, 400L, 1000L).word);
++    }
++
++    @Test
++    public void onlyTheNewestLinesStayAndOffDeletesThem() {
++        File dir = folder.getRoot();
++        assertEquals(Collections.emptyList(), LastPlace.read(dir));
++        for (int i = 0; i < LastPlace.MOST + 5; i++) {
++            LastPlace.add(dir, i, LastPlace.note(7, null, i % 2 == 1));
++        }
++        assertEquals(LastPlace.MOST, LastPlace.read(dir).size());
++        assertEquals("5 7 - 1", LastPlace.read(dir).get(0));
++        LastPlace.forget(dir);
++        assertEquals(Collections.emptyList(), LastPlace.read(dir));
++    }
++
++    @Test
++    public void whatGoesDoesNotHoldItYet() {
++        LastExit.Report report = LastExit.report("app", 5, 6, "SIGABRT", 1_000_000_000_000L, 1_000_000_000_000L,
++                null, "Quest 3S", 0, Collections.emptyList());
++        report.nonce = "0123456789abcdef0123456789abcdef";
++        report.place = "forge";
++        report.vr = true;
++        assertFalse(report.json(false).contains("forge") || report.json(false).contains("\"vr\""));
++    }
++}
+-- 
+2.43.0
+
