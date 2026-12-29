@@ -378,6 +378,11 @@ is in front, and nothing from before it is sent (0249).
 In a private window and on sign-in and payment pages neither the world nor VR is said (0250).
 In this line several menu pages may be kept; keptPage says it for all of them (0246).
 
+**Go back past the look-up** (wolvic 0252): a door that names only a Nostr address goes through the
+portal's /go/, which finds the world. The world now takes that page's place in the tab's history, so Go back
+leads to the world before, not into the same one again. /go/ is no longer kept among the recent worlds.
+0251 is another line's number.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

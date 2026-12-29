@@ -1,0 +1,441 @@
+From 5dc3349650b3d9e455a959bdcb0750780bff068c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 03:45:27 -0500
+Subject: [PATCH] BitBrowser: Go back from a world looked up by its Nostr
+ address leads past the look-up
+
+A door that names only a Nostr address goes through the portal's /go/, which finds the world and
+hands it back to the browser. The browser then loaded the world as a new page after /go/, and as
+the browser's own load, so Chromium never skipped /go/ on the way back: Go back opened it and it
+sent the visitor straight on into the same world, every time.
+
+The world, or the error if it doesn't open, now takes /go/'s place in the tab's history, only where
+/go/ itself asked for the door and is still in front as the visitor goes. Where they stay or go
+elsewhere, it keeps its place.
+
+/go/ is no longer kept among the recent worlds either: its address was kept without what it was to
+look up, so it led nowhere. One kept by an earlier build isn't shown.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/browser/api/impl/DoorLoad.java     | 35 +++++++
+ .../api/impl/TabWebContentsDelegate.java      | 27 +++---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  5 +-
+ .../igalia/wolvic/browser/PortalAirlock.java  | 45 +++++++++
+ .../igalia/wolvic/utils/BitBrowserPlaces.java | 15 ++-
+ .../wolvic/browser/PortalAirlockTest.java     | 45 +++++++++
+ .../browser/api/impl/DoorHistoryTest.java     | 96 +++++++++++++++++++
+ .../wolvic/utils/BitBrowserPlacesTest.java    | 16 ++++
+ 8 files changed, 269 insertions(+), 15 deletions(-)
+ create mode 100644 app/src/common/chromium/com/igalia/wolvic/browser/api/impl/DoorLoad.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/browser/PortalAirlock.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/PortalAirlockTest.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/browser/api/impl/DoorHistoryTest.java
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/DoorLoad.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/DoorLoad.java
+new file mode 100644
+index 0000000..840ee8e
+--- /dev/null
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/DoorLoad.java
+@@ -0,0 +1,35 @@
++/* BitBrowser: loading the page a door leads to. This Source Code Form is subject
++ * to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not
++ * distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.browser.api.impl;
++
++import androidx.annotation.NonNull;
++
++import com.igalia.wolvic.browser.PortalAirlock;
++
++import org.chromium.content_public.browser.LoadUrlParams;
++import org.chromium.content_public.browser.NavigationController;
++
++/** BitBrowser: a page the visitor chose to go to, loaded by the browser as their own press. */
++final class DoorLoad {
++    private DoorLoad() {}
++
++    static @NonNull LoadUrlParams asVisitor(@NonNull String url) {
++        LoadUrlParams params = new LoadUrlParams(url);
++        params.setHasUserGesture(true);
++        return params;
++    }
++
++    /**
++     * wolvic 0252: through a door a page asked for. The browser loads it, not the page, so Chromium
++     * never skips the page left on the way back. The portal's Airlock would send the visitor straight
++     * on again, so the world, or the error if it doesn't open, takes its place in the tab's history.
++     */
++    static void through(@NonNull NavigationController tab, @NonNull String portalDoor,
++                        @NonNull String askedBy, @NonNull String inFront, @NonNull String to) {
++        LoadUrlParams params = asVisitor(to);
++        params.setShouldReplaceCurrentEntry(PortalAirlock.givesWay(portalDoor, askedBy, inFront));
++        tab.loadUrl(params);
++    }
++}
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index 8018805..dfd5602 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -5,6 +5,7 @@ import android.util.Log;
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
+ 
++import com.igalia.wolvic.browser.PortalAirlock;
+ import com.igalia.wolvic.browser.SettingsStore;
+ import com.igalia.wolvic.browser.api.DoorFailure;
+ import com.igalia.wolvic.browser.api.NswpDoor;
+@@ -21,7 +22,6 @@ import org.chromium.blink.mojom.DisplayMode;
+ import org.chromium.components.find_in_page.FindMatchRectsDetails;
+ import org.chromium.components.find_in_page.FindNotificationDetails;
+ import org.chromium.content_public.browser.InvalidateTypes;
+-import org.chromium.content_public.browser.LoadUrlParams;
+ import org.chromium.content_public.browser.RenderFrameHost;
+ import org.chromium.content_public.browser.WebContents;
+ import org.chromium.wolvic.WolvicWebContentsDelegate;
+@@ -188,27 +188,30 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+             // A door named by a Nostr address: this browser doesn't talk to relays, so the
+             // visitor goes through their portal's Airlock, which looks it up and shows where
+             // it leads (what the kit does in any other browser). Carried into VR.
+-            String airlock = portalAirlock();
++            String airlock = PortalAirlock.addressFor(portalDoor());
+             String way = portalAirlockFor(airlock, naddr, carried, inVr);
+             android.util.Log.i("BitBrowserNswp", "a Nostr-address door, through " + airlock);
+             loadAsVisitor(way);
+             return;
+         }
++        final String askedBy = address();
+         showDoor(new NswpDoor(error, url, naddr, hostname, registrableDomain, hostPrefix,
+                 warnings, fromOrigin, false, carried,
+-                error.isEmpty() ? this::loadAsVisitor : null)
++                error.isEmpty() ? to -> DoorLoad.through(mWebContents.getNavigationController(),
++                        portalDoor(), askedBy, address(), to) : null)
+                 .withCard(card)
+                 .onDeclined(() -> org.chromium.wolvic.Tab.nswpDoorDeclined(mWebContents)));
+     }
+ 
+-    // BitBrowser: the portal whose Airlock looks up Nostr-address doors: the site the home
+-    // page's door leads to (the visitor's setting, BitPortal's Cyberspace unless changed), at
+-    // /go/, where NSWP's browser spec puts a portal's Airlock.
+-    private @NonNull String portalAirlock() {
+-        String door = com.igalia.wolvic.browser.SettingsStore.getInstance(
++    // BitBrowser: the portal whose Airlock (PortalAirlock) looks up Nostr-address doors: the site
++    // the home page's door leads to, the visitor's setting, BitPortal's Cyberspace unless changed.
++    private @NonNull String portalDoor() {
++        return com.igalia.wolvic.browser.SettingsStore.getInstance(
+                 mSession.mRuntime.getContext()).getBitBrowserDoor();
+-        android.net.Uri uri = android.net.Uri.parse(door);
+-        return uri.getScheme() + "://" + uri.getEncodedAuthority() + "/go/";
++    }
++
++    private @NonNull String address() {
++        return mWebContents.getLastCommittedUrl().getSpec();
+     }
+ 
+     private static String portalAirlockFor(@NonNull String airlock, @NonNull String naddr,
+@@ -356,9 +359,7 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+     }
+ 
+     private void loadAsVisitor(@NonNull String url) {
+-        LoadUrlParams params = new LoadUrlParams(url);
+-        params.setHasUserGesture(true);
+-        mWebContents.getNavigationController().loadUrl(params);
++        mWebContents.getNavigationController().loadUrl(DoorLoad.asVisitor(url));
+     }
+ 
+     // BitBrowser: test builds keep every frame's console messages (BitBrowserDebugLog).
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index d2baba8..51483d2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -840,7 +840,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 ? mWindows.getFocusedWindow().getSession() : null;
+         String origin = session == null ? null
+                 : com.igalia.wolvic.browser.BitBrowserPlace.originOf(session.getCurrentUri());
+-        if (origin == null || origin.equals(mWorldSaid)) {
++        if (origin == null || origin.equals(mWorldSaid)
++                // wolvic 0252: the page that looks a door up is on the way to a world, not one.
++                || com.igalia.wolvic.browser.PortalAirlock.is(
++                        SettingsStore.getInstance(this).getBitBrowserDoor(), session.getCurrentUri())) {
+             return;
+         }
+         mWorldSaid = origin;
+diff --git a/app/src/common/shared/com/igalia/wolvic/browser/PortalAirlock.java b/app/src/common/shared/com/igalia/wolvic/browser/PortalAirlock.java
+new file mode 100644
+index 0000000..0e01b08
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/browser/PortalAirlock.java
+@@ -0,0 +1,45 @@
++/* BitBrowser: the page of the visitor's portal that looks up doors. This Source Code
++ * Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy
++ * of the MPL was not distributed with this file, You can obtain one at
++ * http://mozilla.org/MPL/2.0/. */
++
++package com.igalia.wolvic.browser;
++
++import android.net.Uri;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser (wolvic 0252): the visitor's portal's Airlock, {@code /go/} on the site the home page's
++ * door leads to. A door that names only a Nostr address is looked up there, and the page hands
++ * where it leads back to the browser. It is a page in between, never a place: once it has sent
++ * the visitor on, Go back must not lead to it, or it would send them straight on again.
++ */
++public final class PortalAirlock {
++    private static final String PATH = "/go/";
++
++    private PortalAirlock() {}
++
++    /** The Airlock's address, for the door the visitor has set. */
++    public static @NonNull String addressFor(@NonNull String door) {
++        Uri uri = Uri.parse(door);
++        return uri.getScheme() + "://" + uri.getEncodedAuthority() + PATH;
++    }
++
++    /** Whether a page is that Airlock, whatever it was asked to look up. */
++    public static boolean is(@NonNull String door, @Nullable String page) {
++        String site = BitBrowserPlace.originOf(page);
++        return site != null && site.equals(BitBrowserPlace.originOf(door))
++                && PATH.equals(Uri.parse(page.trim()).getPath());
++    }
++
++    /**
++     * Whether the page a door leads to takes the place in the tab's history of the page in front:
++     * only where the Airlock itself asked for the door, and is still what is in front as the
++     * visitor goes. Where they stayed, or went elsewhere, it keeps its place like any page.
++     */
++    public static boolean givesWay(@NonNull String door, @Nullable String askedBy, @Nullable String inFront) {
++        return is(door, askedBy) && is(door, inFront);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+index c35ed8c..35aaaa3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPlaces.java
+@@ -10,6 +10,8 @@ import androidx.annotation.Nullable;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import com.igalia.wolvic.browser.BitBrowserHome;
++import com.igalia.wolvic.browser.PortalAirlock;
++import com.igalia.wolvic.browser.SettingsStore;
+ 
+ import org.json.JSONArray;
+ import org.json.JSONException;
+@@ -75,6 +77,9 @@ public final class BitBrowserPlaces {
+         if (kept == null) {
+             return;
+         }
++        if (PortalAirlock.is(door(context), kept)) {
++            return;  // A page in between, on the way to a world.
++        }
+         SharedPreferences prefs = prefs(context);
+         List<Place> recent = put(read(prefs, PREF_RECENT), new Place(kept, cleanTitle(title, kept),
+                 System.currentTimeMillis()), MAX_RECENT);
+@@ -130,7 +135,11 @@ public final class BitBrowserPlaces {
+     /** Writes {@code places.js} beside the home page. */
+     public static void publish(@NonNull Context context) {
+         SharedPreferences prefs = prefs(context);
+-        BitBrowserHome.writePlaces(context, toJson(read(prefs, PREF_SAVED)), toJson(read(prefs, PREF_RECENT)));
++        // One kept by an earlier build leads nowhere: what it was to look up isn't kept with it.
++        List<Place> recent = read(prefs, PREF_RECENT);
++        String door = door(context);
++        recent.removeIf(p -> PortalAirlock.is(door, p.url));
++        BitBrowserHome.writePlaces(context, toJson(read(prefs, PREF_SAVED)), toJson(recent));
+     }
+ 
+     @VisibleForTesting
+@@ -143,6 +152,10 @@ public final class BitBrowserPlaces {
+         return list;
+     }
+ 
++    private static String door(Context context) {
++        return SettingsStore.getInstance(context).getBitBrowserDoor();
++    }
++
+     private static SharedPreferences prefs(Context context) {
+         return PreferenceManager.getDefaultSharedPreferences(context);
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/PortalAirlockTest.java b/app/src/test/java/com/igalia/wolvic/browser/PortalAirlockTest.java
+new file mode 100644
+index 0000000..a92ff18
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/PortalAirlockTest.java
+@@ -0,0 +1,45 @@
++package com.igalia.wolvic.browser;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.TestApplication;
++
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++/** Go back must not lead to the page that looks a door up: it would send them on again (29 December 2026). */
++@RunWith(RobolectricTestRunner.class)
++@Config(manifest = Config.NONE, application = TestApplication.class)
++public class PortalAirlockTest {
++    private static final String DOOR = "https://portal.example/walk/cyberspace/";
++    private static final String GO = "https://portal.example/go/#to=naddr1abc&xr=1";
++
++    @Test public void itIsGoOnTheSiteTheDoorLeadsTo() {
++        assertEquals("https://portal.example/go/", PortalAirlock.addressFor(DOOR));
++        assertTrue(PortalAirlock.is(DOOR, GO));
++        assertTrue(PortalAirlock.is(DOOR, "https://portal.example/go/?xr=emulate"));
++        assertTrue(PortalAirlock.is("https://portal.example:8443/", "https://portal.example:8443/go/"));
++    }
++
++    @Test public void noOtherPageIs() {
++        for (String page : new String[]{DOOR, "https://portal.example/", "https://portal.example/go/more/",
++                "https://portal.example/going/", "https://world.example/go/", "https://portal.example:8443/go/",
++                "http://portal.example/go/", "https://portal.example.world.example/go/",
++                "https://world.example/?at=https://portal.example/go/", "about:blank", "", null}) {
++            assertFalse(String.valueOf(page), PortalAirlock.is(DOOR, page));
++        }
++    }
++
++    @Test public void itGivesWayOnlyWhereItSendsThemOnItself() {
++        assertTrue(PortalAirlock.givesWay(DOOR, GO, GO));
++        // A world's own door: the world keeps its place, and Go back leads to it.
++        assertFalse(PortalAirlock.givesWay(DOOR, "https://world.example/", "https://world.example/"));
++        // Another page came to the front before they went: it is that page Go back leads to.
++        assertFalse(PortalAirlock.givesWay(DOOR, GO, "https://world.example/"));
++        assertFalse(PortalAirlock.givesWay(DOOR, "https://world.example/", GO));
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/browser/api/impl/DoorHistoryTest.java b/app/src/test/java/com/igalia/wolvic/browser/api/impl/DoorHistoryTest.java
+new file mode 100644
+index 0000000..75254c6
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/browser/api/impl/DoorHistoryTest.java
+@@ -0,0 +1,96 @@
++package com.igalia.wolvic.browser.api.impl;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertTrue;
++
++import com.igalia.wolvic.TestApplication;
++
++import org.chromium.content_public.browser.LoadUrlParams;
++import org.chromium.content_public.browser.NavigationController;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++
++import java.lang.reflect.Proxy;
++import java.util.ArrayList;
++import java.util.List;
++
++/** What a door leaves in the tab's history: a tab that keeps its pages as Chromium does. */
++@RunWith(RobolectricTestRunner.class)
++@Config(manifest = Config.NONE, application = TestApplication.class)
++public class DoorHistoryTest {
++    private static final String DOOR = "https://portal.example/walk/cyberspace/";
++    private static final String GO = "https://portal.example/go/#to=naddr1abc&xr=1";
++    private static final String FIRST = "https://first.example/", NEXT = "https://next.example/";
++
++    private final List<String> pages = new ArrayList<>();
++    private int at = -1;
++
++    private final NavigationController tab = (NavigationController) Proxy.newProxyInstance(
++            NavigationController.class.getClassLoader(), new Class<?>[]{NavigationController.class},
++            (proxy, method, args) -> {
++                if (!method.getName().equals("loadUrl")) throw new UnsupportedOperationException(method.getName());
++                LoadUrlParams params = (LoadUrlParams) args[0];
++                assertTrue("a door is the visitor's own press", params.getHasUserGesture());
++                if (params.getShouldReplaceCurrentEntry()) {
++                    pages.set(at, params.getUrl());
++                } else {
++                    open(params.getUrl());
++                }
++                return null;
++            });
++
++    private void open(String url) {
++        while (pages.size() > at + 1) pages.remove(pages.size() - 1);
++        pages.add(url);
++        at++;
++    }
++
++    private String back() { return pages.get(--at); }
++
++    private String forward() { return pages.get(++at); }
++
++    private void door(String to) {
++        DoorLoad.through(tab, DOOR, pages.get(at), pages.get(at), to);
++    }
++
++    @Test public void backFromAWorldLookedUpLeadsToTheWorldBeforeAndForwardIntoIt() {
++        open(FIRST);
++        open(GO);
++        door(NEXT);
++        assertEquals(FIRST, back());
++        assertEquals(NEXT, forward());
++    }
++
++    @Test public void theSameAsADoorWithAWebAddress() {
++        open(FIRST);
++        door(NEXT);
++        assertEquals(FIRST, back());
++        assertEquals(NEXT, forward());
++    }
++
++    @Test public void twoSuchDoorsInARow() {
++        open(FIRST);
++        open(GO);
++        door(NEXT);
++        open(GO);
++        door("https://third.example/");
++        assertEquals(NEXT, back());
++        assertEquals(FIRST, back());
++    }
++
++    @Test public void aWindowOpenedByTheDoorHoldsOnlyTheWorld() {
++        open(GO);
++        door(NEXT);
++        assertEquals(1, pages.size());
++        assertEquals(NEXT, pages.get(0));
++    }
++
++    @Test public void theAirlockStaysWhereTheyWentElsewhereByThemselves() {
++        open(FIRST);
++        open(GO);
++        open(NEXT);
++        assertEquals(GO, back());
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
+index 40894a7..539c091 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BitBrowserPlacesTest.java
+@@ -59,4 +59,20 @@ public class BitBrowserPlacesTest {
+         assertEquals("https://w.example/", list.get(0).url);
+         assertEquals(1, BitBrowserPlaces.parse(BitBrowserPlaces.write(list)).size());
+     }
++
++    /** wolvic 0252: the page that looks a door up is no world, and without what it was to look up leads nowhere. */
++    @Test
++    public void thePageThatLooksADoorUpIsNotKept() {
++        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
++        android.content.SharedPreferences prefs =
++                android.preference.PreferenceManager.getDefaultSharedPreferences(app);
++        prefs.edit().remove(BitBrowserPlaces.PREF_RECENT).commit();
++        BitBrowserPlaces.entered(app, "https://portal.bitblocks.network/go/#to=naddr1abc&xr=1", "Airlock");
++        BitBrowserPlaces.entered(app, "https://w.example/", "W");
++        BitBrowserPlaces.entered(app, "https://portal.bitblocks.network/walk/", "Your room");
++        List<BitBrowserPlaces.Place> kept = BitBrowserPlaces.parse(prefs.getString(BitBrowserPlaces.PREF_RECENT, null));
++        assertEquals(2, kept.size());
++        assertEquals("https://portal.bitblocks.network/walk/", kept.get(0).url);
++        assertEquals("https://w.example/", kept.get(1).url);
++    }
+ }
+-- 
+2.43.0
+
