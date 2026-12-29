@@ -351,6 +351,10 @@ trusted panel follow [docs/design.md](../docs/design.md) (wolvic 0115). The
 Airlock says what goes with you as its box is ticked, panels in VR fit what they
 say, and the Agents bar says what Dictate will do.
 
+**Calls to the headset that fail** (wolvic 0187): one is a picture left out. A second without any closes the
+world, and "VR closed" says so; the app goes on. If the headset takes its session back, the app closes in
+good order. Tried without a headset in `tests/hold`.
+
 **A page's question always gets an answer** (wolvic 0239): a window that closed in its first second kept the
 place where all pages' permission questions arrive, and the next question stopped the app. The place now
 goes back to the page behind it, and no answer counts as no answer.

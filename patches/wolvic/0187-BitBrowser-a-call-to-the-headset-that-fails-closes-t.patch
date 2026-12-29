@@ -1,0 +1,1183 @@
+From a31f666fffa3edcbc0d422d3d7fc8f4f7751cae3 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:25:55 -0500
+Subject: [PATCH] BitBrowser: a call to the headset that fails closes the world
+ at worst, not the app
+
+Any failed OpenXR call used to stop the app. Now one failed round is a picture left out. When none
+has come through for a second, the world is closed, and "VR closed" says so; BitBrowser's own room
+goes on. Pictures that couldn't be made are made again. Cleaning up never stops the app.
+
+If the headset takes its session back, there is nothing left to show anything in: the app then
+closes in good order. A failure while the session is first made still stops the start, as before.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  10 +-
+ .../com/igalia/wolvic/utils/VrStart.java      |  19 +-
+ .../com/igalia/wolvic/utils/VrSteps.java      |   1 +
+ app/src/main/cpp/BrowserWorld.cpp             |   7 +
+ app/src/main/cpp/DeviceDelegate.h             |   2 +
+ app/src/main/cpp/VRBrowser.cpp                |  11 +
+ app/src/main/cpp/VRBrowser.h                  |   1 +
+ app/src/main/cpp/XrGuard.h                    |  59 +++++
+ app/src/main/res/values/strings.xml           |   2 +
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 246 ++++++++++++++----
+ app/src/openxr/cpp/DeviceDelegateOpenXR.h     |   4 +
+ app/src/openxr/cpp/OpenXRHelpers.h            |  15 +-
+ app/src/openxr/cpp/OpenXRLayers.cpp           |   2 +-
+ app/src/openxr/cpp/OpenXRLayers.h             |   8 +-
+ .../openxr/cpp/OpenXRPassthroughStrategy.cpp  |   6 +-
+ app/src/openxr/cpp/OpenXRSwapChain.cpp        |  64 +++--
+ app/src/openxr/cpp/OpenXRSwapChain.h          |   5 +
+ .../com/igalia/wolvic/utils/VrStartTest.java  |  20 +-
+ 18 files changed, 402 insertions(+), 80 deletions(-)
+ create mode 100644 app/src/main/cpp/XrGuard.h
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index b0faee4..af941fa 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1385,7 +1385,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 @Override public void cancel(@NonNull Runnable what) { mHandler.removeCallbacks(what); }
+             },
+             this::sayVrSlow,
+-            () -> showVrTrouble(R.string.bitbrowser_vr_lost_title, R.string.bitbrowser_vr_lost_body));
++            () -> showVrTrouble(R.string.bitbrowser_vr_lost_title, R.string.bitbrowser_vr_lost_body),
++            () -> showVrTrouble(R.string.bitbrowser_vr_failed_title, R.string.bitbrowser_vr_failed_body));
+     private @Nullable PromptDialogWidget mVrTrouble;
+     // The message is about a start still waited for: it goes with its page.
+     private boolean mVrTroubleSlow;
+@@ -1827,6 +1828,13 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    // BitBrowser: calls to the headset keep failing, and the world is being closed (XrGuard.h).
++    @Keep
++    @SuppressWarnings("unused")
++    void onVrFailed() {
++        runOnUiThread(mVrStart::failed);
++    }
++
+     // BitBrowser: two seconds into the next world: how long the view stood still on the way there, and since.
+     @Keep
+     @SuppressWarnings("unused")
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java b/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+index 3614025..3f7dd69 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/VrStart.java
+@@ -22,12 +22,15 @@ public final class VrStart {
+     private final Later mLater;
+     private final Runnable mSlow;
+     private final Runnable mLost;
++    private final Runnable mFault;
++    private boolean mFailed;
+     private boolean mIn;
+     private boolean mDrawn;
+     private boolean mLeaving;
+     private long mSince;
+ 
+-    public VrStart(@NonNull Later later, @NonNull Runnable slow, @NonNull Runnable lost) {
++    public VrStart(@NonNull Later later, @NonNull Runnable slow, @NonNull Runnable lost, @NonNull Runnable fault) {
++        mFault = fault;
+         mLater = later;
+         mSlow = slow;
+         mLost = lost;
+@@ -47,6 +50,7 @@ public final class VrStart {
+         mIn = true;
+         mDrawn = false;
+         mLeaving = false;
++        mFailed = false;
+         mSince = now;
+         VrSteps.record(VrSteps.Step.STARTED);
+     }
+@@ -74,12 +78,25 @@ public final class VrStart {
+         }
+     }
+ 
++    /** The headset shows nothing any more: BitBrowser closes the world itself, and says so once it's gone. */
++    public void failed() {
++        if (mIn && !mFailed) {
++            mFailed = true;
++            VrSteps.record(VrSteps.Step.FAILED);
++        }
++    }
++
+     public void ended(long now) {
+         boolean lost = mIn && !mDrawn && !mLeaving && now - mSince <= LOST_MS;
+         if (mIn) {
+             VrSteps.record(VrSteps.Step.ENDED);
+         }
+         mIn = false;
++        if (mFailed) {
++            mFailed = false;
++            mFault.run();
++            return;
++        }
+         if (lost) {
+             VrSteps.record(VrSteps.Step.LOST);
+             mLost.run();
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java b/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
+index 035709b..368690e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/VrSteps.java
+@@ -20,6 +20,7 @@ public final class VrSteps {
+         DREW("The world's first picture"),
+         SLOW("Still not in VR: message shown"),
+         LOST("VR went before a picture: message shown"),
++        FAILED("The headset showed nothing: VR closed, message shown"),
+         LEAVING("Left VR, or the headset came off"),
+         ENDED("VR ended"),
+         PAGE("The page changed");
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index f48e868..d9f5d18 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -1532,6 +1532,13 @@ BrowserWorld::StartFrame() {
+     }
+     m.door.trigger(trigger, BitBrowserPerf::Now());
+   }
++  if (m.device->TakeFault() && m.externalVR->IsPresenting()) {
++    // BitBrowser: calls to the headset keep failing (XrGuard.h). The world goes, the app stays.
++    VRB_ERROR("BitBrowser: the headset shows nothing any more, the world is closed");
++    VRBrowser::OnVrFailed();
++    m.externalVR->ReleaseHold();
++    m.exitImmersiveRequested = true;
++  }
+   m.CheckExitImmersive();
+ 
+   auto createPassthroughLayerIfNeeded = [this]() {
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index cf3fa51..8cb1972 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -89,6 +89,8 @@ public:
+   virtual const std::string GetControllerModelName(const int32_t aModelIndex) const { return nullptr; };
+   virtual bool IsPositionTrackingSupported() const { return false; };
+   virtual void ProcessEvents() = 0;
++  // BitBrowser: the headset has shown nothing for a second, so the world is to be closed. Said once.
++  virtual bool TakeFault() { return false; }
+   virtual bool SupportsFramePrediction(FramePrediction aPrediction) const {
+     return aPrediction == FramePrediction::NO_FRAME_AHEAD;
+   }
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index e4b41d8..ac12ed7 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -39,6 +39,8 @@ const char* const kOnDismissWebXRInterstitialSignature = "()V";
+ // BitBrowser: the Menu button pressed while the panel over the session is up.
+ const char* const kHandleImmersivePanelDismissName = "handleImmersivePanelDismiss";
+ const char* const kHandleImmersivePanelDismissSignature = "()V";
++const char* const kOnVrFailedName = "onVrFailed";
++const char* const kOnVrFailedSignature = "()V";
+ const char* const kOnRoomWindowMovedName = "onRoomWindowMoved";
+ const char* const kOnRoomWindowMovedSignature = "(FF)V";
+ const char* const kOnRoomPlacesName = "onRoomPlaces";
+@@ -111,6 +113,7 @@ jmethodID sOnDismissWebXRInterstitial = nullptr;
+ jmethodID sHandleImmersivePanelDismiss = nullptr;
+ jmethodID sOnWebXRRenderStateChange = nullptr;
+ jmethodID sOnWebXRCrossing = nullptr;
++jmethodID sOnVrFailed = nullptr;
+ jmethodID sOnRoomWindowMoved = nullptr;
+ jmethodID sOnRoomPlaces = nullptr;
+ jmethodID sOnWindowsTogether = nullptr;
+@@ -171,6 +174,7 @@ VRBrowser::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+   sHandleImmersivePanelDismiss = FindJNIMethodID(sEnv, sBrowserClass, kHandleImmersivePanelDismissName, kHandleImmersivePanelDismissSignature);
+   sOnWebXRRenderStateChange = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRRenderStateChangeName, kOnWebXRRenderStateChangeSignature);
+   sOnWebXRCrossing = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRCrossingName, kOnWebXRCrossingSignature);
++  sOnVrFailed = FindJNIMethodID(sEnv, sBrowserClass, kOnVrFailedName, kOnVrFailedSignature);
+   sOnRoomWindowMoved = FindJNIMethodID(sEnv, sBrowserClass, kOnRoomWindowMovedName, kOnRoomWindowMovedSignature);
+   sRenderPointerLayer = FindJNIMethodID(sEnv, sBrowserClass, kRenderPointerLayerName, kRenderPointerLayerSignature);
+   sGetStorageAbsolutePath = FindJNIMethodID(sEnv, sBrowserClass, kGetStorageAbsolutePathName, kGetStorageAbsolutePathSignature);
+@@ -228,6 +232,7 @@ VRBrowser::ShutdownJava() {
+   sHandleImmersivePanelDismiss = nullptr;
+   sOnWebXRRenderStateChange = nullptr;
+   sOnWebXRCrossing = nullptr;
++  sOnVrFailed = nullptr;
+   sOnRoomWindowMoved = nullptr;
+   sOnRoomPlaces = nullptr;
+   sOnWindowsTogether = nullptr;
+@@ -389,6 +394,12 @@ void VRBrowser::OnDoorDone(const float aStillMs, const float aStillAfterMs) {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::OnVrFailed() {
++  if (!ValidateMethodID(sEnv, sActivity, sOnVrFailed, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sOnVrFailed);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void VRBrowser::OnRoomWindowMoved(const float aYaw, const float aPitch) {
+   if (!ValidateMethodID(sEnv, sActivity, sOnRoomWindowMoved, __FUNCTION__)) { return; }
+   sEnv->CallVoidMethod(sActivity, sOnRoomWindowMoved, (jfloat) aYaw, (jfloat) aPitch);
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index ef6931d..dedde43 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -35,6 +35,7 @@ void OnDismissWebXRInterstitial();
+ void HandleImmersivePanelDismiss();
+ void OnWebXRRenderStateChange(const bool aRendering);
+ void OnWebXRCrossing(const bool aOldWorldLive);
++void OnVrFailed();
+ void OnRoomWindowMoved(const float aYaw, const float aPitch);
+ // BitBrowser (wolvic 0148): where the wearer left the windows, 7 numbers for each of the three.
+ void OnRoomPlaces(const float* aNumbers, const int aCount);
+diff --git a/app/src/main/cpp/XrGuard.h b/app/src/main/cpp/XrGuard.h
+new file mode 100644
+index 0000000..e2818d9
+--- /dev/null
++++ b/app/src/main/cpp/XrGuard.h
+@@ -0,0 +1,59 @@
++#pragma once
++
++#include <cstdint>
++
++namespace crow {
++
++// BitBrowser: what happens when a call to the headset fails. One failed round is a picture left out,
++// and nobody notices. When none has come through for a second, the world is closed, once, and the
++// visitor is told. The app itself goes on. No OpenXR here, so it is tried on any computer (tests/hold).
++class XrGuard {
++public:
++  static constexpr int64_t kLong = 1000000000;  // a second, in nanoseconds
++  static constexpr int kRounds = 5;             // and never for fewer than this many
++
++  // A call failed in this round. True: say it in the log, at most once a second.
++  bool failed(const int64_t aNow) {
++    mBad = true;
++    return say(aNow);
++  }
++
++  // A call failed that no picture hangs on. The same for the log.
++  bool say(const int64_t aNow) {
++    if (mSaid != 0 && aNow - mSaid < kLong) return false;
++    mSaid = aNow;
++    return true;
++  }
++
++  // The round is over. aWorld: a world has the view, and not BitBrowser's own room.
++  void roundDone(const int64_t aNow, const bool aWorld) {
++    if (!aWorld) {
++      mAsked = false;
++      mClose = false;
++    }
++    if (!mBad) {
++      mRounds = 0;
++      return;
++    }
++    mBad = false;
++    if (mRounds++ == 0) mSince = aNow;
++    if (aWorld && !mAsked && mRounds >= kRounds && aNow - mSince >= kLong) mAsked = mClose = true;
++  }
++
++  // The world is to be closed. Said once for each world.
++  bool takeClose() {
++    const bool close = mClose;
++    mClose = false;
++    return close;
++  }
++
++private:
++  bool mBad = false;
++  bool mAsked = false;
++  bool mClose = false;
++  int mRounds = 0;
++  int64_t mSince = 0;
++  int64_t mSaid = 0;
++};
++
++}
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 7534e0c..1c3d0ea 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2823,6 +2823,8 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_vr_slow_body" translatable="false">Press VR again. If it still doesn\'t start, close BitBrowser and open it again.</string>
+     <string name="bitbrowser_enter_vr" translatable="false">Enter VR</string>
+     <string name="bitbrowser_vr_starting" translatable="false">Starting VR…</string>
++    <string name="bitbrowser_vr_failed_title" translatable="false">VR closed</string>
++    <string name="bitbrowser_vr_failed_body" translatable="false">The headset stopped showing this world, so BitBrowser left VR. Press VR to try again.</string>
+     <string name="bitbrowser_vr_lost_title" translatable="false">VR stopped as it started</string>
+     <string name="bitbrowser_vr_lost_body" translatable="false">Nothing was drawn before it ended. Press VR again to retry.</string>
+     <string name="bitbrowser_door_failed_title" translatable="false">That door didn\'t open</string>
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 02dd92d..830c731 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "OverlapFrames.h"
+ #include "PositionAge.h"
++#include "XrGuard.h"
+ #include "RoomLayout.h"
+ #include "Surround.h"
+ #include "DeviceDelegateOpenXR.h"
+@@ -27,6 +28,8 @@
+ #include "vrb/RenderContext.h"
+ #include "vrb/Vector.h"
+ 
++#include <chrono>
++#include <thread>
+ #include <vector>
+ #include <array>
+ #include <algorithm>
+@@ -132,6 +135,13 @@ struct DeviceDelegateOpenXR::State {
+   Placed shown;
+   bool overlappedRound = false;
+ 
++  // BitBrowser: calls to the headset that fail (XrGuard.h).
++  XrGuard guard;
++  bool lost = false;      // the headset has taken its session back: nothing can be shown any more
++  bool begun = false;     // this round has begun, and is to be ended
++  bool waited = false;    // the headset gave a round that couldn't begin: it is begun next time
++  XrFrameState waitedState{XR_TYPE_FRAME_STATE};
++
+   // BitBrowser, today's way: a picture is shown where it was drawn for, however late it comes.
+   Placed page;                 // the position the page holds, and draws its next picture for
+   bool pageTook = false;       // the newest position is the one the page goes on with
+@@ -183,6 +193,34 @@ struct DeviceDelegateOpenXR::State {
+     XrCompositionLayerPassthroughFB composition{XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB};
+   } room;
+ 
++  // BitBrowser: runs calls to the headset. False: one failed, and the rest of them were left out.
++  // aPicture: this round's picture hangs on it, so it counts towards closing the world.
++  template<typename Calls> bool Guarded(const char* aWhere, const bool aPicture, Calls&& aCalls) {
++    try {
++      aCalls();
++      return true;
++    } catch (const XrFailure& failure) {
++      if (failure.result == XR_ERROR_SESSION_LOST || failure.result == XR_ERROR_INSTANCE_LOST) Lost();
++      Failed(aWhere, aPicture, failure.what());
++    } catch (const std::exception& failure) {
++      Failed(aWhere, aPicture, failure.what());
++    }
++    return false;
++  }
++
++  void Failed(const char* aWhere, const bool aPicture, const char* aWhat) {
++    const int64_t now = BitBrowserPerf::Now();
++    if (aPicture ? guard.failed(now) : guard.say(now)) {
++      VRB_ERROR("OpenXR failed at %s: %s", aWhere, aWhat);
++    }
++  }
++
++  // The app then closes in good order, as it does when the headset says so beforehand.
++  void Lost() {
++    lost = true;
++    vrReady = false;
++  }
++
+   bool RoomWindowSupported() const {
+     return passthroughStrategy && passthroughStrategy->usesCompositorLayer()
+         && OpenXRExtensions::IsExtensionSupported(XR_FB_TRIANGLE_MESH_EXTENSION_NAME)
+@@ -789,14 +827,15 @@ struct DeviceDelegateOpenXR::State {
+     XrViewState state{XR_TYPE_VIEW_STATE};
+     uint32_t count = 0;
+     nowViews.assign(views.size(), {XR_TYPE_VIEW});
+-    CHECK_XRCMD(xrLocateViews(session, &info, &state, (uint32_t) nowViews.size(), &count, nowViews.data()));
++    if (XR_FAILED(LOG_XRCMD(xrLocateViews(session, &info, &state, (uint32_t) nowViews.size(), &count, nowViews.data()))))
++      return false;
+     return state.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT;
+   }
+ 
+   void AddUILayer(const OpenXRLayerPtr& aLayer, VRLayerSurface::SurfaceType aSurfaceType) {
+     if (session != XR_NULL_HANDLE) {
+       vrb::RenderContextPtr ctx = context.lock();
+-      aLayer->Init(javaContext->env, session, ctx);
++      Guarded("a window", false, [&] { aLayer->Init(javaContext->env, session, ctx); });
+     }
+     uiLayers.push_back(aLayer);
+     if (aSurfaceType == VRLayerSurface::SurfaceType::FBO) {
+@@ -818,7 +857,7 @@ struct DeviceDelegateOpenXR::State {
+         boundSwapChain = nullptr;
+       }
+       if (previousBoundSwapchain) {
+-        previousBoundSwapchain->BindFBO();
++        Guarded("back to the eye", true, [&] { previousBoundSwapchain->BindFBO(); });
+         boundSwapChain = previousBoundSwapchain;
+         previousBoundSwapchain = nullptr;
+       }
+@@ -832,8 +871,14 @@ struct DeviceDelegateOpenXR::State {
+ 
+     previousBoundSwapchain = boundSwapChain;
+     boundSwapChain = aSwapchain;
+-    boundSwapChain->AcquireImage();
+-    boundSwapChain->BindFBO(aTarget);
++    if (!Guarded("a window's picture", true, [&] {
++      aSwapchain->AcquireImage();
++      aSwapchain->BindFBO(aTarget);
++    })) {
++      // What is drawn for it goes nowhere; the eye's picture is bound again when it's done.
++      boundSwapChain = nullptr;
++      VRB_GL_CHECK(glBindFramebuffer(aTarget, 0));
++    }
+   }
+ 
+   const XrEventDataBaseHeader* PollEvent() {
+@@ -847,14 +892,22 @@ struct DeviceDelegateOpenXR::State {
+       return baseHeader;
+     }
+ 
+-    CHECK_MSG(xr == XR_EVENT_UNAVAILABLE, "Expected XR_EVENT_UNAVAILABLE result")
++    if (xr != XR_EVENT_UNAVAILABLE) {
++      if (xr == XR_ERROR_INSTANCE_LOST) Lost();
++      Failed("events", false, to_string(xr));
++    }
+     return nullptr;
+   }
+ 
+   void BeginXRSession() {
+       XrSessionBeginInfo sessionBeginInfo{XR_TYPE_SESSION_BEGIN_INFO};
+       sessionBeginInfo.primaryViewConfigurationType = viewConfigType;
+-      CHECK_XRCMD(xrBeginSession(session, &sessionBeginInfo));
++      begun = waited = false;
++      if (XR_FAILED(LOG_XRCMD(xrBeginSession(session, &sessionBeginInfo)))) {
++        // Without it there is no picture at all: the app closes in good order.
++        Lost();
++        return;
++      }
+       vrReady = true;
+   }
+ 
+@@ -864,7 +917,11 @@ struct DeviceDelegateOpenXR::State {
+     auto previousSessionState = std::exchange(sessionState, event.state);
+ 
+     if (event.session != XR_NULL_HANDLE && session != XR_NULL_HANDLE) {
+-      CHECK(session == event.session);
++      if (session != event.session) {
++        VRB_ERROR("OpenXR: a state for another session, ignored");
++        sessionState = previousSessionState;
++        return;
++      }
+     }
+ 
+     switch (sessionState) {
+@@ -881,7 +938,9 @@ struct DeviceDelegateOpenXR::State {
+       }
+       case XR_SESSION_STATE_FOCUSED: {
+         VRB_LOG("XR_SESSION_STATE_FOCUSED");
+-        CHECK(previousSessionState == XR_SESSION_STATE_VISIBLE);
++        if (previousSessionState != XR_SESSION_STATE_VISIBLE) {
++          VRB_WARN("OpenXR: in front without having been visible first (%s)", to_string(previousSessionState));
++        }
+           VRBrowser::OnAppFocusChanged(true);
+         break;
+       }
+@@ -892,7 +951,7 @@ struct DeviceDelegateOpenXR::State {
+       case XR_SESSION_STATE_STOPPING: {
+         VRB_LOG("XR_SESSION_STATE_STOPPING");
+         vrReady = false;
+-        CHECK_XRCMD(xrEndSession(session))
++        LOG_XRCMD(xrEndSession(session));
+         break;
+       }
+       case XR_SESSION_STATE_EXITING: {
+@@ -988,11 +1047,11 @@ struct DeviceDelegateOpenXR::State {
+           return;
+ 
+       if (renderMode == device::RenderMode::StandAlone) {
+-          CHECK_XRCMD(OpenXRExtensions::sXrPerfSettingsSetPerformanceLevelEXT(session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT));
+-          CHECK_XRCMD(OpenXRExtensions::sXrPerfSettingsSetPerformanceLevelEXT(session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT));
++          LOG_XRCMD(OpenXRExtensions::sXrPerfSettingsSetPerformanceLevelEXT(session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT));
++          LOG_XRCMD(OpenXRExtensions::sXrPerfSettingsSetPerformanceLevelEXT(session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_LOW_EXT));
+       } else {
+-          CHECK_XRCMD(OpenXRExtensions::sXrPerfSettingsSetPerformanceLevelEXT(session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT));
+-          CHECK_XRCMD(OpenXRExtensions::sXrPerfSettingsSetPerformanceLevelEXT(session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT));
++          LOG_XRCMD(OpenXRExtensions::sXrPerfSettingsSetPerformanceLevelEXT(session, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT));
++          LOG_XRCMD(OpenXRExtensions::sXrPerfSettingsSetPerformanceLevelEXT(session, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT));
+       }
+   }
+ 
+@@ -1040,7 +1099,7 @@ struct DeviceDelegateOpenXR::State {
+ 
+     float selectedRefreshRate = selectValidRefreshRate(suggestedRefreshRate);
+     VRB_DEBUG("OpenXR setting refresh rate to %.0fhz", selectedRefreshRate);
+-    CHECK_XRCMD(OpenXRExtensions::sXrRequestDisplayRefreshRateFB(session, selectedRefreshRate));
++    LOG_XRCMD(OpenXRExtensions::sXrRequestDisplayRefreshRateFB(session, selectedRefreshRate));
+   }
+ 
+   void Shutdown() {
+@@ -1056,22 +1115,22 @@ struct DeviceDelegateOpenXR::State {
+ 
+     // Release spaces
+     if (viewSpace != XR_NULL_HANDLE) {
+-      CHECK_XRCMD(xrDestroySpace(viewSpace));
++      LOG_XRCMD(xrDestroySpace(viewSpace));
+       viewSpace = XR_NULL_HANDLE;
+     }
+ 
+     if (localSpace != XR_NULL_HANDLE) {
+-      CHECK_XRCMD(xrDestroySpace(localSpace));
++      LOG_XRCMD(xrDestroySpace(localSpace));
+       localSpace = XR_NULL_HANDLE;
+     }
+ 
+     if (layersSpace != XR_NULL_HANDLE) {
+-      CHECK_XRCMD(xrDestroySpace(layersSpace));
++      LOG_XRCMD(xrDestroySpace(layersSpace));
+       layersSpace = XR_NULL_HANDLE;
+     }
+ 
+     if (stageSpace != XR_NULL_HANDLE) {
+-      CHECK_XRCMD(xrDestroySpace(stageSpace));
++      LOG_XRCMD(xrDestroySpace(stageSpace));
+       stageSpace = XR_NULL_HANDLE;
+     }
+ 
+@@ -1085,13 +1144,13 @@ struct DeviceDelegateOpenXR::State {
+     }
+ 
+     if (session) {
+-      CHECK_XRCMD(xrDestroySession(session));
++      LOG_XRCMD(xrDestroySession(session));
+       session = XR_NULL_HANDLE;
+     }
+ 
+     // Shutdown OpenXR instance
+     if (instance) {
+-      CHECK_XRCMD(xrDestroyInstance(instance));
++      LOG_XRCMD(xrDestroyInstance(instance));
+       instance = XR_NULL_HANDLE;
+     }
+ 
+@@ -1162,12 +1221,15 @@ DeviceDelegateOpenXR::SetRenderMode(const device::RenderMode aMode) {
+   vrb::RenderContextPtr render = m.context.lock();
+   for (OpenXRSwapChainPtr& eyeSwapchain: m.eyeSwapChains) {
+     XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo();
+-    eyeSwapchain->InitFBO(render, m.session, info, m.GetFBOAttributes());
++    // One that fails is empty, and BindEye makes it again.
++    m.Guarded("an eye's pictures", true, [&] {
++      eyeSwapchain->InitFBO(render, m.session, info, m.GetFBOAttributes());
++    });
+   }
+ 
+   m.UpdateClockLevels();
+   m.UpdateDisplayRefreshRate();
+-  UpdatePassthrough();
++  m.Guarded("the room", false, [&] { UpdatePassthrough(); });
+ 
+   // Reset reorient when exiting or entering immersive
+   m.reorientMatrix = vrb::Matrix::Identity();
+@@ -1297,8 +1359,16 @@ DeviceDelegateOpenXR::OnControllersReady(const ControllersReadyCallback& callbac
+   m.controllersReadyCallback = callback;
+ }
+ 
++// BitBrowser: one event that can't be dealt with doesn't keep the next ones waiting, nor stop the app.
+ void
+ DeviceDelegateOpenXR::ProcessEvents() {
++  for (int tries = 0; tries < 16; ++tries) {
++    if (m.Guarded("an event", false, [&] { HandleEvents(); })) return;
++  }
++}
++
++void
++DeviceDelegateOpenXR::HandleEvents() {
+   while (const XrEventDataBaseHeader* ev = m.PollEvent()) {
+     switch (ev->type) {
+       case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
+@@ -1336,12 +1406,12 @@ DeviceDelegateOpenXR::ProcessEvents() {
+       case XR_TYPE_EVENT_DATA_PASSTHROUGH_STATE_CHANGED_FB: {
+         auto result = m.passthroughStrategy->handleEvent(*ev);
+         if (result == OpenXRPassthroughStrategy::HandleEventResult::NonRecoverableError) {
+-            if (m.passthroughLayer->IsValid())
++            if (m.passthroughLayer && m.passthroughLayer->IsValid())
+                 m.passthroughLayer = nullptr;
+         } else if (result == OpenXRPassthroughStrategy::HandleEventResult::NeedsReinit) {
+             // TODO: return a bool with the initialization result?
+             m.passthroughStrategy->initializePassthrough(m.session);
+-            m.passthroughLayer->Init(m.session);
++            if (m.passthroughLayer) m.passthroughLayer->Init(m.session);
+         }
+         break;
+       }
+@@ -1396,11 +1466,8 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+   glDisable(GL_FRAMEBUFFER_SRGB_EXT);
+ #endif
+ 
+-  CHECK(m.session != XR_NULL_HANDLE);
+-  CHECK(m.viewSpace != XR_NULL_HANDLE);
+-
+   XrFrameState frameState{XR_TYPE_FRAME_STATE};
+-  WaitAndBegin(frameState);
++  if (!BeginRound(frameState)) return;
+   if (m.pageTook) {
+     m.page.views = m.views;
+     m.page.head = m.newestHead;
+@@ -1428,7 +1495,33 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+   if (!frameState.shouldRender)
+     return;
+ 
+-  LocateEverything(frameState);
++  if (!LocateForRound(frameState)) mShouldRender = false;
++}
++
++// BitBrowser: False: the headset gave no round. It is asked again shortly, with nothing drawn.
++bool
++DeviceDelegateOpenXR::BeginRound(XrFrameState& frameState) {
++  m.begun = false;
++  if (m.Guarded("a round", true, [&] {
++    CHECK(m.session != XR_NULL_HANDLE);
++    CHECK(m.viewSpace != XR_NULL_HANDLE);
++    WaitAndBegin(frameState);
++  })) {
++    m.begun = true;
++    return true;
++  }
++  // It is the headset that keeps the pace, and it didn't.
++  std::this_thread::sleep_for(std::chrono::milliseconds(10));
++  return false;
++}
++
++// BitBrowser: False: no position. The one before stays whole, never half of each.
++bool
++DeviceDelegateOpenXR::LocateForRound(const XrFrameState& frameState) {
++  m.lastViews = m.views;
++  if (m.Guarded("the head's position", true, [&] { LocateEverything(frameState); })) return true;
++  m.views = m.lastViews;
++  return false;
+ }
+ 
+ // BitBrowser: the two parts of StartFrame, moved out of it as they were.
+@@ -1437,7 +1530,14 @@ DeviceDelegateOpenXR::WaitAndBegin(XrFrameState& frameState) {
+   // Throttle the application frame loop in order to synchronize
+   // application frame submissions with the display.
+   XrFrameWaitInfo frameWaitInfo{XR_TYPE_FRAME_WAIT_INFO};
+-  CHECK_XRCMD(xrWaitFrame(m.session, &frameWaitInfo, &frameState));
++  if (m.waited) {
++    // BitBrowser: asked for another before this one has begun, the headset would wait for ever.
++    frameState = m.waitedState;
++  } else {
++    CHECK_XRCMD(xrWaitFrame(m.session, &frameWaitInfo, &frameState));
++    m.waitedState = frameState;
++    m.waited = true;
++  }
+ 
+   // BitBrowser: the frame rate as the runtime sees it, for the debug log (BitBrowserPerf.h).
+   if (BitBrowserPerf::Wanted()) {
+@@ -1452,6 +1552,7 @@ DeviceDelegateOpenXR::WaitAndBegin(XrFrameState& frameState) {
+   // Begin frame and select the predicted display time
+   XrFrameBeginInfo frameBeginInfo{XR_TYPE_FRAME_BEGIN_INFO};
+   CHECK_XRCMD(xrBeginFrame(m.session, &frameBeginInfo));
++  m.waited = false;
+ }
+ 
+ void
+@@ -1520,8 +1621,6 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+     m.immersiveDisplay->SetCapabilityFlags(caps);
+   }
+ 
+-  m.lastViews = m.views;
+-
+   // Query eyeTransform and perspective for each view
+   XrViewState viewState{XR_TYPE_VIEW_STATE};
+   uint32_t viewCapacityInput = (uint32_t) m.views.size();
+@@ -1583,7 +1682,9 @@ DeviceDelegateOpenXR::LocateEverything(const XrFrameState& frameState) {
+     const InputMoment moment{m.predictedDisplayTime, frameState.predictedDisplayTime};
+     XrFrameState inputState = frameState;
+     inputState.predictedDisplayTime = moment.head;
+-    m.input->Update(inputState, moment, m.localSpace, head, offsets, m.renderMode, m.pointerMode, m.handTrackingEnabled, *m.controller);
++    m.Guarded("hands and controllers", false, [&] {
++      m.input->Update(inputState, moment, m.localSpace, head, offsets, m.renderMode, m.pointerMode, m.handTrackingEnabled, *m.controller);
++    });
+   }
+ 
+   if (m.reorientRequested && m.renderMode == device::RenderMode::StandAlone) {
+@@ -1603,7 +1704,8 @@ DeviceDelegateOpenXR::LocateOverlapped(uint64_t aNumber) {
+   frameState.predictedDisplayTime = m.roundTime;
+   frameState.predictedDisplayPeriod = m.roundPeriod;
+   m.predictedDisplayTime = m.roundTime + m.overlapAhead.ahead(m.roundPeriod);
+-  LocateEverything(frameState);
++  if (!LocateForRound(frameState))
++    return false;
+   m.overlap.answer(aNumber, {m.views, m.cameras[0]->GetHeadTransform(), m.roundTime, m.takenAt, m.newestWhen});
+   return true;
+ }
+@@ -1616,7 +1718,7 @@ DeviceDelegateOpenXR::StartOverlappedFrame() {
+     return;
+   }
+   XrFrameState frameState{XR_TYPE_FRAME_STATE};
+-  WaitAndBegin(frameState);
++  if (!BeginRound(frameState)) return;
+   m.overlappedRound = true;
+   m.pagePicture = false;
+   m.drew = false;
+@@ -1667,12 +1769,24 @@ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
+ 
+   if (m.boundSwapChain) {
+     m.boundSwapChain->ReleaseImage();
++    m.boundSwapChain = nullptr;
+   }
+ 
++  const OpenXRSwapChainPtr eye = m.eyeSwapChains[index];
++  if (!m.Guarded("an eye's picture", true, [&] {
++    if (eye->SwapChain() == XR_NULL_HANDLE) {
++      vrb::RenderContextPtr render = m.context.lock();
++      eye->InitFBO(render, m.session, m.GetSwapChainCreateInfo(), m.GetFBOAttributes());
++    }
++    eye->AcquireImage();
++    m.boundSwapChain = eye;
++    eye->BindFBO();
++  })) {
++    // BitBrowser: what is drawn for this eye goes nowhere, and its last picture is shown again.
++    VRB_GL_CHECK(glBindFramebuffer(GL_FRAMEBUFFER, 0));
++    return;
++  }
+   m.drew = true;
+-  m.boundSwapChain = m.eyeSwapChains[index];
+-  m.boundSwapChain->AcquireImage();
+-  m.boundSwapChain->BindFBO();
+   VRB_GL_CHECK(glViewport(0, 0, m.boundSwapChain->Width(), m.boundSwapChain->Height()));
+   VRB_GL_CHECK(glClearColor(m.clearColor.Red(), m.clearColor.Green(), m.clearColor.Blue(), m.clearColor.Alpha()));
+   VRB_GL_CHECK(glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+@@ -1687,15 +1801,21 @@ DeviceDelegateOpenXR::BeginSurround() {
+   if (!m.vrReady || !mShouldRender || m.boundSwapChain || m.renderMode != device::RenderMode::Immersive ||
+       m.shouldUsePassthrough || IsPassthroughEnabled())
+     return false;
+-  if (!m.surround) {
+-    vrb::RenderContextPtr render = m.context.lock();
+-    m.surround = OpenXRSwapChain::create();
+-    XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo(Surround::kSize * 2, Surround::kSize + Surround::kStrip);
+-    info.sampleCount = 1;
+-    m.surround->InitFBO(render, m.session, info, m.GetFBOAttributes());
+-  }
+-  m.surround->AcquireImage();
+-  m.surround->BindFBO();
++  // It is an extra: without it the world is shown as it was before there was one.
++  if (!m.Guarded("what lies beyond the picture", false, [&] {
++    if (!m.surround) {
++      vrb::RenderContextPtr render = m.context.lock();
++      m.surround = OpenXRSwapChain::create();
++      XrSwapchainCreateInfo info = m.GetSwapChainCreateInfo(Surround::kSize * 2, Surround::kSize + Surround::kStrip);
++      info.sampleCount = 1;
++      m.surround->InitFBO(render, m.session, info, m.GetFBOAttributes());
++    }
++    m.surround->AcquireImage();
++    m.surround->BindFBO();
++  })) {
++    m.surround.reset();
++    return false;
++  }
+   VRB_GL_CHECK(glViewport(0, 0, m.surround->Width(), m.surround->Height()));
+   m.surroundDrawn = true;
+   return true;
+@@ -1726,6 +1846,10 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+     m.boundSwapChain->ReleaseImage();
+     m.boundSwapChain = nullptr;
+   }
++  m.guard.roundDone(BitBrowserPerf::Now(), m.renderMode == device::RenderMode::Immersive);
++  // BitBrowser: a round that never began has no end.
++  if (!m.begun) return;
++  m.begun = false;
+ 
+   const bool frameAhead = m.framePrediction == FramePrediction::ONE_FRAME_AHEAD;
+   const XrPosef& predictedPose = frameAhead ? m.prevPredictedPose : m.predictedPose;
+@@ -1843,7 +1967,10 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+     }
+   }
+ 
+-  if (!canAddLayers()) {
++  // BitBrowser: and the same with an eye that has no pictures: the headset refuses the whole round.
++  const bool eyesReady = std::all_of(m.eyeSwapChains.begin(), m.eyeSwapChains.end(),
++      [](const OpenXRSwapChainPtr& eye) { return eye->SwapChain() != XR_NULL_HANDLE; });
++  if (!canAddLayers() || !eyesReady) {
+       submitEndFrame();
+       return;
+   }
+@@ -2022,7 +2149,7 @@ DeviceDelegateOpenXR::CreateLayerCube(int32_t aWidth, int32_t aHeight, GLint aIn
+   m.cubeLayer = OpenXRLayerCube::Create(layer, aInternalFormat);
+   if (m.session != XR_NULL_HANDLE) {
+     vrb::RenderContextPtr context = m.context.lock();
+-    m.cubeLayer->Init(m.javaContext->env, m.session, context);
++    m.Guarded("the sky", false, [&] { m.cubeLayer->Init(m.javaContext->env, m.session, context); });
+   }
+   return layer;
+ }
+@@ -2064,7 +2191,8 @@ DeviceDelegateOpenXR::CreateLayerPassthrough() {
+   assert(m.passthroughLayer);
+ 
+   assert(m.session != XR_NULL_HANDLE);
+-  m.passthroughLayer->Init(m.session);
++  // One that fails stays invalid, and is not shown.
++  m.Guarded("the room", false, [&] { m.passthroughLayer->Init(m.session); });
+ 
+   UpdatePassthrough();
+ }
+@@ -2235,10 +2363,10 @@ DeviceDelegateOpenXR::EnterVR(const crow::BrowserEGLContext& aEGLContext) {
+ 
+   // Initialize layers if needed
+   for (OpenXRLayerPtr& layer: m.uiLayers) {
+-    layer->Init(m.javaContext->env, m.session, context);
++    m.Guarded("a window", false, [&] { layer->Init(m.javaContext->env, m.session, context); });
+   }
+   if (m.cubeLayer) {
+-    m.cubeLayer->Init(m.javaContext->env, m.session, context);
++    m.Guarded("the sky", false, [&] { m.cubeLayer->Init(m.javaContext->env, m.session, context); });
+   }
+   if (m.equirectLayer) {
+     m.equirectLayer->Init(m.javaContext->env, m.session, context);
+@@ -2250,7 +2378,10 @@ DeviceDelegateOpenXR::EnterVR(const crow::BrowserEGLContext& aEGLContext) {
+ 
+ void
+ DeviceDelegateOpenXR::LeaveVR() {
+-  CHECK_MSG(!m.boundSwapChain, "Eye swapChain not released before LeaveVR");
++  if (m.boundSwapChain) {
++    m.boundSwapChain->ReleaseImage();
++    m.boundSwapChain = nullptr;
++  }
+   if (m.session == XR_NULL_HANDLE) {
+     return;
+   }
+@@ -2276,10 +2407,15 @@ DeviceDelegateOpenXR::ExitApp() {
+   return true;
+ }
+ 
++bool
++DeviceDelegateOpenXR::TakeFault() {
++  return m.guard.takeClose();
++}
++
+ bool
+ DeviceDelegateOpenXR::ShouldExitRenderLoop() const
+ {
+-  return m.sessionState == XR_SESSION_STATE_EXITING || m.sessionState == XR_SESSION_STATE_LOSS_PENDING;
++  return m.lost || m.sessionState == XR_SESSION_STATE_EXITING || m.sessionState == XR_SESSION_STATE_LOSS_PENDING;
+ }
+ 
+ DeviceDelegateOpenXR::DeviceDelegateOpenXR(State &aState) : m(aState) {}
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.h b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+index fb8ca88..4efad75 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.h
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+@@ -48,6 +48,7 @@ public:
+   void OnControllersCreated(std::function<void()> callback) override;
+   void OnControllersReady(const ControllersReadyCallback& callback) override;
+   void ProcessEvents() override;
++  bool TakeFault() override;
+   bool SupportsFramePrediction(FramePrediction aPrediction) const override;
+   void StartFrame(const FramePrediction aPrediction) override;
+   bool LocateOverlapped(uint64_t aNumber) override;
+@@ -98,6 +99,9 @@ protected:
+   DeviceDelegateOpenXR(State& aState);
+   virtual ~DeviceDelegateOpenXR();
+ private:
++  void HandleEvents();
++  bool BeginRound(XrFrameState& frameState);
++  bool LocateForRound(const XrFrameState& frameState);
+   void WaitAndBegin(XrFrameState& frameState);
+   void LocateEverything(const XrFrameState& frameState);
+   State& m;
+diff --git a/app/src/openxr/cpp/OpenXRHelpers.h b/app/src/openxr/cpp/OpenXRHelpers.h
+index 6924c34..fed0b39 100644
+--- a/app/src/openxr/cpp/OpenXRHelpers.h
++++ b/app/src/openxr/cpp/OpenXRHelpers.h
+@@ -11,6 +11,8 @@
+ #include "SystemUtils.h"
+ #include "vrb/Matrix.h"
+ #include "Device.h"
++#include <stdexcept>
++#include <string>
+ 
+ namespace crow {
+ 
+@@ -51,8 +53,17 @@ MAKE_TO_STRING_FUNC(XrSessionState);
+ MAKE_TO_STRING_FUNC(XrResult);
+ MAKE_TO_STRING_FUNC(XrFormFactor);
+ 
++// BitBrowser: a failed call says which failure it was, for whoever catches it.
++struct XrFailure : public std::logic_error {
++    XrFailure(const std::string& message, XrResult aResult) : std::logic_error(message), result(aResult) {}
++    const XrResult result;
++};
++
+ [[noreturn]] inline void ThrowXrResult(XrResult res, const char* originator = nullptr, const char* sourceLocation = nullptr) {
+-    Throw(Fmt("XrResult failure [%s]", to_string(res)), originator, sourceLocation);
++    std::string message = Fmt("XrResult failure [%s]", to_string(res));
++    if (originator != nullptr) message += Fmt("\n    Origin: %s", originator);
++    if (sourceLocation != nullptr) message += Fmt("\n    Source: %s", sourceLocation);
++    throw XrFailure(message, res);
+ }
+ 
+ inline XrResult CheckXrResult(XrResult res, const char* originator = nullptr, const char* sourceLocation = nullptr) {
+@@ -72,6 +83,8 @@ inline XrResult MessageXrResult(XrResult res, const char* originator = nullptr,
+ }
+ 
+ #define CHECK_XRCMD(cmd) CheckXrResult(cmd, #cmd, FILE_AND_LINE);
++// BitBrowser: for calls nothing hangs on, and for cleaning up: a failure is written down, no more.
++#define LOG_XRCMD(cmd) MessageXrResult(cmd, #cmd, FILE_AND_LINE)
+ 
+ #define RETURN_IF_XR_FAILED(cmd, ...)                                                                            \
+     {                                                                                                            \
+diff --git a/app/src/openxr/cpp/OpenXRLayers.cpp b/app/src/openxr/cpp/OpenXRLayers.cpp
+index 18e9254..de08291 100644
+--- a/app/src/openxr/cpp/OpenXRLayers.cpp
++++ b/app/src/openxr/cpp/OpenXRLayers.cpp
+@@ -291,7 +291,7 @@ OpenXRLayerPassthrough::~OpenXRLayerPassthrough() {
+   if (mPassthroughLayerHandle == XR_NULL_HANDLE)
+     return;
+ 
+-  CHECK_XRCMD(OpenXRExtensions::sXrDestroyPassthroughLayerFB(mPassthroughLayerHandle));
++  LOG_XRCMD(OpenXRExtensions::sXrDestroyPassthroughLayerFB(mPassthroughLayerHandle));
+   mPassthroughLayerHandle = XR_NULL_HANDLE;
+ }
+ 
+diff --git a/app/src/openxr/cpp/OpenXRLayers.h b/app/src/openxr/cpp/OpenXRLayers.h
+index 8732a87..9d7e1b7 100644
+--- a/app/src/openxr/cpp/OpenXRLayers.h
++++ b/app/src/openxr/cpp/OpenXRLayers.h
+@@ -286,7 +286,13 @@ public:
+     // Delay the destruction of the current swapChain until the new one is composited.
+     // This is required to prevent a black flicker when resizing.
+     OpenXRSwapChainPtr newSwapChain;
+-    InitSwapChain(this->swapchain->Env(), this->swapchain->Session(), newSwapChain);
++    try {
++      InitSwapChain(this->swapchain->Env(), this->swapchain->Session(), newSwapChain);
++    } catch (const std::exception& failure) {
++      // BitBrowser: the window keeps the picture it has, in its old size.
++      VRB_ERROR("OpenXR: a window's new size couldn't be made: %s", failure.what());
++      return;
++    }
+     this->layer->SetSurface(newSwapChain->AndroidSurface());
+ 
+     SurfaceChangedTargetWeakPtr weakTarget = this->surfaceChangedTarget;
+diff --git a/app/src/openxr/cpp/OpenXRPassthroughStrategy.cpp b/app/src/openxr/cpp/OpenXRPassthroughStrategy.cpp
+index 6e8b566..e07aa38 100644
+--- a/app/src/openxr/cpp/OpenXRPassthroughStrategy.cpp
++++ b/app/src/openxr/cpp/OpenXRPassthroughStrategy.cpp
+@@ -15,7 +15,7 @@ OpenXRPassthroughStrategy::createLayerIfSupported() const {
+ 
+ OpenXRPassthroughStrategyFBExtension::~OpenXRPassthroughStrategyFBExtension() {
+     if (passthroughHandle != XR_NULL_HANDLE) {
+-        CHECK_XRCMD(OpenXRExtensions::sXrDestroyPassthroughFB (passthroughHandle));
++        LOG_XRCMD(OpenXRExtensions::sXrDestroyPassthroughFB (passthroughHandle));
+         passthroughHandle = XR_NULL_HANDLE;
+     }
+ }
+@@ -31,7 +31,7 @@ OpenXRPassthroughStrategyFBExtension::initializePassthrough(XrSession session) {
+             .type = XR_TYPE_PASSTHROUGH_CREATE_INFO_FB,
+             .flags = XR_PASSTHROUGH_IS_RUNNING_AT_CREATION_BIT_FB,
+     };
+-    CHECK_XRCMD(OpenXRExtensions::sXrCreatePassthroughFB(session, &passthroughCreateInfo, &passthroughHandle));
++    LOG_XRCMD(OpenXRExtensions::sXrCreatePassthroughFB(session, &passthroughCreateInfo, &passthroughHandle));
+ }
+ 
+ OpenXRPassthroughStrategy::HandleEventResult
+@@ -44,7 +44,7 @@ OpenXRPassthroughStrategyFBExtension::handleEvent(const XrEventDataBaseHeader& e
+         result = HandleEventResult::NonRecoverableError;
+         mIsInErrorState = true;
+         if (passthroughHandle != XR_NULL_HANDLE) {
+-            CHECK_XRCMD(OpenXRExtensions::sXrDestroyPassthroughFB (passthroughHandle));
++            LOG_XRCMD(OpenXRExtensions::sXrDestroyPassthroughFB (passthroughHandle));
+             passthroughHandle = XR_NULL_HANDLE;
+         }
+     }
+diff --git a/app/src/openxr/cpp/OpenXRSwapChain.cpp b/app/src/openxr/cpp/OpenXRSwapChain.cpp
+index 28de386..aeeb21e 100644
+--- a/app/src/openxr/cpp/OpenXRSwapChain.cpp
++++ b/app/src/openxr/cpp/OpenXRSwapChain.cpp
+@@ -7,6 +7,19 @@
+ 
+ namespace crow {
+ 
++namespace {
++// BitBrowser: one that couldn't be made whole is left empty, not half made, so it can be made again.
++class UndoIfFailed {
++public:
++  explicit UndoIfFailed(OpenXRSwapChain& aChain) : chain(aChain) {}
++  ~UndoIfFailed() { if (!finished) chain.Destroy(); }
++  void done() { finished = true; }
++private:
++  OpenXRSwapChain& chain;
++  bool finished = false;
++};
++}
++
+ OpenXRSwapChainPtr
+ OpenXRSwapChain::create() {
+   return std::make_shared<OpenXRSwapChain>();
+@@ -15,6 +28,7 @@ OpenXRSwapChain::create() {
+ void
+ OpenXRSwapChain::InitFBO(vrb::RenderContextPtr &aContext, XrSession aSession, const XrSwapchainCreateInfo& aInfo, vrb::FBO::Attributes aAttributes) {
+   Destroy();
++  UndoIfFailed undo(*this);
+   info = aInfo;
+   context = aContext;
+   attributes = aAttributes;
+@@ -35,24 +49,29 @@ OpenXRSwapChain::InitFBO(vrb::RenderContextPtr &aContext, XrSession aSession, co
+     images.push_back(reinterpret_cast<XrSwapchainImageBaseHeader*>(&image));
+   }
+   CHECK_XRCMD(xrEnumerateSwapchainImages(swapchain, imageCount, &imageCount, images[0]));
++  undo.done();
+ }
+ 
+ void
+ OpenXRSwapChain::InitAndroidSurface(JNIEnv* aEnv, XrSession aSession, const XrSwapchainCreateInfo& aInfo) {
+   Destroy();
++  UndoIfFailed undo(*this);
+   info = aInfo;
+   env = aEnv;
+   session = aSession;
+   CHECK(aSession != XR_NULL_HANDLE);
+   CHECK_MSG(env, "JNIEnv must be not null");
+-  CHECK_XRCMD(OpenXRExtensions::sXrCreateSwapchainAndroidSurfaceKHR(aSession, &info, &swapchain, &surface));
+-  CHECK(surface);
++  jobject made = nullptr;
++  CHECK_XRCMD(OpenXRExtensions::sXrCreateSwapchainAndroidSurfaceKHR(aSession, &info, &swapchain, &made));
++  CHECK(made);
+   CHECK(swapchain != XR_NULL_HANDLE);
+-  surface = env->NewGlobalRef(surface);
++  surface = env->NewGlobalRef(made);
++  undo.done();
+ }
+ 
+ void OpenXRSwapChain::InitCubemap(vrb::RenderContextPtr &aContext, XrSession aSession, const XrSwapchainCreateInfo &aInfo) {
+   Destroy();
++  UndoIfFailed undo(*this);
+   info = aInfo;
+   context = aContext;
+   session = aSession;
+@@ -92,23 +111,33 @@ void OpenXRSwapChain::InitCubemap(vrb::RenderContextPtr &aContext, XrSession aSe
+   // Release image
+   XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+   CHECK_XRCMD(xrReleaseSwapchainImage(swapchain, &releaseInfo));
++  undo.done();
+ }
+ 
+ void
+ OpenXRSwapChain::AcquireImage() {
+   CHECK_MSG(!surface, "AcquireImage must not be called for Android Surfaces");
+-  CHECK_MSG(!acquiredFBO, "Expected no acquired FBOs. ReleaseImage not called?");
++  if (held) {
++    VRB_ERROR("OpenXR: a picture was still held, it is given back now");
++    ReleaseImage();
++  }
+   CHECK_MSG(!cubeTexture, "AcquireImage must not be called for cubemap textures");
+ 
+-  XrSwapchainImageAcquireInfo acquireInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+-  uint32_t swapchainImageIndex = 0;
+-  CHECK_XRCMD(xrAcquireSwapchainImage(swapchain, &acquireInfo, &swapchainImageIndex));
++  CHECK(swapchain != XR_NULL_HANDLE);
++  if (!waiting) {
++    XrSwapchainImageAcquireInfo acquireInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
++    CHECK_XRCMD(xrAcquireSwapchainImage(swapchain, &acquireInfo, &waitingIndex));
++    waiting = true;
++  }
++  const uint32_t swapchainImageIndex = waitingIndex;
+   CHECK(swapchainImageIndex < imageBuffer.size());
+   CHECK(swapchainImageIndex < fbos.size());
+ 
+   XrSwapchainImageWaitInfo waitInfo{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+   waitInfo.timeout = XR_INFINITE_DURATION;
+   CHECK_XRCMD(xrWaitSwapchainImage(swapchain, &waitInfo));
++  waiting = false;
++  held = true;
+ 
+   if (!fbos[swapchainImageIndex]) {
+     vrb::FBOPtr fbo = vrb::FBO::Create(context);
+@@ -131,15 +160,17 @@ OpenXRSwapChain::AcquireImage() {
+   acquiredFBO = fbos[swapchainImageIndex];
+ }
+ 
++// BitBrowser: never throws. It is called while cleaning up, from the destructor too.
+ void
+ OpenXRSwapChain::ReleaseImage() {
+-  CHECK_MSG(!surface, "ReleaseImage must not be called for Android Surfaces");
+-  CHECK_MSG(acquiredFBO, "Expected a valid acquired FBO. AcquireImage not called?");
+-  CHECK_MSG(!cubeTexture, "ReleaseImage must not be called for cubemap textures");
+-
+-  XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+-  CHECK_XRCMD(xrReleaseSwapchainImage(swapchain, &releaseInfo));
+   acquiredFBO = nullptr;
++  if (!held) {
++    VRB_ERROR("OpenXR: no picture to give back");
++    return;
++  }
++  held = false;
++  XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
++  LOG_XRCMD(xrReleaseSwapchainImage(swapchain, &releaseInfo));
+ }
+ 
+ void
+@@ -152,9 +183,11 @@ OpenXRSwapChain::BindFBO(GLenum target) {
+ 
+ void
+ OpenXRSwapChain::Destroy() {
+-  if (acquiredFBO) {
++  if (held) {
+     ReleaseImage();
+   }
++  waiting = false;
++  cubeTexture = 0;
+   fbos.clear();
+   imageBuffer.clear();
+   images.clear();
+@@ -163,8 +196,7 @@ OpenXRSwapChain::Destroy() {
+     swapchain = XR_NULL_HANDLE;
+   }
+   if (surface) {
+-    CHECK_MSG(env, "JNIEnv must be non null to release the AndroidSurface reference");
+-    env->DeleteGlobalRef(surface);
++    if (env) env->DeleteGlobalRef(surface);
+     surface = nullptr;
+   }
+   session = XR_NULL_HANDLE;
+diff --git a/app/src/openxr/cpp/OpenXRSwapChain.h b/app/src/openxr/cpp/OpenXRSwapChain.h
+index 8613348..01e9b44 100644
+--- a/app/src/openxr/cpp/OpenXRSwapChain.h
++++ b/app/src/openxr/cpp/OpenXRSwapChain.h
+@@ -27,6 +27,11 @@ private:
+   std::vector<XrSwapchainImageBaseHeader*> images;
+   std::vector<vrb::FBOPtr> fbos;
+   vrb::FBOPtr acquiredFBO;
++  // BitBrowser: a picture taken but not yet ready, and one that is ours until it's given back. A
++  // failure in between must not take a second one: there are only three.
++  bool waiting = false;
++  bool held = false;
++  uint32_t waitingIndex = 0;
+   JNIEnv* env = nullptr;
+   jobject surface = nullptr;
+   XrSession session = XR_NULL_HANDLE;
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java b/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
+index e36a92e..318e974 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/VrStartTest.java
+@@ -9,11 +9,12 @@ public class VrStartTest {
+     private long mWait;
+     private int mSlow;
+     private int mLost;
++    private int mFault;
+ 
+     private final VrStart mStart = new VrStart(new VrStart.Later() {
+         @Override public void post(Runnable what, long ms) { mPending = what; mWait = ms; }
+         @Override public void cancel(Runnable what) { mPending = null; }
+-    }, () -> mSlow++, () -> mLost++);
++    }, () -> mSlow++, () -> mLost++, () -> mFault++);
+ 
+     private void wait_() {
+         if (mPending != null) { Runnable r = mPending; mPending = null; r.run(); }
+@@ -30,6 +31,23 @@ public class VrStartTest {
+         assertEquals(2, mSlow);
+     }
+ 
++    @Test public void aHeadsetThatShowsNothingIsSaidOnceAndOnlyThen() {
++        mStart.entered(1000);
++        mStart.failed();
++        mStart.failed();
++        assertEquals(0, mFault);
++        // Before a picture too: one message, not two.
++        mStart.ended(2100);
++        assertEquals(1, mFault);
++        assertEquals(0, mLost);
++        // The next visit starts clean, and out of VR there is nothing to close.
++        mStart.failed();
++        mStart.entered(5000);
++        mStart.drew();
++        mStart.ended(60000);
++        assertEquals(1, mFault);
++    }
++
+     @Test public void aStartThatFinishesSaysNothing() {
+         mStart.asked();
+         mStart.entered(1000);
+-- 
+2.43.0
+

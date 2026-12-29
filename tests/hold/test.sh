@@ -9,3 +9,6 @@ c++ -std=c++17 -Wall -Wextra -Werror -I"$1/app/src/main/cpp" "$here/VrHoldTest.c
 # A press made on a panel stays out of the world until it is let go (HeldPress.h).
 c++ -std=c++17 -Wall -Wextra -Werror -I"$1/app/src/main/cpp" "$here/HeldPressTest.cpp" -o "$work/held"
 "$work/held"
+# Calls to the headset that fail: one is skipped, a second of them closes the world (XrGuard.h).
+c++ -std=c++17 -Wall -Wextra -Werror -I"$1/app/src/main/cpp" "$here/XrGuardTest.cpp" -o "$work/guard"
+"$work/guard"
