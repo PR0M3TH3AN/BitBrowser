@@ -1,0 +1,1416 @@
+From 4d540cebf38a7f5c0506352d9fdf2a61a7650f58 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:49:27 -0500
+Subject: [PATCH] BitBrowser: a report never stops the app, and its note counts
+ only while seen
+
+Whatever goes wrong in measuring, telling or sending ends there, and measuring rests until the next start. The
+handler that notes a crash is in place before anything else at the start.
+
+The note on what is shared counts after 20 seconds in front, with no world on. That it is about to be drawn is
+noted first: after two stops with it up it isn't drawn again. Only stops after it are sent.
+
+The report on a stop carries the kind of fault, the place and VR. BitBlocks takes them since 2026-12-28.
+
+The small files are written whole or not at all. The switch is asked again right before a stop is sent. The look
+at the kept page a second into VR is gone. A build tag a report couldn't name stops the build.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/build.gradle                              |   4 +
+ .../api/impl/TabWebContentsObserver.java      |  22 +--
+ .../com/igalia/wolvic/VRBrowserActivity.java  |   8 +-
+ .../wolvic/ui/widgets/AgentsSurface.java      |   4 +-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |   7 +-
+ .../com/igalia/wolvic/ui/widgets/Windows.java |   3 -
+ .../wolvic/utils/BitBrowserReports.java       |  92 +++++++---
+ .../com/igalia/wolvic/utils/LastCrash.java    |  11 +-
+ .../com/igalia/wolvic/utils/LastExit.java     |  38 ++---
+ .../com/igalia/wolvic/utils/LastPlace.java    |   4 +-
+ .../com/igalia/wolvic/utils/Quietly.java      |  29 ++++
+ .../com/igalia/wolvic/utils/SpeedQueue.java   |  21 ++-
+ .../com/igalia/wolvic/utils/SpeedReports.java | 160 +++++++++++-------
+ .../com/igalia/wolvic/utils/TellFirst.java    |  83 +++++++++
+ .../com/igalia/wolvic/utils/WholeFile.java    |  27 +++
+ .../com/igalia/wolvic/utils/LastExitTest.java |  21 ++-
+ .../igalia/wolvic/utils/LastPlaceTest.java    |  12 --
+ .../wolvic/utils/ReportsStopNothingTest.java  | 142 ++++++++++++++++
+ .../igalia/wolvic/utils/SpeedReportsTest.java |  38 ++++-
+ .../igalia/wolvic/utils/TellFirstTest.java    |  96 +++++++++++
+ 20 files changed, 643 insertions(+), 179 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/Quietly.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/TellFirst.java
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/WholeFile.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/TellFirstTest.java
+
+diff --git a/app/build.gradle b/app/build.gradle
+index c8fb2da..de0cedc 100644
+--- a/app/build.gradle
++++ b/app/build.gradle
+@@ -284,6 +284,10 @@ android {
+             if (backend == "chromium") {
+                 // BitBrowser: a named test build keeps its tag in the version (-PbitbrowserBuildTag).
+                 def bitbrowserTag = variant.buildType.name == 'debug' ? project.findProperty('bitbrowserBuildTag') : null
++                // A report names its build only by such a tag (LastExit.VERSION): the day, then letters, never a digit.
++                if (bitbrowserTag && !(bitbrowserTag ==~ /\d{4}-\d{2}-\d{2}([a-z]{1,2}|-[a-z]{1,12})?/)) {
++                    throw new GradleException("bitbrowserBuildTag: a day, then nothing, one or two letters, or a dash and one word of at most 12 letters")
++                }
+                 output.versionNameOverride = CHROMIUM_VERSION_NAME + (bitbrowserTag ? "-${bitbrowserTag}" : "")
+             }
+             if (shouldUseStaticVersionCode()) {
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+index 36472ac..1ffe704 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsObserver.java
+@@ -113,9 +113,9 @@ public class TabWebContentsObserver extends WebContentsObserver {
+         BitBrowserDebugLog.record("nav-start", describe(navigationHandle));
+         super.didStartNavigationInPrimaryMainFrame(navigationHandle);
+         if (!navigationHandle.isSameDocument()) {
+-            com.igalia.wolvic.utils.SpeedReports.pageStarted(mSession, navigationHandle.getNavigationId(),
+-                    navigationHandle.getUrl().getSpec(), mSession.getSettings().getUsePrivateMode(),
+-                    navigationHandle.isReload());
++            com.igalia.wolvic.utils.Quietly.run(() -> com.igalia.wolvic.utils.SpeedReports.pageStarted(mSession,
++                    navigationHandle.getNavigationId(), navigationHandle.getUrl().getSpec(),
++                    mSession.getSettings().getUsePrivateMode(), navigationHandle.isReload()));
+         }
+ 
+         // Rewrite mobile YouTube watch URLs to their desktop variant before the request
+@@ -188,13 +188,15 @@ public class TabWebContentsObserver extends WebContentsObserver {
+                 + " http=" + navigationHandle.httpStatusCode() + " errorPage=" + navigationHandle.isErrorPage()
+                 + " download=" + navigationHandle.isDownload());
+         if (!navigationHandle.isSameDocument()) {
+-            if (navigationHandle.hasCommitted()) {
+-                com.igalia.wolvic.utils.SpeedReports.pageAnswered(mSession, navigationHandle.getNavigationId(),
+-                        navigationHandle.getUrl().getSpec(), navigationHandle.isErrorPage());
+-            } else {
+-                com.igalia.wolvic.utils.SpeedReports.pageGaveUp(mSession, navigationHandle.getNavigationId(),
+-                        navigationHandle.isDownload());
+-            }
++            com.igalia.wolvic.utils.Quietly.run(() -> {
++                if (navigationHandle.hasCommitted()) {
++                    com.igalia.wolvic.utils.SpeedReports.pageAnswered(mSession, navigationHandle.getNavigationId(),
++                            navigationHandle.getUrl().getSpec(), navigationHandle.isErrorPage());
++                } else {
++                    com.igalia.wolvic.utils.SpeedReports.pageGaveUp(mSession, navigationHandle.getNavigationId(),
++                            navigationHandle.isDownload());
++                }
++            });
+         }
+         WSession.NavigationDelegate navigationDelegate = mSession.getNavigationDelegate();
+         if (navigationDelegate == null)
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index fee6e33..45aef20 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -685,6 +685,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         com.igalia.wolvic.utils.StartGuard.paused();
+         com.igalia.wolvic.utils.BitBrowserRoomLayout.inUse(this, false);
+         com.igalia.wolvic.utils.SpeedReports.paused();
++        com.igalia.wolvic.utils.BitBrowserReports.paused();
+         mCanOfferBlob = false;
+         if (mBlobSave != null) dismissBlob(mBlobSave);
+         mHandler.removeCallbacks(mPairingTick);
+@@ -1632,13 +1633,6 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             for (WebXRListener listener: mWebXRListeners) {
+                 listener.onEnterWebXR();
+             }
+-            // A moment later: a menu that was open closes by itself first, and Agents is kept by that.
+-            mHandler.postDelayed(() -> {
+-                if (!isWebXRPresenting()) return;
+-                Session world = mWindows.worldSession();
+-                com.igalia.wolvic.utils.BitBrowserDebugLog.record("kept page",
+-                        "" + com.igalia.wolvic.ui.widgets.AgentsSurface.keptBeside(world == null ? null : world.getWSession()));
+-            }, 1000);
+         });
+         mImmersiveStartMs = SystemClock.elapsedRealtime();
+         // On the render thread already, before the page's first frame.
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 45460bd..be1843a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -82,8 +82,8 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+ 
+     /**
+      * Whether the menu left a page open, hidden, and could its work hold this world up: "none", "kept",
+-     * "sameProcess" (one main thread for both), or null when the engine can't tell. For BitBrowser's own log
+-     * and speed report only: a web page must never learn it, or it could tell who uses Agents.
++     * "sameProcess" (one main thread for both), or null when the engine can't tell. For BitBrowser's own
++     * speed report only: a web page must never learn it, or it could tell who uses Agents.
+      */
+     @Nullable public static String keptBeside(@Nullable WSession world) {
+         WSession page=sKept.look(SystemClock.elapsedRealtime());
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 1deaec7..6ecc112 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -32,6 +32,7 @@ import com.igalia.wolvic.utils.BitBrowserDevUpdate;
+ import com.igalia.wolvic.utils.BitBrowserProfilePicture;
+ import com.igalia.wolvic.utils.BitBrowserReports;
+ import com.igalia.wolvic.utils.LastExit;
++import com.igalia.wolvic.utils.Quietly;
+ import com.igalia.wolvic.utils.SpeedReports;
+ 
+ import java.util.List;
+@@ -1681,7 +1682,7 @@ final class BitMenuView extends LinearLayout {
+         }).whenComplete((text,error)->activity.runOnUiThread(()->{
+             if(!state.current(ticket) || !looking.isAttachedToWindow()) return;
+             body.removeAllViews();
+-            crashPage(text==null?"":text,report[0]);
++            if(!Quietly.run(()->crashPage(text==null?"":text,report[0]))) note("This page can't be shown just now.");
+         }));
+     }
+ 
+@@ -1740,6 +1741,8 @@ final class BitMenuView extends LinearLayout {
+         part("Why BitBrowser last stopped");
+         note("What stopped, the day and the reason, whether its first window had been open for 3 seconds, the build, the headset model, "
+                 +"the Android version, how much memory it used, and up to ten places in the code where it stopped.");
++        note("Also the kind of fault by its name in the code, never its message, whether you were in VR, and which of "
++                +"BitBlocks' own worlds was open. Any other site is only \"other\".");
+         part("How a page loaded");
+         note("Up to 60 pages a day: how it was opened, whether it arrived, and how long each part took, VR included if "
+                 +"you went in.");
+@@ -1790,7 +1793,7 @@ final class BitMenuView extends LinearLayout {
+                 .whenComplete((last,error)->activity.runOnUiThread(()->{
+             if(!state.current(ticket) || !looking.isAttachedToWindow()) return;
+             body.removeAllViews();
+-            speedPage(last==null?new String[2][]:last);
++            if(!Quietly.run(()->speedPage(last==null?new String[2][]:last))) note("This page can't be shown just now.");
+         }));
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+index 46e4530..c5414f3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/Windows.java
+@@ -607,9 +607,6 @@ public class Windows implements TrayListener, TopBarWidget.Delegate, TitleBarWid
+     // BitBrowser (wolvic 0051): the window whose page opened the world, while it's open.
+     private WindowWidget mWorldOwner;
+ 
+-    /** The page whose world is on, or null. */
+-    @Nullable public Session worldSession() { return mWorldOwner == null ? null : mWorldOwner.getSession(); }
+-
+     public void enterImmersiveMode() {
+         // BitBrowser (wolvic 0051): Wolvic paused every window but the focused one. Now the
+         // window whose page opened the world keeps running (the pointer may have moved focus off
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+index 0edc9d7..09b2979 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserReports.java
+@@ -9,6 +9,7 @@ import android.os.Looper;
+ import android.preference.PreferenceManager;
+ 
+ import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
+ import androidx.annotation.VisibleForTesting;
+ 
+ import com.igalia.wolvic.BuildConfig;
+@@ -16,8 +17,8 @@ import com.igalia.wolvic.R;
+ import com.igalia.wolvic.VRBrowserActivity;
+ import com.igalia.wolvic.ui.widgets.BitMenuState;
+ import com.igalia.wolvic.ui.widgets.NotificationManager;
+-import com.igalia.wolvic.ui.widgets.WindowWidget;
+ 
++import java.util.concurrent.Executor;
+ import java.util.concurrent.ExecutorService;
+ import java.util.concurrent.Executors;
+ import java.util.function.BiConsumer;
+@@ -38,7 +39,7 @@ public final class BitBrowserReports {
+     static final boolean ON_AT_FIRST = BuildConfig.DEBUG;
+ 
+     /** One more than before whenever something new goes: everyone is then told again first. */
+-    static final int NOTICE = 4;
++    static final int NOTICE = 5;
+     public static final String NOTICE_TEXT = "BitBrowser Dev now shares why it last stopped, and how long pages take to load.\n"
+             + "It names our own worlds, never another site or you.\n"
+             + "Turn it off in Settings, Privacy. Choose this note to read exactly what is shared.";
+@@ -46,11 +47,15 @@ public final class BitBrowserReports {
+     private static final String PREF_DO_NOT_TRACK = "bitbrowser_do_not_track";
+     private static final String PREF_TOLD = "bitbrowser_share_reports_told";
+     private static final String PREF_SINCE = "bitbrowser_share_reports_since";
+-    private static final int NOTICE_ID = 9140, NOTICE_MS = 20_000;
++    private static final String PREF_STOPS = "bitbrowser_share_reports_notice_stops";
++    private static final int NOTICE_ID = 9140;
+     private static final long TELL_AFTER_MS = 8_000, SEND_AFTER_MS = 20_000, AGAIN_MS = 60_000;
+ 
+-    private static final ExecutorService sWork = Executors.newSingleThreadExecutor();
++    private static final ExecutorService sThread = Executors.newSingleThreadExecutor();
++    // A report never stops the app: what goes wrong in it ends there (Quietly).
++    private static final Executor sWork = what -> sThread.execute(() -> Quietly.run(what));
+     private static boolean sStarted;
++    private static @Nullable TellFirst sTell;
+ 
+     private BitBrowserReports() {}
+ 
+@@ -115,51 +120,76 @@ public final class BitBrowserReports {
+         return aOn && aTold >= NOTICE;
+     }
+ 
+-    /** Once a start: tells the visitor, or sends what this start has to send. */
++    /** BitBrowser is in front. Once a start: tells the visitor, or sends what this start has to send. */
+     public static void atStart(@NonNull VRBrowserActivity aActivity) {
+-        if (!OPEN || sStarted || BitBrowserLaptop.underUnitTest()) {
++        if (!OPEN || BitBrowserLaptop.underUnitTest()) {
+             return;
+         }
+-        sStarted = true;
++        if (!sStarted) {
++            sStarted = true;
++            Quietly.run(() -> begin(aActivity));
++        }
++        if (sTell != null) sTell.front(true);
++    }
++
++    /** BitBrowser is put away. A note nobody may have seen doesn't count. */
++    public static void paused() {
++        Quietly.run(() -> {
++            if (sTell != null) sTell.front(false);
++        });
++    }
++
++    private static void begin(VRBrowserActivity aActivity) {
+         if (StartGuard.isPlain()) {
+             // It has just stopped twice: only that goes, and only once this start has held.
+             if (may(aActivity)) later(() -> sendStop(aActivity), StartGuard.HELD_MS + SEND_AFTER_MS);
+             return;
+         }
+         if (may(aActivity)) {
++            later(() -> send(aActivity), SEND_AFTER_MS);
+             // Measuring begins with the start after the notice, too.
+             SpeedReports.start(aActivity, sWork);
+-            later(() -> send(aActivity), SEND_AFTER_MS);
+         } else if (isOn(aActivity)) {
+-            later(() -> tell(aActivity), TELL_AFTER_MS);
++            sTell = new TellFirst(screen(aActivity), kept(aActivity));
++            later(sTell::tell, TELL_AFTER_MS);
+         }
+     }
+ 
++    private static TellFirst.Screen screen(VRBrowserActivity aActivity) {
++        return new TellFirst.Screen() {
++            @Override public boolean over() { return gone(aActivity) || !isOn(aActivity); }
++            @Override public boolean ready() {
++                return !gone(aActivity) && aActivity.getFocusedWindow() != null && !aActivity.isWebXRPresenting();
++            }
++            @Override public void show() { tell(aActivity); }
++            @Override public void later(@NonNull Runnable what, long ms) { BitBrowserReports.later(what, ms); }
++        };
++    }
++
++    @VisibleForTesting
++    static TellFirst.Kept kept(@NonNull Context aContext) {
++        return new TellFirst.Kept() {
++            @Override public int stops() { return prefs(aContext).getInt(PREF_STOPS + NOTICE, 0); }
++            @Override public void showing(int stops) {
++                prefs(aContext).edit().putInt(PREF_STOPS + NOTICE, stops)
++                        .putLong(PREF_SINCE, System.currentTimeMillis()).commit();
++            }
++            @Override public void unseen() { prefs(aContext).edit().remove(PREF_STOPS + NOTICE).apply(); }
++            @Override public void told() {
++                prefs(aContext).edit().remove(PREF_STOPS + NOTICE).putInt(PREF_TOLD, NOTICE).apply();
++            }
++        };
++    }
++
+     private static void tell(VRBrowserActivity aActivity) {
+-        if (gone(aActivity) || !isOn(aActivity)) {
+-            return;
+-        }
+-        WindowWidget window = aActivity.getFocusedWindow();
+-        if (window == null || aActivity.isWebXRPresenting()) {
+-            later(() -> tell(aActivity), AGAIN_MS);
+-            return;
+-        }
+-        NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(window)
++        NotificationManager.show(NOTICE_ID, new NotificationManager.Builder(aActivity.getFocusedWindow())
+                 .withString(NOTICE_TEXT)
+                 .withLayout(R.layout.bb_notice)
+                 .withPosition(NotificationManager.Notification.MIDDLE)
+                 .withZTranslation(25.0f)
+-                .withDuration(NOTICE_MS)
++                .withDuration((int) TellFirst.SHOWN_MS)
+                 .withPress(() -> aActivity.openBrowserMenu(BitMenuState.Page.SETTINGS, BitMenuState.SHARED))
+                 .build());
+-        // Told once it has been up for all its time, still flat.
+-        later(() -> {
+-            if (gone(aActivity) || aActivity.isWebXRPresenting()) {
+-                later(() -> tell(aActivity), AGAIN_MS);
+-            } else {
+-                prefs(aActivity).edit().putInt(PREF_TOLD, NOTICE).apply();
+-            }
+-        }, NOTICE_MS);
+     }
+ 
+     private static void sendStop(VRBrowserActivity aActivity) {
+@@ -192,7 +222,13 @@ public final class BitBrowserReports {
+     }
+ 
+     private static void later(Runnable aWhat, long aMs) {
+-        new Handler(Looper.getMainLooper()).postDelayed(aWhat, aMs);
++        new Handler(Looper.getMainLooper()).postDelayed(() -> Quietly.run(aWhat), aMs);
++    }
++
++    /** Everything asked for so far is done. */
++    @VisibleForTesting
++    static void settle() throws Exception {
++        sThread.submit(() -> {}).get();
+     }
+ 
+     private static boolean gone(Activity aActivity) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index e5ae2cf..4f179a4 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -75,10 +75,6 @@ public final class LastCrash {
+     /** Keeps where an uncaught exception came from: Android's own record leaves that out. */
+     public static void watch(@NonNull Context aContext) {
+         sSteps = new File(aContext.getFilesDir(), STEPS);
+-        StartGuard.begin(aContext);
+-        BitBrowserRoomLayout.begin(aContext);
+-        LastExit.started(aContext);
+-        noteStart(aContext, STARTING);
+         final File file = new File(aContext.getFilesDir(), FILE);
+         final Thread.UncaughtExceptionHandler next = Thread.getDefaultUncaughtExceptionHandler();
+         Thread.setDefaultUncaughtExceptionHandler((thread, error) -> {
+@@ -92,6 +88,11 @@ public final class LastCrash {
+                 next.uncaughtException(thread, error);
+             }
+         });
++        // Only now, so that a fault in one of them is noted too. Each by itself: none may keep BitBrowser from starting.
++        Quietly.run(() -> StartGuard.begin(aContext));
++        Quietly.run(() -> BitBrowserRoomLayout.begin(aContext));
++        Quietly.run(() -> LastExit.started(aContext));
++        Quietly.run(() -> noteStart(aContext, STARTING));
+     }
+ 
+     /**
+@@ -103,7 +104,7 @@ public final class LastCrash {
+         sOpened = true;
+         final Context app = aContext.getApplicationContext();
+         new android.os.Handler(android.os.Looper.getMainLooper())
+-                .postDelayed(() -> sWriter.execute(() -> noteStart(app, OPENED)), OPENED_AFTER_MS);
++                .postDelayed(() -> sWriter.execute(() -> Quietly.run(() -> noteStart(app, OPENED))), OPENED_AFTER_MS);
+     }
+ 
+     /** Android keeps the last note of a process beside its record of how that process ended. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+index 46f0d8a..4fb8be3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+@@ -59,9 +59,6 @@ public final class LastExit {
+     private static final Pattern CODE_PLACE = Pattern.compile(
+             "([A-Za-z0-9_.$]+\\.(?:[A-Za-z0-9_$]+|<init>|<clinit>)) ?(\\([A-Za-z0-9_$]+\\.(?:java|kt):[1-9]\\d{0,5}\\))");
+     private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z0-9_$.]+");
+-    /** Whether a report carries its last three fields. BitBlocks doesn't take them yet, and refuses a report for
+-     * good over a field it doesn't know. With true, "What is shared" must name them, and the note goes up again. */
+-    static final boolean MORE = false;
+     private static final Pattern VERSION = Pattern.compile(
+             "(\\d{1,5}(?:\\.\\d{1,5}){0,3})(?:-(\\d{4}-\\d{2}-\\d{2}(?:[a-z]{1,2}|-[a-z]{1,12})?))?");
+ 
+@@ -77,7 +74,7 @@ public final class LastExit {
+         Boolean opened;
+         List<String> places = Collections.emptyList();
+         /** The exceptions' class names, the outermost first, never their messages; and where it was, see
+-         * LastPlace. They stay on the headset until {@link #MORE}. */
++         * LastPlace. */
+         @Nullable List<String> exceptions;
+         @Nullable String place;
+         @Nullable Boolean vr;
+@@ -96,9 +93,7 @@ public final class LastExit {
+         @NonNull String receipt() { return nonce.substring(0, 10); }
+ 
+         /** Every value comes from a closed list or a fixed pattern, so none needs escaping. */
+-        @NonNull String json(boolean aSynthetic) { return json(aSynthetic, MORE); }
+-
+-        @NonNull String json(boolean aSynthetic, boolean aMore) {
++        @NonNull String json(boolean aSynthetic) {
+             StringBuilder all = new StringBuilder("{\"v\":1,\"project\":\"bitbrowser\",\"kind\":\"lastExit\"")
+                     .append(",\"synthetic\":").append(aSynthetic)
+                     .append(",\"nonce\":").append(text(nonce))
+@@ -115,12 +110,9 @@ public final class LastExit {
+                     .append(",\"memoryMiB\":").append(memoryMiB)
+                     .append(",\"places\":[");
+             list(all, places).append(']');
+-            if (aMore) {
+-                if (exceptions == null) all.append(",\"exceptions\":null");
+-                else list(all.append(",\"exceptions\":["), exceptions).append(']');
+-                all.append(",\"place\":").append(text(place)).append(",\"vr\":").append(vr);
+-            }
+-            return all.append('}').toString();
++            if (exceptions == null) all.append(",\"exceptions\":null");
++            else list(all.append(",\"exceptions\":["), exceptions).append(']');
++            return all.append(",\"place\":").append(text(place)).append(",\"vr\":").append(vr).append('}').toString();
+         }
+ 
+         private static StringBuilder list(StringBuilder aAll, List<String> aValues) {
+@@ -150,11 +142,9 @@ public final class LastExit {
+             rows.add(new String[] {"Android", known(android)});
+             rows.add(new String[] {"Memory it used", memoryMiB == null ? "Not known" : "About " + memoryMiB + " MiB"});
+             rows.add(new String[] {"Places in the code", places.isEmpty() ? "None" : String.join("\n", places)});
+-            if (MORE) {
+-                rows.add(new String[] {"Kind of fault", exceptions == null ? "Not known" : String.join("\n", exceptions)});
+-                rows.add(new String[] {"Where", place == null ? "Not known" : place});
+-                rows.add(new String[] {"In VR", vr == null ? "Not known" : vr ? "Yes" : "No"});
+-            }
++            rows.add(new String[] {"Kind of fault", exceptions == null ? "Not known" : String.join("\n", exceptions)});
++            rows.add(new String[] {"Where", place == null ? "Not known" : place});
++            rows.add(new String[] {"In VR", vr == null ? "Not known" : vr ? "Yes" : "No"});
+             rows.add(new String[] {"Report number", nonce + "\nRandom, new for each report"});
+             rows.add(new String[] {"Kind", "BitBrowser's last stop, format 1, not a test"});
+             return rows;
+@@ -182,7 +172,7 @@ public final class LastExit {
+             String kept = file.exists() ? read(file) : "";
+             String next = withStart(kept, System.currentTimeMillis(), BuildConfig.VERSION_NAME, Build.VERSION.RELEASE);
+             if (!next.equals(kept)) {
+-                Files.write(file.toPath(), next.getBytes(StandardCharsets.UTF_8));
++                WholeFile.write(file, next);
+             }
+         } catch (Exception ignored) {
+             // The build is then "not known".
+@@ -400,7 +390,7 @@ public final class LastExit {
+     }
+ 
+     /** The same stop keeps its number, so trying again can't count it twice. */
+-    private static void number(Context aContext, Report aReport) throws IOException {
++    private static synchronized void number(Context aContext, Report aReport) throws IOException {
+         File file = new File(aContext.getFilesDir(), SENT);
+         String[] kept = file.exists() ? read(file).split(" ") : new String[0];
+         if (!numbered(aReport, kept)) {
+@@ -443,8 +433,8 @@ public final class LastExit {
+     }
+ 
+     private static void keep(Context aContext, Report aReport) throws IOException {
+-        Files.write(new File(aContext.getFilesDir(), SENT).toPath(), (aReport.at + " " + aReport.part + " "
+-                + aReport.nonce + " " + aReport.state).getBytes(StandardCharsets.UTF_8));
++        WholeFile.write(new File(aContext.getFilesDir(), SENT), aReport.at + " " + aReport.part + " "
++                + aReport.nonce + " " + aReport.state);
+     }
+ 
+     private static String read(File aFile) throws IOException {
+@@ -457,6 +447,10 @@ public final class LastExit {
+         if (report == null || !report.waits()) {
+             return;
+         }
++        // Reading Android's record takes a while, and the switch may have gone off.
++        if (!BitBrowserReports.may(aContext)) {
++            return;
++        }
+         int answer;
+         try {
+             answer = post((HttpURLConnection) new URL(ADDRESS).openConnection(), report.json(false));
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java b/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
+index 2514870..2340a77 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastPlace.java
+@@ -37,8 +37,8 @@ final class LastPlace {
+         List<String> lines = new ArrayList<>(read(aFolder));
+         lines.add(aAt + " " + aNote);
+         try {
+-            Files.write(new File(aFolder, FILE).toPath(),
+-                    lines.subList(Math.max(0, lines.size() - MOST), lines.size()), StandardCharsets.UTF_8);
++            WholeFile.write(new File(aFolder, FILE),
++                    String.join("\n", lines.subList(Math.max(0, lines.size() - MOST), lines.size())) + "\n");
+         } catch (IOException | RuntimeException ignored) {
+             // The place is then not known.
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/Quietly.java b/app/src/common/shared/com/igalia/wolvic/utils/Quietly.java
+new file mode 100644
+index 0000000..bf22cb6
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/Quietly.java
+@@ -0,0 +1,29 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++
++/**
++ * BitBrowser: runs what BitBrowser can do without. Whatever goes wrong in it ends there and never stops
++ * the app. It holds for Java, not for a crash in native code.
++ */
++public final class Quietly {
++    private Quietly() {}
++
++    /** False: it went wrong. */
++    public static boolean run(@NonNull Runnable aWhat) {
++        try {
++            aWhat.run();
++            return true;
++        } catch (Throwable e) {
++            try {
++                // Where, never the message: it may hold an address.
++                StackTraceElement[] at = e.getStackTrace();
++                android.util.Log.w("BitBrowser", "Went on without: " + e.getClass().getName() + (at.length == 0 ? "" : " " + at[0]));
++            } catch (Throwable ignored) {
++                // Not even that.
++            }
++            return false;
++        }
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+index bba3e44..41be8d7 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+@@ -9,7 +9,6 @@ import java.io.File;
+ import java.io.IOException;
+ import java.nio.charset.StandardCharsets;
+ import java.nio.file.Files;
+-import java.nio.file.StandardCopyOption;
+ import java.util.ArrayList;
+ import java.util.Iterator;
+ import java.util.List;
+@@ -63,14 +62,18 @@ final class SpeedQueue {
+         }
+         List<String> all = waiting();
+         all.addAll(mNew);
+-        mNew.clear();
+         while (all.size() > MOST) {
+             all.remove(0);
+         }
+         write(mWaiting, all);
+-        for (String body : all) {
+-            keepLast(body, "waits");
++        // The newest of each kind.
++        List<String> last = read(mLast);
++        for (String body : mNew) {
++            last.removeIf(line -> kindOf(line).equals(kindOf(body)));
++            last.add("waits " + body);
+         }
++        mNew.clear();
++        write(mLast, last);
+     }
+ 
+     /**
+@@ -133,7 +136,7 @@ final class SpeedQueue {
+     private void keepLast(String aBody, String aState) {
+         String[] last = last(kindOf(aBody));
+         // Older ones going later don't take a newer one's place.
+-        if (last != null && !last[1].equals(aBody) && !aState.equals("waits")) {
++        if (last != null && !last[1].equals(aBody)) {
+             return;
+         }
+         List<String> lines = read(mLast);
+@@ -157,11 +160,11 @@ final class SpeedQueue {
+     }
+ 
+     private static void write(File aFile, List<String> aLines) {
+-        File next = new File(aFile.getPath() + ".new");
+         try {
+-            Files.write(next.toPath(), aLines, StandardCharsets.UTF_8);
+-            Files.move(next.toPath(), aFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+-        } catch (IOException ignored) {
++            StringBuilder all = new StringBuilder();
++            for (String line : aLines) all.append(line).append('\n');
++            WholeFile.write(aFile, all.toString());
++        } catch (IOException | RuntimeException ignored) {
+             // What was there stays.
+         }
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+index 789ba6a..6303f5d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+@@ -12,6 +12,7 @@ import android.preference.PreferenceManager;
+ 
+ import androidx.annotation.NonNull;
+ import androidx.annotation.Nullable;
++import androidx.annotation.VisibleForTesting;
+ 
+ import com.igalia.wolvic.BuildConfig;
+ import com.igalia.wolvic.VRBrowserActivity;
+@@ -24,7 +25,8 @@ import com.igalia.wolvic.ui.widgets.WindowWidget;
+ import java.io.IOException;
+ import java.net.HttpURLConnection;
+ import java.net.URL;
+-import java.util.concurrent.ExecutorService;
++import java.util.concurrent.Executor;
++import java.util.function.Consumer;
+ 
+ /**
+  * BitBrowser: how worlds run and how long pages take to load, told to BitBlocks by itself
+@@ -41,10 +43,10 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     private static volatile @Nullable SpeedReports sReports;
+ 
+     private final VRBrowserActivity mActivity;
+-    private final ExecutorService mWork;
++    private final Executor mWork;
+     private final Handler mHandler = new Handler(Looper.getMainLooper());
+     private final SpeedQueue mQueue;
+-    private final PageLoads mLoads = new PageLoads(this);
++    private final PageLoads mLoads;
+     private final SpeedStretch mStretch;
+     // Written with the reports.
+     private final SpeedDay mDay;
+@@ -53,37 +55,76 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     // Of the stretch that runs, at its start.
+     private @Nullable String mKeptPage;
+ 
+-    private SpeedReports(@NonNull VRBrowserActivity aActivity, @NonNull ExecutorService aWork) {
++    private SpeedReports(@NonNull VRBrowserActivity aActivity, @NonNull Executor aWork) {
+         mActivity = aActivity;
+         mWork = aWork;
+         mQueue = new SpeedQueue(aActivity.getFilesDir());
++        mLoads = new PageLoads(this);
+         mDay = new SpeedDay(prefs().getString(PREF_COUNTS, ""));
+         mStretch = new SpeedStretch(this, new SpeedStretch.Later() {
+-            @Override public void post(@NonNull Runnable what, long ms) { mHandler.postDelayed(what, ms); }
+-            @Override public void cancel(@NonNull Runnable what) { mHandler.removeCallbacks(what); }
++            @Override public void post(@NonNull Runnable what, long ms) {
++                mHandler.postAtTime(() -> guard(what), what, SystemClock.uptimeMillis() + ms);
++            }
++            @Override public void cancel(@NonNull Runnable what) { mHandler.removeCallbacksAndMessages(what); }
+             @Override public long now() { return SystemClock.elapsedRealtime(); }
+         });
+         mStretch.notBefore(mDay.untilNextMs(System.currentTimeMillis()));
+     }
+ 
++    // Only for a test: nothing in it works.
++    private SpeedReports() {
++        mActivity = null;
++        mWork = null;
++        mQueue = null;
++        mLoads = null;
++        mStretch = null;
++        mDay = null;
++    }
++
++    /** One in which every call goes wrong. True: it is still the one in use. */
++    @VisibleForTesting
++    static @NonNull java.util.function.BooleanSupplier broken() {
++        SpeedReports broken = new SpeedReports();
++        sReports = broken;
++        return () -> sReports == broken;
++    }
++
++    /** Whatever goes wrong here ends measuring until the next start, and nothing else. */
++    private void guard(@NonNull Runnable aWhat) {
++        if (Quietly.run(aWhat)) {
++            return;
++        }
++        if (sReports == this) {
++            sReports = null;
++        }
++        Quietly.run(() -> mStretch.left());
++        Quietly.run(() -> mLoads.forget());
++    }
++
++    /** What happens in BitBrowser comes in through here. */
++    private static void tell(@NonNull Consumer<SpeedReports> aWhat) {
++        SpeedReports r = sReports;
++        if (r != null) r.guard(() -> aWhat.accept(r));
++    }
++
+     /** Once a start, when reports may go: measuring begins. */
+-    static void start(@NonNull VRBrowserActivity aActivity, @NonNull ExecutorService aWork) {
++    static void start(@NonNull VRBrowserActivity aActivity, @NonNull Executor aWork) {
+         sReports = new SpeedReports(aActivity, aWork);
+     }
+ 
+     /** What waits is sent, unless somebody is in VR. */
+     static void sendWaiting() {
+-        if (sReports != null) sReports.send();
++        tell(SpeedReports::send);
+     }
+ 
+     /** The switch went off. Nothing is measured and nothing waits. */
+-    static void stop(@NonNull Context aContext, @NonNull ExecutorService aWork) {
++    static void stop(@NonNull Context aContext, @NonNull Executor aWork) {
+         SpeedReports reports = sReports;
+         sReports = null;
+         if (reports != null) {
+-            reports.mStretch.left();
+-            reports.mLoads.forget();
+-            aWork.execute(reports.mQueue::forget);
++            Quietly.run(() -> reports.mStretch.left());
++            Quietly.run(() -> reports.mLoads.forget());
++            aWork.execute(() -> reports.mQueue.forget());
+         } else {
+             aWork.execute(() -> new SpeedQueue(aContext.getFilesDir()).forget());
+         }
+@@ -112,102 +153,95 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     // What happens to a page.
+ 
+     public static void pageStarted(@NonNull WSession aTab, long aId, @Nullable String aAddress, boolean aPrivate, boolean aAgain) {
+-        SpeedReports r = sReports;
+-        if (r != null) r.mLoads.started(aTab, aId, aPrivate ? null : SpeedPlace.of(aAddress), aAgain, r.mInVr, now());
++        tell(r -> r.mLoads.started(aTab, aId, aPrivate ? null : SpeedPlace.of(aAddress), aAgain, r.mInVr, now()));
+     }
+ 
+     public static void pageGaveUp(@NonNull WSession aTab, long aId, boolean aDownload) {
+-        SpeedReports r = sReports;
+-        if (r != null) r.mLoads.gaveUp(aTab, aId, aDownload);
++        tell(r -> r.mLoads.gaveUp(aTab, aId, aDownload));
+     }
+ 
+     public static void pageAnswered(@NonNull WSession aTab, long aId, @Nullable String aAddress, boolean aFailed) {
+-        SpeedReports r = sReports;
+-        if (r == null) return;
+-        r.mLoads.answered(aTab, aId, SpeedPlace.of(aAddress), aFailed, now());
+-        // Only the page in front: it is the one a stop is asked about.
+-        if (aTab == r.tab()) r.notePlace(aAddress);
++        tell(r -> {
++            r.mLoads.answered(aTab, aId, SpeedPlace.of(aAddress), aFailed, now());
++            // Only the page in front: it is the one a stop is asked about.
++            if (aTab == r.tab()) r.notePlace(aAddress);
++        });
+     }
+ 
+     public static void pagePainted(@NonNull WSession aTab) {
+-        SpeedReports r = sReports;
+-        if (r != null) r.mLoads.painted(aTab, now());
++        tell(r -> r.mLoads.painted(aTab, now()));
+     }
+ 
+     public static void pageReady(@NonNull WSession aTab) {
+-        SpeedReports r = sReports;
+-        if (r != null) r.mLoads.ready(aTab, now());
++        tell(r -> r.mLoads.ready(aTab, now()));
+     }
+ 
+     /** The visitor goes through a door. */
+     public static void door() {
+-        SpeedReports r = sReports;
+-        if (r != null) r.mLoads.door(now());
++        tell(r -> r.mLoads.door(now()));
+     }
+ 
+     // What happens in VR.
+ 
+     /** VR was pressed, in the address bar or on the page. */
+     public static void vrPressed() {
+-        SpeedReports r = sReports;
+-        WSession tab = r == null || r.mInVr ? null : r.tab();
+-        if (tab != null) r.mLoads.pressed(tab, now());
++        tell(r -> {
++            WSession tab = r.mInVr ? null : r.tab();
++            if (tab != null) r.mLoads.pressed(tab, now());
++        });
+     }
+ 
+     public static void vrEntered() {
+-        SpeedReports r = sReports;
+-        if (r == null) return;
+-        r.mInVr = true;
+-        r.notePlace();
+-        r.mStretch.entered();
++        tell(r -> {
++            r.mInVr = true;
++            r.notePlace();
++            r.mStretch.entered();
++        });
+     }
+ 
+     /** A world draws. */
+     public static void worldDrew() {
+-        SpeedReports r = sReports;
+-        if (r == null) return;
+-        WSession tab = r.tab();
+-        if (tab != null) r.mLoads.drew(tab, now());
+-        r.mStretch.drew();
++        tell(r -> {
++            WSession tab = r.tab();
++            if (tab != null) r.mLoads.drew(tab, now());
++            r.mStretch.drew();
++        });
+     }
+ 
+     /** A door is on the way, or the headset comes off. */
+     public static void worldLeft() {
+-        SpeedReports r = sReports;
+-        if (r != null) r.mStretch.left();
++        tell(r -> r.mStretch.left());
+     }
+ 
+     /** One of BitBrowser's own panels is over the world, or gone. */
+     public static void worldCovered(boolean aCovered) {
+-        SpeedReports r = sReports;
+-        if (r != null) r.mStretch.covered(aCovered);
++        tell(r -> r.mStretch.covered(aCovered));
+     }
+ 
+     /** One of our own pages measures by itself. */
+     static void pageMeasures() {
+-        SpeedReports r = sReports;
+-        if (r != null) r.mStretch.pageMeasures();
++        tell(r -> r.mStretch.pageMeasures());
+     }
+ 
+     public static void vrEnded() {
+-        SpeedReports r = sReports;
+-        if (r == null) return;
+-        r.mStretch.left();
+-        r.mInVr = false;
+-        r.notePlace();
+-        WSession tab = r.tab();
+-        if (tab != null) r.mLoads.vrOver(tab);
+-        r.keep();
+-        r.mHandler.postDelayed(r::send, SEND_AFTER_VR_MS);
++        tell(r -> {
++            r.mStretch.left();
++            r.mInVr = false;
++            r.notePlace();
++            WSession tab = r.tab();
++            if (tab != null) r.mLoads.vrOver(tab);
++            r.keep();
++            r.mHandler.postDelayed(() -> r.guard(r::send), SEND_AFTER_VR_MS);
++        });
+     }
+ 
+     /** BitBrowser is put away, and may not come back. */
+     public static void paused() {
+-        SpeedReports r = sReports;
+-        if (r == null) return;
+-        r.mStretch.left();
+-        r.mLoads.close();
+-        r.keep();
++        tell(r -> {
++            r.mStretch.left();
++            r.mLoads.close();
++            r.keep();
++        });
+     }
+ 
+     // For the report on a stop, see LastPlace. The word and VR only, never the address.
+@@ -372,12 +406,12 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+             });
+             keep();
+         };
+-        SessionStore.get().readProcessMemory(line -> {
++        SessionStore.get().readProcessMemory(line -> guard(() -> {
+             used[0] = SpeedReport.usedMiB(line);
+             // The headset's line speaks for the second before it, and comes a little late.
+             if (!ended.metered()) finish.run();
+-        });
+-        mHandler.postDelayed(finish, FIGURES_MS);
++        }));
++        mHandler.postDelayed(() -> guard(finish), FIGURES_MS);
+     }
+ 
+     @Override
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/TellFirst.java b/app/src/common/shared/com/igalia/wolvic/utils/TellFirst.java
+new file mode 100644
+index 0000000..9b16f05
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/TellFirst.java
+@@ -0,0 +1,83 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++
++/**
++ * BitBrowser: the visitor is told what goes to BitBlocks before anything does. It counts once the note has
++ * been up for all its time, with BitBrowser in front and no world on. That it is about to be drawn is noted
++ * before: should drawing it ever stop BitBrowser, it isn't drawn at every start. UI thread only.
++ */
++final class TellFirst {
++    static final long SHOWN_MS = 20_000, AGAIN_MS = 60_000;
++    /** So often BitBrowser may stop while the note is up. Then it isn't shown again, and nothing goes. */
++    static final int MOST_STOPS = 2;
++
++    interface Screen {
++        /** BitBrowser is closed, or sharing is off. */
++        boolean over();
++        /** A window is there and no world is on. */
++        boolean ready();
++        void show();
++        void later(@NonNull Runnable what, long ms);
++    }
++
++    interface Kept {
++        /** How often it was about to be shown and BitBrowser didn't come out of it. */
++        int stops();
++        /** At once, not later: what follows may stop BitBrowser. Only stops from now on may be sent. */
++        void showing(int stops);
++        void unseen();
++        void told();
++    }
++
++    private final Screen mScreen;
++    private final Kept mKept;
++    private boolean mFront, mUp;
++
++    TellFirst(@NonNull Screen aScreen, @NonNull Kept aKept) {
++        mScreen = aScreen;
++        mKept = aKept;
++    }
++
++    /** BitBrowser is in front, or put away, as when the headset comes off. */
++    void front(boolean aFront) {
++        mFront = aFront;
++        if (!aFront && mUp) {
++            mUp = false;
++            mKept.unseen();
++        }
++    }
++
++    void tell() {
++        if (mScreen.over()) {
++            return;
++        }
++        if (!mFront || !mScreen.ready()) {
++            mScreen.later(this::tell, AGAIN_MS);
++            return;
++        }
++        int stops = mKept.stops();
++        if (stops >= MOST_STOPS) {
++            return;
++        }
++        mKept.showing(stops + 1);
++        mScreen.show();
++        mUp = true;
++        mScreen.later(this::shown, SHOWN_MS);
++    }
++
++    private void shown() {
++        if (mUp && mScreen.ready()) {
++            mUp = false;
++            mKept.told();
++            return;
++        }
++        if (mUp) {
++            mUp = false;
++            mKept.unseen();
++        }
++        // Put away or into a world meanwhile: once more, from the beginning.
++        mScreen.later(this::tell, AGAIN_MS);
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/WholeFile.java b/app/src/common/shared/com/igalia/wolvic/utils/WholeFile.java
+new file mode 100644
+index 0000000..8b0187f
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/WholeFile.java
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++
++import java.io.File;
++import java.io.IOException;
++import java.nio.charset.StandardCharsets;
++import java.nio.file.Files;
++import java.nio.file.StandardCopyOption;
++
++/** BitBrowser: a small file is there whole, as it was or as it is now, also when BitBrowser stops while it is written. */
++final class WholeFile {
++    private WholeFile() {}
++
++    /** Throws when it can't, as with a full disk; what was there then stays. */
++    static synchronized void write(@NonNull File aFile, @NonNull String aText) throws IOException {
++        File next = new File(aFile.getPath() + ".new");
++        try {
++            Files.write(next.toPath(), aText.getBytes(StandardCharsets.UTF_8));
++            Files.move(next.toPath(), aFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
++        } catch (IOException | RuntimeException e) {
++            next.delete();
++            throw e;
++        }
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+index aba7326..994b6fd 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+@@ -41,7 +41,7 @@ public class LastExitTest {
+                 + "\",\"day\":\"2026-12-22\",\"part\":\"graphics\",\"reason\":\"engineCrash\",\"androidReason\":5,"
+                 + "\"signal\":\"SIGABRT\",\"opened\":null,\"browserVersion\":\"1.5\",\"browserBuild\":\"2026-12-21-voice\","
+                 + "\"device\":\"quest_3s\",\"android\":14,\"memoryMiB\":1840,\"places\":[\"libcontent_native.so 4a1f20c\","
+-                + "\"other\"]}",
++                + "\"other\"],\"exceptions\":null,\"place\":null,\"vr\":null}",
+                 of(5, 6, "SIGABRT", RAN, "libcontent_native.so 4a1f20c", "/data/secret 1").json(false));
+     }
+ 
+@@ -50,7 +50,7 @@ public class LastExitTest {
+                 Collections.singletonList("libc.so 1"), null);
+         r.nonce = NONCE;
+         assertTrue(r.json(true).endsWith("\"androidReason\":4,\"signal\":null,\"opened\":null,\"browserVersion\":null,"
+-                + "\"browserBuild\":null,\"device\":\"unspecified\",\"android\":null,\"memoryMiB\":null,\"places\":[]}"));
++                + "\"browserBuild\":null,\"device\":\"unspecified\",\"android\":null,\"memoryMiB\":null,\"places\":[],\"exceptions\":null,\"place\":null,\"vr\":null}"));
+         assertTrue(r.json(true).contains("\"synthetic\":true"));
+     }
+ 
+@@ -168,9 +168,13 @@ public class LastExitTest {
+     @Test public void everyValueIsOnThePage() {
+         StringBuilder page = new StringBuilder();
+         LastExit.Report r = of(2, 9, null, RAN, "libc.so 4f1");
++        r.exceptions = Collections.singletonList("java.lang.Error");
++        r.place = "combatrig";
++        r.vr = true;
+         for (String[] row : r.rows()) page.append(row[0]).append(": ").append(row[1]).append('\n');
+         for (String value : new String[] {NONCE, "2026-12-22", "graphics", "may have run out of memory", "code: 2",
+-                "SIGKILL", "1.5", "2026-12-21-voice", "Quest 3S", "Android: 14", "1840 MiB", "libc.so 4f1", "format 1", "not a test"}) {
++                "SIGKILL", "1.5", "2026-12-21-voice", "Quest 3S", "Android: 14", "1840 MiB", "libc.so 4f1", "format 1", "not a test",
++                "Kind of fault: java.lang.Error", "Where: combatrig", "In VR: Yes"}) {
+             assertTrue(value, page.toString().contains(value));
+         }
+         assertFalse(page.toString().contains("02:14"));
+@@ -200,19 +204,15 @@ public class LastExitTest {
+         assertEquals("https", new URL(LastExit.ADDRESS).getProtocol());
+     }
+ 
+-    /** What BitBlocks will be asked to take. Until it does, a report has none of it. */
+-    @Test public void theExceptionsAreNamedAndWaitUntilTheyAreTaken() {
++    @Test public void theExceptionsAreNamedAndNeverWhatTheySaid() {
+         String thrown = "28 Dec 19:04\ncom.igalia.wolvic.browser.api.impl.ResultImpl$UncaughtException\n  a.b(C.java:1)\n"
+                 + "from java.lang.IllegalArgumentException\n  d.e(F.java:2)\nfrom com.secret.Fault\n  g.h(I.java:3)";
+         LastExit.Report r = LastExit.report("app", 4, 0, null, STOPPED, STOPPED, RAN, "Quest 3S", 0, new ArrayList<>(), true);
+         r.nonce = NONCE;
+-        String before = r.json(true);
+-        assertTrue(r.json(true, true).endsWith(",\"places\":[],\"exceptions\":null,\"place\":null,\"vr\":null}"));
+         r.exceptions = LastExit.exceptions(LastCrash.exceptionsOf(thrown));
+         r.place = "forge";
+         r.vr = true;
+-        assertEquals(before, r.json(true));
+-        assertTrue(r.json(true, true).endsWith(",\"places\":[],\"exceptions\":["
++        assertTrue(r.json(true).endsWith(",\"places\":[],\"exceptions\":["
+                 + "\"com.igalia.wolvic.browser.api.impl.ResultImpl$UncaughtException\","
+                 + "\"java.lang.IllegalArgumentException\",\"other\"],\"place\":\"forge\",\"vr\":true}"));
+         assertNull(LastExit.exceptions(LastCrash.exceptionsOf("")));
+@@ -228,11 +228,10 @@ public class LastExitTest {
+         Arrays.fill(places, "java." + String.join("", Collections.nCopies(141, "a")) + ".go (X.java:1)");
+         LastExit.Report r = of(5, 0, "SIGSEGV", new String[] {"1.5-2026-12-21-abcdefghijkl", "14"}, places);
+         assertEquals(160, r.places.get(0).length());
+-        assertTrue(r.json(false).getBytes(StandardCharsets.UTF_8).length <= 2048);
+         r.exceptions = LastExit.exceptions(Collections.nCopies(3, "java." + String.join("", Collections.nCopies(95, "a"))));
+         assertEquals(100, r.exceptions.get(0).length());
+         r.place = "cyberspace";
+         r.vr = false;
+-        assertTrue(r.json(false, true).getBytes(StandardCharsets.UTF_8).length <= 2560);
++        assertTrue(r.json(false).getBytes(StandardCharsets.UTF_8).length <= 2560);
+     }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+index 6ecce6e..a834b55 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+@@ -54,16 +54,4 @@ public class LastPlaceTest {
+         LastPlace.forget(dir);
+         assertEquals(Collections.emptyList(), LastPlace.read(dir));
+     }
+-
+-    @Test
+-    public void whatGoesDoesNotHoldItYet() {
+-        LastExit.Report report = LastExit.report("app", 5, 6, "SIGABRT", 1_000_000_000_000L, 1_000_000_000_000L,
+-                null, "Quest 3S", 0, Collections.emptyList(), null);
+-        report.nonce = "0123456789abcdef0123456789abcdef";
+-        report.place = "forge";
+-        report.vr = true;
+-        report.exceptions = Collections.singletonList("java.lang.Error");
+-        String goes = report.json(false);
+-        assertFalse(goes.contains("forge") || goes.contains("\"vr\"") || goes.contains("java.lang.Error"));
+-    }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java b/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
+new file mode 100644
+index 0000000..57135f2
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/ReportsStopNothingTest.java
+@@ -0,0 +1,142 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotSame;
++import static org.junit.Assert.assertTrue;
++
++import android.content.Context;
++import android.content.ContextWrapper;
++
++import androidx.test.core.app.ApplicationProvider;
++
++import org.junit.After;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.RobolectricTestRunner;
++
++import java.io.File;
++import java.nio.file.Files;
++import java.util.ArrayList;
++import java.util.Arrays;
++import java.util.Collections;
++import java.util.List;
++import java.util.function.BooleanSupplier;
++
++/** Whatever goes wrong in a report, BitBrowser goes on. */
++@RunWith(RobolectricTestRunner.class)
++public class ReportsStopNothingTest {
++    private final Context mContext = ApplicationProvider.getApplicationContext();
++    private final Thread.UncaughtExceptionHandler mBefore = Thread.getDefaultUncaughtExceptionHandler();
++    private final List<Throwable> mStopped = Collections.synchronizedList(new ArrayList<>());
++
++    @After public void putBack() {
++        Thread.setDefaultUncaughtExceptionHandler(mBefore);
++        SpeedReports.stop(mContext, Quietly::run);
++    }
++
++    /** Its files can't be reached, after the first few times. */
++    private Context broken(int aGood) {
++        int[] asked = {0};
++        return new ContextWrapper(mContext) {
++            @Override public Context getApplicationContext() { return this; }
++            @Override public File getFilesDir() {
++                if (asked[0]++ >= aGood) throw new NoClassDefFoundError("files");
++                return super.getFilesDir();
++            }
++        };
++    }
++
++    @Test public void everythingBitBrowserTellsThem() {
++        List<Runnable> all = Arrays.asList(
++                () -> SpeedReports.pageStarted(null, 1, "https://forge.bitblocks.network/", false, false),
++                () -> SpeedReports.pageAnswered(null, 1, "https://forge.bitblocks.network/", false),
++                () -> SpeedReports.pagePainted(null), () -> SpeedReports.pageReady(null),
++                SpeedReports::door, SpeedReports::vrPressed, SpeedReports::vrEntered, SpeedReports::worldDrew, SpeedReports::worldLeft,
++                () -> SpeedReports.worldCovered(true), SpeedReports::pageMeasures, SpeedReports::vrEnded,
++                SpeedReports::paused, SpeedReports::sendWaiting);
++        for (int i = 0; i < all.size(); i++) {
++            BooleanSupplier measures = SpeedReports.broken();
++            all.get(i).run();
++            assertFalse(i + ": after a fault nothing more is measured", measures.getAsBoolean());
++        }
++    }
++
++    @Test public void theStartGoesOnAndAFaultInItIsNoted() throws Exception {
++        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> mStopped.add(error));
++        Thread.UncaughtExceptionHandler android = Thread.getDefaultUncaughtExceptionHandler();
++        // The folder is known for the two notes; everything the start does after that goes wrong.
++        LastCrash.watch(broken(2));
++        assertTrue(mStopped.isEmpty());
++        Thread.UncaughtExceptionHandler ours = Thread.getDefaultUncaughtExceptionHandler();
++        assertNotSame(android, ours);
++        Error error = new Error("words");
++        ours.uncaughtException(Thread.currentThread(), error);
++        assertEquals("Android still hears of it", Collections.singletonList(error), mStopped);
++        String noted = new String(Files.readAllBytes(new File(mContext.getFilesDir(), "last-crash.txt").toPath()));
++        assertTrue(noted.contains("java.lang.Error") && !noted.contains("words"));
++    }
++
++    @Test public void theWorkBehindIt() throws Exception {
++        Thread.setDefaultUncaughtExceptionHandler((thread, error) -> mStopped.add(error));
++        BitBrowserReports.setOn(broken(0), false);
++        BitBrowserReports.settle();
++        assertTrue(mStopped.isEmpty());
++    }
++
++    @Test public void theSwitchOffDeletesWhatWaits() throws Exception {
++        File dir = mContext.getFilesDir();
++        SpeedQueue queue = new SpeedQueue(dir);
++        String waits = "{\"v\":1,\"kind\":\"loading\",\"nonce\":\"1\",\"day\":\"2026-12-22\"}";
++        queue.add(waits);
++        queue.keep();
++        LastPlace.add(dir, 1, LastPlace.note(7, "forge", true));
++        File stop = new File(dir, "last-exit-sent.txt");
++        WholeFile.write(stop, "5 app 0123456789abcdef0123456789abcdef new");
++        BitBrowserReports.kept(mContext).told();
++        assertTrue(BitBrowserReports.may(mContext));
++
++        BitBrowserReports.setOn(mContext, false);
++        assertFalse("at once", BitBrowserReports.may(mContext));
++        BitBrowserReports.settle();
++        assertTrue(queue.waiting().isEmpty());
++        assertTrue(LastPlace.read(dir).isEmpty());
++        assertFalse(stop.exists());
++
++        // A sent one keeps its receipt.
++        WholeFile.write(stop, "5 app 0123456789abcdef0123456789abcdef sent");
++        long before = System.currentTimeMillis();
++        BitBrowserReports.setOn(mContext, true);
++        assertTrue("only stops from now on", BitBrowserReports.since(mContext) >= before);
++        BitBrowserReports.setOn(mContext, false);
++        BitBrowserReports.settle();
++        assertTrue(stop.exists());
++    }
++
++    @Test public void onlyStopsAfterTheNoteGo() {
++        long before = System.currentTimeMillis();
++        TellFirst.Kept kept = BitBrowserReports.kept(mContext);
++        kept.showing(1);
++        assertEquals(1, BitBrowserReports.kept(mContext).stops());
++        assertTrue(BitBrowserReports.since(mContext) >= before);
++        assertFalse(BitBrowserReports.may(mContext));
++        kept.told();
++        assertEquals(0, kept.stops());
++        assertTrue(BitBrowserReports.may(mContext));
++    }
++
++    @Test public void aFileIsNeverHalfWritten() throws Exception {
++        File file = new File(mContext.getFilesDir(), "last-exit-sent.txt");
++        WholeFile.write(file, "as it was");
++        assertTrue(new File(file.getPath() + ".new/full").mkdirs());
++        assertFalse(Quietly.run(() -> {
++            try {
++                WholeFile.write(file, "as it is now");
++            } catch (java.io.IOException e) {
++                throw new IllegalStateException(e);
++            }
++        }));
++        assertEquals("as it was", new String(Files.readAllBytes(file.toPath())));
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+index c2344b0..c6f77ae 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+@@ -375,11 +375,11 @@ public class SpeedReportsTest {
+         assertTrue(queue.waiting().isEmpty());
+     }
+ 
+-    // What "What is shared" promises: six minutes and 20 pages a day, ten minutes apart, never in VR.
++    // What "What is shared" promises: 30 minutes and 60 pages a day, ten minutes apart, never in VR.
+ 
+-    @Test public void sixMinutesAndTwentyPagesADayAlsoAfterARestart() {
++    @Test public void thirtyMinutesAndSixtyPagesADayAlsoAfterARestart() {
+         SpeedDay day = new SpeedDay("");
+-        int[] most = {6, 20};
++        int[] most = {30, 60};
+         for (int kind : new int[] {SpeedDay.MINUTES, SpeedDay.PAGES}) {
+             for (int n = 0; n < most[kind]; n++) {
+                 assertFalse(day.full(kind, 20809));
+@@ -443,6 +443,38 @@ public class SpeedReportsTest {
+         assertTrue(later.isEmpty());
+     }
+ 
++    @Test public void theNewestOfEachKindIsShown() {
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        for (int n = 1; n <= 4; n++) queue.add(body(n % 2 == 0 ? "stretch" : "loading", "2026-12-22", n));
++        queue.keep();
++        assertEquals(body("loading", "2026-12-22", 3), queue.last("loading")[1]);
++        assertEquals(body("stretch", "2026-12-22", 4), queue.last("stretch")[1]);
++        assertEquals(4, queue.waiting().size());
++    }
++
++    @Test public void withAFullDiskWhatWasThereStays() throws Exception {
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        queue.add(body("loading", "2026-12-22", 1));
++        queue.keep();
++        // Nothing can be written beside the files any more.
++        for (String name : new String[] {"speed-waiting.txt", "speed-last.txt"}) {
++            assertTrue(new java.io.File(mFolder.getRoot(), name + ".new/full").mkdirs());
++        }
++        queue.add(body("loading", "2026-12-22", 2));
++        queue.keep();
++        assertEquals(java.util.Collections.singletonList(body("loading", "2026-12-22", 1)), queue.waiting());
++        assertEquals(body("loading", "2026-12-22", 1), queue.last("loading")[1]);
++        // It goes, but that can't be noted: next time again, with the same number, so it counts once.
++        List<String> sent = new ArrayList<>();
++        long today = java.time.LocalDate.parse("2026-12-22").toEpochDay();
++        for (int n = 0; n < 2; n++) queue.send(today, body -> { sent.add(body); return 204; }, () -> true);
++        assertEquals(Arrays.asList(body("loading", "2026-12-22", 1), body("loading", "2026-12-22", 1)), sent);
++        LastPlace.add(mFolder.getRoot(), 1, LastPlace.note(7, "forge", true));
++        assertTrue(new java.io.File(mFolder.getRoot(), "last-place.txt.new/full").mkdirs());
++        LastPlace.add(mFolder.getRoot(), 2, LastPlace.note(7, null, false));
++        assertEquals(java.util.Collections.singletonList("1 7 forge 1"), LastPlace.read(mFolder.getRoot()));
++    }
++
+     @Test public void vrStopsWhatStillWaits() {
+         SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
+         for (int n = 1; n <= 3; n++) queue.add(body("loading", "2026-12-22", n));
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/TellFirstTest.java b/app/src/test/java/com/igalia/wolvic/utils/TellFirstTest.java
+new file mode 100644
+index 0000000..e807a0c
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/TellFirstTest.java
+@@ -0,0 +1,96 @@
++// SPDX-License-Identifier: MIT
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertTrue;
++
++import org.junit.Test;
++
++import java.util.ArrayList;
++import java.util.List;
++
++public class TellFirstTest {
++    // What stays from one start to the next.
++    private int mStops, mShown;
++    private boolean mTold;
++    private final TellFirst.Kept mKept = new TellFirst.Kept() {
++        @Override public int stops() { return mStops; }
++        @Override public void showing(int stops) { mStops = stops; }
++        @Override public void unseen() { mStops = 0; }
++        @Override public void told() { mStops = 0; mTold = true; }
++    };
++
++    private boolean mOver, mReady = true, mBreaks;
++    private final List<Runnable> mLater = new ArrayList<>();
++    private TellFirst mTell = start();
++
++    private TellFirst start() {
++        mLater.clear();
++        return new TellFirst(new TellFirst.Screen() {
++            @Override public boolean over() { return mOver; }
++            @Override public boolean ready() { return mReady; }
++            @Override public void show() {
++                assertTrue("noted before it is drawn", mStops > 0);
++                mShown++;
++                if (mBreaks) throw new Error("drawing");
++            }
++            @Override public void later(Runnable what, long ms) { mLater.add(what); }
++        }, mKept);
++    }
++
++    private void next() {
++        assertEquals(1, mLater.size());
++        mLater.remove(0).run();
++    }
++
++    @Test public void onceItHasBeenUpAllItsTime() {
++        mTell.front(true);
++        mTell.tell();
++        assertFalse(mTold);
++        next();
++        assertTrue(mTold && mLater.isEmpty());
++        assertEquals(0, mStops);
++    }
++
++    @Test public void notWhileTheHeadsetIsOff() {
++        mTell.tell();
++        assertEquals("put away before it came", 0, mShown);
++        mTell.front(true);
++        next();
++        mTell.front(false);
++        mTell.front(true);
++        next();
++        assertFalse("put away while it was up", mTold);
++        assertEquals("that was no stop", 0, mStops);
++        next();
++        assertEquals(2, mShown);
++        next();
++        assertTrue(mTold);
++    }
++
++    @Test public void notInAWorldNorOnceSharingIsOff() {
++        mTell.front(true);
++        mTell.tell();
++        mReady = false;
++        next();
++        assertFalse(mTold);
++        next();
++        assertEquals(1, mShown);
++        mOver = true;
++        next();
++        assertTrue(mLater.isEmpty());
++        assertFalse(mTold);
++    }
++
++    @Test public void aNoteThatStopsBitBrowserIsNotDrawnAtEveryStart() {
++        mBreaks = true;
++        for (int n = 0; n < 5; n++) {
++            mTell = start();
++            mTell.front(true);
++            assertEquals(n < TellFirst.MOST_STOPS, !Quietly.run(mTell::tell));
++        }
++        assertEquals(TellFirst.MOST_STOPS, mShown);
++        assertFalse(mTold);
++    }
++}
+-- 
+2.43.0
+
