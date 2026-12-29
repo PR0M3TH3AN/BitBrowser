@@ -11,8 +11,10 @@ checks passed. "Quest starts" counts starts on a headset that somebody saw and t
 
 | Build | Version code | Code of | Tests | Quest starts | State | Who, when, what |
 |---|---|---|---|---|---|---|
+| 2026-12-29-noreports | 203631234 | 2026-12-28-files | pass | 0 | untried | The way back from reports: the code of files again with a higher number, without reports. This file itself hasn't been started |
+| 2026-12-29-reports | 203631228 | own | pass | 0 | untried | files, plus reports on why it last stopped and how long pages take to load |
 | 2026-12-28-nofiles | 203630014 | 2026-12-28-mend | pass | 0 | untried | The way back from files: mend's code again with a higher number. This file itself hasn't been started |
-| 2026-12-28-files | 203630008 | own | pass | 0 | untried | mend, plus Files in the menu, tabs closed at the end and two open at the start, wide windows over a world, the stars between worlds, and mends for the file picker and for calls to the headset that fail |
+| 2026-12-28-files | 203630008 | own | pass | some | confirmed | The owner, Quest 3S, 29 December: it opens, and it ran a whole speed test. On the feed since 29 December: mend, plus Files in the menu, tabs closed at the end and two open at the start, wide windows over a world, the stars between worlds, and mends for the file picker and for calls to the headset that fail |
 | 2026-12-28-nomend | 203621931 | 2026-12-24-inroom | pass | 0 | untried | The way back from mend: inroom's code again with a higher number, so it can still stop when a page asks for a permission. This file itself hasn't been started |
 | 2026-12-28-mend | 203621925 | own | pass | 2 | confirmed | The owner, Quest 3S, 28 December: "yes bitbrowser opened fine twice in a row". On the feed since 28 December: inroom with one mend, for the stop below |
 | 2026-12-24-outofroom | 203580441 | 2026-12-23-safeback | pass | 0 | untried | The way back from inroom: safeback's code again with a higher number. It opened as safeback; this file itself hasn't been started |
