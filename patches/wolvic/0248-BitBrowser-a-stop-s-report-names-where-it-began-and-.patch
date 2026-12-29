@@ -1,0 +1,295 @@
+From 5b493ceac9f9a8ce40975e5c384f2aae0e0e88c8 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:32:02 -0500
+Subject: [PATCH] BitBrowser: a stop's report names where it began, and keeps
+ the exception's name until it is taken
+
+The app's own stops: with a cause, four places of who noticed and the rest from where it began.
+LastPlaceTest called report() with one value too few and did not compile.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/utils/LastCrash.java    | 38 ++++++++++---
+ .../com/igalia/wolvic/utils/LastExit.java     | 53 +++++++++++++++----
+ .../igalia/wolvic/utils/LastCrashTest.java    | 16 ++++++
+ .../com/igalia/wolvic/utils/LastExitTest.java | 28 ++++++++++
+ .../igalia/wolvic/utils/LastPlaceTest.java    |  6 ++-
+ 5 files changed, 124 insertions(+), 17 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+index 70a9edf..5aaeef3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastCrash.java
+@@ -31,7 +31,7 @@ import java.util.Locale;
+ public final class LastCrash {
+     private static final String FILE = "last-crash.txt";
+     private static final int MOST_BYTES = 4 * 1024 * 1024;
+-    private static final int FRAMES = 10;
++    private static final int FRAMES = 10, NOTICED = 4;
+     private static final int SHOWN = 4;
+     static final String APP = "BitBrowser", GRAPHICS = "The graphics part", PAGE = "A page";
+ 
+@@ -245,18 +245,44 @@ public final class LastCrash {
+         final List<String> places = new ArrayList<>();
+     }
+ 
+-    /** Where the uncaught exception of that moment came from, one place each; empty if it's another's. */
+-    static @NonNull List<String> placesOf(@NonNull Context aContext, long aStopped) {
++    /** What {@link #places(Throwable)} wrote for the uncaught exception of that moment; empty if it's another's. */
++    static @NonNull String thrownAt(@NonNull Context aContext, long aStopped) {
+         File file = new File(aContext.getFilesDir(), FILE);
+         try {
+             long before = aStopped - file.lastModified();
+-            return before < -1000 || before > 10_000 ? new ArrayList<>()
+-                    : placeLines(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
++            return before < -1000 || before > 10_000 ? ""
++                    : new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+         } catch (Exception e) {
+-            return new ArrayList<>();
++            return "";
+         }
+     }
+ 
++    /**
++     * At most {@link #FRAMES} places. With a cause, the first few say where the app noticed; the rest are
++     * the last cause's, where it began: its first lines matter most, so they are never the ones cut off.
++     */
++    static @NonNull List<String> placesOf(@NonNull String aThrown) {
++        List<String> all = placeLines(aThrown);
++        int last = aThrown.lastIndexOf("\nfrom ");
++        if (all.size() <= FRAMES || last < 0) return all.subList(0, Math.min(FRAMES, all.size()));
++        List<String> began = placeLines(aThrown.substring(last + 1));
++        List<String> noticed = placeLines(aThrown.substring(0, aThrown.indexOf("\nfrom ")));
++        List<String> places = new ArrayList<>(noticed.subList(0,
++                Math.min(noticed.size(), Math.max(NOTICED, FRAMES - began.size()))));
++        places.addAll(began.subList(0, Math.min(began.size(), FRAMES - places.size())));
++        return places;
++    }
++
++    /** The exceptions' class names, the outermost first, then what caused it. The first line is the time. */
++    static @NonNull List<String> exceptionsOf(@NonNull String aThrown) {
++        List<String> names = new ArrayList<>();
++        String[] lines = aThrown.split("\n");
++        for (int i = 1; i < lines.length; i++) {
++            if (!lines[i].startsWith("  ")) names.add(lines[i].startsWith("from ") ? lines[i].substring(5) : lines[i]);
++        }
++        return names;
++    }
++
+     static @NonNull List<String> placeLines(@NonNull String aText) {
+         List<String> places = new ArrayList<>();
+         for (String line : aText.split("\n")) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+index 596669b..46f0d8a 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/LastExit.java
+@@ -39,7 +39,7 @@ public final class LastExit {
+     static final String ADDRESS = "https://collect.relay.bitblocks.network/v1/last-exit";
+     private static final String STARTS = "last-starts.txt", SENT = "last-exit-sent.txt";
+     private static final String WAITS = "new", SENT_STATE = "sent", REFUSED = "refused";
+-    private static final int MOST_STARTS = 12, MOST_PLACES = 10, MOST_PLACE = 160, TIMEOUT_MS = 15_000;
++    private static final int MOST_STARTS = 12, MOST_PLACES = 10, MOST_PLACE = 160, MOST_NAMES = 3, MOST_NAME = 100, TIMEOUT_MS = 15_000;
+     private static final long DAY_MS = 86_400_000L, MOST_DAYS = 90, SAME_END_MS = 10_000;
+ 
+     private static final List<String> LIBRARIES = Arrays.asList(
+@@ -58,6 +58,10 @@ public final class LastExit {
+     // BitBlocks refuses a whole report over one place outside this: never wider than its own check.
+     private static final Pattern CODE_PLACE = Pattern.compile(
+             "([A-Za-z0-9_.$]+\\.(?:[A-Za-z0-9_$]+|<init>|<clinit>)) ?(\\([A-Za-z0-9_$]+\\.(?:java|kt):[1-9]\\d{0,5}\\))");
++    private static final Pattern CLASS_NAME = Pattern.compile("[A-Za-z0-9_$.]+");
++    /** Whether a report carries its last three fields. BitBlocks doesn't take them yet, and refuses a report for
++     * good over a field it doesn't know. With true, "What is shared" must name them, and the note goes up again. */
++    static final boolean MORE = false;
+     private static final Pattern VERSION = Pattern.compile(
+             "(\\d{1,5}(?:\\.\\d{1,5}){0,3})(?:-(\\d{4}-\\d{2}-\\d{2}(?:[a-z]{1,2}|-[a-z]{1,12})?))?");
+ 
+@@ -72,8 +76,9 @@ public final class LastExit {
+         Integer androidReason, android, memoryMiB;
+         Boolean opened;
+         List<String> places = Collections.emptyList();
+-        /** Where it was, see LastPlace. BitBlocks doesn't take them yet, and refuses a report for good
+-         * over a field it doesn't know: so json() leaves them out. */
++        /** The exceptions' class names, the outermost first, never their messages; and where it was, see
++         * LastPlace. They stay on the headset until {@link #MORE}. */
++        @Nullable List<String> exceptions;
+         @Nullable String place;
+         @Nullable Boolean vr;
+         String state = WAITS;
+@@ -91,7 +96,9 @@ public final class LastExit {
+         @NonNull String receipt() { return nonce.substring(0, 10); }
+ 
+         /** Every value comes from a closed list or a fixed pattern, so none needs escaping. */
+-        @NonNull String json(boolean aSynthetic) {
++        @NonNull String json(boolean aSynthetic) { return json(aSynthetic, MORE); }
++
++        @NonNull String json(boolean aSynthetic, boolean aMore) {
+             StringBuilder all = new StringBuilder("{\"v\":1,\"project\":\"bitbrowser\",\"kind\":\"lastExit\"")
+                     .append(",\"synthetic\":").append(aSynthetic)
+                     .append(",\"nonce\":").append(text(nonce))
+@@ -107,10 +114,20 @@ public final class LastExit {
+                     .append(",\"android\":").append(android)
+                     .append(",\"memoryMiB\":").append(memoryMiB)
+                     .append(",\"places\":[");
+-            for (int i = 0; i < places.size(); i++) {
+-                all.append(i == 0 ? "" : ",").append(text(places.get(i)));
++            list(all, places).append(']');
++            if (aMore) {
++                if (exceptions == null) all.append(",\"exceptions\":null");
++                else list(all.append(",\"exceptions\":["), exceptions).append(']');
++                all.append(",\"place\":").append(text(place)).append(",\"vr\":").append(vr);
++            }
++            return all.append('}').toString();
++        }
++
++        private static StringBuilder list(StringBuilder aAll, List<String> aValues) {
++            for (int i = 0; i < aValues.size(); i++) {
++                aAll.append(i == 0 ? "" : ",").append(text(aValues.get(i)));
+             }
+-            return all.append("]}").toString();
++            return aAll;
+         }
+ 
+         private static String text(String aValue) { return aValue == null ? "null" : "\"" + aValue + "\""; }
+@@ -133,6 +150,11 @@ public final class LastExit {
+             rows.add(new String[] {"Android", known(android)});
+             rows.add(new String[] {"Memory it used", memoryMiB == null ? "Not known" : "About " + memoryMiB + " MiB"});
+             rows.add(new String[] {"Places in the code", places.isEmpty() ? "None" : String.join("\n", places)});
++            if (MORE) {
++                rows.add(new String[] {"Kind of fault", exceptions == null ? "Not known" : String.join("\n", exceptions)});
++                rows.add(new String[] {"Where", place == null ? "Not known" : place});
++                rows.add(new String[] {"In VR", vr == null ? "Not known" : vr ? "Yes" : "No"});
++            }
+             rows.add(new String[] {"Report number", nonce + "\nRandom, new for each report"});
+             rows.add(new String[] {"Kind", "BitBrowser's last stop, format 1, not a test"});
+             return rows;
+@@ -299,6 +321,17 @@ public final class LastExit {
+         return "other";
+     }
+ 
++    /** One to three names from our own list of beginnings, anything else "other"; null when there is none. */
++    static @Nullable List<String> exceptions(@NonNull List<String> aNames) {
++        List<String> names = new ArrayList<>();
++        for (String name : aNames.subList(0, Math.min(MOST_NAMES, aNames.size()))) {
++            boolean ours = false;
++            for (String start : CLASSES) ours |= name.startsWith(start);
++            names.add(ours && name.length() <= MOST_NAME && CLASS_NAME.matcher(name).matches() ? name : "other");
++        }
++        return names.isEmpty() ? null : names;
++    }
++
+     static @NonNull String device(@Nullable String aModel) {
+         return Arrays.asList("Quest 3S", "Quest 3", "Quest Pro", "Quest 2").contains(aModel)
+                 ? aModel.toLowerCase(Locale.ROOT).replace(' ', '_') : "unspecified";
+@@ -340,8 +373,9 @@ public final class LastExit {
+                     continue;
+                 }
+                 LastCrash.Trace trace = LastCrash.trace(exit);
+-                List<String> places = exit.getReason() == ApplicationExitInfo.REASON_CRASH && app
+-                        ? LastCrash.placesOf(aContext, exit.getTimestamp()) : trace.places;
++                String thrown = exit.getReason() == ApplicationExitInfo.REASON_CRASH && app
++                        ? LastCrash.thrownAt(aContext, exit.getTimestamp()) : "";
++                List<String> places = thrown.isEmpty() ? trace.places : LastCrash.placesOf(thrown);
+                 Report report = report(app ? "app" : part.equals(LastCrash.GRAPHICS) ? "graphics" : "page",
+                         exit.getReason(), exit.getStatus(), trace.signal, exit.getTimestamp(),
+                         System.currentTimeMillis(), ranAt(ran, exit.getTimestamp()), Build.MODEL, exit.getPss(), places,
+@@ -352,6 +386,7 @@ public final class LastExit {
+                 if (report != null) {
+                     LastPlace.Place was = LastPlace.at(LastPlace.read(aContext.getFilesDir()), exit.getTimestamp(),
+                             app ? exit.getPid() : 0, appEnds);
++                    report.exceptions = exceptions(LastCrash.exceptionsOf(thrown));
+                     report.place = was == null ? null : was.word;
+                     report.vr = was == null ? null : (Boolean) was.vr;
+                     number(aContext, report);
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+index f5ce712..4f47d3e 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastCrashTest.java
+@@ -71,6 +71,22 @@ public class LastCrashTest {
+         assertTrue(text.contains("\nfrom java.lang.RuntimeException"));
+     }
+ 
++    /** The stop of 28 December: ten lines of who noticed hid the one line where it began. */
++    @Test public void whereItBeganIsNeverCutOff() {
++        StringBuilder text = new StringBuilder("28 Dec 19:04\na.Outer");
++        for (int i = 1; i <= 10; i++) text.append("\n  outer").append(i);
++        String one = text.toString();
++        assertEquals(10, LastCrash.placesOf(one).size());
++        for (int i = 1; i <= 10; i++) text.append(i == 1 ? "\nfrom a.Middle" : "").append("\n  middle").append(i);
++        for (int i = 1; i <= 10; i++) text.append(i == 1 ? "\nfrom a.Cause" : "").append("\n  cause").append(i);
++        assertEquals("outer1 outer2 outer3 outer4 cause1 cause2 cause3 cause4 cause5 cause6",
++                String.join(" ", LastCrash.placesOf(text.toString())));
++        assertEquals("outer1 outer2 outer3 outer4 outer5 outer6 outer7 outer8 cause1 cause2",
++                String.join(" ", LastCrash.placesOf(one + "\nfrom a.Cause\n  cause1\n  cause2")));
++        assertEquals("a.Outer a.Middle a.Cause", String.join(" ", LastCrash.exceptionsOf(text.toString())));
++        assertTrue(LastCrash.placesOf("").isEmpty() && LastCrash.exceptionsOf("").isEmpty());
++    }
++
+     @Test public void ordinaryEndsAreNotCrashes() {
+         String app = LastCrash.part("a.b", "a.b"), page = LastCrash.part("a.b", "a.b:sandboxed_process3");
+         assertNull(LastCrash.reason(ApplicationExitInfo.REASON_USER_REQUESTED, app));
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+index 89e8baa..aba7326 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastExitTest.java
+@@ -200,11 +200,39 @@ public class LastExitTest {
+         assertEquals("https", new URL(LastExit.ADDRESS).getProtocol());
+     }
+ 
++    /** What BitBlocks will be asked to take. Until it does, a report has none of it. */
++    @Test public void theExceptionsAreNamedAndWaitUntilTheyAreTaken() {
++        String thrown = "28 Dec 19:04\ncom.igalia.wolvic.browser.api.impl.ResultImpl$UncaughtException\n  a.b(C.java:1)\n"
++                + "from java.lang.IllegalArgumentException\n  d.e(F.java:2)\nfrom com.secret.Fault\n  g.h(I.java:3)";
++        LastExit.Report r = LastExit.report("app", 4, 0, null, STOPPED, STOPPED, RAN, "Quest 3S", 0, new ArrayList<>(), true);
++        r.nonce = NONCE;
++        String before = r.json(true);
++        assertTrue(r.json(true, true).endsWith(",\"places\":[],\"exceptions\":null,\"place\":null,\"vr\":null}"));
++        r.exceptions = LastExit.exceptions(LastCrash.exceptionsOf(thrown));
++        r.place = "forge";
++        r.vr = true;
++        assertEquals(before, r.json(true));
++        assertTrue(r.json(true, true).endsWith(",\"places\":[],\"exceptions\":["
++                + "\"com.igalia.wolvic.browser.api.impl.ResultImpl$UncaughtException\","
++                + "\"java.lang.IllegalArgumentException\",\"other\"],\"place\":\"forge\",\"vr\":true}"));
++        assertNull(LastExit.exceptions(LastCrash.exceptionsOf("")));
++        assertEquals(1, LastExit.exceptions(Collections.singletonList("java.lang.Error")).size());
++        assertEquals(3, LastExit.exceptions(Collections.nCopies(5, "java.lang.Error")).size());
++        for (String no : new String[] {"java.lang.Error: words", "javax", "", "java." + String.join("", Collections.nCopies(96, "a"))}) {
++            assertEquals(no, "other", LastExit.exceptions(Collections.singletonList(no)).get(0));
++        }
++    }
++
+     @Test public void theLargestReportFits() {
+         String[] places = new String[10];
+         Arrays.fill(places, "java." + String.join("", Collections.nCopies(141, "a")) + ".go (X.java:1)");
+         LastExit.Report r = of(5, 0, "SIGSEGV", new String[] {"1.5-2026-12-21-abcdefghijkl", "14"}, places);
+         assertEquals(160, r.places.get(0).length());
+         assertTrue(r.json(false).getBytes(StandardCharsets.UTF_8).length <= 2048);
++        r.exceptions = LastExit.exceptions(Collections.nCopies(3, "java." + String.join("", Collections.nCopies(95, "a"))));
++        assertEquals(100, r.exceptions.get(0).length());
++        r.place = "cyberspace";
++        r.vr = false;
++        assertTrue(r.json(false, true).getBytes(StandardCharsets.UTF_8).length <= 2560);
+     }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java b/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+index 7f4d0bb..6ecce6e 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/LastPlaceTest.java
+@@ -58,10 +58,12 @@ public class LastPlaceTest {
+     @Test
+     public void whatGoesDoesNotHoldItYet() {
+         LastExit.Report report = LastExit.report("app", 5, 6, "SIGABRT", 1_000_000_000_000L, 1_000_000_000_000L,
+-                null, "Quest 3S", 0, Collections.emptyList());
++                null, "Quest 3S", 0, Collections.emptyList(), null);
+         report.nonce = "0123456789abcdef0123456789abcdef";
+         report.place = "forge";
+         report.vr = true;
+-        assertFalse(report.json(false).contains("forge") || report.json(false).contains("\"vr\""));
++        report.exceptions = Collections.singletonList("java.lang.Error");
++        String goes = report.json(false);
++        assertFalse(goes.contains("forge") || goes.contains("\"vr\"") || goes.contains("java.lang.Error"));
+     }
+ }
+-- 
+2.43.0
+
