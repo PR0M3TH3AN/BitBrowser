@@ -1,0 +1,253 @@
+From 8604f006d7696bbd9b45dffaa6f6a849d17243e5 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:05:34 -0500
+Subject: [PATCH] A world begins without the render thread waiting for the app
+
+It stood still until the app had stopped its windows. Put aside by the headset
+at that moment, the app waits for the render thread itself: both stood for good,
+and with them the whole browser.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 45 +++++++------------
+ app/src/main/cpp/ExternalVR.cpp               | 20 +++++----
+ app/src/main/cpp/VRBrowser.cpp                | 11 +++--
+ app/src/main/cpp/VRBrowser.h                  |  2 +-
+ app/src/main/cpp/VrTurn.h                     | 36 +++++++++++++++
+ 5 files changed, 72 insertions(+), 42 deletions(-)
+ create mode 100644 app/src/main/cpp/VrTurn.h
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index e858442..5888f4e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1688,26 +1688,14 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         EngineProvider.INSTANCE.getOrCreateRuntime(this).setExternalVRContext(aContext);
+     }
+ 
+-    final Object mCompositorLock = new Object();
+-
+-    class PauseCompositorRunnable implements Runnable {
+-        public boolean done;
+-        @Override
+-        public void run() {
+-            synchronized (mCompositorLock) {
+-                Log.d(LOGTAG, "About to pause Compositor");
+-                mWindows.pauseCompositor();
+-                Log.d(LOGTAG, "Compositor Paused");
+-                done = true;
+-                mCompositorLock.notify();
+-            }
+-        }
+-    }
++    // BitBrowser (wolvic 0285): worlds begun and ended, counted on the render thread.
++    private volatile int mVrTurn;
+ 
+     @Keep
+     @SuppressWarnings("unused")
+-    void onEnterWebXR() {
++    void onEnterWebXR(long aCallback) {
+         if (Thread.currentThread() == mUiThread) {
++            queueRunnable(() -> runCallbackNative(aCallback));
+             return;
+         }
+         mIsPresentingImmersive.postValue(true);
+@@ -1735,18 +1723,15 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         com.igalia.wolvic.utils.BitBrowserCameraSpike.onEnterWorld(this);
+         com.igalia.wolvic.utils.BitBrowserPerf.logRoute();
+ 
+-        PauseCompositorRunnable runnable = new PauseCompositorRunnable();
+-
+-        synchronized (mCompositorLock) {
+-            runOnUiThread(runnable);
+-            while (!runnable.done) {
+-                try {
+-                    mCompositorLock.wait();
+-                } catch (InterruptedException e) {
+-                    Log.e(LOGTAG, "Waiting for compositor pause interrupted");
+-                }
+-            }
+-        }
++        ++mVrTurn;
++        // BitBrowser (wolvic 0285): the render thread goes on, and hears of it when the windows are stopped (VrTurn.h).
++        // Waiting here froze the browser for good if the headset was putting it aside at that moment.
++        runOnUiThread(() -> {
++            // Put aside before it knew of the world: that one ends like any other the app is put aside in.
++            if (mWindows.isPaused()) queueRunnable(mExitImmersive);
++            mWindows.pauseCompositor();
++            queueRunnable(() -> runCallbackNative(aCallback));
++        });
+     }
+ 
+     @Keep
+@@ -1802,9 +1787,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         // BitBrowser: the dev build's two windows are not turned again here (2026-12-11: after
+         // leaving VR the flat browser's buttons stopped answering; turned only at launch now).
+ 
++        final int turn = ++mVrTurn;
+         Handler handler = new Handler(Looper.getMainLooper());
+         handler.postDelayed(() -> {
+-            if (!mWindows.isPaused()) {
++            // Not if the next world has begun meanwhile: its windows are to stay stopped.
++            if (!mWindows.isPaused() && turn == mVrTurn) {
+                 Log.d(LOGTAG, "Compositor resume begin");
+                 mWindows.resumeCompositor();
+                 if (aCallback != 0) {
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 3d670fe..b2d087b 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -9,6 +9,7 @@
+ #include "VrHold.h"
+ #include "VRBrowser.h"
+ 
++#include "VrTurn.h"
+ #include "vrb/Matrix.h"
+ #include "vrb/Quaternion.h"
+ #include "vrb/Vector.h"
+@@ -138,6 +139,7 @@ struct ExternalVR::State {
+   mozilla::gfx::VRBrowserState browser = {};
+   // device::CapabilityFlags deviceCapabilities = 0;
+   vrb::Matrix eyeTransforms[device::EyeCount];
++  VrTurn turn;
+   uint64_t lastFrameId = 0;
+   bool firstPresentingFrame = false;
+   bool compositorEnabled = true;
+@@ -483,15 +485,17 @@ ExternalVR::SetCompositorEnabled(bool aEnabled) {
+     return;
+   }
+   m.compositorEnabled = aEnabled;
++  const auto answer = [this, turn = m.turn.Begin(!aEnabled)]() {
++    if (!m.turn.Answered(turn)) return;
++    m.system.displayState.suppressFrames = false;
++    PushSystemState();
++  };
+   if (aEnabled) {
+     // Set suppressFrames to avoid a deadlock between the sync surfaceChanged call
+     // and the gecko VRManager SubmitFrame result wait.
+     m.system.displayState.suppressFrames = true;
+     PushSystemState();
+-    VRBrowser::OnExitWebXR([=]{
+-        m.system.displayState.suppressFrames = false;
+-        PushSystemState();
+-    });
++    VRBrowser::OnExitWebXR(answer);
+   } else {
+     // Set suppressFrames to avoid a deadlock between the compositor sync pause call
+     // and the gecko VRManager SubmitFrame result wait.
+@@ -499,9 +503,7 @@ ExternalVR::SetCompositorEnabled(bool aEnabled) {
+     m.system.displayState.lastSubmittedFrameId = 0;
+     m.lastFrameId = 0;
+     PushSystemState();
+-    VRBrowser::OnEnterWebXR();
+-    m.system.displayState.suppressFrames = false;
+-    PushSystemState();
++    VRBrowser::OnEnterWebXR(answer);
+   }
+ }
+ 
+@@ -680,6 +682,8 @@ ExternalVR::WaitFrameResult(bool aCover) {
+   wait.Lock();
+   // browserMutex is locked in wait.lock().
+   m.PullBrowserStateWhileLocked();
++  // BitBrowser: the app is still making room for this world. Its pictures count from then on.
++  if (IsPresenting() && m.turn.Entering()) return !aCover;
+   while (true) {
+     if (!IsPresenting() || m.browser.layerState[0].layer_stereo_immersive.frameId != m.lastFrameId) {
+       m.firstPresentingFrame = false;
+@@ -730,7 +734,7 @@ ExternalVR::AllowOverlap(bool aAllowed) {
+ 
+ bool
+ ExternalVR::IsOverlapped() const {
+-  return m.browser.overlapWish != 0 && m.browser.presentationActive && !m.browser.navigationTransitionActive &&
++  return !m.turn.Entering() && m.browser.overlapWish != 0 && m.browser.presentationActive && !m.browser.navigationTransitionActive &&
+          !m.waitingForExit;
+ }
+ 
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index 4af06f1..fc5cf6b 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -31,7 +31,7 @@ const char* const kHandleAppExitEventSignature = "()V";
+ const char* const kRegisterExternalContextName = "registerExternalContext";
+ const char* const kRegisterExternalContextSignature = "(J)V";
+ const char* const kOnEnterWebXRName = "onEnterWebXR";
+-const char* const kOnEnterWebXRSignature = "()V";
++const char* const kOnEnterWebXRSignature = "(J)V";
+ const char* const kOnExitWebXRName = "onExitWebXR";
+ const char* const kOnExitWebXRSignature = "(J)V";
+ const char* const kOnDismissWebXRInterstitialName = "onDismissWebXRInterstitial";
+@@ -340,9 +340,12 @@ VRBrowser::RegisterExternalContext(jlong aContext) {
+ }
+ 
+ void
+-VRBrowser::OnEnterWebXR() {
+-  if (!ValidateMethodID(sEnv, sActivity, sOnEnterWebXR, __FUNCTION__)) { return; }
+-  sEnv->CallVoidMethod(sActivity, sOnEnterWebXR);
++VRBrowser::OnEnterWebXR(const std::function<void()>& aCallback) {
++  if (!ValidateMethodID(sEnv, sActivity, sOnEnterWebXR, __FUNCTION__)) {
++    aCallback();
++    return;
++  }
++  sEnv->CallVoidMethod(sActivity, sOnEnterWebXR, reinterpret_cast<jlong>(new std::function<void()>(aCallback)));
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index 7e3a710..546e502 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -29,7 +29,7 @@ void HandleMoveEnd(jint aWidgetHandle, jfloat aX, jfloat aY, jfloat aZ, jfloat a
+ void HandleBack();
+ void HandleAppExit();
+ void RegisterExternalContext(jlong aContext);
+-void OnEnterWebXR();
++void OnEnterWebXR(const std::function<void()>& aCallback);
+ void OnExitWebXR(const std::function<void()>& aCallback);
+ void OnDismissWebXRInterstitial();
+ void HandleImmersivePanelDismiss();
+diff --git a/app/src/main/cpp/VrTurn.h b/app/src/main/cpp/VrTurn.h
+new file mode 100644
+index 0000000..a10c1e6
+--- /dev/null
++++ b/app/src/main/cpp/VrTurn.h
+@@ -0,0 +1,36 @@
++// SPDX-License-Identifier: MIT
++#ifndef BITBROWSER_VR_TURN_H
++#define BITBROWSER_VR_TURN_H
++
++#include <cstdint>
++
++namespace crow {
++
++// BitBrowser (wolvic 0285): as a world begins, the app stops drawing its flat windows, and starts again as it ends.
++// The app does that on its own thread and says when it is done; the render thread never waits for it. Waiting froze
++// the whole browser when the app was being put aside in that moment, for then the app waits for the render thread.
++// Until it has answered, a world that begins stays at its loading room. Only the answer to the latest turn counts:
++// one that comes late mustn't let the engine go on while the next is still being made. Render thread only.
++class VrTurn {
++public:
++  // A world begins (aIn) or has ended. Gives the number to answer with.
++  uint64_t Begin(bool aIn) {
++    mEntering = aIn;
++    return ++mTurn;
++  }
++  // Whether this answer is the one waited for.
++  bool Answered(uint64_t aTurn) {
++    if (aTurn != mTurn) return false;
++    mEntering = false;
++    return true;
++  }
++  bool Entering() const { return mEntering; }
++
++private:
++  uint64_t mTurn = 0;
++  bool mEntering = false;
++};
++
++}  // namespace crow
++
++#endif  // BITBROWSER_VR_TURN_H
+-- 
+2.43.0
+

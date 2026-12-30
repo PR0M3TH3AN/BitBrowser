@@ -1,0 +1,376 @@
+From fc7b4abe39c9f664ffaca5512b50b2835eb679e4 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 01:31:57 -0500
+Subject: [PATCH] BitBrowser: in the room our menu is as sharp as a page, if
+ there is room for it
+
+A page in the room is a layer of its own: the headset takes it straight from its own picture. Our menu, the
+BitAgents page on it, its keyboard, its file list, the bar with Copy and Paste and the short line were
+painted into the eyes' picture first, and small letters lost by it. In the room each is now a layer too.
+
+Only if there is room. The headset draws 16 at most. As a panel is put up, the shell counts: what is shown,
+the sky, the eyes' picture, a film around us, the window to the room, both hands' dots and one tooltip. If
+one more doesn't fit, the panel is painted as before. Since the eyes' picture lies over all layers, whatever
+comes in front of a painted panel is painted too. With three windows and all their bars nothing changes; two
+windows with three bars have room for the menu, its page and the keyboard. The count is logged.
+
+Over a world nothing changes: there the world's own picture would cover a layer.
+
+Two things that did no harm to a painted panel. The BitAgents page said it was drawn as soon as it had a
+surface; as a layer it would have been an empty square until its first picture. It now waits for that, a
+second at most. And a panel that was a layer lets its surface go when it is taken away: painted the next
+time, it would have taken the new one for a second picture and stayed unseen.
+
+Not built and not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  1 +
+ .../wolvic/ui/widgets/AgentsSurface.java      | 25 +++++++++++++++--
+ .../wolvic/ui/widgets/KeyboardWidget.java     |  4 +--
+ .../wolvic/ui/widgets/PanelNoteWidget.java    |  1 +
+ .../igalia/wolvic/ui/widgets/UIWidget.java    |  9 ++++++
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  6 +++-
+ .../wolvic/ui/widgets/WidgetPlacement.java    |  9 ++++++
+ app/src/main/cpp/BrowserWorld.cpp             | 28 +++++++++++++++++++
+ app/src/main/cpp/DeviceDelegate.h             |  2 ++
+ app/src/main/cpp/LayerRoom.h                  |  6 ++++
+ app/src/main/cpp/WidgetPlacement.cpp          |  1 +
+ app/src/main/cpp/WidgetPlacement.h            |  1 +
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |  4 +++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.h     |  1 +
+ 14 files changed, 92 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 1aa16f6..058aabf 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2244,6 +2244,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+         mWidgets.remove(aWidget.getHandle());
+         mWidgetContainer.removeView((View) aWidget);
++        if (aWidget instanceof UIWidget) ((UIWidget) aWidget).leaveLayer();
+         aWidget.setFirstPaintReady(false);
+         queueRunnable(() -> removeWidgetNative(aWidget.getHandle()));
+         if (aWidget == mActiveDialog) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 299f313..a6fc633 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -53,6 +53,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         keyboard=mWidgetManager.getKeyboard();
+         mWidgetPlacement.parentHandle=owner.getHandle();
+         mWidgetPlacement.scene=owner.getPlacement().scene;
++        mWidgetPlacement.panelLayer();
+     }
+ 
+     @Override protected void initializeWidgetPlacement(WidgetPlacement p) {
+@@ -442,7 +443,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         p.translationX=p.translationY=0;
+         p.translationZ=WidgetPlacement.unitFromMeters(0.14f);
+         p.worldWidth=dialog instanceof com.igalia.wolvic.ui.widgets.prompts.FilePromptWidget ? 1.18f : 0.74f;
+-        p.cylinder=p.layer=false;
++        p.panelLayer();
+         dialog.setVisibilityListener(visible->{
+             if(visible || chooser!=dialog) return;
+             chooser=null;
+@@ -479,7 +480,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         WidgetPlacement p=next.getPlacement();
+         p.scene=owner.getPlacement().scene;
+         p.parentHandle=owner.getHandle();
+-        p.cylinder=p.layer=false;
++        p.panelLayer();
+         next.setActions(actions);
+         next.setPanel(mWidgetPlacement.worldWidth/mWidgetPlacement.width,WidgetPlacement.unitFromMeters(0.02f));
+         android.graphics.RectF rect=selection.clientRect();
+@@ -533,6 +534,8 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         showing=null;
+         committed=null;
+         if(isVisible()) hide(REMOVE_WIDGET);
++        ui.removeCallbacks(drawn);
++        first=null;
+         clearSurface();
+     }
+     void dispose() {
+@@ -582,6 +585,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(texture!=null) texture.setDefaultBufferSize(w,h);
+         setSurface(texture==null?null:new Surface(texture),w,h,done);
+         allocated=texture!=null;
++        drawn.run();
+     }
+     @Override public void setSurface(Surface value,int w,int h,Runnable done) {
+         if(surface!=null && display!=null) display.surfaceDestroyed();
+@@ -589,7 +593,22 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         width=w; height=h;
+         surface=value;
+         connectDisplay();
+-        if(done!=null) done.run();
++        ui.removeCallbacks(drawn);
++        first=done;
++        if(value==null) drawn.run();
++        else ui.postDelayed(drawn,FIRST_MS);
++    }
++    // Painted, a page without a picture yet can't be seen. As a layer it would be an empty square: it is
++    // shown with the page's first picture, and without waiting any longer if the page never says so.
++    private static final long FIRST_MS=1000;
++    private Runnable first;
++    private final Runnable drawn=()->{
++        Runnable done=first;
++        first=null;
++        if(done!=null && !closed) done.run();
++    };
++    @Override public void onFirstComposite(WSession page) {
++        if(page==showing) drawn.run();
+     }
+ 
+     // A press meant for the world must not land on a button of a page that came up under it.
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index ce6d704..e0a41d3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -537,8 +537,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         WidgetPlacement p = mWidgetPlacement;
+         p.scene = scene;
+         p.parentHandle = handle;
+-        p.layer = false;
+-        p.cylinder = false;
++        p.panelLayer();
++        if (p.layer) p.layerPriority = VrMenuWidget.PRIORITY + 1;
+         p.anchorX = 0.5f;
+         p.anchorY = 1.0f;
+         p.parentAnchorX = 0.5f;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelNoteWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelNoteWidget.java
+index f884956..6c27821 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelNoteWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/PanelNoteWidget.java
+@@ -57,6 +57,7 @@ final class PanelNoteWidget extends UIWidget {
+         WidgetPlacement p = mWidgetPlacement;
+         p.scene = over.getPlacement().scene;
+         p.parentHandle = over.getHandle();
++        p.panelLayer();
+         p.setSizeFromMeasure(getContext(), this);
+         p.worldWidth = p.width * metersPerUnit;
+         p.translationY = WidgetPlacement.unitFromMeters(ABOVE_EDGE * metersPerUnit);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/UIWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/UIWidget.java
+index 087cab9..ccc1a14 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/UIWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/UIWidget.java
+@@ -218,6 +218,15 @@ public abstract class UIWidget extends FrameLayout implements Widget {
+         mTexture = null;
+     }
+ 
++    /**
++     * BitBrowser: taken off the screen, a panel that was a layer this time may be painted the next. With the
++     * old surface still here, the new one would be taken for a second picture, and nothing would be seen.
++     */
++    public void leaveLayer() {
++        // Not a painted one's: the shell may be reading it at this moment.
++        if (mWidgetPlacement.layerIfRoom && isLayer()) releaseRenderer();
++    }
++
+     @Override
+     public void releaseWidget() {
+         releaseRenderer();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 0179d93..ec62bed 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -29,6 +29,7 @@ public class VrMenuWidget extends UIWidget {
+ 
+     public VrMenuWidget(Context context) { super(context); }
+ 
++    static final int PRIORITY = 2;  // the keyboard has 1
+     boolean immersive() { return true; }
+     VRBrowserActivity activity() { return (VRBrowserActivity) getContext(); }
+ 
+@@ -37,7 +38,7 @@ public class VrMenuWidget extends UIWidget {
+         p.height = 676;
+         p.worldWidth = 1.38f;
+         p.anchorX = p.anchorY = 0.5f;
+-        p.cylinder = p.visible = p.layer = false;
++        p.visible = false;
+         if (immersive()) {
+             p.scene = WidgetPlacement.SCENE_WEBXR_INTERSTITIAL;
+             p.translationZ = -WidgetPlacement.unitFromMeters(1.5f);
+@@ -47,7 +48,10 @@ public class VrMenuWidget extends UIWidget {
+             p.translationY = WidgetPlacement.unitFromMeters(getContext(), R.dimen.settings_world_y)
+                     - WidgetPlacement.unitFromMeters(getContext(), R.dimen.window_world_y);
+             updatePlacementTranslationZ();
++            // In front of all windows and bars, as it is when it's painted. What stands on it takes this along.
++            p.layerPriority = PRIORITY;
+         }
++        p.panelLayer();
+     }
+ 
+     @Override public void updatePlacementTranslationZ() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+index fa8746b..f7c531e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+@@ -69,6 +69,8 @@ public class WidgetPlacement {
+     public boolean showPointer = true;
+     public boolean composited = false;
+     public boolean layer = true;
++    /** BitBrowser: the shell decides about the layer as the widget is added: only if the headset has room for one more. */
++    public boolean layerIfRoom = false;
+     public int layerPriority = 0; // Used for depth sorting
+     public boolean proxifyLayer = false;
+     /** BitBrowser: what goes when the headset has no room for all: 2 a tooltip, first; 1 a window's small bar; 0 stays. */
+@@ -93,6 +95,12 @@ public class WidgetPlacement {
+     public float horizontalOffset;
+     public float verticalOffset;
+ 
++    /** BitBrowser: for our menu and all that stands on it. Over a world its picture would cover every layer. */
++    public void panelLayer() {
++        cylinder = false;
++        layer = layerIfRoom = scene == SCENE_ROOT_TRANSPARENT;
++    }
++
+     public WidgetPlacement clone() {
+         WidgetPlacement w = new WidgetPlacement();
+         w.copyFrom(this);
+@@ -122,6 +130,7 @@ public class WidgetPlacement {
+         this.showPointer = w.showPointer;
+         this.composited = w.composited;
+         this.layer = w.layer;
++        this.layerIfRoom = w.layerIfRoom;
+         this.layerPriority = w.layerPriority;
+         this.proxifyLayer = w.proxifyLayer;
+         this.spare = w.spare;
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 2b32d0b..111a160 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -377,6 +377,7 @@ struct BrowserWorld::State {
+   float ComputeNormalizedZ(const Widget& aWidget) const;
+   DrawOrder OrderOf(const Widget& aWidget) const;
+   void SortWidgets();
++  bool RoomFor(const WidgetPlacement& aPlacement) const;
+   void UpdateWidgetCylinder(const WidgetPtr& aWidget, const float aDensity);
+ };
+ 
+@@ -1137,6 +1138,31 @@ BrowserWorld::State::OrderOf(const Widget& aWidget) const {
+   return result;
+ }
+ 
++// BitBrowser: our menu in the room, and what stands on it, are layers of their own if there is room, and
++// sharp as a page is. Else they are painted into the eyes' picture, which lies over all layers. So once
++// one of them is painted, whatever comes in front of it is painted too: as a layer it would be behind.
++bool
++BrowserWorld::State::RoomFor(const WidgetPlacement& aPlacement) const {
++  if (aPlacement.GetScene() != WidgetPlacement::Scene::ROOT_TRANSPARENT) return false;
++  int32_t panels = 0;
++  for (const WidgetPtr& widget: widgets) {
++    const WidgetPlacementPtr& placement = widget->GetPlacement();
++    const bool ours = placement && placement->layerIfRoom;
++    if (!widget->GetLayer()) {
++      if (ours && (widget->IsVisible() || (int32_t) widget->GetHandle() == aPlacement.parentHandle)) return false;
++      continue;
++    }
++    if (placement && placement->spare == 2) continue;  // a tooltip: its place is kept anyway
++    if (ours || widget->IsVisible()) ++panels;
++  }
++  // The eyes' picture and the sky, a film around us, and the window to the room.
++  const int32_t others = 2 + (vrVideo ? 1 : 0) + (roomWindowShown ? 1 : 0);
++  const bool room = LayerRoom::OneMore(panels, others, device->LayersDrawn());
++  VRB_LOG("BitBrowser layers: %s is %s, beside %d panels and %d others, the headset draws %d",
++          aPlacement.name.c_str(), room ? "a layer" : "painted", panels, others, device->LayersDrawn());
++  return room;
++}
++
+ void
+ BrowserWorld::State::SortWidgets() {
+   depthSorting.clear();
+@@ -1791,6 +1817,8 @@ BrowserWorld::AddWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement) {
+     return;
+   }
+ 
++  if (aPlacement->layerIfRoom) aPlacement->layer = m.RoomFor(*aPlacement);
++
+   float worldWidth = aPlacement->worldWidth;
+   if (worldWidth <= 0.0f) {
+     worldWidth = aPlacement->width * WidgetPlacement::kWorldDPIRatio;
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index 4fa6a4a..8d259f0 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -115,6 +115,8 @@ public:
+   const RoundSaid& LastRound() const { return mLastRound; }
+   // BitBrowser: one of our boxes is open, so look whether the eyes' picture hides what is behind it.
+   virtual void LookAtEyes(const bool) {}
++  // How many layers are drawn in one round; 0 where nobody knows.
++  virtual int32_t LayersDrawn() const { return 0; }
+   virtual bool IsInGazeMode() const { return false; };
+   virtual int32_t GazeModeIndex() const { return -1; };
+   virtual VRLayerQuadPtr CreateLayerQuad(int32_t aWidth, int32_t aHeight,
+diff --git a/app/src/main/cpp/LayerRoom.h b/app/src/main/cpp/LayerRoom.h
+index 3633179..ca27492 100644
+--- a/app/src/main/cpp/LayerRoom.h
++++ b/app/src/main/cpp/LayerRoom.h
+@@ -30,6 +30,12 @@ public:
+ 
+   static int32_t Takes(uint32_t aSaid) { return std::max(1, (int32_t) std::min<uint32_t>(aSaid, kMost)); }
+ 
++  // Whether one more panel can be a layer of its own, beside aPanels that are, and aOthers that always are.
++  // Both dots keep their places, and so does one tooltip: it must not go missing for sharper text.
++  static bool OneMore(int32_t aPanels, int32_t aOthers, int32_t aTakes) {
++    return aPanels + 1 + aOthers + kDots + 1 <= aTakes;
++  }
++
+   // Which of these, the farthest first, are drawn beside aOthers layers that always are. Room for two
+   // dots is kept even with none there: else a bar would come and go as a hand points here and there.
+   static std::vector<bool> Kept(const std::vector<Ask>& aAsks, int32_t aOthers, int32_t aTakes) {
+diff --git a/app/src/main/cpp/WidgetPlacement.cpp b/app/src/main/cpp/WidgetPlacement.cpp
+index bf84fa3..7cdab9f 100644
+--- a/app/src/main/cpp/WidgetPlacement.cpp
++++ b/app/src/main/cpp/WidgetPlacement.cpp
+@@ -67,6 +67,7 @@ WidgetPlacement::FromJava(JNIEnv* aEnv, jobject& aObject) {
+   GET_BOOLEAN_FIELD(showPointer);
+   GET_BOOLEAN_FIELD(composited);
+   GET_BOOLEAN_FIELD(layer);
++  GET_BOOLEAN_FIELD(layerIfRoom);
+   GET_INT_FIELD(layerPriority);
+   GET_BOOLEAN_FIELD(proxifyLayer);
+   GET_INT_FIELD(spare);
+diff --git a/app/src/main/cpp/WidgetPlacement.h b/app/src/main/cpp/WidgetPlacement.h
+index edc3b15..53be4b9 100644
+--- a/app/src/main/cpp/WidgetPlacement.h
++++ b/app/src/main/cpp/WidgetPlacement.h
+@@ -41,6 +41,7 @@ struct WidgetPlacement {
+   bool showPointer;
+   bool composited;
+   bool layer;
++  bool layerIfRoom;
+   int32_t layerPriority;
+   bool proxifyLayer;
+   int32_t spare;
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 6f363f7..ce4da0d 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -2352,6 +2352,10 @@ void DeviceDelegateOpenXR::LookAtEyes(const bool aLook) {
+   if (!aLook) m.glance.End();
+ }
+ 
++int32_t DeviceDelegateOpenXR::LayersDrawn() const {
++  return LayerRoom::Takes(m.systemProperties.graphicsProperties.maxLayerCount);
++}
++
+ void DeviceDelegateOpenXR::SetHitDistance(const float distance) {
+   m.furthestHitDistance = std::max(distance, m.furthestHitDistance);
+ }
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.h b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+index 42d9036..6219115 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.h
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+@@ -78,6 +78,7 @@ public:
+   bool SupportsRoomWindow() const override;
+   void SetHitDistance(const float) override;
+   void LookAtEyes(const bool aLook) override;
++  int32_t LayersDrawn() const override;
+   void SetPointerMode(const PointerMode mode) override;
+   bool IsPassthroughEnabled() const override;
+   bool PopulateTrackedKeyboardInfo(TrackedKeyboardInfo& keyboardInfo) override;
+-- 
+2.43.0
+

@@ -434,6 +434,21 @@ out. Now it and the dots come first, and a window's small bar is left out if nee
 **A bar that isn't drawn can't be pressed** (wolvic 0263): when there is no room for a window's bar, no hand hits
 it, and a tooltip gives way before any bar does. `tests/order/test.sh`.
 
+**Reports go one every four seconds** (wolvic 0264), not all that wait at once; when the collector has too many,
+the rest waits for the next start. What is reported stays the same.
+
+**More is counted while a box is open** (wolvic 0265): a window gone from one round to the next, the eyes' picture
+covering what is behind it, the headset having something of its own in front, and which of these came within a
+second of a ray going past the box. Only counted, on the headset; nothing behaves differently. "Last crash" says
+which build a kept crash came from, and a permission question without an answer leaves its kind in the log.
+
+**Our menu is a layer in the room** (wolvic 0266): the menu, the BitAgents page on it, its keyboard, its file list, the
+bar with Copy and Paste and the short line are as sharp as a page, if the headset has room for one more layer. Both
+hands' dots and a tooltip keep their places first. Without room they are painted as before. Over a world nothing changes.
+The answer stands for as long as the panel is up, and a box that is closed gives its place back (wolvic 0267).
+
+**A world begins without waiting (0285).** The render thread no longer waits for the app to stop its windows (`VrTurn.h`). Put aside by the headset at that moment, both waited for each other for good. `tests/entry/test.sh`, and `tests/vr-state/test.sh`, which runs the app's own `ExternalVR.cpp` against a made-up engine. Not tried on a headset.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

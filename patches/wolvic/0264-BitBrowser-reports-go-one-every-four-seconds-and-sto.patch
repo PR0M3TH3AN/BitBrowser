@@ -1,0 +1,209 @@
+From ce21e26659dff215703cce4c9ea1ca6d0a46db0b Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:58:48 -0500
+Subject: [PATCH] BitBrowser: reports go one every four seconds, and stop when
+ there were too many
+
+What waited went in one go. After an evening with many doors that is more than
+the collector takes in a minute, from everybody together, and one was answered
+with 429. Nothing was lost: it waits, with the same number. But a second headset
+at the same time would have found no room.
+
+One report goes now, and the next four seconds later, outside VR as before. After
+a 429 nothing more goes until the next start. With a full disk, where a sent one
+can't be crossed off, it isn't sent again and again.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/utils/SpeedQueue.java   | 34 +++++++++-----
+ .../com/igalia/wolvic/utils/SpeedReports.java | 14 +++++-
+ .../igalia/wolvic/utils/SpeedReportsTest.java | 44 ++++++++++++++++---
+ 3 files changed, 71 insertions(+), 21 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+index 41be8d7..06e7d89 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedQueue.java
+@@ -76,11 +76,18 @@ final class SpeedQueue {
+         write(mLast, last);
+     }
+ 
++    /** Between two: a whole list at once is refused, and leaves no room for another headset. */
++    static final long BETWEEN_MS = 4_000;
++    static final int TOO_MANY = 429;
++
++    /** What comes after one: the next in a while, nothing for now, or nothing before the next start. */
++    enum Then { NEXT, REST, NEXT_START }
++
+     /**
+-     * Sends what waits, one after another. No answer, too many or closed: the rest waits for the next
+-     * time, with the same numbers. {@code aGoOn} is asked before each.
++     * Sends the oldest that waits, and only that one. No answer, too many or closed: it waits on, with
++     * the same number. {@code aGoOn} is asked before.
+      */
+-    void send(long aToday, @NonNull Post aPost, @NonNull BooleanSupplier aGoOn) {
++    @NonNull Then send(long aToday, @NonNull Post aPost, @NonNull BooleanSupplier aGoOn) {
+         List<String> all = waiting();
+         for (Iterator<String> i = all.iterator(); i.hasNext();) {
+             long day = 0;
+@@ -94,16 +101,19 @@ final class SpeedQueue {
+             }
+         }
+         write(mWaiting, all);
+-        while (!all.isEmpty() && aGoOn.getAsBoolean()) {
+-            String body = all.get(0);
+-            String state = LastExit.after(aPost.send(body));
+-            if (LastExit.after(0).equals(state)) {
+-                return;
+-            }
+-            all.remove(0);
+-            write(mWaiting, all);
+-            keepLast(body, state);
++        if (all.isEmpty() || !aGoOn.getAsBoolean()) {
++            return Then.REST;
++        }
++        String body = all.remove(0);
++        int answer = aPost.send(body);
++        String state = LastExit.after(answer);
++        if (LastExit.after(0).equals(state)) {
++            return answer == TOO_MANY ? Then.NEXT_START : Then.REST;
+         }
++        write(mWaiting, all);
++        keepLast(body, state);
++        // With a full disk it can't be noted, and would go again and again.
++        return all.isEmpty() || waiting().size() > all.size() ? Then.REST : Then.NEXT;
+     }
+ 
+     /** The switch went off: nothing waits any more, and nothing will in this one. */
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+index 06bb78e..0253917 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/SpeedReports.java
+@@ -53,6 +53,9 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     // Written with the reports.
+     private final SpeedDay mDay;
+     private volatile boolean mInVr;
++    // The collector had too many: nothing more goes before the next start.
++    private volatile boolean mEnough;
++    private final Runnable mNext = () -> guard(this::send);
+     private @Nullable String mNoted;
+     // Of the stretch that runs, at its start.
+     private @Nullable String mKeptPage;
+@@ -292,8 +295,15 @@ public final class SpeedReports implements PageLoads.Done, SpeedStretch.Measure
+     }
+ 
+     private void send() {
+-        mWork.execute(() -> mQueue.send(day(), SpeedReports::post,
+-                () -> !mInVr && sReports == this));
++        mHandler.removeCallbacks(mNext);
++        mWork.execute(() -> {
++            SpeedQueue.Then then = mQueue.send(day(), SpeedReports::post,
++                    () -> !mInVr && !mEnough && sReports == this);
++            if (then == SpeedQueue.Then.NEXT_START) mEnough = true;
++            if (then != SpeedQueue.Then.NEXT) return;
++            mHandler.removeCallbacks(mNext);
++            mHandler.postDelayed(mNext, SpeedQueue.BETWEEN_MS);
++        });
+     }
+ 
+     private static int post(@NonNull String aBody) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+index a3fef38..249e89f 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/SpeedReportsTest.java
+@@ -350,6 +350,36 @@ public class SpeedReportsTest {
+         return "{\"v\":1,\"kind\":\"" + kind + "\",\"nonce\":\"" + n + "\",\"day\":\"" + day + "\"}";
+     }
+ 
++    // One call sends one: what BitBrowser does with time in between.
++    private static SpeedQueue.Then sendAll(SpeedQueue queue, long today, SpeedQueue.Post post, java.util.function.BooleanSupplier goOn) {
++        SpeedQueue.Then then;
++        do then = queue.send(today, post, goOn); while (then == SpeedQueue.Then.NEXT);
++        return then;
++    }
++
++    @Test public void oneAtATimeAndTooManyEndsItUntilTheNextStart() {
++        SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
++        long today = java.time.LocalDate.parse("2026-12-22").toEpochDay();
++        for (int n = 1; n <= 4; n++) queue.add(body("loading", "2026-12-22", n));
++        queue.keep();
++        List<String> sent = new ArrayList<>();
++        assertEquals(SpeedQueue.Then.NEXT, queue.send(today, body -> { sent.add(body); return 204; }, () -> true));
++        assertEquals(1, sent.size());
++        // Refused for what it says: it's gone, and the next has its turn.
++        assertEquals(SpeedQueue.Then.NEXT, queue.send(today, body -> 400, () -> true));
++        // Too many: it stays, and so does the rest.
++        assertEquals(SpeedQueue.Then.NEXT_START, queue.send(today, body -> 429, () -> true));
++        assertEquals(Arrays.asList(body("loading", "2026-12-22", 3), body("loading", "2026-12-22", 4)), queue.waiting());
++        // No answer: the rest waits, but not for a start.
++        assertEquals(SpeedQueue.Then.REST, queue.send(today, body -> 0, () -> true));
++        // After the next start the same ones go, with the same numbers.
++        SpeedQueue next = new SpeedQueue(mFolder.getRoot());
++        sent.clear();
++        assertEquals(SpeedQueue.Then.REST, sendAll(next, today, body -> { sent.add(body); return 204; }, () -> true));
++        assertEquals(Arrays.asList(body("loading", "2026-12-22", 3), body("loading", "2026-12-22", 4)), sent);
++        assertTrue("fewer than 20 a minute", 60_000 / SpeedQueue.BETWEEN_MS <= 15);
++    }
++
+     @Test public void sentOneByOneAndKeptWithoutAnAnswer() throws Exception {
+         SpeedQueue queue = new SpeedQueue(mFolder.getRoot());
+         long today = java.time.LocalDate.parse("2026-12-22").toEpochDay();
+@@ -362,14 +392,14 @@ public class SpeedReportsTest {
+         assertEquals("waits", queue.last("stretch")[0]);
+         int[] answers = {204, 503};
+         List<String> sent = new ArrayList<>();
+-        queue.send(today, body -> { sent.add(body); return answers[sent.size() - 1]; }, () -> true);
++        sendAll(queue, today, body -> { sent.add(body); return answers[sent.size() - 1]; }, () -> true);
+         assertEquals(Arrays.asList(body("stretch", "2026-12-19", 2), body("loading", "2026-12-22", 3)), sent);
+         assertEquals(2, queue.waiting().size());
+         assertEquals("sent", queue.last("stretch")[0]);
+         assertEquals("waits", queue.last("loading")[0]);
+-        queue.send(today, body -> 400, () -> false);
++        sendAll(queue, today, body -> 400, () -> false);
+         assertEquals(2, queue.waiting().size());
+-        queue.send(today, body -> 400, () -> true);
++        sendAll(queue, today, body -> 400, () -> true);
+         assertEquals("refused", queue.last("loading")[0]);
+         assertTrue(queue.last("loading")[1].contains("\"4\""));
+         assertTrue(queue.waiting().isEmpty());
+@@ -467,7 +497,7 @@ public class SpeedReportsTest {
+         // It goes, but that can't be noted: next time again, with the same number, so it counts once.
+         List<String> sent = new ArrayList<>();
+         long today = java.time.LocalDate.parse("2026-12-22").toEpochDay();
+-        for (int n = 0; n < 2; n++) queue.send(today, body -> { sent.add(body); return 204; }, () -> true);
++        for (int n = 0; n < 2; n++) sendAll(queue, today, body -> { sent.add(body); return 204; }, () -> true);
+         assertEquals(Arrays.asList(body("loading", "2026-12-22", 1), body("loading", "2026-12-22", 1)), sent);
+         LastPlace.add(mFolder.getRoot(), 1, LastPlace.note(7, "forge", true));
+         assertTrue(new java.io.File(mFolder.getRoot(), "last-place.txt.new/full").mkdirs());
+@@ -482,7 +512,7 @@ public class SpeedReportsTest {
+         boolean[] inVr = {false};
+         List<String> sent = new ArrayList<>();
+         // VR begins while the first is on its way.
+-        queue.send(java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); inVr[0] = true; return 204; }, () -> !inVr[0]);
++        sendAll(queue, java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); inVr[0] = true; return 204; }, () -> !inVr[0]);
+         assertEquals(1, sent.size());
+         assertEquals(2, queue.waiting().size());
+     }
+@@ -515,7 +545,7 @@ public class SpeedReportsTest {
+         // The next start's finds nothing, and takes again.
+         SpeedQueue next = new SpeedQueue(mFolder.getRoot());
+         List<String> sent = new ArrayList<>();
+-        next.send(java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); return 204; }, () -> true);
++        sendAll(next, java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); return 204; }, () -> true);
+         assertTrue(sent.isEmpty());
+         next.add(body("stretch", "2026-12-22", 3));
+         next.keep();
+@@ -528,7 +558,7 @@ public class SpeedReportsTest {
+         queue.add(body("loading", "2026-12-22", 1));
+         queue.keep();
+         List<String> sent = new ArrayList<>();
+-        queue.send(java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); return 204; }, () -> true);
++        sendAll(queue, java.time.LocalDate.parse("2026-12-22").toEpochDay(), body -> { sent.add(body); return 204; }, () -> true);
+         assertEquals(1, sent.size());
+     }
+ }
+-- 
+2.43.0
+
