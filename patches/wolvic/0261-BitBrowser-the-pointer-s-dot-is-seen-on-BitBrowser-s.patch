@@ -1,0 +1,255 @@
+From 9212ab93983cd2254d1773b1554522ae2c57715c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:22:39 -0500
+Subject: [PATCH] BitBrowser: the pointer's dot is seen on BitBrowser's own
+ panels too
+
+The menu, Agents and other panels of ours are painted into the eyes' picture.
+The headset lays that over every layer that isn't in front, and the dot is such
+a layer: it lay under the panel, and was seen only on what is a layer itself, as
+a page's window is. On a panel without a layer the dot is now in front.
+
+Over a world nothing of the room is drawn, so a panel there had the beam but no
+dot. It gets one, painted after the panel, with the hands.
+
+Our panels stand nearer than a page. The dot is as large to the eye as on a page
+4.2 m away, so that it doesn't cover a button.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp        | 27 ++++++++++++--
+ app/src/main/cpp/ControllerContainer.cpp |  5 +++
+ app/src/main/cpp/Pointer.cpp             | 45 ++++++++++++++++++++----
+ app/src/main/cpp/Pointer.h               |  4 +++
+ 4 files changed, 73 insertions(+), 8 deletions(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 28641ba..935fbc6 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -107,6 +107,11 @@ const float kDoorBelow = -0.63f;
+ const vrb::Color kPointerColorSelected = vrb::Color(0.32f, 0.56f, 0.88f);
+ // How big is the pointer target while in hand-tracking mode
+ const float kPointerSize = 3.0;
++// BitBrowser: on our own panels, which stand much nearer than a page, the dot is as large to the eye as on
++// a page 4.2 m away, and shrinks as far when pressed.
++static float PanelDotScale(const float aAway, const float aSelect) {
++  return aAway * (1.0f + kPointerSize / 4.2f * (1.0f - aSelect));
++}
+ 
+ // When moving windows, the minimum amount of movement required to start moving the window
+ float kWindowMoveZThreshold = 0.01;
+@@ -651,6 +656,7 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+       const bool isMovingWindow = lockMode == LockMode::CONTROLLER;
+       controller.pointer->SetVisible(!isMovingWindow && hitWidget.get() != nullptr && controller.hasAim);
+       controller.pointer->SetHitWidget(hitWidget);
++      controller.pointer->HideOverWorld();
+       if (hitWidget && controller.hasAim) {
+         vrb::Matrix translation = vrb::Matrix::Translation(hitPoint);
+         vrb::Matrix localRotation = vrb::Matrix::Rotation(hitNormal);
+@@ -659,7 +665,9 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+ 
+         const float scale = (hitPoint - device->GetHeadTransform().MultiplyPosition(vrb::Vector(0.0f, 0.0f, 0.0f))).Magnitude();
+         const float larger = roomActive ? 1.0f : together.size();  // the scene's own size, taken out again
+-        controller.pointer->SetScale((scale + kPointerSize - controller.selectFactor * kPointerSize) / larger);
++        controller.pointer->SetScale((hitWidget->GetLayer()
++            ? scale + kPointerSize - controller.selectFactor * kPointerSize
++            : PanelDotScale(scale, controller.selectFactor)) / larger);
+         if (controller.selectFactor >= device->GetSelectThreshold(controller.index))
+           controller.pointer->SetPointerColor(kPointerColorSelected);
+         else
+@@ -898,6 +906,11 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+     return false;
+   };
+   for (Controller& controller: controllers->GetControllers()) {
++    if (controller.pointer) {
++      // A hand that became a controller in this world has a new one.
++      if (!controller.pointer->IsLoaded()) controller.pointer->Load(device);
++      controller.pointer->HideOverWorld();
++    }
+     if (!controller.enabled || controller.index < 0 || controller.index >= (int32_t) freshPresses.size()) {
+       continue;
+     }
+@@ -930,7 +943,7 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+     const vrb::Vector start = aim.MultiplyPosition(vrb::Vector());
+     const vrb::Vector direction = aim.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f));
+     WidgetPtr hit;
+-    vrb::Vector hitPoint;
++    vrb::Vector hitPoint, hitNormal;
+     float best = std::numeric_limits<float>::max();
+     for (WidgetPtr& target: targets) {
+       // While dragging, only what the press began on.
+@@ -947,8 +960,18 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+         best = distance;
+         hit = target;
+         hitPoint = point;
++        hitNormal = normal;
+       }
+     }
++    if (hit && controller.pointer) {
++      // The same dot as in the room.
++      const float away = (hitPoint - device->GetHeadTransform().GetTranslation()).Magnitude();
++      controller.pointer->ShowOverWorld(
++          vrb::Matrix::Translation(hitPoint).PostMultiply(vrb::Matrix::Rotation(hitNormal)),
++          PanelDotScale(away, controller.selectFactor),
++          controller.selectFactor >= device->GetSelectThreshold(controller.index) ? kPointerColorSelected
++                                                                                 : VRBrowser::GetPointerColor());
++    }
+     if (hit) {
+       const int32_t handle = hit->GetHandle();
+       float x = 0.0f, y = 0.0f;
+diff --git a/app/src/main/cpp/ControllerContainer.cpp b/app/src/main/cpp/ControllerContainer.cpp
+index 0b6f08b..856d743 100644
+--- a/app/src/main/cpp/ControllerContainer.cpp
++++ b/app/src/main/cpp/ControllerContainer.cpp
+@@ -89,6 +89,7 @@ struct ControllerContainer::State {
+     }
+     if (controller.pointer && !aVisible) {
+       controller.pointer->SetVisible(false);
++      controller.pointer->HideOverWorld();
+     }
+   }
+ };
+@@ -350,6 +351,7 @@ ControllerContainer::CreateController(const int32_t aControllerIndex, const int3
+   if (m.root) {
+     m.root->AddNode(controller.transform);
+     m.root->ToggleChild(*controller.transform, false);
++    m.root->AddNode(controller.pointer->GetOverWorldRoot());
+   }
+   if (m.pointerContainer) {
+     m.pointerContainer->AddNode(controller.pointer->GetRoot());
+@@ -670,6 +672,9 @@ ControllerContainer::SetVisible(const bool aVisible) {
+   m.visible = aVisible;
+   if (aVisible) {
+     for (int i = 0; i < m.list.size(); ++i) {
++      if (m.list[i].pointer) {
++        m.root->ToggleChild(*m.list[i].pointer->GetOverWorldRoot(), true);
++      }
+       if (m.list[i].enabled) {
+         m.root->ToggleChild(*m.list[i].transform, true);
+       }
+diff --git a/app/src/main/cpp/Pointer.cpp b/app/src/main/cpp/Pointer.cpp
+index 54e374f..a21b433 100644
+--- a/app/src/main/cpp/Pointer.cpp
++++ b/app/src/main/cpp/Pointer.cpp
+@@ -46,6 +46,9 @@ struct Pointer::State {
+   vrb::TransformPtr transform;
+   vrb::TransformPtr pointerScale;
+   vrb::GeometryPtr geometry;
++  vrb::TogglePtr overWorld;
++  vrb::TransformPtr overWorldPlace;
++  vrb::GeometryPtr overWorldDot;
+   WidgetPtr hitWidget;
+   vrb::Color pointerColor;
+ 
+@@ -54,6 +57,9 @@ struct Pointer::State {
+     if (root) {
+       root->RemoveFromParents();
+     }
++    if (overWorld) {
++      overWorld->RemoveFromParents();
++    }
+   }
+ 
+   void Initialize() {
+@@ -65,6 +71,10 @@ struct Pointer::State {
+     transform->AddNode(pointerScale);
+     root->AddNode(transform);
+     root->ToggleAll(false);
++    overWorld = vrb::Toggle::Create(create);
++    overWorldPlace = vrb::Transform::Create(create);
++    overWorld->AddNode(overWorldPlace);
++    overWorld->ToggleAll(false);
+     pointerColor = POINTER_COLOR_INNER;
+   }
+ 
+@@ -107,9 +117,9 @@ struct Pointer::State {
+     return geometry;
+   }
+ 
+-  void LoadGeometry() {
++  vrb::GeometryPtr LoadGeometry(const vrb::TransformPtr& aParent) {
+     vrb::CreationContextPtr create = context.lock();
+-    geometry = createCircle(kResolution, kInnerRadius, kOffset);
++    vrb::GeometryPtr geometry = createCircle(kResolution, kInnerRadius, kOffset);
+     vrb::GeometryPtr geometryOuter = createCircle(kResolution, kOuterRadius, kOffset);
+ 
+     vrb::ProgramPtr program = create->GetProgramFactory()->CreateProgram(create, 0);
+@@ -121,8 +131,9 @@ struct Pointer::State {
+     stateOuter->SetProgram(program);
+     stateOuter->SetMaterial(POINTER_COLOR_OUTER, POINTER_COLOR_OUTER, vrb::Color(0.0f, 0.0f, 0.0f), 0.0f);
+     geometryOuter->SetRenderState(stateOuter);
+-    pointerScale->AddNode(geometry);
+-    pointerScale->AddNode(geometryOuter);
++    aParent->AddNode(geometry);
++    aParent->AddNode(geometryOuter);
++    return geometry;
+   }
+ 
+ };
+@@ -156,8 +167,9 @@ Pointer::Load(const DeviceDelegatePtr& aDevice) {
+     vrb::CreationContextPtr create = m.context.lock();
+     m.pointerScale->AddNode(VRLayerNode::Create(create, layer));
+   } else {
+-    m.LoadGeometry();
++    m.geometry = m.LoadGeometry(m.pointerScale);
+   }
++  m.overWorldDot = m.LoadGeometry(m.overWorldPlace);
+ }
+ 
+ void
+@@ -199,10 +211,31 @@ void
+ Pointer::SetHitWidget(const crow::WidgetPtr &aWidget) {
+   m.hitWidget = aWidget;
+   if (m.layer) {
+-    m.layer->SetDrawInFront(aWidget && aWidget->IsResizing());
++    // BitBrowser: our own panels are painted into the eyes' picture, which lies over every layer that isn't
++    // in front. The dot was under them there, and seen only on what is a layer itself, as a page is.
++    m.layer->SetDrawInFront(aWidget && (aWidget->IsResizing() || !aWidget->GetLayer()));
+   }
+ }
+ 
++void
++Pointer::ShowOverWorld(const vrb::Matrix& aTransform, const float aScale, const vrb::Color& aColor) {
++  if (!m.overWorldDot) return;
++  m.overWorldPlace->SetTransform(aTransform.PostMultiply(vrb::Matrix::Identity().ScaleInPlace(
++      vrb::Vector(aScale, aScale, 1.0f))));
++  m.overWorldDot->GetRenderState()->SetMaterial(aColor, aColor, vrb::Color(0.0f, 0.0f, 0.0f), 0.0f);
++  m.overWorld->ToggleAll(true);
++}
++
++void
++Pointer::HideOverWorld() {
++  m.overWorld->ToggleAll(false);
++}
++
++vrb::NodePtr
++Pointer::GetOverWorldRoot() const {
++  return m.overWorld;
++}
++
+ vrb::NodePtr
+ Pointer::GetRoot() const {
+   return m.root;
+diff --git a/app/src/main/cpp/Pointer.h b/app/src/main/cpp/Pointer.h
+index d01fd65..c74e614 100644
+--- a/app/src/main/cpp/Pointer.h
++++ b/app/src/main/cpp/Pointer.h
+@@ -30,8 +30,12 @@ public:
+   void SetScale(const float scale);
+   void SetPointerColor(const vrb::Color& aColor);
+   void SetHitWidget(const WidgetPtr& aWidget);
++  // BitBrowser: the dot on a panel over a world, where nothing of the room is drawn. In the scene's space.
++  void ShowOverWorld(const vrb::Matrix& aTransform, const float aScale, const vrb::Color& aColor);
++  void HideOverWorld();
+ 
+   vrb::NodePtr GetRoot() const;
++  vrb::NodePtr GetOverWorldRoot() const;
+   const WidgetPtr& GetHitWidget() const;
+ protected:
+   struct State;
+-- 
+2.43.0
+
