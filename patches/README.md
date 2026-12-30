@@ -425,6 +425,11 @@ it, and a tooltip gives way before any bar does. `tests/order/test.sh`.
 **Reports go one every four seconds** (wolvic 0264), not all that wait at once; when the collector has too many,
 the rest waits for the next start. What is reported stays the same.
 
+**More is counted while a box is open** (wolvic 0265): a window gone from one round to the next, the eyes' picture
+covering what is behind it, the headset having something of its own in front, and which of these came within a
+second of a ray going past the box. Only counted, on the headset; nothing behaves differently. "Last crash" says
+which build a kept crash came from, and a permission question without an answer leaves its kind in the log.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

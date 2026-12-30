@@ -27,7 +27,7 @@ int main() {
   for (int i = 0; i < 20; ++i) round(28, true);
   box.Round(now += 14 * ms, false);
   round(300, false);
-  is(box.Stop(now) == BoxWatch::Counts{5, 300, 1, 2, 1014, 1014 + 314, 0, 0, 0, 0, 0, 0}, "a world held for a second, a black round, and one still held at the end");
+  is(box.Stop(now) == BoxWatch::Counts{5, 300, 1, 2, 1014, 1014 + 314, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 20 * 14 + 250}, "a world held for a second, a black round, and one still held at the end");
   box.Round(now + 9000 * ms, false);
   box.Start(now);
   is(box.Stop(now) == BoxWatch::Counts{0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0}, "closed, nothing counts, and each box starts from nothing");
@@ -37,7 +37,7 @@ int main() {
   box.Round(28 * ms, true, {-8, 0, true, true});
   box.Round(42 * ms, true, {0, 2, true, true});
   box.Round(56 * ms, true);
-  is(box.Stop(56 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 2, -8, 1, 0, 0, 0}, "two rounds refused, the last reason kept, and one without a window");
+  is(box.Stop(56 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 2, -8, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14}, "two rounds refused, the last reason kept, and one without a window");
   box.Order(true);
   box.Start(0);
   for (bool wrong: {false, true, true, false, true}) box.Order(wrong);
@@ -46,7 +46,7 @@ int main() {
   box.Round(42 * ms, false, {0, 0, false, false});
   box.Round(56 * ms, true);
   box.Round(70 * ms, true, {0, 0, true, false});
-  is(box.Stop(70 * ms) == BoxWatch::Counts{0, 14, 1, -1, 0, 0, 0, 0, 0, 1, 2, 2}, "what went missing and what came in front counts as it begins, and not in a round with nothing shown");
+  is(box.Stop(70 * ms) == BoxWatch::Counts{0, 14, 1, -1, 0, 0, 0, 0, 0, 1, 2, 2, 0, 0, 0, 0, 0, 0, 0, 1}, "what went missing and what came in front counts as it begins, and not in a round with nothing shown");
   using crow::LayerNumbersFit;
   const float none = std::nanf(""), endless = INFINITY;
   is(LayerNumbersFit({0, -1, 2}, {0.5f, 0.1f}, 36, 36), "a window as it should be");
@@ -123,6 +123,30 @@ int main() {
   box.Round(56 * ms, true, {0, 0, true, true, 16, 16});
   box.Round(70 * ms, true, {0, 0, true, true, 17, 16});
   is(box.Stop(70 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 18, 16}, "no room for a bar, twice");
+
+  // What was reported on 29 December: a hand points past the box, and the view goes black.
+  box.Start(0);
+  const auto said = [&](int64_t at, int32_t windows, bool hides, bool away) {
+    crow::RoundSaid one;
+    one.windows = windows; one.hides = hides; one.away = away;
+    box.Round(at * ms, true, one);
+  };
+  for (int64_t t = 14; t <= 1400; t += 14) said(t, 6, false, false);
+  said(1414, 5, false, false);  // One closes by itself: counted, and not laid to the ray.
+  for (int64_t t = 1428; t <= 2800; t += 14) said(t, 5, false, false);
+  said(2814, 5, true, false);   // It comes a round before the ray's crossing is said here.
+  box.Past(2842 * ms);
+  for (int64_t t = 2828; t <= 2898; t += 14) said(t, 5, true, false);
+  said(2912, 3, false, false);
+  for (int64_t t = 2926; t <= 4200; t += 14) said(t, 5, false, false);
+  said(4214, 5, false, true);
+  said(4228, 5, false, true);
+  is(box.Stop(4228 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 1, 1,
+      1 << BoxWatch::kFewer | 1 << BoxWatch::kHides, 1414}, "what came with the ray going past, and what came by itself");
+  box.Start(0);
+  for (int64_t t = 14; t <= 1400; t += 14) box.Round(t * ms, true);
+  box.Past(1400 * ms);
+  is(box.Stop(1400 * ms)[18] == 0, "pointing past with all well leaves nothing");
 
   // The wider view and the wider drawing have to agree: the picture's own edge stays where it is.
   float left = -0.94f, right = 0.70f;
