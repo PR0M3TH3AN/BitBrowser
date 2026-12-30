@@ -402,7 +402,13 @@ A driver may hold the setting and still draw everything, so `nswp.gpuTime` tells
 ([docs/gpu-time.md](../docs/gpu-time.md)): only a test picture and the graphics time together say that it works. Point sizes and
 lines made from neighbouring pixels aren't corrected at the edge. A world on a projection layer isn't touched.
 The numbers 0052 to 0055 and 0058 to 0061 belong to other lines.
-**angle 0001** is for ANGLE, a repository of its own inside Chromium's ([RECIPE](../build/RECIPE.md)).
+**angle 0001 and 0002** are for ANGLE, a repository of its own inside Chromium's ([RECIPE](../build/RECIPE.md)).
+
+**Softer edges say why** (chromium 0064, angle 0002). ANGLE took any odd answer of the driver's for a refusal, even an error
+from a mere question, and undid the setting. Now only a setting that fails counts, and `nswp.gpuTime` has the reason as a
+number, `foveationWhy`. Two strengths beyond strong can be tried through `nswp.testSofterEdges(4)` and `(5)`, and nowhere
+else. `tests/foveation/test.sh` runs ANGLE's own code against made-up drivers. Whether a Quest's driver takes the setting
+now isn't known: it wasn't tried on a headset.
 
 **The file list stays where it was scrolled to** (wolvic 0258): it went back to the top after about one row,
 each time a small picture arrived. And a window whose place or size is no number is left out of a round instead

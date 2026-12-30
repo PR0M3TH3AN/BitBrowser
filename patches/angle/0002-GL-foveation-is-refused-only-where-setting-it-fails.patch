@@ -1,0 +1,398 @@
+From f34691568c852b763b60055332ebddb8d86ffc76 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:49:26 -0500
+Subject: [PATCH] GL: foveation is refused only where setting it fails
+
+An error from a mere question, or an answer that didn't name the feature as
+on, counted as the driver's refusal, and what had been set was undone. The
+extension's text promises less about those answers than about the setting.
+
+Now each step is looked at by itself. Only a setting that fails is a refusal.
+If the scaled bins aren't taken, it is tried once without them, and the number
+of focal points is asked once the texture is foveated. What went otherwise
+stands above the feature bits for whoever asks for them.
+
+The part that talks to the driver is a header of its own, so it can be run
+against a made-up one.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ src/libANGLE/Texture.cpp                |   6 +-
+ src/libANGLE/renderer/TextureImpl.h     |   2 +
+ src/libANGLE/renderer/gl/FoveationGL.h  | 189 ++++++++++++++++++++++++
+ src/libANGLE/renderer/gl/TextureGL.cpp  |  83 ++---------
+ src/libANGLE/renderer/gl/TextureGL.h    |   2 +
+ src/libANGLE/renderer/gl/gl_backend.gni |   1 +
+ 6 files changed, 214 insertions(+), 69 deletions(-)
+ create mode 100644 src/libANGLE/renderer/gl/FoveationGL.h
+
+diff --git a/src/libANGLE/Texture.cpp b/src/libANGLE/Texture.cpp
+index 95140e8da2..887a0b9d37 100644
+--- a/src/libANGLE/Texture.cpp
++++ b/src/libANGLE/Texture.cpp
+@@ -1291,8 +1291,10 @@ bool Texture::isMipmapComplete() const
+ 
+ GLuint Texture::getFoveatedFeatureBits() const
+ {
+-    // Says what the driver holds, not only what was asked.
+-    return mTexture->isFoveationRefused() ? 0 : mState.mFoveationState.getFoveatedFeatureBits();
++    // Says whether the driver took it, not only what was asked. The back end's notes stand above the
++    // feature bits, from bit 8 on (renderer/gl/FoveationGL.h).
++    return (mTexture->isFoveationRefused() ? 0 : mState.mFoveationState.getFoveatedFeatureBits()) |
++           (mTexture->getFoveationNotes() << 8);
+ }
+ 
+ void Texture::setFoveatedFeatureBits(const GLuint features)
+diff --git a/src/libANGLE/renderer/TextureImpl.h b/src/libANGLE/renderer/TextureImpl.h
+index a6f90198c8..ab3e8e5a7c 100644
+--- a/src/libANGLE/renderer/TextureImpl.h
++++ b/src/libANGLE/renderer/TextureImpl.h
+@@ -240,6 +240,8 @@ class TextureImpl : public FramebufferAttachmentObjectImpl
+     // GL_QCOM_texture_foveated: whether the back end tried to foveate this texture and its driver
+     // doesn't hold it.
+     virtual bool isFoveationRefused() const { return false; }
++    // What the driver made of it (renderer/gl/FoveationGL.h); 0: nothing to tell.
++    virtual GLuint getFoveationNotes() const { return 0; }
+ 
+     virtual GLint getImageCompressionRate(const gl::Context *context);
+     virtual GLint getFormatSupportedCompressionRates(const gl::Context *context,
+diff --git a/src/libANGLE/renderer/gl/FoveationGL.h b/src/libANGLE/renderer/gl/FoveationGL.h
+new file mode 100644
+index 0000000000..4dfbd0d3d1
+--- /dev/null
++++ b/src/libANGLE/renderer/gl/FoveationGL.h
+@@ -0,0 +1,189 @@
++//
++// Copyright 2026 The ANGLE Project Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// FoveationGL.h: passes a texture's GL_QCOM_texture_foveated state on to the driver, and says what
++// the driver made of it. Apart from TextureGL so that it can be run against a made-up driver.
++
++#ifndef LIBANGLE_RENDERER_GL_FOVEATIONGL_H_
++#define LIBANGLE_RENDERER_GL_FOVEATIONGL_H_
++
++#include <algorithm>
++#include <cstdint>
++
++#include "angle_gl.h"
++
++namespace rx
++{
++
++// What went otherwise than hoped, one bit each. 0: everything was taken, and the driver confirms it.
++// The driver's first error, if any, stands above them: 1 is GL_INVALID_ENUM, 2 GL_INVALID_VALUE,
++// 3 GL_INVALID_OPERATION, 4 any other.
++enum FoveationNote : uint32_t
++{
++    kFoveationFeaturesNotAnswered    = 1u << 0,   // an error instead of the supported features
++    kFoveationFeaturesNotOffered     = 1u << 1,   // answered, but without the enable bit
++    kFoveationScaledBinsNotOffered   = 1u << 2,   // answered, but without the scaled bins
++    kFoveationPointsNotAnswered      = 1u << 3,   // an error instead of the number of focal points
++    kFoveationTooFewPoints           = 1u << 4,   // fewer than ANGLE's front end promises
++    kFoveationEnableFailed           = 1u << 5,   // setting it
++    kFoveationDensityFailed          = 1u << 6,   // setting the least density
++    kFoveationPointsFailed           = 1u << 7,   // setting one of the front end's focal points
++    kFoveationFurtherPointsFailed    = 1u << 8,   // setting one of the driver's further ones
++    kFoveationReadBackNotAnswered    = 1u << 9,   // an error instead of what it holds
++    kFoveationReadBackNotEnabled     = 1u << 10,  // it says that it holds nothing
++    kFoveationErrorShift             = 11,
++    kFoveationNoteBits               = 14,
++};
++
++struct FoveationAnswer
++{
++    // The driver didn't take the setting, and the texture is drawn in full. A question that it
++    // doesn't answer, or answers oddly, isn't that: only what it does with the setting counts.
++    bool refused   = false;
++    uint32_t notes = 0;
++};
++
++// The texture is bound to `target`. `enabled`: this texture was foveated before. Leaves no error.
++template <typename Functions, typename State>
++FoveationAnswer PassFoveationOn(const Functions *functions,
++                                GLenum target,
++                                GLuint texture,
++                                const State &wanted,
++                                GLint frontEndPoints,
++                                bool enabled)
++{
++    FoveationAnswer answer;
++    uint32_t firstError = 0;
++    // Whether the call before left an error. Bounded, for a lost context has one each time.
++    auto failed = [&]() {
++        bool any = false;
++        for (int i = 0; i < 8; ++i)
++        {
++            const GLenum error = functions->getError();
++            if (error == GL_NO_ERROR)
++            {
++                break;
++            }
++            any = true;
++            if (firstError == 0)
++            {
++                firstError = error == GL_INVALID_ENUM        ? 1
++                             : error == GL_INVALID_VALUE     ? 2
++                             : error == GL_INVALID_OPERATION ? 3
++                                                             : 4;
++            }
++        }
++        return any;
++    };
++    auto note = [&](bool so, uint32_t what) {
++        answer.notes |= so ? what : 0;
++        return so;
++    };
++
++    // Whatever came before isn't ours.
++    failed();
++    firstError = 0;
++
++    constexpr GLuint kScaledBins =
++        GL_FOVEATION_ENABLE_BIT_QCOM | GL_FOVEATION_SCALED_BIN_METHOD_BIT_QCOM;
++    GLuint bits    = kScaledBins;
++    GLint features = 0;
++    functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM, &features);
++    if (!note(failed(), kFoveationFeaturesNotAnswered) &&
++        !note((features & GL_FOVEATION_ENABLE_BIT_QCOM) == 0, kFoveationFeaturesNotOffered) &&
++        note((features & GL_FOVEATION_SCALED_BIN_METHOD_BIT_QCOM) == 0,
++             kFoveationScaledBinsNotOffered))
++    {
++        bits = GL_FOVEATION_ENABLE_BIT_QCOM;
++    }
++
++    if (!enabled)
++    {
++        functions->texParameteri(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
++                                 static_cast<GLint>(bits));
++        if (note(failed(), kFoveationEnableFailed))
++        {
++            // Once more in the plainest way, unless that was it.
++            answer.refused = true;
++            if (bits != GL_FOVEATION_ENABLE_BIT_QCOM)
++            {
++                functions->texParameteri(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
++                                         GL_FOVEATION_ENABLE_BIT_QCOM);
++                answer.refused = failed();
++            }
++        }
++    }
++
++    // Asked once it is foveated: nothing says that a driver knows before.
++    GLint points = 0;
++    if (!answer.refused)
++    {
++        functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_NUM_FOCAL_POINTS_QUERY_QCOM,
++                                     &points);
++        if (!note(failed(), kFoveationPointsNotAnswered))
++        {
++            note(points < frontEndPoints, kFoveationTooFewPoints);
++        }
++        // Those the application set are tried whatever the answer. Many more than any known
++        // driver has would be a wrong answer.
++        points = std::clamp(points, frontEndPoints, 16);
++
++        functions->texParameterf(target, GL_TEXTURE_FOVEATED_MIN_PIXEL_DENSITY_QCOM,
++                                 wanted.getMinPixelDensity());
++        answer.refused = note(failed(), kFoveationDensityFailed);
++
++        // The densest of all focal points counts, and one that was never set asks for full density
++        // everywhere. So the driver's further points, and one the application left alone, repeat
++        // the first that was set.
++        auto isSet = [&](GLint index) {
++            const auto &point = wanted.getFocalPoint(0, index);
++            return point.gainX != 0.0f || point.gainY != 0.0f;
++        };
++        GLint firstSet = 0;
++        while (firstSet + 1 < frontEndPoints && !isSet(firstSet))
++        {
++            ++firstSet;
++        }
++        for (GLint index = 0; index < points; ++index)
++        {
++            const bool own    = index < frontEndPoints;
++            const auto &point = wanted.getFocalPoint(0, own && isSet(index) ? index : firstSet);
++            functions->textureFoveationParametersQCOM(texture, 0, index, point.focalX, point.focalY,
++                                                      point.gainX, point.gainY, point.foveaArea);
++            if (note(failed(), own ? kFoveationPointsFailed : kFoveationFurtherPointsFailed) && own)
++            {
++                // A focal point is missing: coarse where it should be sharp.
++                answer.refused = true;
++            }
++        }
++    }
++
++    if (answer.refused)
++    {
++        // The driver may have kept a part of it: no gain asks for full density.
++        for (GLint index = 0; index < points; ++index)
++        {
++            functions->textureFoveationParametersQCOM(texture, 0, index, 0.0f, 0.0f, 0.0f, 0.0f,
++                                                      0.0f);
++        }
++        failed();
++    }
++    else
++    {
++        // Only to be told: the setting stays, whatever the answer.
++        GLint held = 0;
++        functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM, &held);
++        if (!note(failed(), kFoveationReadBackNotAnswered))
++        {
++            note((held & GL_FOVEATION_ENABLE_BIT_QCOM) == 0, kFoveationReadBackNotEnabled);
++        }
++    }
++    answer.notes |= firstError << kFoveationErrorShift;
++    return answer;
++}
++
++}  // namespace rx
++
++#endif  // LIBANGLE_RENDERER_GL_FOVEATIONGL_H_
+diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
+index f1855f8650..6579a02a9c 100644
+--- a/src/libANGLE/renderer/gl/TextureGL.cpp
++++ b/src/libANGLE/renderer/gl/TextureGL.cpp
+@@ -27,6 +27,7 @@
+ #include "libANGLE/renderer/gl/BlitGL.h"
+ #include "libANGLE/renderer/gl/BufferGL.h"
+ #include "libANGLE/renderer/gl/ContextGL.h"
++#include "libANGLE/renderer/gl/FoveationGL.h"
+ #include "libANGLE/renderer/gl/FramebufferGL.h"
+ #include "libANGLE/renderer/gl/FunctionsGL.h"
+ #include "libANGLE/renderer/gl/ImageGL.h"
+@@ -2218,6 +2219,7 @@ angle::Result TextureGL::recreateTexture(const gl::Context *context)
+ 
+     mAppliedFoveation = gl::FoveationState();
+     mFoveationRefused = false;
++    mFoveationNotes   = 0;
+ 
+     mLocalDirtyBits = mAllModifiedDirtyBits;
+ 
+@@ -2242,75 +2244,22 @@ angle::Result TextureGL::syncFoveation(const gl::Context *context)
+     const GLenum target = ToGLenum(getType());
+     stateManager->bindTexture(getType(), mTextureID);
+ 
+-    // The driver may offer less than the front end promises. A texture that lacks a focal point
+-    // would be coarse where it should be sharp, so it is left as it is. Nothing the driver answers
+-    // here is the application's error, and none of it may cost a draw.
+-    ANGLE_GL_CLEAR_ERRORS(functions);
+-    GLint features    = 0;
+-    GLint focalPoints = 0;
+-    functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM, &features);
+-    functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_NUM_FOCAL_POINTS_QUERY_QCOM,
+-                                 &focalPoints);
++    // Nothing the driver answers here is the application's error, and none of it may cost a draw.
+     static_assert(gl::IMPLEMENTATION_MAX_NUM_LAYERS == 1);
+-    mFoveationRefused = (features & GL_FOVEATION_ENABLE_BIT_QCOM) == 0 ||
+-                        focalPoints < static_cast<GLint>(gl::IMPLEMENTATION_MAX_FOCAL_POINTS);
+-    if (!mFoveationRefused)
+-    {
+-        if ((mAppliedFoveation.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) == 0)
+-        {
+-            functions->texParameteri(
+-                target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
+-                features & (GL_FOVEATION_ENABLE_BIT_QCOM | GL_FOVEATION_SCALED_BIN_METHOD_BIT_QCOM));
+-        }
+-        functions->texParameterf(target, GL_TEXTURE_FOVEATED_MIN_PIXEL_DENSITY_QCOM,
+-                                 foveation.getMinPixelDensity());
+-
+-        // The densest of all focal points counts, and one that was never set asks for full density
+-        // everywhere. So the driver's further points, and one the application left alone, repeat
+-        // the first that was set.
+-        auto isSet = [](const gl::FocalPoint &point) {
+-            return point.gainX != 0.0f || point.gainY != 0.0f;
+-        };
+-        uint32_t firstSet = 0;
+-        while (firstSet + 1 < gl::IMPLEMENTATION_MAX_FOCAL_POINTS &&
+-               !isSet(foveation.getFocalPoint(0, firstSet)))
+-        {
+-            ++firstSet;
+-        }
+-        for (GLint index = 0; index < focalPoints; ++index)
+-        {
+-            const bool own = index < static_cast<GLint>(gl::IMPLEMENTATION_MAX_FOCAL_POINTS) &&
+-                             isSet(foveation.getFocalPoint(0, index));
+-            const gl::FocalPoint &point = foveation.getFocalPoint(0, own ? index : firstSet);
+-            functions->textureFoveationParametersQCOM(mTextureID, 0, index, point.focalX,
+-                                                      point.focalY, point.gainX, point.gainY,
+-                                                      point.foveaArea);
+-        }
+-
+-        // What the driver holds now, for whoever asks.
+-        GLint held = 0;
+-        functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM, &held);
+-        mFoveationRefused = functions->getError() != GL_NO_ERROR ||
+-                            (held & GL_FOVEATION_ENABLE_BIT_QCOM) == 0;
+-        if (mFoveationRefused)
+-        {
+-            // The driver may have kept a part of it: no gain asks for full density.
+-            for (GLint index = 0; index < focalPoints; ++index)
+-            {
+-                functions->textureFoveationParametersQCOM(mTextureID, 0, index, 0.0f, 0.0f, 0.0f,
+-                                                          0.0f, 0.0f);
+-            }
+-        }
+-    }
+-    if (mFoveationRefused)
+-    {
+-        ANGLE_GL_CLEAR_ERRORS(functions);
+-        // A picture may be a new texture each time: once is enough.
+-        static std::atomic<bool> told{false};
+-        if (!told.exchange(true))
++    const FoveationAnswer answer = PassFoveationOn(
++        functions, target, mTextureID, foveation, gl::IMPLEMENTATION_MAX_FOCAL_POINTS,
++        !mFoveationRefused &&
++            (mAppliedFoveation.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) != 0);
++    mFoveationRefused = answer.refused;
++    mFoveationNotes   = answer.notes;
++    if (answer.notes != 0)
++    {
++        // A picture may be a new texture each time: once for each answer is enough.
++        static std::atomic<uint32_t> told{0};
++        if (told.exchange(answer.notes) != answer.notes)
+         {
+-            WARN() << "The driver can't foveate this texture: features " << features
+-                   << ", focal points " << focalPoints;
++            WARN() << "Foveation of a texture was " << (answer.refused ? "refused" : "taken")
++                   << " by the driver, notes " << answer.notes;
+         }
+     }
+ 
+diff --git a/src/libANGLE/renderer/gl/TextureGL.h b/src/libANGLE/renderer/gl/TextureGL.h
+index ff29db59fc..659134c01b 100644
+--- a/src/libANGLE/renderer/gl/TextureGL.h
++++ b/src/libANGLE/renderer/gl/TextureGL.h
+@@ -229,6 +229,7 @@ class TextureGL : public TextureImpl
+     // before the texture is attached to a framebuffer.
+     angle::Result syncFoveation(const gl::Context *context);
+     bool isFoveationRefused() const override { return mFoveationRefused; }
++    GLuint getFoveationNotes() const override { return mFoveationNotes; }
+ 
+     GLenum getNativeInternalFormat(const gl::ImageIndex &index) const;
+     bool hasEmulatedAlphaChannel(const gl::ImageIndex &index) const;
+@@ -317,6 +318,7 @@ class TextureGL : public TextureImpl
+     GLenum mAppliedDepthStencilTextureMode;
+     gl::FoveationState mAppliedFoveation;
+     bool mFoveationRefused = false;
++    GLuint mFoveationNotes = 0;
+ 
+     GLuint mTextureID;
+ };
+diff --git a/src/libANGLE/renderer/gl/gl_backend.gni b/src/libANGLE/renderer/gl/gl_backend.gni
+index 1d89bf7b0b..d43373bae4 100644
+--- a/src/libANGLE/renderer/gl/gl_backend.gni
++++ b/src/libANGLE/renderer/gl/gl_backend.gni
+@@ -21,6 +21,7 @@ gl_backend_sources = [
+   "DisplayGL.h",
+   "FenceNVGL.cpp",
+   "FenceNVGL.h",
++  "FoveationGL.h",
+   "FramebufferGL.cpp",
+   "FramebufferGL.h",
+   "FunctionsGL.cpp",
+-- 
+2.43.0
+

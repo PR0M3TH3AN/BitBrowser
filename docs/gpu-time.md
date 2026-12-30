@@ -38,8 +38,9 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `width`, `height` | one eye's drawn size |
 | `samples` | 1, 2 or 4; `null` on a projection layer, where the page chooses |
 | `resolve` | the base layer's smoothing path, `"inPlace"` for an implicit resolve or `"copy"` for an explicit blit |
-| `foveation` | softer edges asked of the driver: 0 off, 1 low, 2 medium, 3 high, or `"refused"`; `null` when not known |
-| `foveationDriver` | what the driver holds for the world's picture: that level, or 0; `null` while off |
+| `foveation` | softer edges **asked** of the driver, not what it did: 0 off, 1 low, 2 medium, 3 high, 4 and 5 beyond that (only through `testSofterEdges`), or `"refused"`; `null` when not known |
+| `foveationDriver` | what the driver took for the world's picture: that level, or 0; `null` while off, and when it took the setting but didn't confirm it |
+| `foveationWhy` | what went otherwise on the way there, a sum of the numbers below, 0 to 65535; 0 is all taken and confirmed; `null` while off or not known |
 | `foveationTest` | how much of a fine pattern was left at the edge of a test picture, in percent; 100 is nothing saved; `null` while off or not known, and at low when nothing was saved there, for a driver may round low up to whole |
 | `pointTest` | how wide a point came out at that edge, in percent of its right size; 400 is four times or more; `null` while off or not known |
 | `interrupted` | restores attempted while drawing, in hundredths per picture. See below for the sample window and limits. |
@@ -72,15 +73,41 @@ how many distinct pictures were affected nor the time lost.
 A positive reading alone cannot establish that the driver stored and reloaded a picture. Changing
 framebuffers in the same context, GPU scheduling and the app's own drawing can all escape the counter.
 
+## Why the driver didn't take softer edges
+
+`foveationWhy` is one number, asked once for each strength in a visit. Take it apart into these:
+
+| Number | Meaning | Taken all the same? |
+|---|---|---|
+| 1 | an error instead of the features the driver has | yes |
+| 2 | it says it can't soften this picture | if setting it worked |
+| 4 | it has no scaled tiles, so it was asked without them | yes |
+| 8 | an error instead of how many points to look at it has | yes |
+| 16 | fewer than two such points | only with both set |
+| 32 | switching it on failed, at least with scaled tiles | if the plain way worked |
+| 64 | setting the least detail failed | no |
+| 128 | setting one of the two eyes' points failed | no |
+| 256 | setting one of the driver's further points failed; full detail everywhere is likely then | yes |
+| 512 | an error when asked what it holds | not known |
+| 1024 | it says it holds nothing, after no error | not known |
+| 2048, 4096, 6144, 8192 | the first error: wrong name, wrong value, not allowed now, any other (one of them) | |
+| 16384 | this GL doesn't offer it at all | no |
+| 32768 | the setting never reached the picture | no |
+
+Whatever it says, only `foveationTest`, `pointTest` and the graphics time together show that something was saved.
+
 ## Softer edges for the length of a test
 
 ```js
 if (nswp.can("testSofterEdges")) {
-  nswp.testSofterEdges(2);    // 0 off, 1 low, 2 medium, 3 strong; true if it took
+  nswp.testSofterEdges(2);    // 0 off, 1 low, 2 medium, 3 strong; 4, 5 further; true if it took
   // leave out a second, then await nswp.gpuTime(5)
   nswp.testSofterEdges(null); // the visitor's own choice again
 }
 ```
+
+4 and 5 have the same sharp area and the same floor as strong, and the detail falls off faster (3.25 and 4.0 against 2.5). No
+visitor's choice and no other page leads there.
 
 Only the pages above have it, and only while they draw a world in VR; else it says `false`. It takes the place of the
 visitor's switch, which stays as it is, from the next picture on. A page that asks for less with `fixedFoveation` still gets
