@@ -74,37 +74,50 @@ int main() {
     ours = h.Ours();
   }
 
+  // The squeeze that sent the window away, as the world gets it: what the hand says, or nothing.
   using Says = SqueezeBack::Says;
+  const auto world = [](SqueezeBack& s, uint64_t picture, double at, bool held) {
+    return s.Frame(picture, at) == Says::Nothing && held;
+  };
   {
     SqueezeBack s;
-    is(s.Frame(5, 0, true) == Says::Nothing, "nothing is held back without a window");
+    is(world(s, 5, 0, true), "nothing is held back without a window");
     s.Start(5, 1.0);
-    is(s.Frame(5, 1.0, true) == Says::Off, "not in the picture the hand has its place back in");
-    is(s.Frame(6, 1.014, true) == Says::Off, "nor after one picture: that may have been on its way");
-    is(s.Frame(7, 1.028, true) == Says::On, "then the world hears it");
-    is(s.Frame(8, 1.042, true) == Says::On && s.Frame(9, 1.056, true) == Says::On, "and goes on hearing it");
-    is(s.Frame(10, 1.07, true) == Says::Nothing && !s.Waits(), "from then on it is the hand's own");
+    is(!world(s, 5, 1.0, true), "not in the picture the hand has its place back in");
+    is(!world(s, 6, 1.014, true), "nor after one picture: that may have been on its way");
+    is(world(s, 7, 1.028, true) && !s.Waits(), "then the world hears it");
+    is(world(s, 8, 1.042, true), "and goes on hearing it");
   }
   {
     SqueezeBack s;
     s.Start(5, 1.0);
-    is(s.Frame(5, 1.05, true) == Says::Off && s.Frame(5, 1.1, true) == Says::On, "a page that shows nothing: a tenth of a second");
+    is(!world(s, 5, 1.05, true) && world(s, 5, 1.1, true), "a page that shows nothing: a tenth of a second");
   }
   {
     // Let go before the world was told: it is never told.
     SqueezeBack s;
     s.Start(5, 1.0);
-    is(s.Frame(6, 1.014, false) == Says::Off && s.Frame(7, 1.028, false) == Says::Nothing && !s.Waits(), "let go: nothing is handed on");
-    is(s.Frame(8, 1.042, true) == Says::Nothing, "the next squeeze is the hand's own");
+    is(!world(s, 6, 1.014, false) && !world(s, 7, 1.028, false) && !s.Waits(), "let go: nothing is handed on");
+    is(world(s, 8, 1.042, true), "the next squeeze is the hand's own");
   }
   {
-    // Let go just after: a squeeze and its end, each long enough to be seen.
+    // Let go in the very next picture, and squeezed again at once. Until 0281 the world heard it a picture longer,
+    // so that a short one was seen; but then these two were one hold, and what was grabbed went on.
     SqueezeBack s;
     s.Start(5, 1.0);
-    is(s.Frame(7, 1.014, true) == Says::Off, "one picture");
-    is(s.Frame(8, 1.028, true) == Says::On && s.Frame(9, 1.042, false) == Says::On, "told, then let go: heard");
-    is(s.Frame(10, 1.056, false) == Says::Nothing, "and ended");
+    is(!world(s, 6, 1.014, true) && world(s, 7, 1.028, true), "told");
+    is(!world(s, 8, 1.042, false), "let go: the world hears that at once");
+    is(world(s, 9, 1.056, true), "and the next one is a new one");
   }
+
+  // A letter at the keyboard's edge: the ray is on the page as the trigger goes up.
+  constexpr int32_t keys = 7, page = 3;
+  is(CountsWhereItWas(false, true, keys, page), "the release belongs to the key that was pressed");
+  is(CountsWhereItWas(false, true, keys, 0) && CountsWhereItWas(true, false, keys, 0), "beside everything: where it last was");
+  is(!CountsWhereItWas(false, true, keys, keys), "still on the keyboard: as it is");
+  is(!CountsWhereItWas(true, false, keys, page), "a new press goes to what the ray is on");
+  is(!CountsWhereItWas(true, true, keys, page) && !CountsWhereItWas(false, false, keys, page), "between, nothing");
+  is(!CountsWhereItWas(false, true, 0, page), "what it was pressed on is gone: nobody gets the release");
 
   // The other hand.
   using namespace arm;

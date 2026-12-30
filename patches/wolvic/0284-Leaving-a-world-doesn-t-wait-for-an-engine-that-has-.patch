@@ -1,0 +1,110 @@
+From 38bc7c14d392cfadefa932345f019d53016c9a88 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:04:14 -0500
+Subject: [PATCH] Leaving a world doesn't wait for an engine that has stopped
+
+The way out began only when the engine said its session had ended. One that
+has stopped never says so, and the visitor stayed before the loading room.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/ExternalVR.cpp | 20 ++++++++++++++++++--
+ app/src/main/cpp/VrHold.h       | 22 ++++++++++++++++++++++
+ 2 files changed, 40 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index a289c37..8960129 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -13,6 +13,7 @@
+ #include "vrb/Vector.h"
+ #include "moz_external_vr.h"
+ #include "Assertions.h"
++#include <chrono>
+ #include <assert.h>
+ #include <pthread.h>
+ #include <unistd.h>
+@@ -141,6 +142,7 @@ struct ExternalVR::State {
+   bool compositorEnabled = true;
+   bool waitingForExit = false;
+   VrHold hold;
++  VrLeft left;
+ 
+   State() {
+     pthread_mutex_init(&data.systemMutex, nullptr);
+@@ -191,7 +193,12 @@ struct ExternalVR::State {
+     const bool wasPresenting = IsPresenting();
+     memcpy(&browser, sourceBrowserState, sizeof(mozilla::gfx::VRBrowserState));
+     browser.navigationTransitionActive = hold.holds(browser.navigationTransitionActive);
+-
++    if (const bool session = HasSession(); !left.counts(session, Seconds()) && session) {
++      // Left, and the engine doesn't answer: over for the visitor (VrHold.h).
++      browser.presentationActive = false;
++      browser.layerState[0].type = mozilla::gfx::VRLayerType::LayerType_None;
++      browser.overlapWish = 0;
++    }
+ 
+     if ((!wasPresenting && IsPresenting()) || browser.navigationTransitionActive) {
+       firstPresentingFrame = true;
+@@ -202,8 +209,16 @@ struct ExternalVR::State {
+     }
+   }
+ 
++  bool HasSession() const {
++    return browser.presentationActive || browser.layerState[0].type == mozilla::gfx::VRLayerType::LayerType_Stereo_Immersive;
++  }
++
+   bool IsPresenting() const {
+-    return browser.presentationActive || browser.navigationTransitionActive || browser.layerState[0].type == mozilla::gfx::VRLayerType::LayerType_Stereo_Immersive;
++    return browser.navigationTransitionActive || HasSession();
++  }
++
++  static double Seconds() {
++    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+   }
+ 
+   void SetSourceBrowser(VRBrowserType aBrowser) {
+@@ -846,6 +861,7 @@ ExternalVR::StopPresenting() {
+   m.system.displayState.presentingGeneration++;
+   PushSystemState();
+   m.waitingForExit = true;
++  m.left.leave(m.HasSession(), State::Seconds());
+ }
+ 
+ device::BlendMode
+diff --git a/app/src/main/cpp/VrHold.h b/app/src/main/cpp/VrHold.h
+index 03522ff..9630722 100644
+--- a/app/src/main/cpp/VrHold.h
++++ b/app/src/main/cpp/VrHold.h
+@@ -19,6 +19,28 @@ struct VrHold {
+   }
+ };
+ 
++// BitBrowser (wolvic 0284): the visitor chose to leave a world. The engine usually says within a picture or two that
++// its session has ended, and the way out begins with that. An engine that has stopped says nothing. It isn't waited for
++// longer than this, and what it still says about the old session counts no more until it was seen without one.
++struct VrLeft {
++  static constexpr double kPatience = 0.3;
++  bool left = false;
++  double since = 0;
++
++  // aSession: whether the engine has a session now. Without one there is nothing to end, and the next is a new one.
++  void leave(bool aSession, double aSeconds) {
++    if (!aSession || left) return;
++    left = true;
++    since = aSeconds;
++  }
++
++  // What the engine says now, and whether it counts.
++  bool counts(bool aSession, double aSeconds) {
++    if (!aSession) left = false;
++    return aSession && !(left && aSeconds - since >= kPatience);
++  }
++};
++
+ }  // namespace crow
+ 
+ #endif  // BITBROWSER_VR_HOLD_H
+-- 
+2.43.0
+

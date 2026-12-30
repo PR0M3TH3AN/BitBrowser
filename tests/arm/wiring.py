@@ -81,6 +81,9 @@ check("!AllNumbers(aim)" in hands and "if (AllNumbers(dot))" in hands and
       "AllNumbers(controller.immersiveBeamTransform)" in body(world, "BrowserWorld::State::PlaceImmersiveControllers()") and
       "AllNumbers(head)" in body(world, "BrowserWorld::State::BeforeTheEyes()"),
       "no window, no beam and no dot from a place that isn't a number")
+check("CountsWhereItWas(pressed, wasPressed, isTarget(controller.widget) ? controller.widget : 0" in hands and
+      "if (hit && !whereItWas) {" in hands and "} else if (whereItWas) {" in hands,
+      "a press ends where it began, also when the ray has slipped over the page")
 cover = body(activity, "private void coverWorld(")
 check("worldCovered(aUp)" in cover and "setBrowserPanelUp(aBlurred)" in cover and "coverWorld(true, aStands == 1)" in rested,
       "with the window on an arm the world goes on in view")
@@ -121,4 +124,6 @@ check("if (ours || (!picture && !answered))" in over and over.index("m.device->L
 inter = body(world, "BrowserWorld::TickWebXRInterstitial(")
 check("if (!covering && m.wasWebXRRendering && m.SeeThrough()) {" in inter and inter.index("m.SeeThrough()") < inter.index("m.flight.begin("), "no stars over the real room, but between two worlds as ever")
 check("m.hangs.Reset();" in body(world, "BrowserWorld::StartFrame("), "over with the session")
+check("PanelPlaces{m.immersivePanelHandle, m.wornPanel, m.wornBy, m.armPanel}.Gone(aHandle);" in body(world, "BrowserWorld::RemoveWidget("),
+      "a window that is removed keeps no hand")
 print("Wiring checks passed")

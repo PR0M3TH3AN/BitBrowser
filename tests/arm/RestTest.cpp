@@ -57,5 +57,16 @@ int main() {
   asks.MustBeSeen(true, panel);
   asks.Ended();
   is(!asks.MustBeSeen() && asks.Rest(front, panel), "the session is over: the next one begins without it");
+
+  // A window raised onto the arm in the moment it was closed.
+  int32_t inFront = panel, worn = panel, by = 1, onArm = panel;
+  PanelPlaces places{inFront, worn, by, onArm};
+  places.Gone(question);
+  is(inFront == panel && worn == panel && by == 1 && onArm == panel, "another window gone changes nothing");
+  places.Gone(panel);
+  is(!inFront && !worn && by == -1 && !onArm, "gone: no hand carries it, and nothing is in front");
+  inFront = question; worn = 0; onArm = panel;
+  places.Gone(panel);
+  is(inFront == question && !onArm, "what stands in front instead stays there");
   std::puts("Rest tests passed");
 }

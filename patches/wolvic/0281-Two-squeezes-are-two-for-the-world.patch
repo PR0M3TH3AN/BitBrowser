@@ -1,0 +1,114 @@
+From 4d619b67d26b994d397fb23e6a4321789b414b79 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:52:06 -0500
+Subject: [PATCH] Two squeezes are two for the world
+
+The one that sends the window away was made a picture longer once the world
+was told, and ran into the next.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp | 14 ++--------
+ app/src/main/cpp/HandShare.h      | 46 ++++++++++---------------------
+ 2 files changed, 16 insertions(+), 44 deletions(-)
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 70d5622..efa4476 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -3341,18 +3341,8 @@ BrowserWorld::ShareHands(const bool aLoading) {
+   constexpr uint64_t kSqueeze = 1u << device::kImmersiveButtonSqueeze;
+   for (Controller& controller: m.controllers->GetControllers()) {
+     if (!m.squeezeBack.Waits() || controller.index != m.squeezeBy) continue;
+-    const bool held = controller.enabled && (controller.immersivePressedState & kSqueeze);
+-    switch (m.squeezeBack.Frame(m.externalVR->GetFrameId(), m.context->GetTimestamp(), held)) {
+-      case SqueezeBack::Says::Off:
+-        m.KeepFromWorld(controller, kSqueeze, false);
+-        break;
+-      case SqueezeBack::Says::On:
+-        controller.immersivePressedState |= kSqueeze;
+-        controller.immersiveTouchedState |= kSqueeze;
+-        if (!held) controller.immersiveTriggerValues[device::kImmersiveButtonSqueeze] = 1.0f;
+-        break;
+-      case SqueezeBack::Says::Nothing:
+-        break;
++    if (m.squeezeBack.Frame(m.externalVR->GetFrameId(), m.context->GetTimestamp()) == SqueezeBack::Says::Off) {
++      m.KeepFromWorld(controller, kSqueeze, false);
+     }
+   }
+   m.WithoutWindow();
+diff --git a/app/src/main/cpp/HandShare.h b/app/src/main/cpp/HandShare.h
+index 0fb3cce..9a8cf8c 100644
+--- a/app/src/main/cpp/HandShare.h
++++ b/app/src/main/cpp/HandShare.h
+@@ -49,53 +49,35 @@ private:
+ 
+ // The carrying hand takes hold of something: the window goes and the hand has its place again in that
+ // same picture. The world hears the squeeze only once the page has shown pictures made since, or it would
+-// reach for something with a hand it can't place yet. Let go meanwhile, it still hears both, in order.
++// reach for something with a hand it can't place yet. Let go meanwhile, it hears nothing of it.
+ class SqueezeBack {
+ public:
+-  enum class Says { Nothing, Off, On };  // Nothing: as the hand itself says
++  enum class Says { Nothing, Off };  // Nothing: as the hand itself says
+ 
+   void Start(uint64_t aPicture, double aSeconds) {
+-    mStep = Step::Wait;
+-    Mark(aPicture, aSeconds);
++    mWaits = true;
++    mPicture = aPicture;
++    mSince = aSeconds;
++    mPictures = 0;
+   }
+-  Says Frame(uint64_t aPicture, double aSeconds, bool aHeld) {
+-    if (mStep == Step::None) return Says::Nothing;
++  // Kept from the world until that has seen the hand in its place. From then on it is the hand's own, held or
++  // let go: made longer, it could run into the next squeeze, and two would be one.
++  Says Frame(uint64_t aPicture, double aSeconds) {
++    if (!mWaits) return Says::Nothing;
+     if (aPicture != mPicture) {
+       mPicture = aPicture;
+       ++mPictures;
+     }
+     // One may have been on its way already. Two can't both have been. A page that shows none isn't waited for.
+-    const bool passed = mPictures >= 2 || aSeconds - mSince >= kMost;
+-    if (mStep == Step::Wait) {
+-      if (!passed) return Says::Off;
+-      // Let go meanwhile: nothing is handed on. Come late, it could take what the other hand holds.
+-      if (!aHeld) {
+-        mStep = Step::None;
+-        return Says::Nothing;
+-      }
+-      mStep = Step::Told;
+-      Mark(aPicture, aSeconds);
+-      return Says::On;
+-    }
+-    if (aHeld || !passed) {
+-      if (aHeld && passed) mStep = Step::None;
+-      return Says::On;
+-    }
+-    mStep = Step::None;
+-    return Says::Nothing;
++    mWaits = mPictures < 2 && aSeconds - mSince < kMost;
++    return mWaits ? Says::Off : Says::Nothing;
+   }
+-  bool Waits() const { return mStep != Step::None; }
++  bool Waits() const { return mWaits; }
+ 
+   static constexpr double kMost = 0.1;
+ 
+ private:
+-  enum class Step { None, Wait, Told };
+-  void Mark(uint64_t aPicture, double aSeconds) {
+-    mPicture = aPicture;
+-    mSince = aSeconds;
+-    mPictures = 0;
+-  }
+-  Step mStep = Step::None;
++  bool mWaits = false;
+   uint64_t mPicture = 0;
+   int mPictures = 0;
+   double mSince = 0;
+-- 
+2.43.0
+
