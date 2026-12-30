@@ -439,6 +439,10 @@ The answer stands for as long as the panel is up, and a box that is closed gives
 for when an arm counts as raised. They are those of BitPortal's menu on the arm, and `tests/arm/test.sh` holds that menu's
 own twelve written cases against them. Nothing uses them yet, so nothing looks or behaves differently.
 
+**A panel over a world can go out of sight without being closed** (wolvic 0269): the page behind it stays as it is, with
+what is written in it, and the world has its view and its buttons back from the same picture on. The Menu button brings
+it back. Nothing sends a panel out of sight yet. `tests/arm/test.sh`.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

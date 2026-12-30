@@ -1,0 +1,517 @@
+From 8c3cf28442e3519511ab409961814564b0eb2fa0 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 01:49:14 -0500
+Subject: [PATCH] A panel over a world can go out of sight without being closed
+
+Its page stays as it is, and the world has its view and its buttons back
+from the same picture on. Nothing asks for it yet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 56 +++++++++++++--
+ .../wolvic/ui/widgets/AgentsSurface.java      | 36 +++++++++-
+ .../wolvic/ui/widgets/VrMenuWidget.java       | 13 +++-
+ .../ui/widgets/WidgetManagerDelegate.java     |  2 +
+ app/src/main/cpp/BrowserWorld.cpp             | 69 ++++++++++++++++++-
+ app/src/main/cpp/BrowserWorld.h               |  3 +
+ app/src/main/cpp/PanelRest.h                  | 40 +++++++++++
+ app/src/main/cpp/VRBrowser.cpp                | 11 +++
+ app/src/main/cpp/VRBrowser.h                  |  1 +
+ 9 files changed, 219 insertions(+), 12 deletions(-)
+ create mode 100644 app/src/main/cpp/PanelRest.h
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 058aabf..8d94660 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2643,6 +2643,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     }
+ 
+     private int panelUnderQuestion() {
++        // One that is out of sight stays there: an answer to the world brings no window up.
++        if (mVrMenu != null && mVrMenu.isResting()) return 0;
+         if (mVrMenu != null && mVrMenu.isOpen()) return mVrMenu.getHandle();
+         return mImmersivePanel != null && mImmersivePanel.isOpen() ? mImmersivePanel.getHandle() : 0;
+     }
+@@ -2662,17 +2664,24 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Override
+     public boolean openPanelMenu(com.igalia.wolvic.ui.widgets.MenuPanel aPanel) {
+         if (!isWebXRPresenting() || mWindows == null || mWindows.isInPrivateMode() || mActiveDialog != null ||
+-                mImmersivePanelDismiss != null || mBlobSave != null || (mVrMenu != null && mVrMenu.isOpen()) ||
++                mImmersivePanelDismiss != null || mBlobSave != null ||
++                (mVrMenu != null && mVrMenu.isOpen() && !mVrMenu.isResting()) ||
+                 (mVrQuestion != null && mVrQuestion.isOpen()) || (mAirlock != null && mAirlock.isOpen()) ||
+                 (mDoorFailed != null && mDoorFailed.isOpen())) return false;
+         // Its own page has the visitor's thread and draft; the world's window goes, and with it any hold on it.
+         if (mImmersivePanel != null) mImmersivePanel.close();
++        if (mVrMenu != null && mVrMenu.isResting() && !mVrMenu.showsPanel(aPanel)) mVrMenu.close();
+         return showVrMenu(aPanel);
+     }
+ 
+     private boolean showVrMenu() { return showVrMenu(null); }
+ 
+     private boolean showVrMenu(@Nullable com.igalia.wolvic.ui.widgets.MenuPanel aPanel) {
++        if (mVrMenu != null && mVrMenu.isResting()) {
++            // Open, only out of sight: asked for, it is there again.
++            setImmersivePanel(mVrMenu.getHandle());
++            return true;
++        }
+         if (mVrMenu != null && mVrMenu.isOpen()) {
+             mVrMenu.close();
+             return true;
+@@ -2937,6 +2946,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private @Nullable Runnable mImmersivePanelDismiss;
+     private final Map<Integer, String> mPanelKinds = new java.util.concurrent.ConcurrentHashMap<>();
+     private volatile boolean mImmersivePanelUp;
++    private int mPanelInFront;
+     // The world itself is drawn (true from its first frame, not at the loading door).
+     private volatile boolean mWorldDrawn;
+ 
+@@ -2955,21 +2965,56 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+ 
+     @Override
+     public void setImmersivePanel(int aHandle) {
+-        mImmersivePanelUp = aHandle != 0;
+-        com.igalia.wolvic.utils.SpeedReports.worldCovered(aHandle != 0);
+-        mWebXRInterstitial.setPanelUp(aHandle != 0);
++        if (mVrMenu != null && aHandle == mVrMenu.getHandle()) mVrMenu.wake();
++        mPanelInFront = aHandle;
++        coverWorld(aHandle != 0);
+         queueRunnable(() -> {
+             if (aHandle == 0) com.igalia.wolvic.utils.PanelNotes.closed(getApplicationContext(), panelCountsNative(),
+                     window -> mPanelKinds.getOrDefault(window, "other"));
+             setImmersivePanelNative(aHandle);
+         });
++    }
++
++    private void coverWorld(boolean aUp) {
++        mImmersivePanelUp = aUp;
++        com.igalia.wolvic.utils.SpeedReports.worldCovered(aUp);
++        mWebXRInterstitial.setPanelUp(aUp);
+         // The world under the panel is told it is "visible-blurred" meanwhile.
+         if (mWindows != null && mWindows.getFocusedWindow() != null
+                 && mWindows.getFocusedWindow().getSession() != null) {
+-            mWindows.getFocusedWindow().getSession().getWSession().setBrowserPanelUp(aHandle != 0);
++            mWindows.getFocusedWindow().getSession().getWSession().setBrowserPanelUp(aUp);
+         }
+     }
+ 
++    // Called from native: a panel went out of sight without being closed, or is back.
++    @Keep
++    @SuppressWarnings("unused")
++    void handlePanelRested(int aHandle, boolean aResting) {
++        runOnUiThread(() -> {
++            if (mVrMenu == null || !mVrMenu.isOpen() || aHandle != mVrMenu.getHandle()) return;
++            if (!aResting) {
++                mVrMenu.wake();
++                mPanelInFront = aHandle;
++                coverWorld(true);
++            } else if (mVrMenu.rest()) {
++                // Unless a question came in front at that moment: that one has the view.
++                if (mPanelInFront == aHandle) {
++                    mPanelInFront = 0;
++                    coverWorld(false);
++                }
++            } else {
++                // A question or a file list came up in it at that moment: that has to be seen.
++                queueRunnable(this::raisePanelNative);
++            }
++        });
++    }
++
++    @Override
++    public void restingPanelClosed() {
++        queueRunnable(() -> com.igalia.wolvic.utils.PanelNotes.closed(getApplicationContext(), panelCountsNative(),
++                window -> mPanelKinds.getOrDefault(window, "other")));
++    }
++
+     @Override
+     public void watchBox(boolean aOpen, @Nullable java.util.function.Consumer<int[]> aCounts) {
+         queueRunnable(() -> {
+@@ -3619,6 +3664,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void setCylinderDensityNative(float aDensity);
+     private native void setWebXRIntersitialStateNative(@WebXRInterstitialState int aState);
+     private native void setImmersivePanelNative(int aHandle);
++    private native void raisePanelNative();
+     private native int[] watchBoxNative(boolean aOpen);
+     private native void boxPastNative();
+     private native int[] panelCountsNative();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 1a35377..99d018e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -26,7 +26,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private final android.os.Handler ui=new android.os.Handler(android.os.Looper.getMainLooper());
+     private final VrMenuWidget owner;
+     private final WSession source, portal;
+-    private final MenuPanel panel;
++    final MenuPanel panel;
+     private final KeyboardWidget keyboard;
+     private final java.util.function.Consumer<Boolean> address;
+     private final java.util.function.Consumer<String> note;
+@@ -434,7 +434,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser;
+     boolean choosing() { return chooser!=null; }
+     boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog dialog) {
+-        if (!owns(showing) || chooser!=null) return false;
++        if (resting || !owns(showing) || chooser!=null) return false;
+         chooser=dialog;
+         WidgetPlacement p=dialog.getPlacement();
+         p.scene=owner.getPlacement().scene;
+@@ -540,6 +540,36 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         first=null;
+         clearSurface();
+     }
++    // Out of sight without being closed. The page stays, with what is written in it, and is told it is
++    // hidden; its picture, its place in the menu and its connections aren't touched.
++    private boolean resting;
++    boolean isResting() { return resting; }
++    /** False if something here has to be seen: an approval, a payment's own page, a file list. */
++    boolean rest() {
++        if(resting) return true;
++        if(closed || chooser!=null || popup!=null || showing!=portal || !current()) return false;
++        resting=true;
++        hideBar();
++        hideLine();
++        pressed=0;
++        typing=false;
++        if(keyboard!=null) keyboard.detachWorkspace(this);
++        showing.setFocused(false);
++        source.takeDownloads();
++        showing.setActive(false);
++        return true;
++    }
++    void wake() {
++        if(!resting) return;
++        resting=false;
++        if(closed || showing==null) return;
++        settled=SystemClock.elapsedRealtime()+SETTLE_MS;
++        showing.setActive(true);
++        showing.setFocused(true);
++        showing.takeDownloads();
++        if(keyboard!=null) keyboard.attachWorkspace(this,owner);
++        requestFocus();
++    }
+     void dispose() {
+         // BitAgents: not while it asks for approval, or if it isn't the page it should be: then it starts anew.
+         // BitLogin's pages always: the approval may be a payment's, and it is asked before it is closed.
+@@ -642,7 +672,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         return super.onKeyUp(code,event) || (owns(showing) && showing.getTextInput().onKeyUp(code,event));
+     }
+     @Override public void showSoftInput(WSession page) {
+-        if(keyboard==null || !owns(page)) return;
++        if(keyboard==null || resting || !owns(page)) return;
+         typing=true;
+         keyboard.showSoftInput(page);
+     }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index ec62bed..f2c4176 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -12,7 +12,13 @@ import com.igalia.wolvic.ui.widgets.settings.SettingsView.SettingViewType;
+ public class VrMenuWidget extends UIWidget {
+     private BitMenuView content;
+     AgentsSurface workspace;
+-    public boolean hasWorkspace() { return workspace!=null && isOpen(); }
++    /** A page of ours is in front. Out of sight, it answers for nothing: a world's own questions are the world's. */
++    public boolean hasWorkspace() { return workspace!=null && isOpen() && !isResting(); }
++    /** Open, but out of sight: the page is as they left it. */
++    public boolean isResting() { return workspace!=null && workspace.isResting(); }
++    public boolean rest() { return workspace!=null && isOpen() && workspace.rest(); }
++    public void wake() { if(isResting()) workspace.wake(); }
++    public boolean showsPanel(MenuPanel panel) { return workspace!=null && workspace.panel==panel; }
+     public boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+         return workspace!=null && workspace.showChooser(chooser);
+     }
+@@ -152,13 +158,16 @@ public class VrMenuWidget extends UIWidget {
+ 
+     public void close() {
+         if (!isOpen()) return;
++        final boolean unseen = isResting();
+         if (panelSource == null) sLast = MenuPanel.at(content.selectedPage(), content.selectedSection());
+         content.dispose();
+         removeView(content);
+         content = null;
+         goBack = leave = tabs = micOff = save = report = null;
+         if (panelSource != null) panelSource.uncoverFor(this);
+-        if (immersive()) mWidgetManager.setImmersivePanel(panelSource!=null && panelSource.menuSession()!=null
++        // Out of sight, the world has its view already, and a question of its own may stand in it.
++        if (unseen) mWidgetManager.restingPanelClosed();
++        else if (immersive()) mWidgetManager.setImmersivePanel(panelSource!=null && panelSource.menuSession()!=null
+                 ? panelSource.getHandle() : 0);
+         panelSource=null;
+         hide(REMOVE_WIDGET);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 98fb8ac..258402b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -150,6 +150,8 @@ public interface WidgetManagerDelegate {
+     }
+     // BitBrowser: tells the native side which widget is the panel (0 for none).
+     void setImmersivePanel(int aHandle);
++    /** BitBrowser: a panel was closed while it was out of sight. The world had its view all along. */
++    default void restingPanelClosed() {}
+     /** BitBrowser: counts what the view does while a box is open; the counts come on the render thread. */
+     default void watchBox(boolean aOpen, @Nullable java.util.function.Consumer<int[]> aCounts) {}
+     // BitBrowser: a page asked for a door (window.nswp.navigate). Shows the
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 8a69b9e..21658b8 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -299,6 +299,8 @@ struct BrowserWorld::State {
+   void RoomLetGo();
+   // BitBrowser: the panel over a running session (0 for none).
+   int32_t immersivePanelHandle = 0;
++  // One that is open and out of sight. It is never the one above.
++  PanelRest panelRest;
+   // Where the panel stands: in front of the head as it was when the panel
+   // opened, level and turned only by the head's yaw.
+   vrb::Matrix immersivePanelAnchor = vrb::Matrix::Identity();
+@@ -373,6 +375,8 @@ struct BrowserWorld::State {
+   WidgetPtr GetWidget(int32_t aHandle) const;
+   WidgetPtr FindWidget(const std::function<bool(const WidgetPtr&)>& aCondition) const;
+   bool IsParent(const Widget& aChild, const Widget& aParent) const;
++  bool Rests(const Widget& aWidget) const;
++  void ShowResting(int32_t aHandle);
+   int ParentCount(const WidgetPtr& aWidget) const;
+   float ComputeNormalizedZ(const Widget& aWidget) const;
+   DrawOrder OrderOf(const Widget& aWidget) const;
+@@ -1087,6 +1091,28 @@ BrowserWorld::State::IsParent(const Widget& aChild, const Widget& aParent) const
+   return false;
+ }
+ 
++// BitBrowser: whether this is the panel out of sight, or something that belongs to it (its page, its keyboard).
++bool
++BrowserWorld::State::Rests(const Widget& aWidget) const {
++  const int32_t resting = panelRest.Resting();
++  if (!resting || !aWidget.GetPlacement()) return false;
++  if (aWidget.GetHandle() == resting) return true;
++  const WidgetPtr panel = GetWidget(resting);
++  return panel && IsParent(aWidget, *panel);
++}
++
++// A panel went out of sight or came back: it and what belongs to it, each as it was meant to be seen.
++void
++BrowserWorld::State::ShowResting(int32_t aHandle) {
++  const WidgetPtr panel = GetWidget(aHandle);
++  if (!panel) return;
++  for (WidgetPtr& widget: widgets) {
++    if (widget->GetPlacement() && (widget == panel || IsParent(*widget, *panel))) {
++      widget->ToggleWidget(widget->GetPlacement()->visible && !Rests(*widget));
++    }
++  }
++}
++
+ int
+ BrowserWorld::State::ParentCount(const WidgetPtr& aWidget) const {
+   int result = 0;
+@@ -1882,7 +1908,7 @@ BrowserWorld::UpdateWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement
+ 
+   widget->SetPlacement(aPlacement);
+   m.UpdateWidgetCylinder(widget, m.together.density(m.cylinderDensity));
+-  widget->ToggleWidget(aPlacement->visible);
++  widget->ToggleWidget(aPlacement->visible && !m.Rests(*widget));
+   widget->SetSurfaceTextureSize(aPlacement->GetTextureWidth(), aPlacement->GetTextureHeight());
+ 
+   float worldWidth = 0.0f, worldHeight = 0.0f;
+@@ -1923,6 +1949,7 @@ BrowserWorld::RemoveWidget(int32_t aHandle) {
+     if (widget->GetLayer()) {
+       m.device->DeleteLayer(widget->GetLayer());
+     }
++    m.panelRest.Gone(aHandle);
+   }
+ }
+ 
+@@ -2639,6 +2666,37 @@ BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
+   }
+   if (aHandle && m.externalVR->IsPresenting() && !m.panelWatch.On()) m.panelWatch.Start(BitBrowserPerf::Now());
+   m.immersivePanelHandle = aHandle;
++  if (aHandle && aHandle == m.panelRest.Resting()) {
++    m.panelRest.Front(aHandle);
++    m.ShowResting(aHandle);
++  }
++}
++
++// BitBrowser: out of sight without being closed. From the same picture on the world has its buttons
++// back; what is pressed on the panel now is broken off there, and isn't the world's until it is let go.
++bool
++BrowserWorld::RestPanel(const int32_t aHandle) {
++  ASSERT_ON_RENDER_THREAD(false);
++  if (!m.panelRest.Rest(m.immersivePanelHandle, aHandle)) return false;
++  for (Controller& controller: m.controllers->GetControllers()) {
++    if (!controller.widget) continue;
++    // Pointing at nothing and not pressed: the page gets a cancel, not a press.
++    VRBrowser::HandleMotionEvent(0, controller.index, jboolean(true), jboolean(false), 0.0f, 0.0f);
++    controller.widget = 0;
++  }
++  m.ShowResting(aHandle);
++  VRBrowser::HandlePanelRested(aHandle, true);
++  return true;
++}
++
++bool
++BrowserWorld::RaisePanel() {
++  ASSERT_ON_RENDER_THREAD(false);
++  const int32_t handle = m.panelRest.Waiting(m.immersivePanelHandle);
++  if (!handle) return false;
++  SetImmersivePanel(handle);
++  VRBrowser::HandlePanelRested(handle, false);
++  return true;
+ }
+ 
+ void
+@@ -3124,7 +3182,9 @@ BrowserWorld::TickImmersive() {
+   }
+   int32_t window = 0;
+   const int32_t hands = m.HandsOnPanel(window);
+-  m.panelWatch.Round(BitBrowserPerf::Now(), seen, hands, window);
++  // Its counts are about a panel in view.
++  if (m.panelRest.Waiting(m.immersivePanelHandle)) m.panelWatch.Pause();
++  else m.panelWatch.Round(BitBrowserPerf::Now(), seen, hands, window);
+ }
+ 
+ void
+@@ -3563,6 +3623,11 @@ JNI_METHOD(void, setImmersivePanelNative)
+   crow::BrowserWorld::Instance().SetImmersivePanel(aHandle);
+ }
+ 
++JNI_METHOD(void, raisePanelNative)
++(JNIEnv*, jobject) {
++  crow::BrowserWorld::Instance().RaisePanel();
++}
++
+ JNI_METHOD(jintArray, panelCountsNative)
+ (JNIEnv* aEnv, jobject) {
+   const auto counts = crow::BrowserWorld::Instance().PanelCounts();
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index 4410ddb..eed548d 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -10,6 +10,7 @@
+ #include "vrb/MacroUtils.h"
+ 
+ #include "BoxWatch.h"
++#include "PanelRest.h"
+ #include "PanelWatch.h"
+ #include "DeviceDelegate.h"
+ 
+@@ -93,6 +94,8 @@ public:
+   void SetWebXRInterstitalState(const WebXRInterstialState aState);
+   // BitBrowser: the widget shown as a panel over a running session, or 0.
+   void SetImmersivePanel(const int32_t aHandle);
++  bool RestPanel(const int32_t aHandle);
++  bool RaisePanel();
+   void WatchBox();
+   void BoxPast();
+   BoxWatch::Counts BoxCounts();
+diff --git a/app/src/main/cpp/PanelRest.h b/app/src/main/cpp/PanelRest.h
+new file mode 100644
+index 0000000..a5d6b95
+--- /dev/null
++++ b/app/src/main/cpp/PanelRest.h
+@@ -0,0 +1,40 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_PANELREST_H
++#define VRBROWSER_PANELREST_H
++
++#include <cstdint>
++
++namespace crow {
++
++// BitBrowser: a panel over a world that is out of sight without being closed. The panel in front is
++// aFront, a number the caller holds; 0 is none. While a panel rests, it isn't in front: whatever asks
++// for the panel in front (drawing, the hands, the world's buttons) finds none, as if it were closed.
++class PanelRest {
++public:
++  // aHandle, and only if it is what stands in front. A question over it can't be sent to rest for it.
++  bool Rest(int32_t& aFront, int32_t aHandle) {
++    if (!aHandle || aFront != aHandle) return false;
++    mResting = aHandle;
++    aFront = 0;
++    return true;
++  }
++  // The panel to bring back, or 0: none rests, or something else came in front meanwhile.
++  int32_t Waiting(int32_t aFront) const { return aFront ? 0 : mResting; }
++  // A panel comes in front. The resting one is up again; any other leaves it resting.
++  void Front(int32_t aHandle) {
++    if (aHandle && aHandle == mResting) mResting = 0;
++  }
++  // A window was closed for good.
++  void Gone(int32_t aHandle) {
++    if (aHandle == mResting) mResting = 0;
++  }
++  int32_t Resting() const { return mResting; }
++
++private:
++  int32_t mResting = 0;
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_PANELREST_H
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index ac12ed7..7953c14 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -39,6 +39,8 @@ const char* const kOnDismissWebXRInterstitialSignature = "()V";
+ // BitBrowser: the Menu button pressed while the panel over the session is up.
+ const char* const kHandleImmersivePanelDismissName = "handleImmersivePanelDismiss";
+ const char* const kHandleImmersivePanelDismissSignature = "()V";
++const char* const kHandlePanelRestedName = "handlePanelRested";
++const char* const kHandlePanelRestedSignature = "(IZ)V";
+ const char* const kOnVrFailedName = "onVrFailed";
+ const char* const kOnVrFailedSignature = "()V";
+ const char* const kOnRoomWindowMovedName = "onRoomWindowMoved";
+@@ -111,6 +113,7 @@ jmethodID sOnEnterWebXR = nullptr;
+ jmethodID sOnExitWebXR = nullptr;
+ jmethodID sOnDismissWebXRInterstitial = nullptr;
+ jmethodID sHandleImmersivePanelDismiss = nullptr;
++jmethodID sHandlePanelRested = nullptr;
+ jmethodID sOnWebXRRenderStateChange = nullptr;
+ jmethodID sOnWebXRCrossing = nullptr;
+ jmethodID sOnVrFailed = nullptr;
+@@ -172,6 +175,7 @@ VRBrowser::InitializeJava(JNIEnv* aEnv, jobject aActivity) {
+   sOnExitWebXR = FindJNIMethodID(sEnv, sBrowserClass, kOnExitWebXRName, kOnExitWebXRSignature);
+   sOnDismissWebXRInterstitial = FindJNIMethodID(sEnv, sBrowserClass, kOnDismissWebXRInterstitialName, kOnDismissWebXRInterstitialSignature);
+   sHandleImmersivePanelDismiss = FindJNIMethodID(sEnv, sBrowserClass, kHandleImmersivePanelDismissName, kHandleImmersivePanelDismissSignature);
++  sHandlePanelRested = FindJNIMethodID(sEnv, sBrowserClass, kHandlePanelRestedName, kHandlePanelRestedSignature);
+   sOnWebXRRenderStateChange = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRRenderStateChangeName, kOnWebXRRenderStateChangeSignature);
+   sOnWebXRCrossing = FindJNIMethodID(sEnv, sBrowserClass, kOnWebXRCrossingName, kOnWebXRCrossingSignature);
+   sOnVrFailed = FindJNIMethodID(sEnv, sBrowserClass, kOnVrFailedName, kOnVrFailedSignature);
+@@ -230,6 +234,7 @@ VRBrowser::ShutdownJava() {
+   sOnExitWebXR = nullptr;
+   sOnDismissWebXRInterstitial = nullptr;
+   sHandleImmersivePanelDismiss = nullptr;
++  sHandlePanelRested = nullptr;
+   sOnWebXRRenderStateChange = nullptr;
+   sOnWebXRCrossing = nullptr;
+   sOnVrFailed = nullptr;
+@@ -354,6 +359,12 @@ void VRBrowser::OnDismissWebXRInterstitial() {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::HandlePanelRested(int32_t aHandle, bool aResting) {
++  if (!ValidateMethodID(sEnv, sActivity, sHandlePanelRested, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sHandlePanelRested, (jint) aHandle, (jboolean) aResting);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void VRBrowser::HandleImmersivePanelDismiss() {
+   if (!ValidateMethodID(sEnv, sActivity, sHandleImmersivePanelDismiss, __FUNCTION__)) { return; }
+   sEnv->CallVoidMethod(sActivity, sHandleImmersivePanelDismiss);
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index dedde43..2a85371 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -33,6 +33,7 @@ void OnEnterWebXR();
+ void OnExitWebXR(const std::function<void()>& aCallback);
+ void OnDismissWebXRInterstitial();
+ void HandleImmersivePanelDismiss();
++void HandlePanelRested(int32_t aHandle, bool aResting);
+ void OnWebXRRenderStateChange(const bool aRendering);
+ void OnWebXRCrossing(const bool aOldWorldLive);
+ void OnVrFailed();
+-- 
+2.43.0
+
