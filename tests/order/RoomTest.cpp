@@ -62,6 +62,20 @@ int main() {
   is(drawn({dot, dot, dot, panel}, LayerRoom::Kept({dot, dot, dot, panel}, others, 4)) == 3, "too few places: only dots");
   is(LayerRoom::Kept({}, others, 16).empty(), "nothing open");
 
+  // The menu in the room, and what stands on it: how many of them get a layer, one after the other.
+  const auto sharp = [&](int panels, int takes) {
+    int more = 0;
+    while (more < 9 && LayerRoom::OneMore(panels + more, others, takes)) ++more;
+    return more;
+  };
+  is(sharp(1 + 3, 16) >= 5, "one window with address bar, tab bar and dock: all of them");
+  is(sharp(2 + 3 + 3, 16) == 3, "two windows with three bars: the menu, its page and the keyboard");
+  is(sharp(3 + 5 + 3, 16) == 0, "three windows with five bars: painted, as before");
+  is(sharp(0, 0) == 0 && sharp(0, 1) == 0, "nobody knows how many: painted");
+  Asks menu(8 + 3, panel);
+  menu.insert(menu.end(), {{1, false, LayerRoom::Spare(2, 5)}, dot, dot});
+  is(drawn(menu, LayerRoom::Kept(menu, others, 16)) == (int) menu.size(), "with as many as fit, a tooltip and both dots are still there");
+
   is(LayerRoom::Takes(16) == 16 && LayerRoom::Takes(64) == 16 && LayerRoom::Takes(8) == 8 && LayerRoom::Takes(0) == 1,
      "never more than 16, whatever the headset says");
   std::puts("Room tests passed");

@@ -430,6 +430,10 @@ covering what is behind it, the headset having something of its own in front, an
 second of a ray going past the box. Only counted, on the headset; nothing behaves differently. "Last crash" says
 which build a kept crash came from, and a permission question without an answer leaves its kind in the log.
 
+**Our menu is a layer in the room** (wolvic 0266): the menu, the BitAgents page on it, its keyboard, its file list, the
+bar with Copy and Paste and the short line are as sharp as a page, if the headset has room for one more layer. Both
+hands' dots and a tooltip keep their places first. Without room they are painted as before. Over a world nothing changes.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
