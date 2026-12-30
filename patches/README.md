@@ -388,6 +388,10 @@ instead of one; a page that asks for the microphone, the camera or an Android pe
 gone hears no instead of nothing; the note on reports counts as seen after 8 seconds in one go, waits for the
 next start when it was taken away before, and says that a stop's report has the kind of fault and whether VR was on.
 
+**The file list stays where it was scrolled to** (wolvic 0258): it went back to the top after about one row,
+each time a small picture arrived. And a window whose place or size is no number is left out of a round instead
+of the headset refusing all of it; the line about a box beside Last crash counts rounds the headset refused.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

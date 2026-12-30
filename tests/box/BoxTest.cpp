@@ -2,6 +2,7 @@
 #include "BoxWatch.h"
 #include "PanelWatch.h"
 #include "Surround.h"
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 static void is(bool ok, const char* what) { if (!ok) { std::fprintf(stderr, "failed: %s\n", what); std::exit(1); } }
@@ -15,7 +16,7 @@ int main() {
   box.World(5 * ms, false);
   box.Start(1000 * ms);
   for (int64_t t = 1014; t < 1500; t += 14) box.Round(t * ms, true);
-  is(box.Stop(1500 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0}, "a flat room, all well, nothing left from before");
+  is(box.Stop(1500 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 0, 0, 0}, "a flat room, all well, nothing left from before");
 
   box.Start(0);
   int64_t now = 0;
@@ -26,10 +27,23 @@ int main() {
   for (int i = 0; i < 20; ++i) round(28, true);
   box.Round(now += 14 * ms, false);
   round(300, false);
-  is(box.Stop(now) == BoxWatch::Counts{5, 300, 1, 2, 1014, 1014 + 314}, "a world held for a second, a black round, and one still held at the end");
+  is(box.Stop(now) == BoxWatch::Counts{5, 300, 1, 2, 1014, 1014 + 314, 0, 0, 0}, "a world held for a second, a black round, and one still held at the end");
   box.Round(now + 9000 * ms, false);
   box.Start(now);
-  is(box.Stop(now) == BoxWatch::Counts{0, 0, 0, -1, 0, 0}, "closed, nothing counts, and each box starts from nothing");
+  is(box.Stop(now) == BoxWatch::Counts{0, 0, 0, -1, 0, 0, 0, 0, 0}, "closed, nothing counts, and each box starts from nothing");
+
+  box.Start(0);
+  box.Round(14 * ms, true, {-39, 0});
+  box.Round(28 * ms, true, {-8, 0});
+  box.Round(42 * ms, true, {0, 2});
+  box.Round(56 * ms, true);
+  is(box.Stop(56 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 2, -8, 1}, "two rounds refused, the last reason kept, and one without a window");
+  using crow::LayerNumbersFit;
+  const float none = std::nanf(""), endless = INFINITY;
+  is(LayerNumbersFit({0, -1, 2}, {0.5f, 0.1f}, 36, 36), "a window as it should be");
+  is(!LayerNumbersFit({0, none, 2}, {0.5f}, 36, 36) && !LayerNumbersFit({endless}, {0.5f}, 36, 36), "a place that is none");
+  is(!LayerNumbersFit({0}, {none}, 36, 36) && !LayerNumbersFit({0}, {0.0f}, 36, 36) && !LayerNumbersFit({0}, {-1.0f}, 36, 36), "a size that is none");
+  is(!LayerNumbersFit({0}, {0.5f}, 0, 36), "no picture");
 
   // A window of ours over a world: what went wrong, and whose ray was on it as it began.
   using crow::PanelWatch;
@@ -90,7 +104,7 @@ int main() {
   box.Pause();
   box.World(40014 * ms, true);
   box.World(40314 * ms, true);
-  is(box.Stop(40314 * ms) == BoxWatch::Counts{0, 0, 0, 1, 300, 300}, "nor in a box");
+  is(box.Stop(40314 * ms) == BoxWatch::Counts{0, 0, 0, 1, 300, 300, 0, 0, 0}, "nor in a box");
 
   // The wider view and the wider drawing have to agree: the picture's own edge stays where it is.
   float left = -0.94f, right = 0.70f;
