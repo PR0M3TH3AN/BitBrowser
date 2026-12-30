@@ -1,0 +1,109 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:40:48 -0500
+Subject: [PATCH] BitBrowser: report the observed GPU path without exposing
+ renderer names
+
+---
+ wolvic/bitbrowser/nswp.mojom              |  4 +--
+ wolvic/bitbrowser/nswp_gpu_time.h         | 32 ++++++++++++++++-------
+ wolvic/bitbrowser/nswp_host.cc            |  2 +-
+ wolvic/renderer/bitbrowser_nswp_bridge.cc |  3 +++
+ 4 files changed, 28 insertions(+), 13 deletions(-)
+
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index 43e41fb392..a88a43c3ab 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -53,8 +53,8 @@ interface NswpHost {
+   // chromium 0044: one of our own speed tests (nswp_gpu_time.h) asks how hard
+   // the headset works over the next 1 to 30 seconds in VR (docs/gpu-time.md).
+   // The figures as JSON, or null: not in VR, a panel of the browser's was up,
+-  // too few readings, or a call already open. `backend` is "opengles",
+-  // "vulkan", "other" or "" (not known). Read only while a call is open.
++  // too few readings, or a call already open. Backend is a fixed path word
++  // from GpuBackendPath or "" (unknown). Read only while a call is open.
+   GpuTime(int32 seconds) => (string? figures_json, string backend);
+ 
+   // chromium 0048: one of our own pages (kLoadPages) asks how hard the headset
+diff --git a/wolvic/bitbrowser/nswp_gpu_time.h b/wolvic/bitbrowser/nswp_gpu_time.h
+index e3ddddb086..9f7e55ffc4 100644
+--- a/wolvic/bitbrowser/nswp_gpu_time.h
++++ b/wolvic/bitbrowser/nswp_gpu_time.h
+@@ -58,26 +58,38 @@ inline bool IsLoadPage(const GURL& url) {
+   return IsPageIn(url, kLoadPages);
+ }
+ 
+-// The GPU's name as one of three words, so the page never gets the name
+-// itself; "" when there is no name to go by.
+-inline std::string GpuBackendWord(const std::string& renderer,
++// Read the renderer in GPUInfo, never the requested command line. Only a
++// fixed vocabulary crosses into the renderer. Reject software fallbacks.
++inline std::string GpuBackendPath(const std::string& renderer,
+                                   const std::string& version) {
+   if (renderer.empty()) {
+-    return std::string();
++    return {};
+   }
++  if (renderer.find("SwiftShader") != std::string::npos ||
++      renderer.find("llvmpipe") != std::string::npos) {
++    return "software";
++  }
++  const bool angle = renderer.starts_with("ANGLE");
+   if (renderer.find("Vulkan") != std::string::npos) {
+-    return "vulkan";
++    return angle ? "angle-vulkan" : "vulkan";
+   }
+-  // ANGLE names what it draws with in its renderer line. Without ANGLE that
+-  // line is only the GPU's name, and the version says it is OpenGL ES.
+   if (renderer.find("OpenGL ES") != std::string::npos ||
+-      (renderer.find("ANGLE") == std::string::npos &&
+-       version.starts_with("OpenGL ES"))) {
+-    return "opengles";
++      (!angle && version.starts_with("OpenGL ES"))) {
++    return angle ? "angle-gles" : "native-gles";
+   }
+   return "other";
+ }
+ 
++inline std::string GpuBackendFamily(const std::string& path) {
++  if (path == "angle-gles" || path == "native-gles") {
++    return "opengles";
++  }
++  if (path == "angle-vulkan" || path == "vulkan") {
++    return "vulkan";
++  }
++  return path.empty() ? "" : "other";
++}
++
+ }  // namespace bitbrowser
+ 
+ #endif  // WOLVIC_BITBROWSER_NSWP_GPU_TIME_H_
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 719f20157f..342c19eed0 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -351,7 +351,7 @@ void NswpHostImpl::GpuTimeResult(content::WebContents* web_contents,
+   std::string backend;
+   if (figures_json) {
+     const gpu::GPUInfo gpu = content::GpuDataManager::GetInstance()->GetGPUInfo();
+-    backend = GpuBackendWord(gpu.gl_renderer, gpu.gl_version);
++    backend = GpuBackendPath(gpu.gl_renderer, gpu.gl_version);
+   }
+   std::move(it->second->gpu_time_pending_).Run(std::move(figures_json), backend);
+ }
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 63e6b325b4..3bf972c1b4 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -423,7 +423,10 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+               count("flushBetween", counts.flush);
+               count("depthBeforeBreak", counts.discarded);
+               count("splitPictures", counts.split);
++              const std::string family = bitbrowser::GpuBackendFamily(backend);
+               SetField(isolate, context, object, "backend",
++                       family.empty() ? null : word(family.c_str()));
++              SetField(isolate, context, object, "backendPath",
+                        backend.empty() ? null : word(backend.c_str()));
+               value = object;
+             }

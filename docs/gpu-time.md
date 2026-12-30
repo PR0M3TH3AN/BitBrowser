@@ -51,6 +51,7 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `depthBeforeBreak` | split pictures with full depth discard before a break |
 | `splitPictures` | pictures with either a return or a flush, counted once |
 | `backend` | `"opengles"`, `"vulkan"` or `"other"` |
+| `backendPath` | observed `"angle-gles"`, `"angle-vulkan"`, `"native-gles"`, `"vulkan"`, `"software"`, `"other"` or null |
 
 Each reading is itself an average over one second, so `gpuMsHigh` is a slow
 second, not a slow frame. Compare `gpuMs` only between runs at a like `gpuMHz`:
@@ -157,3 +158,28 @@ proof of driver acceptance, internal driver flushes or GPU memory traffic.
 The context restore rate keeps its old units. The same scalar read carries
 all counters. A window with a missing XR draw or over 837 restores is invalid.
 Run `sh tests/pixels/pictures.sh <patched chromium/src>` offline.
+
+## Vulkan for worlds (Wolvic 0287 and Chromium 0067)
+
+Developer Options → Vulkan for worlds → restart. This requests ANGLE on
+Vulkan for **one app launch**. It is a process startup choice, so use that
+launch for the test alone. A normal launch adds no graphics switches.
+Cancelling the restart disarms the request. The browser must delete the local
+marker in its no-backup directory before it sets either switch. A failed
+deletion leaves normal startup in effect. If Android kills the app before
+deletion, the request is still pending and Vulkan has not been selected.
+A kill after deletion leaves the next launch normal, even before the
+renderer starts. A startup crash needs no recovery through Settings.
+A successful trial also expires on exit.
+
+Check `backendPath` on a valid private gpuTime response. It comes from the
+observed renderer in Chromium GPUInfo, never from the switch. Expect
+`angle-gles` then `angle-vulkan`. Reject `native-gles`, `vulkan` without ANGLE,
+`other`, `software` or null for this comparison. The existing `backend`
+vocabulary is unchanged. No raw renderer string is exposed.
+
+See [ANGLE debugging tips](https://chromium.googlesource.com/angle/angle/+/2a2cb53815aa20fb87d0e5df066eb494d5ea3f64/doc/DebuggingTips.md)
+and [Chromium switch definitions](https://chromium.googlesource.com/chromium/src/+/main/ui/gl/gl_switches.cc).
+For this build, check ui/gl/init/gl_factory_android.cc and gl_display_initializer.cc
+for Android passthrough selection. No driver restrictions are overridden.
+Run `sh tests/pixels/backend.sh <patched chromium/src> <patched wolvic>` with a JDK.
