@@ -422,6 +422,9 @@ out. Now it and the dots come first, and a window's small bar is left out if nee
 **A bar that isn't drawn can't be pressed** (wolvic 0263): when there is no room for a window's bar, no hand hits
 it, and a tooltip gives way before any bar does. `tests/order/test.sh`.
 
+**Reports go one every four seconds** (wolvic 0264), not all that wait at once; when the collector has too many,
+the rest waits for the next start. What is reported stays the same.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
