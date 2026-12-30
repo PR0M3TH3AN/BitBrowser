@@ -1,0 +1,145 @@
+From 8c511a60ae266abd3d021966c045d4aa3d549e0a Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 02:07:55 -0500
+Subject: [PATCH] Beside a window on an arm, a bare hand stays in the world's
+ list
+
+Without a place, as a controller does: what it holds would go over to the
+other hand. A window asked for while its hand is busy stays before the eyes
+until it is asked onto the arm.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/ArmFollow.h      | 19 ++++++++++++-------
+ app/src/main/cpp/BrowserWorld.cpp |  5 ++---
+ app/src/main/cpp/Controller.h     |  5 +++--
+ app/src/main/cpp/ExternalVR.cpp   |  5 +++--
+ 4 files changed, 20 insertions(+), 14 deletions(-)
+
+diff --git a/app/src/main/cpp/ArmFollow.h b/app/src/main/cpp/ArmFollow.h
+index 953807a..5244ac6 100644
+--- a/app/src/main/cpp/ArmFollow.h
++++ b/app/src/main/cpp/ArmFollow.h
+@@ -22,15 +22,19 @@ inline bool Usable(const Grip& g) {
+ enum class Stands { Away, Eyes, Arm };
+ 
+ // Where a window opened from an arm's menu stands. Before the eyes, whatever the arm does, while
+-// something in it has to be answered; also if its arm isn't up as it is opened, or holds something: who
+-// asks for a window sees it. From there it goes onto the arm once that is raised.
++// something in it has to be answered; also if its arm isn't up as it is opened: who asks for a window
++// sees it. From there it goes onto the arm once that is raised. If that hand is busy as it is opened, it
++// stays before the eyes until it is asked onto the arm (OnArm): it doesn't jump as the hand lets go.
+ class Follow {
+ public:
+   // It came in front, newly or again.
+   void Open() {
+     mAsked = true;
++    mStays = false;
+     mStands = Stands::Eyes;
+   }
++  // They want it on the arm: there as soon as the arm is up.
++  void OnArm() { mStays = false; }
+   // Something else is in front.
+   void Elsewhere() { mStands = Stands::Eyes; }
+   // The app wouldn't have it out of sight: then it stands before the eyes, or it would come and go.
+@@ -44,13 +48,14 @@ public:
+     mRaised.Away();
+     mStands = Stands::Away;
+   }
+-  Stands Frame(double aSeconds, const Grip* aGrip, const Vec& aHead, const Vec& aFacing, bool aPresses, bool aHolds,
+-               bool aOther, bool aAnswer) {
++  Stands Frame(double aSeconds, const Grip* aGrip, const Vec& aHead, const Vec& aFacing, bool aPresses, bool aOther,
++               bool aAnswer) {
+     const Grip* grip = aGrip && Usable(*aGrip) ? aGrip : nullptr;
+     const bool up = mRaised.Frame(aSeconds, grip, aHead, aFacing, aPresses, aOther);
+     if (mAsked) {
+       mAsked = false;
+-      if (!aAnswer && !aHolds && grip && IsUp(*grip, aHead, aFacing, true, false)) {
++      mStays = aPresses;
++      if (!aAnswer && !aPresses && grip && IsUp(*grip, aHead, aFacing, true, false)) {
+         mRaised.Take();
+         return mStands = Stands::Arm;
+       }
+@@ -58,7 +63,7 @@ public:
+       return mStands = Stands::Eyes;
+     }
+     if (aAnswer) return mStands = Stands::Eyes;
+-    if (up) return mStands = Stands::Arm;
++    if (up && !(mStays && mStands == Stands::Eyes)) return mStands = Stands::Arm;
+     if (mStands == Stands::Arm) mStands = Stands::Away;
+     return mStands;
+   }
+@@ -66,7 +71,7 @@ public:
+ private:
+   Raised mRaised;
+   Stands mStands = Stands::Away;
+-  bool mAsked = false;
++  bool mAsked = false, mStays = false;
+ };
+ 
+ // The window's matrix, column after column, from its place on the arm: smaller, its lower edge's middle
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 3b6a326..144984b 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -3201,7 +3201,7 @@ BrowserWorld::FollowArm() {
+     return;
+   }
+   arm::Stands stands = m.armFollow.Frame(seconds, hand ? &grip : nullptr, eyes, facing,
+-                                         hand && hand->immersivePressedState, holds, other, m.panelRest.MustBeSeen());
++                                         hand && hand->immersivePressedState, other, m.panelRest.MustBeSeen());
+   if (stands == arm::Stands::Away) {
+     if (front) RestPanel(panel);
+     return;
+@@ -3261,8 +3261,7 @@ BrowserWorld::ShareHands(const bool aLoading) {
+       if (controller.index == m.wornBy) {
+         share.Carry(controller.immersivePressedState, StickPushed(controller));
+         m.KeepFromWorld(controller, ~(uint64_t) 0, false);
+-        // A bare hand has no stick to keep: it is gone as a whole.
+-        controller.worldSees = controller.mode == ControllerMode::Hand ? WorldSees::Gone : WorldSees::NoPlace;
++        controller.worldSees = WorldSees::NoPlace;
+       } else {
+         m.KeepFromWorld(controller, share.Ours(), share.StickOurs());
+       }
+diff --git a/app/src/main/cpp/Controller.h b/app/src/main/cpp/Controller.h
+index 3fba5c6..eb46c9a 100644
+--- a/app/src/main/cpp/Controller.h
++++ b/app/src/main/cpp/Controller.h
+@@ -20,8 +20,9 @@ typedef std::shared_ptr<Pointer> PointerPtr;
+ static const int kControllerMaxButtonCount = 7;
+ static const int kControllerMaxAxes = 6;
+ 
+-// BitBrowser: what a world is told of a hand. NoPlace: there, with its stick, but not tracked. Gone: not there.
+-enum class WorldSees : uint8_t { All, NoPlace, Gone };
++// BitBrowser: what a world is told of a hand. NoPlace: there, with its stick, but not tracked. It never
++// leaves the list: what it holds in the world would go over to the other hand.
++enum class WorldSees : uint8_t { All, NoPlace };
+ 
+ struct Controller {
+   WorldSees worldSees = WorldSees::All;  // set anew before each time the poses are pushed
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index c6f55bb..7eeb52b 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -549,7 +549,7 @@ ExternalVR::PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<
+   memset(m.system.controllerState.data(), 0, arraySize(m.system.controllerState));
+   for (int i = 0; i < aControllers.size(); ++i) {
+     const Controller& controller = aControllers[i];
+-    if (controller.immersiveName.empty() || !controller.enabled || controller.worldSees == WorldSees::Gone) {
++    if (controller.immersiveName.empty() || !controller.enabled) {
+       continue;
+     }
+     mozilla::gfx::VRControllerState& immersiveController = m.system.controllerState[i];
+@@ -607,7 +607,8 @@ ExternalVR::PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<
+ 
+ #if CHROMIUM
+     // WebXR hand-tracking support
+-    if (controller.mode == ControllerMode::Hand) {
++    // The engine has no way to say "a joint without a place", so without one there are no joints.
++    if (controller.mode == ControllerMode::Hand && controller.worldSees == WorldSees::All) {
+       immersiveController.hasHandTrackingData = true;
+ 
+       // While XR_EXT_hand_tracking extension specifies 26 joints, WebXR Hand input defines only
+-- 
+2.43.0
+

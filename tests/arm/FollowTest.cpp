@@ -21,7 +21,7 @@ const Grip down{{-0.25, 0.8, 0}, {1, 0, 0}, {0, 0, 1}};
 struct Person {
   Follow follow;
   bool holds = false, other = false, answer = false;
-  Stands one(const Grip* g) { return follow.Frame(dt, g, head, facing, holds, holds, other, answer); }
+  Stands one(const Grip* g) { return follow.Frame(dt, g, head, facing, holds, other, answer); }
   Stands after(const Grip* g, double seconds) {
     Stands s = one(g);
     for (int i = 1; i < seconds / dt; ++i) s = one(g);
@@ -57,6 +57,11 @@ int main() {
     p.holds = true;
     p.follow.Open();
     is(p.one(&up) == Stands::Eyes, "asked for while that hand holds something: before the eyes");
+    p.holds = false;
+    is(p.after(&up, 10) == Stands::Eyes && p.after(&down, 3) == Stands::Eyes && p.after(&up, 3) == Stands::Eyes,
+       "and it doesn't jump onto the arm by itself");
+    p.follow.OnArm();
+    is(p.one(&up) == Stands::Arm, "asked onto the arm: there");
   }
   {
     Person p;

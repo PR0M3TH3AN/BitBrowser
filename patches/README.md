@@ -455,6 +455,9 @@ at most. It stands before the eyes while something in it has to be answered, and
 is asked for. In each picture the arm comes first, then the window's place, then the hands against that place, then the
 drawing. A window, beam or dot whose place isn't a number is never drawn. `tests/arm/test.sh`.
 
+**Beside a window on an arm, a bare hand stays in the world's list** (wolvic 0272), without a place, as a controller does.
+A window asked for while its hand is busy stays before the eyes until it is asked onto the arm. `tests/arm/test.sh`.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
