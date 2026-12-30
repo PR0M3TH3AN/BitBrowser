@@ -147,6 +147,13 @@ int main() {
   for (int64_t t = 14; t <= 1400; t += 14) box.Round(t * ms, true);
   box.Past(1400 * ms);
   is(box.Stop(1400 * ms)[18] == 0, "pointing past with all well leaves nothing");
+  box.Start(0);
+  crow::RoundSaid unseen;
+  unseen.blind = true;
+  box.Round(14 * ms, true, unseen);
+  box.Round(28 * ms, true, unseen);
+  const auto blind = box.Stop(28 * ms);
+  is(blind[20] == 1 && blind[16] == 0 && blind[18] == 0 && blind[19] == 0, "an eye that couldn't be looked at is said, and is no fault");
 
   // The wider view and the wider drawing have to agree: the picture's own edge stays where it is.
   float left = -0.94f, right = 0.70f;

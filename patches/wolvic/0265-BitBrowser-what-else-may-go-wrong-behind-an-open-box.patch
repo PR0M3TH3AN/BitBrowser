@@ -1,4 +1,4 @@
-From 52ab3e1ff074f867d4fc45c04bbb158d64d0117b Mon Sep 17 00:00:00 2001
+From b9c12b28c7d2ee6176e1f1289a3d88985f0f517b Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 30 Dec 2026 01:22:29 -0500
 Subject: [PATCH] BitBrowser: what else may go wrong behind an open box is
@@ -11,7 +11,10 @@ It says how long after opening the first of all these came, and which came withi
 going past the box.
 
 Whether the eyes' picture covers everything is seen at nine single points of one eye, twice a second,
-in the room only and only while a box is open. Nothing waits for the answer.
+in the room only and only while a box is open. Nothing waits for the answer. In the room an eye's
+framebuffer is one view with 4 samples, attached by EXT_multisampled_render_to_texture, whose text allows
+reading it. It is read after the last drawing into it, so nothing has to be loaded again for drawing. If GL
+refuses all the same, the line says that it couldn't look, instead of a nought.
 
 A window whose own picture is black can't be seen from here without reading it back, and isn't counted.
 
@@ -23,21 +26,21 @@ Not run on a headset.
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
- .../api/impl/ChromiumPermissionDelegate.java  | 16 +++-
+ .../api/impl/ChromiumPermissionDelegate.java  | 16 ++-
  .../com/igalia/wolvic/VRBrowserActivity.java  |  5 +-
- .../com/igalia/wolvic/utils/BoxNotes.java     | 25 ++++--
- .../com/igalia/wolvic/utils/LastCrash.java    | 14 +++-
- app/src/main/cpp/BoxWatch.h                   | 59 +++++++++++---
+ .../com/igalia/wolvic/utils/BoxNotes.java     | 26 ++++-
+ .../com/igalia/wolvic/utils/LastCrash.java    | 14 ++-
+ app/src/main/cpp/BoxWatch.h                   | 60 +++++++++---
  app/src/main/cpp/BrowserWorld.cpp             | 12 +++
  app/src/main/cpp/BrowserWorld.h               |  1 +
  app/src/main/cpp/DeviceDelegate.h             |  2 +
- app/src/main/cpp/LayerNumbers.h               |  3 +
- app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 19 +++++
+ app/src/main/cpp/LayerNumbers.h               |  4 +
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 20 ++++
  app/src/openxr/cpp/DeviceDelegateOpenXR.h     |  1 +
- app/src/openxr/cpp/EyeGlance.h                | 76 +++++++++++++++++++
- .../com/igalia/wolvic/utils/BoxNotesTest.java | 14 +++-
- .../igalia/wolvic/utils/LastCrashTest.java    |  9 +++
- 14 files changed, 231 insertions(+), 25 deletions(-)
+ app/src/openxr/cpp/EyeGlance.h                | 97 +++++++++++++++++++
+ .../com/igalia/wolvic/utils/BoxNotesTest.java | 18 +++-
+ .../igalia/wolvic/utils/LastCrashTest.java    |  9 ++
+ 14 files changed, 260 insertions(+), 25 deletions(-)
  create mode 100644 app/src/openxr/cpp/EyeGlance.h
 
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/ChromiumPermissionDelegate.java
@@ -105,7 +108,7 @@ index a91e891..1aa16f6 100644
      private native void setIsServo(boolean aIsServo);
      private native void setPointerModeNative(@PointerMode int aMode);
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
-index 92b0a92..394ffcd 100644
+index 92b0a92..06a6b44 100644
 --- a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
 @@ -39,7 +39,11 @@ public final class BoxNotes {
@@ -114,7 +117,7 @@ index 92b0a92..394ffcd 100644
              REFUSED = 6, WHY = 7, LEFT_OUT = 8, NO_EYES = 9, NO_SKY = 10, COVERED = 11,
 -            NO_ROOM = 12, MOST = 13, TAKES = 14, COUNTS = 15;
 +            NO_ROOM = 12, MOST = 13, TAKES = 14, FEWER = 15, HIDES = 16, AWAY = 17, AFTER = 18, FIRST = 19,
-+            COUNTS = 20;
++            BLIND = 20, COUNTS = 21;
 +    /** BoxWatch.h's Kind, in its order. */
 +    private static final String[] KINDS = {"picture stopped", "nothing shown", "refused", "a window left out",
 +            "hands missing", "sky missing", "a window in front", "a window gone", "everything covered", "headset in front"};
@@ -140,12 +143,13 @@ index 92b0a92..394ffcd 100644
      }
  
      private static void tick() {
-@@ -171,6 +177,15 @@ public final class BoxNotes {
+@@ -171,6 +177,16 @@ public final class BoxNotes {
              line += " Layers: at most " + aCounts[MOST] + ", the headset draws " + aCounts[TAKES] + ".";
          }
          if (aCounts[NO_ROOM] > 0) line += " No room for a bar: " + times(aCounts[NO_ROOM]) + ".";
 +        if (aCounts[FEWER] > 0) line += " A window gone: " + times(aCounts[FEWER]) + ".";
 +        if (aCounts[HIDES] > 0) line += " Everything covered: " + times(aCounts[HIDES]) + ".";
++        if (aCounts[BLIND] > 0) line += " Couldn't look at the eyes' picture.";
 +        if (aCounts[AWAY] > 0) line += " Headset in front: " + times(aCounts[AWAY]) + ".";
 +        if (aCounts[FIRST] > 0) line += " The first of these after " + seconds(aCounts[FIRST]) + ".";
 +        StringBuilder after = new StringBuilder();
@@ -198,10 +202,10 @@ index fa52901..bba1d24 100644
          if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
              try {
 diff --git a/app/src/main/cpp/BoxWatch.h b/app/src/main/cpp/BoxWatch.h
-index 50feac3..10e406f 100644
+index 50feac3..e4b9d57 100644
 --- a/app/src/main/cpp/BoxWatch.h
 +++ b/app/src/main/cpp/BoxWatch.h
-@@ -19,35 +19,54 @@ public:
+@@ -19,35 +19,55 @@ public:
    // them, and rounds a window was left out of. Then how often the eyes' picture, or the sky, began to
    // be missing, and how often a window began to cover one that belongs in front of it. Then how often
    // there began to be more layers than the headset draws, the most there were, and how many it draws.
@@ -209,8 +213,8 @@ index 50feac3..10e406f 100644
 +  // Then how often a round had fewer windows than the one before, how often the eyes' picture began to
 +  // cover everything, and how often the headset began to have something of its own in front. Then which
 +  // of all these came within a second of a ray going past the box (Kind), and how long after opening the
-+  // first of them came, 0 for none.
-+  using Counts = std::array<int32_t, 20>;
++  // first of them came, 0 for none. Last, 1 if the eyes' picture couldn't be looked at.
++  using Counts = std::array<int32_t, 21>;
 +  enum Kind { kStopped, kUnseen, kRefused, kLeftOut, kNoEyes, kNoSky, kCovered, kFewer, kHides, kAway, kKinds };
  
    void Start(int64_t aNowNs) {
@@ -250,6 +254,7 @@ index 50feac3..10e406f 100644
 +    Began(aShown && !aSaid.eyes, mBlind, mNoEyes, kNoEyes);
 +    Began(aShown && !aSaid.sky, mBare, mNoSky, kNoSky);
 +    Began(aShown && aSaid.hides, mHidden, mHides, kHides);
++    if (aSaid.blind) mBlindEyes = 1;
 +    Began(aSaid.away, mGone, mAway, kAway);
 +    if (aShown) {
 +      if (aSaid.windows < mWindows) Came(kFewer, mFewer);
@@ -266,13 +271,13 @@ index 50feac3..10e406f 100644
    // A world is running, and gave a new picture for this round or didn't.
    void World(int64_t aNowNs, bool aPicture) {
      if (!mOn) return;
-@@ -63,17 +82,30 @@ public:
+@@ -63,17 +83,30 @@ public:
      mOn = false;
      return {mStops, Ms(mLongestStop), mUnseen, mWorld ? mHolds : -1, Ms(mLongestHold), Ms(mHeld),
              mRefused, mWhy, mLeftOut, mNoEyes, mNoSky, mCovered,
 -            mNoRoom, mMost, mTakes};
 +            mNoRoom, mMost, mTakes,
-+            mFewer, mHides, mAway, mAfter, mFirst};
++            mFewer, mHides, mAway, mAfter, mFirst, mBlindEyes};
    }
  
  private:
@@ -298,7 +303,7 @@ index 50feac3..10e406f 100644
    void Picture(int64_t aNowNs) {
      const int64_t gap = aNowNs - mLastPicture;
      mLastPicture = aNowNs;
-@@ -83,9 +115,12 @@ private:
+@@ -83,9 +116,12 @@ private:
      mLongestHold = std::max(mLongestHold, gap);
    }
    bool mOn = false, mWorld = false, mPaused = false, mBlind = false, mBare = false, mWrong = false;
@@ -306,7 +311,7 @@ index 50feac3..10e406f 100644
 +  bool mFull = false, mHidden = false, mGone = false;
    int32_t mStops = 0, mUnseen = 0, mHolds = 0, mRefused = 0, mWhy = 0, mLeftOut = 0;
    int32_t mNoEyes = 0, mNoSky = 0, mCovered = 0, mNoRoom = 0, mMost = 0, mTakes = 0;
-+  int32_t mWindows = 0, mFewer = 0, mHides = 0, mAway = 0, mAfter = 0, mFirst = 0;
++  int32_t mWindows = 0, mFewer = 0, mHides = 0, mAway = 0, mAfter = 0, mFirst = 0, mBlindEyes = 0;
 +  std::array<int64_t, kKinds> mCame{};
 +  int64_t mOpened = 0, mNow = 0, mPast = -1;
    int64_t mLastRound = 0, mLongestStop = 0, mLastPicture = 0, mLongestHold = 0, mHeld = 0;
@@ -375,21 +380,22 @@ index dae1563..4fa6a4a 100644
    virtual int32_t GazeModeIndex() const { return -1; };
    virtual VRLayerQuadPtr CreateLayerQuad(int32_t aWidth, int32_t aHeight,
 diff --git a/app/src/main/cpp/LayerNumbers.h b/app/src/main/cpp/LayerNumbers.h
-index fea6f43..ae5e777 100644
+index fea6f43..84a238f 100644
 --- a/app/src/main/cpp/LayerNumbers.h
 +++ b/app/src/main/cpp/LayerNumbers.h
-@@ -26,6 +26,9 @@ struct RoundSaid {
+@@ -26,6 +26,10 @@ struct RoundSaid {
    bool sky = true;      // so was the sky, or the room, if there is one
    int32_t wanted = 0;   // layers this round asked for, and how many the headset draws (LayerRoom.h)
    int32_t takes = 0;
 +  int32_t windows = 0;  // windows drawn as layers, without dots, tooltips and the small bars
 +  bool hides = false;   // the eyes' picture covers what is behind it (EyeGlance.h)
++  bool blind = false;   // whether it does couldn't be seen
 +  bool away = false;    // the headset has something of its own in front, or its session isn't ours just now
  };
  
  } // namespace crow
 diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
-index c81988d..9d0ad97 100644
+index c81988d..6f363f7 100644
 --- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 +++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
 @@ -3,6 +3,7 @@
@@ -444,16 +450,17 @@ index c81988d..9d0ad97 100644
      asks.push_back({(int32_t) layer->HeaderCount(), layer->GetLayer()->IsDot(), layer->GetLayer()->GetSpare()});
      asking.push_back(layer);
    }
-@@ -2097,6 +2109,8 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+@@ -2097,6 +2109,9 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
    projectionLayer.views = projectionLayerViews.data();
    layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&projectionLayer));
    mLastRound.eyes = true;
 +  // Without a layer of its own the sky is in the eyes' picture, and that covers everything as it should.
 +  mLastRound.hides = m.look && skyBehind && m.renderMode == device::RenderMode::StandAlone && m.glance.Hidden();
++  mLastRound.blind = m.look && m.glance.Blind();
  
    // Add front UI layers
    for (const OpenXRLayerPtr& layer: m.uiLayers) {
-@@ -2332,6 +2346,11 @@ DeviceDelegateOpenXR::DrawHandMesh(const uint32_t aControllerIndex, const vrb::C
+@@ -2332,6 +2347,11 @@ DeviceDelegateOpenXR::DrawHandMesh(const uint32_t aControllerIndex, const vrb::C
    m.handMeshRenderer->Draw(aControllerIndex, aCamera);
  }
  
@@ -479,16 +486,17 @@ index 4efad75..42d9036 100644
    bool PopulateTrackedKeyboardInfo(TrackedKeyboardInfo& keyboardInfo) override;
 diff --git a/app/src/openxr/cpp/EyeGlance.h b/app/src/openxr/cpp/EyeGlance.h
 new file mode 100644
-index 0000000..935ec8f
+index 0000000..aaab65e
 --- /dev/null
 +++ b/app/src/openxr/cpp/EyeGlance.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,97 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
 + * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +#ifndef VRBROWSER_EYEGLANCE_H
 +#define VRBROWSER_EYEGLANCE_H
 +
 +#include <GLES3/gl3.h>
++#include <array>
 +#include <cstdint>
 +
 +namespace crow {
@@ -497,25 +505,40 @@ index 0000000..935ec8f
 +// the room. While one of our boxes is open it looks at nine single points of one eye, corners too, about
 +// twice a second. The answer is fetched later, once it's there: nothing ever waits for it. Only how
 +// see-through the points are is looked at; nothing of the picture is kept. Render thread only.
++//
++// In the room an eye's framebuffer is one view with 4 samples a point, attached by
++// EXT_multisampled_render_to_texture (GetFBOAttributes, vrb's FBO). Reading from such a one is allowed and
++// gives the points put together. It is read once all is drawn, and nothing is drawn after it, so binding
++// it again gives the chip nothing to load for drawing. A framebuffer with true samples, or with two views,
++// can't be read: GL then says so and leaves the buffer as it was. That is asked once for each box.
 +class EyeGlance {
 +public:
 +  bool Hidden() const { return mHidden; }
++  // It could not look: Hidden() then says nothing.
++  bool Blind() const { return mBlind; }
 +
 +  // With the eye's own framebuffer bound, and all of it drawn.
 +  void Look(int32_t aWidth, int32_t aHeight) {
++    if (mBlind) return;
 +    if (mReady) {
 +      const GLenum there = glClientWaitSync(mReady, 0, 0);
 +      if (there == GL_TIMEOUT_EXPIRED) return;
 +      glDeleteSync(mReady);
 +      mReady = nullptr;
-+      if (there != GL_WAIT_FAILED) Fetch();
++      if (there == GL_WAIT_FAILED || !Fetch()) {
++        mBlind = true;
++        return;
++      }
 +    }
 +    if (++mRounds < kEvery || aWidth < 8 || aHeight < 8) return;
 +    mRounds = 0;
-+    if (!mBuffer) {
++    const bool first = !mBuffer;
++    if (first) {
++      // What went wrong before isn't ours. Never more than a few: a lost context could go on for ever.
++      for (int32_t i = 0; i < 16 && glGetError() != GL_NO_ERROR; ++i) {}
 +      glGenBuffers(1, &mBuffer);
 +      glBindBuffer(GL_PIXEL_PACK_BUFFER, mBuffer);
-+      glBufferData(GL_PIXEL_PACK_BUFFER, kPoints * 4, nullptr, GL_STREAM_READ);
++      glBufferData(GL_PIXEL_PACK_BUFFER, kPoints * 4, std::array<uint8_t, kPoints * 4>{}.data(), GL_STREAM_READ);
 +    } else {
 +      glBindBuffer(GL_PIXEL_PACK_BUFFER, mBuffer);
 +    }
@@ -525,6 +548,10 @@ index 0000000..935ec8f
 +      glReadPixels(x, y, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, reinterpret_cast<void*>((intptr_t) i * 4));
 +    }
 +    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++    if (first && glGetError() != GL_NO_ERROR) {
++      mBlind = true;
++      return;
++    }
 +    mReady = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
 +  }
 +
@@ -538,7 +565,7 @@ index 0000000..935ec8f
 +private:
 +  static constexpr int32_t kPoints = 9, kEvery = 36;
 +
-+  void Fetch() {
++  bool Fetch() {
 +    glBindBuffer(GL_PIXEL_PACK_BUFFER, mBuffer);
 +    const auto* seen = static_cast<const uint8_t*>(
 +        glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, kPoints * 4, GL_MAP_READ_BIT));
@@ -548,34 +575,35 @@ index 0000000..935ec8f
 +      glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
 +    }
 +    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
++    return seen;
 +  }
 +
 +  GLuint mBuffer = 0;
 +  GLsync mReady = nullptr;
 +  int32_t mRounds = 0;
-+  bool mHidden = false;
++  bool mHidden = false, mBlind = false;
 +};
 +
 +} // namespace crow
 +
 +#endif // VRBROWSER_EYEGLANCE_H
 diff --git a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
-index e6d95b4..3586061 100644
+index e6d95b4..24b104d 100644
 --- a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
 +++ b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
-@@ -10,17 +10,27 @@ public class BoxNotesTest {
+@@ -10,17 +10,31 @@ public class BoxNotesTest {
          assertEquals("22 Dec 20:41:07  1.5-dev  Dictation, open 6.2 s. Speech model 1.9 s. Menus stood still at most 0.1 s. Pointed past it: 0 times."
                          + " Picture stopped 3 times, longest 0.3 s. Nothing shown: 0 times. Refused: 0 times. Layers: at most 14, the headset draws 16. World held once, longest 1.1 s, 1.1 s in all.",
                  BoxNotes.line("22 Dec 20:41:07", "1.5-dev", "Dictation", 6200, " Speech model 1.9 s.", 140, 0,
 -                        new int[] {3, 270, 0, 1, 1104, 1104, 0, 0, 0, 0, 0, 0, 0, 14, 16}));
-+                        new int[] {3, 270, 0, 1, 1104, 1104, 0, 0, 0, 0, 0, 0, 0, 14, 16, 0, 0, 0, 0, 0}));
++                        new int[] {3, 270, 0, 1, 1104, 1104, 0, 0, 0, 0, 0, 0, 0, 14, 16, 0, 0, 0, 0, 0, 0}));
      }
  
      @Test public void theFlatRoomAndNoCounts() {
          assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Pointed past it: 2 times. Picture stopped once, longest 1.0 s."
                          + " Nothing shown: 12 times. Refused: 40 times (-39). A window left out: once. Hands went missing: 3 times. Sky went missing: once. A window came in front: 2 times. Layers: at most 17, the headset draws 16. No room for a bar: once. Not in a world.",
 -                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 2, new int[] {1, 1000, 12, -1, 0, 0, 40, -39, 1, 3, 1, 2, 1, 17, 16}));
-+                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 2, new int[] {1, 1000, 12, -1, 0, 0, 40, -39, 1, 3, 1, 2, 1, 17, 16, 0, 0, 0, 0, 0}));
++                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 2, new int[] {1, 1000, 12, -1, 0, 0, 40, -39, 1, 3, 1, 2, 1, 17, 16, 0, 0, 0, 0, 0, 0}));
          assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Pointed past it: once.",
                  BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 1, null));
      }
@@ -587,7 +615,11 @@ index e6d95b4..3586061 100644
 +                        + " Everything covered: once. Headset in front: once. The first of these after 3.2 s."
 +                        + " Within a second of pointing past it: a window gone, everything covered. Not in a world.",
 +                BoxNotes.line("t", "b", "Dictation", 9000, "", 0, 4,
-+                        new int[] {0, 14, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 16, 2, 1, 1, 1 << 7 | 1 << 8, 3200}));
++                        new int[] {0, 14, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 14, 16, 2, 1, 1, 1 << 7 | 1 << 8, 3200, 0}));
++        assertEquals("t  b  Dictation, open 9.0 s. Menus stood still at most 0.0 s. Pointed past it: 4 times. Picture stopped 0 times, longest 0.0 s."
++                        + " Nothing shown: 0 times. Refused: 0 times. Couldn't look at the eyes' picture. Not in a world.",
++                BoxNotes.line("t", "b", "Dictation", 9000, "", 0, 4,
++                        new int[] {0, 14, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1}));
 +    }
 +
      @Test public void aBoxThatWasNotOpened() {
