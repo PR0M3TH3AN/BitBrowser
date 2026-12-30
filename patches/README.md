@@ -415,6 +415,10 @@ before the sorting, so three windows can't each come before the next. `tests/ord
 **The pointer's dot is seen on our own panels** (wolvic 0261): on the menu, Agents and other panels painted into
 the eyes' picture, in the room and over a world. Until now the dot lay under them.
 
+**The hands have their place before any window** (wolvic 0262): a headset draws 16 layers in one round. With three
+windows, the keyboard and a box open there were 17, and the eyes' picture, with the hands in it, was the one left
+out. Now it and the dots come first, and a window's small bar is left out if need be. `tests/order/test.sh`.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

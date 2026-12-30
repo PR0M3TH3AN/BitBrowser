@@ -115,6 +115,15 @@ int main() {
   box.World(40314 * ms, true);
   is(box.Stop(40314 * ms) == BoxWatch::Counts{0, 0, 0, 1, 300, 300, 0, 0, 0, 0, 0, 0}, "nor in a box");
 
+  // More layers than the headset draws: how often that began, the most, and what it draws.
+  box.Start(0);
+  box.Round(14 * ms, true, {0, 0, true, true, 15, 16});
+  box.Round(28 * ms, true, {0, 0, true, true, 17, 16});
+  box.Round(42 * ms, true, {0, 0, true, true, 18, 16});
+  box.Round(56 * ms, true, {0, 0, true, true, 16, 16});
+  box.Round(70 * ms, true, {0, 0, true, true, 17, 16});
+  is(box.Stop(70 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0, 2, 18, 16}, "no room for a bar, twice");
+
   // The wider view and the wider drawing have to agree: the picture's own edge stays where it is.
   float left = -0.94f, right = 0.70f;
   const float tl = std::tan(left), tr = std::tan(right);
