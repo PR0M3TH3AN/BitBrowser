@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <functional>
 #include <random>
+#include <thread>
 
 #include "ExternalVR.h"
 #include "VRBrowser.h"
@@ -17,6 +18,8 @@ void vrb::Node::RemoveFromParents() {}  // No scene here.
 static mozilla::gfx::VRExternalShmem* shared;
 static std::mt19937 random_(20261222);
 static bool woke = false;
+// What the shell's own thread says. The one that watches for a session's end (wolvic 0284) only looks; tests/vr-state has it.
+static const std::thread::id shell = std::this_thread::get_id();
 static int asleep = 0;                // the engine says nothing for this many sleeps
 static std::function<void()> engine;  // what the engine does while the shell sleeps
 static std::function<void()> left;
@@ -39,6 +42,7 @@ static unsigned long long Sum(const void* aData, size_t aSize) {
 }
 
 int seen_lock(pthread_mutex_t* aMutex) {
+  if (std::this_thread::get_id() != shell) return 0;
   if (shared && aMutex == &shared->geckoMutex) std::puts("look");
   woke = false;
   return 0;
@@ -48,6 +52,7 @@ int seen_wake(pthread_cond_t*) {
   return 0;
 }
 int seen_unlock(pthread_mutex_t* aMutex) {
+  if (std::this_thread::get_id() != shell) return 0;
   if (!shared || aMutex != &shared->systemMutex) return 0;
   const auto& said = shared->state;
   std::printf("say%s taken %llu ok %d dropped %llu suppress %d connected %d generation %u display %llx position %llx hands %llx\n",
