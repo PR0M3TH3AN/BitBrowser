@@ -16,7 +16,7 @@ int main() {
   box.World(5 * ms, false);
   box.Start(1000 * ms);
   for (int64_t t = 1014; t < 1500; t += 14) box.Round(t * ms, true);
-  is(box.Stop(1500 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 0, 0, 0}, "a flat room, all well, nothing left from before");
+  is(box.Stop(1500 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0}, "a flat room, all well, nothing left from before");
 
   box.Start(0);
   int64_t now = 0;
@@ -27,17 +27,26 @@ int main() {
   for (int i = 0; i < 20; ++i) round(28, true);
   box.Round(now += 14 * ms, false);
   round(300, false);
-  is(box.Stop(now) == BoxWatch::Counts{5, 300, 1, 2, 1014, 1014 + 314, 0, 0, 0}, "a world held for a second, a black round, and one still held at the end");
+  is(box.Stop(now) == BoxWatch::Counts{5, 300, 1, 2, 1014, 1014 + 314, 0, 0, 0, 0, 0, 0}, "a world held for a second, a black round, and one still held at the end");
   box.Round(now + 9000 * ms, false);
   box.Start(now);
-  is(box.Stop(now) == BoxWatch::Counts{0, 0, 0, -1, 0, 0, 0, 0, 0}, "closed, nothing counts, and each box starts from nothing");
+  is(box.Stop(now) == BoxWatch::Counts{0, 0, 0, -1, 0, 0, 0, 0, 0, 0, 0, 0}, "closed, nothing counts, and each box starts from nothing");
 
   box.Start(0);
-  box.Round(14 * ms, true, {-39, 0});
-  box.Round(28 * ms, true, {-8, 0});
-  box.Round(42 * ms, true, {0, 2});
+  box.Round(14 * ms, true, {-39, 0, true, true});
+  box.Round(28 * ms, true, {-8, 0, true, true});
+  box.Round(42 * ms, true, {0, 2, true, true});
   box.Round(56 * ms, true);
-  is(box.Stop(56 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 2, -8, 1}, "two rounds refused, the last reason kept, and one without a window");
+  is(box.Stop(56 * ms) == BoxWatch::Counts{0, 14, 0, -1, 0, 0, 2, -8, 1, 0, 0, 0}, "two rounds refused, the last reason kept, and one without a window");
+  box.Order(true);
+  box.Start(0);
+  for (bool wrong: {false, true, true, false, true}) box.Order(wrong);
+  box.Round(14 * ms, true, {0, 0, false, true});
+  box.Round(28 * ms, true, {0, 0, false, false});
+  box.Round(42 * ms, false, {0, 0, false, false});
+  box.Round(56 * ms, true);
+  box.Round(70 * ms, true, {0, 0, true, false});
+  is(box.Stop(70 * ms) == BoxWatch::Counts{0, 14, 1, -1, 0, 0, 0, 0, 0, 1, 2, 2}, "what went missing and what came in front counts as it begins, and not in a round with nothing shown");
   using crow::LayerNumbersFit;
   const float none = std::nanf(""), endless = INFINITY;
   is(LayerNumbersFit({0, -1, 2}, {0.5f, 0.1f}, 36, 36), "a window as it should be");
@@ -104,7 +113,7 @@ int main() {
   box.Pause();
   box.World(40014 * ms, true);
   box.World(40314 * ms, true);
-  is(box.Stop(40314 * ms) == BoxWatch::Counts{0, 0, 0, 1, 300, 300, 0, 0, 0}, "nor in a box");
+  is(box.Stop(40314 * ms) == BoxWatch::Counts{0, 0, 0, 1, 300, 300, 0, 0, 0, 0, 0, 0}, "nor in a box");
 
   // The wider view and the wider drawing have to agree: the picture's own edge stays where it is.
   float left = -0.94f, right = 0.70f;

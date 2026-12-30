@@ -1,0 +1,290 @@
+From 172a159c0d39ec75eaecf0eba4c40962aa77e6e1 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:46:05 -0500
+Subject: [PATCH] BitBrowser: the line about a box says what changed as a hand
+ pointed past it
+
+The view can go black as a hand's ray leaves an open box for the window behind
+it. What changes then is the order the windows are drawn in and the pointer's
+own layer: the dimming changes only as a box opens or closes, the focus only by
+a press. So the line beside Last crash now says how often a ray went past the
+box, and how often a window came in front of one that belongs before it, the
+sky went missing, or the eyes' own picture with the hands did.
+
+With all of them at nothing while the view was black, the pictures the browser
+gave were whole, and the cause is behind it.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  1 +
+ .../com/igalia/wolvic/utils/BoxNotes.java     | 24 +++++++++++++++----
+ app/src/main/cpp/BoxWatch.h                   | 19 +++++++++++----
+ app/src/main/cpp/BrowserWorld.cpp             | 15 ++++++++++++
+ app/src/main/cpp/LayerNumbers.h               |  2 ++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   |  8 ++++++-
+ .../com/igalia/wolvic/utils/BoxNotesTest.java | 16 ++++++-------
+ 7 files changed, 68 insertions(+), 17 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 51483d2..a91e891 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1560,6 +1560,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         runOnUiThread(() -> {
+             Widget widget = mWidgets.get(aHandle);
+ 
++            com.igalia.wolvic.utils.BoxNotes.pointedPast(aDevice, !isWidgetInputEnabled(widget));
+             if (!isWidgetInputEnabled(widget)) {
+                 widget = null; // Fallback to mRootWidget in order to allow world clicks to dismiss UI.
+             }
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+index 9efc406..6ca6193 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+@@ -38,7 +38,7 @@ public final class BoxNotes {
+ 
+     /** What the shell counted while a box was open; the order is BoxWatch.h's. */
+     static final int STOPS = 0, LONGEST_STOP = 1, UNSEEN = 2, HOLDS = 3, LONGEST_HOLD = 4, HELD = 5,
+-            REFUSED = 6, WHY = 7, LEFT_OUT = 8, COUNTS = 9;
++            REFUSED = 6, WHY = 7, LEFT_OUT = 8, NO_EYES = 9, NO_SKY = 10, COVERED = 11, COUNTS = 12;
+ 
+     private static final class Work {
+         int times;
+@@ -50,6 +50,8 @@ public final class BoxNotes {
+     private static String sName;
+     private static long sOpened, sTicked, sLongestGap;
+     private static Handler sTicks;
++    /** Hands whose ray is on a window behind the box, one bit each, and how often that began. */
++    private static int sPast, sPastTimes;
+ 
+     private BoxNotes() {}
+ 
+@@ -71,12 +73,21 @@ public final class BoxNotes {
+         sName = aName;
+         sOpened = sTicked = SystemClock.uptimeMillis();
+         sLongestGap = 0;
++        sPast = sPastTimes = 0;
+         aShell.watchBox(true, null);
+         if (sTicks == null) sTicks = new Handler(Looper.getMainLooper());
+         sTicks.removeCallbacksAndMessages(null);
+         sTicks.postDelayed(BoxNotes::tick, TICK_MS);
+     }
+ 
++    /** A hand's ray moved: is it on a window behind the open box? */
++    public static void pointedPast(int aHand, boolean aPast) {
++        if (sOwner == null || aHand < 0 || aHand > 30) return;
++        final int hand = 1 << aHand;
++        if (aPast && (sPast & hand) == 0) sPastTimes++;
++        sPast = aPast ? sPast | hand : sPast & ~hand;
++    }
++
+     private static void tick() {
+         if (sOwner == null) return;
+         gap();
+@@ -108,12 +119,13 @@ public final class BoxNotes {
+         final String work = work();
+         final String name = sName;
+         final long open = SystemClock.uptimeMillis() - sOpened, gap = sLongestGap;
++        final int past = sPastTimes;
+         final String when = new SimpleDateFormat("d MMM HH:mm:ss", Locale.US).format(new Date());
+         final File file = new File(aContext.getFilesDir(), FILE);
+         sOwner = null;
+         if (aShell != null) {
+             aShell.watchBox(false, counts -> LastCrash.keepLine(file,
+-                    line(when, BuildConfig.VERSION_NAME, name, open, work, gap, counts)));
++                    line(when, BuildConfig.VERSION_NAME, name, open, work, gap, past, counts)));
+         }
+     }
+ 
+@@ -141,15 +153,19 @@ public final class BoxNotes {
+     }
+ 
+     static @NonNull String line(@NonNull String aWhen, @NonNull String aBuild, @NonNull String aName, long aOpenMs,
+-                                @NonNull String aWork, long aGapMs, @Nullable int[] aCounts) {
++                                @NonNull String aWork, long aGapMs, int aPast, @Nullable int[] aCounts) {
+         String line = aWhen + "  " + aBuild + "  " + aName + ", open " + seconds(aOpenMs) + "." + aWork
+-                + " Menus stood still at most " + seconds(aGapMs) + ".";
++                + " Menus stood still at most " + seconds(aGapMs) + "."
++                + " Pointed past it: " + times(aPast) + ".";
+         if (aCounts == null || aCounts.length != COUNTS) return line;
+         line += " Picture stopped " + times(aCounts[STOPS]) + ", longest " + seconds(aCounts[LONGEST_STOP]) + ".";
+         line += " Nothing shown: " + times(aCounts[UNSEEN]) + ".";
+         // A picture the headset refuses is black too.
+         line += " Refused: " + times(aCounts[REFUSED]) + (aCounts[REFUSED] > 0 ? " (" + aCounts[WHY] + ")." : ".");
+         if (aCounts[LEFT_OUT] > 0) line += " A window left out: " + times(aCounts[LEFT_OUT]) + ".";
++        if (aCounts[NO_EYES] > 0) line += " Hands went missing: " + times(aCounts[NO_EYES]) + ".";
++        if (aCounts[NO_SKY] > 0) line += " Sky went missing: " + times(aCounts[NO_SKY]) + ".";
++        if (aCounts[COVERED] > 0) line += " A window came in front: " + times(aCounts[COVERED]) + ".";
+         return line + (aCounts[HOLDS] < 0 ? " Not in a world."
+                 : " World held " + times(aCounts[HOLDS]) + ", longest " + seconds(aCounts[LONGEST_HOLD])
+                 + ", " + seconds(aCounts[HELD]) + " in all.");
+diff --git a/app/src/main/cpp/BoxWatch.h b/app/src/main/cpp/BoxWatch.h
+index d03412e..3b833d5 100644
+--- a/app/src/main/cpp/BoxWatch.h
++++ b/app/src/main/cpp/BoxWatch.h
+@@ -16,8 +16,9 @@ class BoxWatch {
+ public:
+   // Stops, the longest, rounds with nothing shown, holds, the longest, all of them. Times in ms.
+   // Holds are -1 if no world was running. Then rounds the headset refused, its number for the last of
+-  // them, and rounds a window was left out of.
+-  using Counts = std::array<int32_t, 9>;
++  // them, and rounds a window was left out of. Then how often the eyes' picture, or the sky, began to
++  // be missing, and how often a window began to cover one that belongs in front of it.
++  using Counts = std::array<int32_t, 12>;
+ 
+   void Start(int64_t aNowNs) {
+     *this = BoxWatch();
+@@ -37,7 +38,12 @@ public:
+       mWhy = aSaid.refused;
+     }
+     if (aSaid.leftOut) ++mLeftOut;
++    Began(aShown && !aSaid.eyes, mBlind, mNoEyes);
++    Began(aShown && !aSaid.sky, mBare, mNoSky);
+   }
++  // Whether a window covers one that belongs in front of it, as this round's are sorted.
++  bool On() const { return mOn; }
++  void Order(bool aWrong) { if (mOn) Began(aWrong, mWrong, mCovered); }
+   // A world is running, and gave a new picture for this round or didn't.
+   void World(int64_t aNowNs, bool aPicture) {
+     if (!mOn) return;
+@@ -52,13 +58,17 @@ public:
+     if (mWorld && !mPaused) Picture(aNowNs);  // One still held as the box closes counts up to here.
+     mOn = false;
+     return {mStops, Ms(mLongestStop), mUnseen, mWorld ? mHolds : -1, Ms(mLongestHold), Ms(mHeld),
+-            mRefused, mWhy, mLeftOut};
++            mRefused, mWhy, mLeftOut, mNoEyes, mNoSky, mCovered};
+   }
+ 
+ private:
+   static constexpr int64_t kStopNs = 100000000;  // the shell's own rounds: seven refreshes missed
+   static constexpr int64_t kHoldNs = 250000000;  // as long as the shell waits for a world's picture
+   static int32_t Ms(int64_t aNs) { return (int32_t) std::min<int64_t>(aNs / 1000000, INT32_MAX); }
++  static void Began(bool aNow, bool& aBefore, int32_t& aTimes) {
++    if (aNow && !aBefore) ++aTimes;
++    aBefore = aNow;
++  }
+   void Picture(int64_t aNowNs) {
+     const int64_t gap = aNowNs - mLastPicture;
+     mLastPicture = aNowNs;
+@@ -67,8 +77,9 @@ private:
+     mHeld += gap;
+     mLongestHold = std::max(mLongestHold, gap);
+   }
+-  bool mOn = false, mWorld = false, mPaused = false;
++  bool mOn = false, mWorld = false, mPaused = false, mBlind = false, mBare = false, mWrong = false;
+   int32_t mStops = 0, mUnseen = 0, mHolds = 0, mRefused = 0, mWhy = 0, mLeftOut = 0;
++  int32_t mNoEyes = 0, mNoSky = 0, mCovered = 0;
+   int64_t mLastRound = 0, mLongestStop = 0, mLastPicture = 0, mLongestHold = 0, mHeld = 0;
+ };
+ 
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 368e31c..0423259 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -1156,6 +1156,21 @@ BrowserWorld::State::SortWidgets() {
+     // Depth sort
+     return da->second.second < db->second.second;
+   });
++
++  // BitBrowser: the nearer come first. One that belongs in front of another must not come after it.
++  if (box.On()) {
++    bool covered = false;
++    for (int i = 0; i < rootTransparent->GetNodeCount() && !covered; ++i) {
++      const Widget* over = depthSorting[rootTransparent->GetNode(i).get()].first;
++      if (over && over->GetRoot() != rootTransparent->GetNode(i)) continue;  // a pointer, named after its window
++      for (int j = i + 1; over && over->IsVisible() && j < rootTransparent->GetNodeCount() && !covered; ++j) {
++        const Widget* under = depthSorting[rootTransparent->GetNode(j).get()].first;
++        covered = under && under != over && under->GetRoot() == rootTransparent->GetNode(j) &&
++                  under->IsVisible() && IsParent(*under, *over);
++      }
++    }
++    box.Order(covered);
++  }
+ }
+ 
+ void
+diff --git a/app/src/main/cpp/LayerNumbers.h b/app/src/main/cpp/LayerNumbers.h
+index cc2f1c3..0d20c8f 100644
+--- a/app/src/main/cpp/LayerNumbers.h
++++ b/app/src/main/cpp/LayerNumbers.h
+@@ -22,6 +22,8 @@ inline bool LayerNumbersFit(std::initializer_list<float> aPlace, std::initialize
+ struct RoundSaid {
+   int32_t refused = 0;  // the headset's own number for why (an XrResult, below 0), or 0
+   int32_t leftOut = 0;  // windows left out of it, above
++  bool eyes = true;     // the eyes' picture was in it
++  bool sky = true;      // so was the sky, or the room, if there is one
+ };
+ 
+ } // namespace crow
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 679538a..11e269a 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -1960,17 +1960,22 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   }
+ 
+   XrPosef reorientPose = MatrixToXrPose(GetReorientTransform());
++  mLastRound.eyes = false;
++  mLastRound.sky = m.shouldUsePassthrough ? !m.passthroughLayer : !(m.cubeLayer && m.cubeLayer->IsLoaded());
+ 
+   // Add skybox or passthrough layer
+   if (m.shouldUsePassthrough) {
+-      if (m.passthroughLayer && m.IsPassthroughLayerReady())
++      if (m.passthroughLayer && m.IsPassthroughLayerReady()) {
+           layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&m.passthroughLayer->xrCompositionLayer));
++          mLastRound.sky = true;
++      }
+   } else if (m.cubeLayer && m.cubeLayer->IsLoaded() && m.cubeLayer->IsDrawRequested()) {
+     m.cubeLayer->Update(m.localSpace, reorientPose, XR_NULL_HANDLE);
+     for (uint32_t i = 0; i < m.cubeLayer->HeaderCount(); ++i) {
+       layers.push_back(m.cubeLayer->Header(i));
+     }
+     m.cubeLayer->ClearRequestDraw();
++    mLastRound.sky = true;
+   }
+ 
+   // Add VR video layer
+@@ -2071,6 +2076,7 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   projectionLayer.viewCount = (uint32_t)projectionLayerViews.size();
+   projectionLayer.views = projectionLayerViews.data();
+   layers.push_back(reinterpret_cast<XrCompositionLayerBaseHeader*>(&projectionLayer));
++  mLastRound.eyes = true;
+ 
+   // Add front UI layers
+   for (const OpenXRLayerPtr& layer: m.uiLayers) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+index a1470c5..58306a1 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+@@ -7,18 +7,18 @@ import org.junit.Test;
+ 
+ public class BoxNotesTest {
+     @Test public void aWorldThatWasHeld() {
+-        assertEquals("22 Dec 20:41:07  1.5-dev  Dictation, open 6.2 s. Speech model 1.9 s. Menus stood still at most 0.1 s."
++        assertEquals("22 Dec 20:41:07  1.5-dev  Dictation, open 6.2 s. Speech model 1.9 s. Menus stood still at most 0.1 s. Pointed past it: 0 times."
+                         + " Picture stopped 3 times, longest 0.3 s. Nothing shown: 0 times. Refused: 0 times. World held once, longest 1.1 s, 1.1 s in all.",
+-                BoxNotes.line("22 Dec 20:41:07", "1.5-dev", "Dictation", 6200, " Speech model 1.9 s.", 140,
+-                        new int[] {3, 270, 0, 1, 1104, 1104, 0, 0, 0}));
++                BoxNotes.line("22 Dec 20:41:07", "1.5-dev", "Dictation", 6200, " Speech model 1.9 s.", 140, 0,
++                        new int[] {3, 270, 0, 1, 1104, 1104, 0, 0, 0, 0, 0, 0}));
+     }
+ 
+     @Test public void theFlatRoomAndNoCounts() {
+-        assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Picture stopped once, longest 1.0 s."
+-                        + " Nothing shown: 12 times. Refused: 40 times (-39). A window left out: once. Not in a world.",
+-                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, new int[] {1, 1000, 12, -1, 0, 0, 40, -39, 1}));
+-        assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s.",
+-                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, null));
++        assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Pointed past it: 2 times. Picture stopped once, longest 1.0 s."
++                        + " Nothing shown: 12 times. Refused: 40 times (-39). A window left out: once. Hands went missing: 3 times. Sky went missing: once. A window came in front: 2 times. Not in a world.",
++                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 2, new int[] {1, 1000, 12, -1, 0, 0, 40, -39, 1, 3, 1, 2}));
++        assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Pointed past it: once.",
++                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 1, null));
+     }
+ 
+     @Test public void aBoxThatWasNotOpened() {
+-- 
+2.43.0
+
