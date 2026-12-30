@@ -32,7 +32,10 @@ check(len(re.findall(r"ToggleWidget\([^;]*visible[^;]*;", world)) == 2 and
 gone = body(world, "BrowserWorld::RestPanel(")
 check(re.search(r"HandleMotionEvent\(0, controller\.index, jboolean\(true\), jboolean\(false\)", gone),
       "a press under way is broken off, not finished")
-check("Gone(aHandle)" in body(world, "BrowserWorld::RemoveWidget("), "a closed window is forgotten")
+closed = body(world, "BrowserWorld::RemoveWidget(")
+check(-1 < closed.index("Gone(aHandle)") < closed.index("ShowResting(aHandle)") < closed.index("m.widgets.erase"),
+      "closed out of sight, it is forgotten, and what hung on it can be seen again")
+rested = body(activity, "void handlePanelRested(")
 rest, wake = body(page, "boolean rest()"), body(page, "void wake()")
 check("setActive(false)" in rest and "setActive(true)" in wake, "the page is told it is hidden, and shown")
 for lost in ("dispose", "conceal", "release", "close(", "loadUri", "clearSurface", "showing=null"):
@@ -40,8 +43,24 @@ for lost in ("dispose", "conceal", "release", "close(", "loadUri", "clearSurface
 check("chooser!=null" in rest and "popup!=null" in rest, "an approval or a file list has to be seen")
 check("!isResting()" in body(menu, "boolean hasWorkspace()"), "a world's own question isn't sent to a hidden panel")
 check("isResting()" in body(activity, "private int panelUnderQuestion()"), "an answer to the world brings nothing up")
-check("coverWorld(false)" in body(activity, "void handlePanelRested("), "the world is told it has its view again")
-check(re.search(r"@Keep\s+@SuppressWarnings\(\"unused\"\)\s+void handlePanelRested\(int aHandle, boolean aResting\)",
-                activity) and '"(IZ)V"' in (root / "main/cpp/VRBrowser.cpp").read_text(),
+check("coverWorld(false)" in rested, "the world is told it has its view again")
+check(re.search(r"@Keep\s+@SuppressWarnings\(\"unused\"\)\s+void handlePanelRested\(int aHandle, boolean aResting, int aSaid\)",
+                activity) and '"(IZI)V"' in (root / "main/cpp/VRBrowser.cpp").read_text(),
       "native finds its method, or the app wouldn't start right")
+check(rested.index("aSaid != mPanelSaid") < rested.index("wake()") and "said = ++mPanelSaid" in activity,
+      "an answer that comes too late is known as one")
+check("mVrMenu.close()" in body(activity, "private void onPresentingImmersiveChange("), "leaving a world closes a hidden panel too")
+check("detachWorkspace(this)" in rest, "the keyboard doesn't hang on a hidden panel")
+check(page.count("tellSeen();") >= 4 and "setPanelMustBeSeen(false)" in body(page, "void dispose()"),
+      "native knows beforehand what has to be seen")
+tick = body(world, "BrowserWorld::TickImmersive()")
+overlapped = body(world, "BrowserWorld::TickOverlapped()")
+check(tick.count("ShareHands(") == 2 and "if (!handsShared) ShareHands" in tick and
+      all("ClearWebXR" not in t and "HideHeldPresses" not in t for t in (tick, overlapped)),
+      "the hands are shared once each time they were read")
+for t, pushed in ((tick, "PushFramePoses("), (overlapped, "AnswerWish(")):
+    places = [m.start() for m in re.finditer(re.escape(pushed), t)]
+    check(all("ShareHands(" in t[:p][-420:] for p in places) and places, "and before the page hears of them")
+push = body((root / "main/cpp/ExternalVR.cpp").read_text(), "ExternalVR::PushFramePoses(")
+check("WorldSees::Gone" in push and re.search(r"NoPlace \? 0 :", push), "a hand without a place keeps the rest")
 print("Wiring checks passed")

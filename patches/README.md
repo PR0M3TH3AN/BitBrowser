@@ -443,6 +443,12 @@ own twelve written cases against them. Nothing uses them yet, so nothing looks o
 what is written in it, and the world has its view and its buttons back from the same picture on. The Menu button brings
 it back. Nothing sends a panel out of sight yet. `tests/arm/test.sh`.
 
+**Beside a window on the arm, each hand is the window's or the world's** (wolvic 0270): it is decided as a button goes down
+or a stick is pushed, by where the hand points, and holds until it is let go. The hand that carries the window keeps its
+stick in the world and is untracked there meanwhile; when it takes hold of something, the window goes and the world hears
+the grip. A panel with a question in it can't go out of sight, and one closed out of sight leaves nothing hidden. No window
+stands on an arm yet. `tests/arm/test.sh`.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

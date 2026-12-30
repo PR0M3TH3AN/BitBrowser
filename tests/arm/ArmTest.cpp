@@ -83,7 +83,7 @@ int main() {
   const Grip down{{-0.2, 0.9, -0.1}, {1, 0, 0}, {0, 0, 1}};
   const double dt = 1.0 / 72;
   const auto until = [&](Raised& r, const Grip* g, bool presses, bool want) {
-    for (int i = 1; i <= 200; ++i) if (r.Frame(dt, g, head, facing, presses) == want) return i * dt;
+    for (int i = 1; i <= 200; ++i) if (r.Frame(dt, g, head, facing, presses, false) == want) return i * dt;
     return -1.0;
   };
   const auto about = [&](double got, double want) { return got > want - 1e-9 && got < want + 2 * dt; };
@@ -98,8 +98,8 @@ int main() {
   is(about(until(r, nullptr, false, false), kHideAfter), "lost from sight: as an arm that is down");
   is(until(r, &up, true, true) < 0, "a hand that presses doesn't bring it");
   is(about(until(r, &up, false, true), kHeldAfter + kShowAfter), "nor for a second afterwards");
-  for (int i = 0; i < 20; ++i) is(r.Frame(dt, nullptr, head, facing, false), "a moment out of sight is nothing");
-  is(r.Frame(dt, &up, head, facing, false) && until(r, &up, false, false) < 0, "and it is still there");
+  for (int i = 0; i < 20; ++i) is(r.Frame(dt, nullptr, head, facing, false, false), "a moment out of sight is nothing");
+  is(r.Frame(dt, &up, head, facing, false, false) && until(r, &up, false, false) < 0, "and it is still there");
   // Turned until neither face is quite to the eyes: not enough to come, enough to stay.
   const Grip between{up.at, Unit({0.89, 0.45, 0}, {}), {0, 0, 1}};
   is(!IsUp(between, head, facing, false, false) && IsUp(between, head, facing, true, false), "held on to more loosely");

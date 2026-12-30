@@ -1,0 +1,892 @@
+From 1f4f89760a8d084827ca2aa06764d1ae55b047e7 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 01:55:53 -0500
+Subject: [PATCH] Beside a window on the arm, each hand is the window's or the
+ world's
+
+Decided as a button goes down or a stick is pushed, until it is let go. The
+hand that carries the window keeps its stick in the world and loses its
+place; taking hold of something with it puts the window away. No window
+stands on an arm yet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  29 ++-
+ .../wolvic/ui/widgets/AgentsSurface.java      |  16 +-
+ .../ui/widgets/WidgetManagerDelegate.java     |   2 +
+ app/src/main/cpp/ArmUp.h                      |  16 +-
+ app/src/main/cpp/BrowserWorld.cpp             | 241 ++++++++++++++++--
+ app/src/main/cpp/BrowserWorld.h               |   7 +-
+ app/src/main/cpp/Controller.cpp               |   2 +
+ app/src/main/cpp/Controller.h                 |   4 +
+ app/src/main/cpp/ExternalVR.cpp               |   5 +-
+ app/src/main/cpp/HandShare.h                  |  99 +++++++
+ app/src/main/cpp/PanelRest.h                  |  11 +-
+ app/src/main/cpp/VRBrowser.cpp                |   6 +-
+ app/src/main/cpp/VRBrowser.h                  |   2 +-
+ 13 files changed, 393 insertions(+), 47 deletions(-)
+ create mode 100644 app/src/main/cpp/HandShare.h
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 8d94660..2eddbc8 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -2947,6 +2947,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private final Map<Integer, String> mPanelKinds = new java.util.concurrent.ConcurrentHashMap<>();
+     private volatile boolean mImmersivePanelUp;
+     private int mPanelInFront;
++    // How often it was said here what is in front. Native says back which it had heard, so an answer that
++    // comes too late is known as one.
++    private int mPanelSaid;
+     // The world itself is drawn (true from its first frame, not at the loading door).
+     private volatile boolean mWorldDrawn;
+ 
+@@ -2967,11 +2970,12 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     public void setImmersivePanel(int aHandle) {
+         if (mVrMenu != null && aHandle == mVrMenu.getHandle()) mVrMenu.wake();
+         mPanelInFront = aHandle;
++        final int said = ++mPanelSaid;
+         coverWorld(aHandle != 0);
+         queueRunnable(() -> {
+             if (aHandle == 0) com.igalia.wolvic.utils.PanelNotes.closed(getApplicationContext(), panelCountsNative(),
+                     window -> mPanelKinds.getOrDefault(window, "other"));
+-            setImmersivePanelNative(aHandle);
++            setImmersivePanelNative(aHandle, said);
+         });
+     }
+ 
+@@ -2989,19 +2993,21 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     // Called from native: a panel went out of sight without being closed, or is back.
+     @Keep
+     @SuppressWarnings("unused")
+-    void handlePanelRested(int aHandle, boolean aResting) {
++    void handlePanelRested(int aHandle, boolean aResting, int aSaid) {
+         runOnUiThread(() -> {
+             if (mVrMenu == null || !mVrMenu.isOpen() || aHandle != mVrMenu.getHandle()) return;
++            if (aSaid != mPanelSaid) {
++                // Something else was put in front here since, and native hears of it next. That counts.
++                if (mVrMenu.isResting()) queueRunnable(() -> keepPanelRestingNative(aHandle));
++                return;
++            }
+             if (!aResting) {
+                 mVrMenu.wake();
+                 mPanelInFront = aHandle;
+                 coverWorld(true);
+             } else if (mVrMenu.rest()) {
+-                // Unless a question came in front at that moment: that one has the view.
+-                if (mPanelInFront == aHandle) {
+-                    mPanelInFront = 0;
+-                    coverWorld(false);
+-                }
++                mPanelInFront = 0;
++                coverWorld(false);
+             } else {
+                 // A question or a file list came up in it at that moment: that has to be seen.
+                 queueRunnable(this::raisePanelNative);
+@@ -3009,6 +3015,11 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         });
+     }
+ 
++    @Override
++    public void setPanelMustBeSeen(boolean aMust) {
++        queueRunnable(() -> panelMustBeSeenNative(aMust));
++    }
++
+     @Override
+     public void restingPanelClosed() {
+         queueRunnable(() -> com.igalia.wolvic.utils.PanelNotes.closed(getApplicationContext(), panelCountsNative(),
+@@ -3663,7 +3674,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void deleteCallbackNative(long aCallback);
+     private native void setCylinderDensityNative(float aDensity);
+     private native void setWebXRIntersitialStateNative(@WebXRInterstitialState int aState);
+-    private native void setImmersivePanelNative(int aHandle);
++    private native void setImmersivePanelNative(int aHandle, int aSaid);
++    private native void panelMustBeSeenNative(boolean aMust);
++    private native void keepPanelRestingNative(int aHandle);
+     private native void raisePanelNative();
+     private native int[] watchBoxNative(boolean aOpen);
+     private native void boxPastNative();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 99d018e..eddceef 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -225,6 +225,10 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(keyboard!=null) keyboard.attachWorkspace(this,owner);
+         show(REQUEST_FOCUS);
+         connectDisplay();
++        if(resting) {
++            resting=false;
++            rest();
++        }
+     }
+ 
+     // A link to another site opens in a tab behind the panel; the panel and what is under way in it stay.
+@@ -384,6 +388,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         if(next==null) return null;
+         conceal();
+         popup=next;
++        tellSeen();
+         prepare(next);
+         callback.onNewSession(next);
+         next.setActive(true);
+@@ -398,6 +403,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         conceal();
+         WSession old=popup;
+         popup=null;
++        tellSeen();
+         release(old);
+         committed=panel.address;
+         reveal(portal);
+@@ -436,6 +442,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog dialog) {
+         if (resting || !owns(showing) || chooser!=null) return false;
+         chooser=dialog;
++        tellSeen();
+         WidgetPlacement p=dialog.getPlacement();
+         p.scene=owner.getPlacement().scene;
+         p.parentHandle=owner.getHandle();
+@@ -447,6 +454,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         dialog.setVisibilityListener(visible->{
+             if(visible || chooser!=dialog) return;
+             chooser=null;
++            tellSeen();
+             dialog.setVisibilityListener(null);
+             // Some boxes only hide as they close. Hidden, one would hold a layer's place while the menu is open.
+             mWidgetManager.removeWidget(dialog);
+@@ -544,16 +552,21 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     // hidden; its picture, its place in the menu and its connections aren't touched.
+     private boolean resting;
+     boolean isResting() { return resting; }
++    private void tellSeen() {
++        if(owner.immersive()) mWidgetManager.setPanelMustBeSeen(chooser!=null || popup!=null);
++    }
+     /** False if something here has to be seen: an approval, a payment's own page, a file list. */
+     boolean rest() {
+         if(resting) return true;
+-        if(closed || chooser!=null || popup!=null || showing!=portal || !current()) return false;
++        if(closed || chooser!=null || popup!=null || !current()) return false;
+         resting=true;
+         hideBar();
+         hideLine();
+         pressed=0;
+         typing=false;
+         if(keyboard!=null) keyboard.detachWorkspace(this);
++        // Still loading: it goes on, and is there when they look again.
++        if(showing==null) return true;
+         showing.setFocused(false);
+         source.takeDownloads();
+         showing.setActive(false);
+@@ -582,6 +595,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         conceal();
+         WSession child=popup;
+         popup=null;
++        if(owner.immersive()) mWidgetManager.setPanelMustBeSeen(false);
+         if(keep) {
+             if(child!=null) ui.post(()->release(child));
+             keep();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 258402b..c27f570 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -152,6 +152,8 @@ public interface WidgetManagerDelegate {
+     void setImmersivePanel(int aHandle);
+     /** BitBrowser: a panel was closed while it was out of sight. The world had its view all along. */
+     default void restingPanelClosed() {}
++    /** BitBrowser: something in the panel waits for an answer: it isn't put out of sight until then. */
++    default void setPanelMustBeSeen(boolean aMust) {}
+     /** BitBrowser: counts what the view does while a box is open; the counts come on the render thread. */
+     default void watchBox(boolean aOpen, @Nullable java.util.function.Consumer<int[]> aCounts) {}
+     // BitBrowser: a page asked for a door (window.nswp.navigate). Shows the
+diff --git a/app/src/main/cpp/ArmUp.h b/app/src/main/cpp/ArmUp.h
+index 236acef..4a05bca 100644
+--- a/app/src/main/cpp/ArmUp.h
++++ b/app/src/main/cpp/ArmUp.h
+@@ -152,8 +152,10 @@ inline bool IsUp(const Grip& aGrip, const Vec& aHead, const Vec& aFacing, bool a
+ class Raised {
+ public:
+   // aGrip is null while nobody knows where the hand is: that is an arm that is down.
+-  bool Frame(double aSeconds, const Grip* aGrip, const Vec& aHead, const Vec& aFacing, bool aPresses) {
+-    mSincePress = aPresses ? 0 : mSincePress + aSeconds;
++  // aOther: the other hand pulls its trigger or its grip (not its stick: people walk and look). While
++  // somebody shoots, nothing comes up; one that is up stays.
++  bool Frame(double aSeconds, const Grip* aGrip, const Vec& aHead, const Vec& aFacing, bool aPresses, bool aOther) {
++    mSincePress = aPresses || aOther ? 0 : mSincePress + aSeconds;
+     const bool up = aGrip && IsUp(*aGrip, aHead, aFacing, mShown, mSincePress < kHeldAfter);
+     mUp = up ? mUp + aSeconds : 0;
+     mDown = up ? 0 : mDown + aSeconds;
+@@ -162,6 +164,16 @@ public:
+     return mShown;
+   }
+   bool Shown() const { return mShown; }
++  // It was just asked for, from this arm's own menu: there at once, whatever the hands do.
++  void Take() {
++    mShown = true;
++    mDown = 0;
++  }
++  // The hand takes hold of something: gone at once, and only a new raising brings it.
++  void Away() {
++    mShown = false;
++    mUp = 0;
++  }
+ 
+ private:
+   bool mShown = false;
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 21658b8..0becc9c 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -368,8 +368,18 @@ struct BrowserWorld::State {
+   void SimulateBack();
+   void ClearWebXRControllerData();
+   void HideHeldPresses();
++  bool Worn() const;
++  void KeepFromWorld(Controller& aController, uint64_t aButtons, bool aStick);
++  void WithoutWindow();
+   std::array<HeldPress, 8> heldPresses;  // by controller
+   std::array<FreshPress, 8> freshPresses;
++  // A window on the arm: which window, and the controller of the hand that carries it. -1: it isn't on one.
++  int32_t wornPanel = 0, wornBy = -1;
++  std::array<HandShare, 8> worldShare;  // in the buttons as the world knows them
++  std::array<HandShare, 8> panelShare;  // in ours
++  SqueezeBack squeezeBack;
++  int32_t squeezeBy = -1;
++  int32_t panelSaid = 0;  // how often the app has said what is in front
+   void UpdateImmersivePanelInput();
+   void HandleControllerScroll(Controller& controller, int handle);
+   WidgetPtr GetWidget(int32_t aHandle) const;
+@@ -885,10 +895,20 @@ BrowserWorld::State::HandleControllerScroll(Controller& controller, int handle)
+   }
+ }
+ 
++// Past this a stick is pushed, not only touched.
++static bool
++StickPushed(const Controller& aController) {
++  constexpr float kPushed = 0.2f;
++  return aController.numAxes > device::kImmersiveAxisThumbstickY &&
++         (fabsf(aController.immersiveAxes[device::kImmersiveAxisThumbstickX]) > kPushed ||
++          fabsf(aController.immersiveAxes[device::kImmersiveAxisThumbstickY]) > kPushed);
++}
++
+ // BitBrowser: while the panel is up the controllers point at it, never at the
+ // page. The left controller's Menu button, which no page receives, closes it.
+ void
+ BrowserWorld::State::UpdateImmersivePanelInput() {
++  const bool worn = Worn();
+   WidgetPtr panel = GetWidget(immersivePanelHandle);
+   // BitBrowser: what the controllers can point at: the panel, and what is
+   // drawn with it (the keyboard, while the panel's page is typing).
+@@ -929,8 +949,11 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+     const bool menuPressed = now & ~before & ControllerDelegate::BUTTON_APP;
+     constexpr uint32_t kPress = ControllerDelegate::BUTTON_TRIGGER | ControllerDelegate::BUTTON_A |
+                                 ControllerDelegate::BUTTON_X;
+-    const bool pressed = now & kPress;
+-    const bool wasPressed = before & kPress;
++    bool pressed = now & kPress;
++    bool wasPressed = before & kPress;
++    HandShare& share = panelShare[controller.index];
++    HandShare& world = worldShare[controller.index];
++    const bool stick = StickPushed(controller);
+     if (menuPressed) {
+       if (controller.widget) {
+         VRBrowser::HandleMotionEvent(controller.widget, controller.index, jboolean(true), jboolean(false),
+@@ -940,9 +963,20 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+       VRBrowser::HandleImmersivePanelDismiss();
+       continue;
+     }
++    // The hand that carries the window presses nothing in it and has no dot.
++    if (worn && controller.index == wornBy) continue;
+     if (targets.empty() || !controller.hasAim) {
++      if (worn) {
++        share.Frame(false, now, stick);
++        world.Frame(false, controller.immersivePressedState, stick);
++      }
+       continue;
+     }
++    if (worn) {
++      // What it still holds of a press that began on the window. The rest was the world's from the start.
++      wasPressed = share.Ours() & kPress;
++      pressed = share.Ours() & now & kPress;
++    }
+     const bool dragging = pressed && wasPressed && isTarget(controller.widget);
+     // The pointing pose: in a session immersiveBeamTransform is the grip pose
+     // and transformMatrix the aim pose relative to the grip (OpenXRInputSource).
+@@ -971,6 +1005,22 @@ BrowserWorld::State::UpdateImmersivePanelInput() {
+         hitNormal = normal;
+       }
+     }
++    if (worn) {
++      share.Frame(hit != nullptr, now, stick);
++      world.Frame(hit != nullptr, controller.immersivePressedState, stick);
++      pressed = share.Ours() & kPress;
++      if (hit && share.StickOurs()) HandleControllerScroll(controller, hit->GetHandle());
++      else controller.scrollStart = -1.0;
++      if (hit) {
++        // A trigger half pulled over the window is on its way to a press there.
++        for (int i = 0; i < kControllerMaxButtonCount; ++i) {
++          if (!(controller.immersivePressedState & (1u << i))) {
++            controller.immersiveTriggerValues[i] = 0.0f;
++            controller.immersiveTouchedState &= ~((uint64_t) 1 << i);
++          }
++        }
++      }
++    }
+     if (hit && controller.pointer) {
+       // The same dot as in the room.
+       const float away = (hitPoint - device->GetHeadTransform().GetTranslation()).Magnitude();
+@@ -1039,6 +1089,42 @@ BrowserWorld::State::ClearWebXRControllerData() {
+     }
+ }
+ 
++// BitBrowser: whether the window in front is on an arm.
++bool
++BrowserWorld::State::Worn() const {
++  return immersivePanelHandle && immersivePanelHandle == wornPanel && wornBy >= 0;
++}
++
++void
++BrowserWorld::State::KeepFromWorld(Controller& aController, uint64_t aButtons, bool aStick) {
++  aController.immersivePressedState &= ~aButtons;
++  aController.immersiveTouchedState &= ~aButtons;
++  for (int i = 0; i < kControllerMaxButtonCount; ++i) {
++    if (aButtons & ((uint64_t) 1 << i)) aController.immersiveTriggerValues[i] = 0.0f;
++  }
++  if (aButtons & (1u << device::kImmersiveButtonTrigger)) {
++    aController.selectActionStartFrameId = aController.selectActionStopFrameId = 0;
++  }
++  if (aButtons & (1u << device::kImmersiveButtonSqueeze)) {
++    aController.squeezeActionStartFrameId = aController.squeezeActionStopFrameId = 0;
++  }
++  if (aStick) {
++    for (int i = 0; i < aController.numAxes; ++i) aController.immersiveAxes[i] = 0;
++  }
++}
++
++// No window on an arm: all is the world's but what began on one and is still held.
++void
++BrowserWorld::State::WithoutWindow() {
++  for (Controller& controller: controllers->GetControllers()) {
++    if (controller.index < 0 || controller.index >= (int32_t) worldShare.size()) continue;
++    HandShare& share = worldShare[controller.index];
++    const uint64_t pressed = controller.enabled ? controller.immersivePressedState : 0;
++    share.Frame(false, pressed, controller.enabled && StickPushed(controller));
++    KeepFromWorld(controller, share.Ours(), share.StickOurs());
++  }
++}
++
+ // BitBrowser: with no panel up. What was pressed on one and is still held isn't the world's.
+ void
+ BrowserWorld::State::HideHeldPresses() {
+@@ -1647,7 +1733,8 @@ BrowserWorld::StartFrame() {
+   } else if (m.externalVR->IsPresenting()) {
+     if (m.immersivePanelHandle) {
+       // BitBrowser: the panel takes the controllers; Menu closes it instead of going Back.
+-      m.UpdateImmersivePanelInput();
++      // On an arm it shares them with the world, and that is settled with the hands as they are then (ShareHands).
++      if (!m.Worn()) m.UpdateImmersivePanelInput();
+     } else {
+       m.CheckBackButton();
+     }
+@@ -1940,6 +2027,11 @@ BrowserWorld::RemoveWidget(int32_t aHandle) {
+   ASSERT_ON_RENDER_THREAD();
+   WidgetPtr widget = m.GetWidget(aHandle);
+   if (widget) {
++    if (aHandle == m.panelRest.Resting()) {
++      // Closed out of sight: whatever hung on it, such as the keyboard, can be seen again elsewhere.
++      m.panelRest.Gone(aHandle);
++      m.ShowResting(aHandle);
++    }
+     widget->ResetFirstDraw();
+     widget->GetRoot()->RemoveFromParents();
+     auto it = std::find(m.widgets.begin(), m.widgets.end(), widget);
+@@ -1949,7 +2041,6 @@ BrowserWorld::RemoveWidget(int32_t aHandle) {
+     if (widget->GetLayer()) {
+       m.device->DeleteLayer(widget->GetLayer());
+     }
+-    m.panelRest.Gone(aHandle);
+   }
+ }
+ 
+@@ -2647,7 +2738,8 @@ BrowserWorld::SetWebXRInterstitalState(const WebXRInterstialState aState) {
+ }
+ 
+ void
+-BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
++BrowserWorld::SetImmersivePanel(const int32_t aHandle, const int32_t aSaid) {
++  if (aSaid) m.panelSaid = aSaid;
+   if (aHandle && aHandle != m.immersivePanelHandle) {
+     for (FreshPress& buttons: m.freshPresses) {
+       buttons.Open();
+@@ -2678,6 +2770,8 @@ bool
+ BrowserWorld::RestPanel(const int32_t aHandle) {
+   ASSERT_ON_RENDER_THREAD(false);
+   if (!m.panelRest.Rest(m.immersivePanelHandle, aHandle)) return false;
++  m.wornPanel = 0;
++  m.wornBy = -1;
+   for (Controller& controller: m.controllers->GetControllers()) {
+     if (!controller.widget) continue;
+     // Pointing at nothing and not pressed: the page gets a cancel, not a press.
+@@ -2685,7 +2779,7 @@ BrowserWorld::RestPanel(const int32_t aHandle) {
+     controller.widget = 0;
+   }
+   m.ShowResting(aHandle);
+-  VRBrowser::HandlePanelRested(aHandle, true);
++  VRBrowser::HandlePanelRested(aHandle, true, m.panelSaid);
+   return true;
+ }
+ 
+@@ -2693,12 +2787,41 @@ bool
+ BrowserWorld::RaisePanel() {
+   ASSERT_ON_RENDER_THREAD(false);
+   const int32_t handle = m.panelRest.Waiting(m.immersivePanelHandle);
+-  if (!handle) return false;
++  if (!handle || !m.externalVR->IsPresenting()) return false;
+   SetImmersivePanel(handle);
+-  VRBrowser::HandlePanelRested(handle, false);
++  VRBrowser::HandlePanelRested(handle, false, m.panelSaid);
+   return true;
+ }
+ 
++// BitBrowser: the window in front stands on this hand's arm from now on; -1: before the eyes.
++// What the hands hold at that moment is the world's.
++void
++BrowserWorld::CarryPanel(const int32_t aController) {
++  ASSERT_ON_RENDER_THREAD();
++  if (aController >= (int32_t) m.worldShare.size()) return;
++  m.wornPanel = aController >= 0 ? m.immersivePanelHandle : 0;
++  m.wornBy = m.wornPanel ? aController : -1;
++  if (!m.Worn()) return;
++  for (Controller& controller: m.controllers->GetControllers()) {
++    if (controller.index < 0 || controller.index >= (int32_t) m.worldShare.size()) continue;
++    m.worldShare[controller.index].Begin(controller.immersivePressedState, StickPushed(controller));
++    m.panelShare[controller.index].Begin(controller.buttonState, StickPushed(controller));
++  }
++}
++
++void
++BrowserWorld::PanelMustBeSeen(const bool aMust) {
++  ASSERT_ON_RENDER_THREAD();
++  m.panelRest.MustBeSeen(aMust);
++}
++
++void
++BrowserWorld::KeepPanelResting(const int32_t aHandle) {
++  ASSERT_ON_RENDER_THREAD();
++  m.panelRest.Keep(m.immersivePanelHandle, aHandle);
++  m.ShowResting(aHandle);
++}
++
+ void
+ BrowserWorld::WatchBox() {
+   m.box.Start(BitBrowserPerf::Now());
+@@ -2928,6 +3051,69 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
+   VRB_GL_CHECK(glDepthMask(GL_TRUE));
+ }
+ 
++// BitBrowser: what the world gets of the hands, once each time they have been read and before they are
++// pushed to the page. aLoading: the world isn't there yet and gets nothing.
++void
++BrowserWorld::ShareHands(const bool aLoading) {
++  for (Controller& controller: m.controllers->GetControllers()) controller.worldSees = WorldSees::All;
++  if (m.Worn() && !aLoading) {
++    for (Controller& controller: m.controllers->GetControllers()) {
++      if (controller.index != m.wornBy || !controller.enabled || controller.mode == ControllerMode::Hand) continue;
++      if (!(controller.immersivePressedState & (1u << device::kImmersiveButtonSqueeze))) continue;
++      // They take hold of something. In this same picture the window goes and the hand has its place.
++      if (RestPanel(m.immersivePanelHandle)) {
++        m.squeezeBy = controller.index;
++        m.squeezeBack.Start(m.externalVR->GetFrameId(), m.context->GetTimestamp());
++      }
++      break;
++    }
++  }
++  if (aLoading || (m.immersivePanelHandle && !m.Worn())) {
++    // One on an arm can be used while a world is on its way, too.
++    if (m.Worn()) m.UpdateImmersivePanelInput();
++    m.ClearWebXRControllerData();
++    return;
++  }
++  if (m.Worn()) {
++    m.UpdateImmersivePanelInput();
++  }
++  // Menu on the panel may have closed it: asked again.
++  if (m.Worn()) {
++    for (Controller& controller: m.controllers->GetControllers()) {
++      if (!controller.enabled || controller.index < 0 || controller.index >= (int32_t) m.worldShare.size()) continue;
++      HandShare& share = m.worldShare[controller.index];
++      if (controller.index == m.wornBy) {
++        share.Carry(controller.immersivePressedState, StickPushed(controller));
++        m.KeepFromWorld(controller, ~(uint64_t) 0, false);
++        // A bare hand has no stick to keep: it is gone as a whole.
++        controller.worldSees = controller.mode == ControllerMode::Hand ? WorldSees::Gone : WorldSees::NoPlace;
++      } else {
++        m.KeepFromWorld(controller, share.Ours(), share.StickOurs());
++      }
++    }
++    return;
++  }
++  m.HideHeldPresses();
++  constexpr uint64_t kSqueeze = 1u << device::kImmersiveButtonSqueeze;
++  for (Controller& controller: m.controllers->GetControllers()) {
++    if (!m.squeezeBack.Waits() || controller.index != m.squeezeBy) continue;
++    const bool held = controller.enabled && (controller.immersivePressedState & kSqueeze);
++    switch (m.squeezeBack.Frame(m.externalVR->GetFrameId(), m.context->GetTimestamp(), held)) {
++      case SqueezeBack::Says::Off:
++        m.KeepFromWorld(controller, kSqueeze, false);
++        break;
++      case SqueezeBack::Says::On:
++        controller.immersivePressedState |= kSqueeze;
++        controller.immersiveTouchedState |= kSqueeze;
++        if (!held) controller.immersiveTriggerValues[device::kImmersiveButtonSqueeze] = 1.0f;
++        break;
++      case SqueezeBack::Says::Nothing:
++        break;
++    }
++  }
++  m.WithoutWindow();
++}
++
+ // BitBrowser: one round of the display while the engine overlaps frames. False: it no longer
+ // does, nothing was begun, and today's way takes this round.
+ bool
+@@ -2935,12 +3121,7 @@ BrowserWorld::TickOverlapped() {
+   // False: the headset has no position to give, and the wish stays set.
+   const auto answer = [&](uint64_t aWish) {
+     if (!m.device->LocateOverlapped(aWish)) return false;
+-    if (m.immersivePanelHandle) {
+-      // The page gets no input while the panel is up.
+-      m.ClearWebXRControllerData();
+-    } else {
+-      m.HideHeldPresses();
+-    }
++    ShareHands(false);
+     m.externalVR->AnswerWish(aWish, m.device->GetHeadTransform(), m.controllers->GetControllers(),
+                              m.context->GetTimestamp());
+     return true;
+@@ -3032,17 +3213,15 @@ BrowserWorld::TickImmersive() {
+ 
+   const bool supportsFrameAhead = m.device->SupportsFramePrediction(DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD);
+   auto framePrediction = DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD;
++  bool handsShared = false;
+   if (!supportsFrameAhead || (m.externalVR->GetVRState() != ExternalVR::VRState::Rendering) || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+       // Do not use one frame ahead prediction if not supported or we are rendering the spinner.
+       framePrediction = DeviceDelegate::FramePrediction::NO_FRAME_AHEAD;
+       m.device->StartFrame(framePrediction);
+-      if (m.webXRInterstialState != WebXRInterstialState::HIDDEN || m.immersivePanelHandle) {
+-          // Hide controller input until the interstitial is hidden, or while
+-          // BitBrowser's panel is up.
+-          m.ClearWebXRControllerData();
+-      } else {
+-          m.HideHeldPresses();
+-      }
++      // Hide controller input until the interstitial is hidden, or while
++      // BitBrowser's panel is up.
++      ShareHands(m.webXRInterstialState != WebXRInterstialState::HIDDEN);
++      handsShared = true;
+       m.externalVR->PushFramePoses(m.device->GetHeadTransform(), m.controllers->GetControllers(),
+                                    m.context->GetTimestamp());
+   }
+@@ -3089,12 +3268,8 @@ BrowserWorld::TickImmersive() {
+           // can start the next XR RAF ASAP.
+           m.device->StartFrame(framePrediction);
+       }
+-      if (m.immersivePanelHandle) {
+-          // BitBrowser: the page gets no input while the panel is up.
+-          m.ClearWebXRControllerData();
+-      } else {
+-          m.HideHeldPresses();
+-      }
++      // Once for each time the hands are read: what is taken from the world here is gone from them.
++      if (!handsShared) ShareHands(false);
+       m.externalVR->PushFramePoses(m.device->GetHeadTransform(), m.controllers->GetControllers(),
+               m.context->GetTimestamp());
+   }
+@@ -3619,8 +3794,18 @@ JNI_METHOD(void, setWebXRIntersitialStateNative)
+ }
+ 
+ JNI_METHOD(void, setImmersivePanelNative)
++(JNIEnv*, jobject, jint aHandle, jint aSaid) {
++  crow::BrowserWorld::Instance().SetImmersivePanel(aHandle, aSaid);
++}
++
++JNI_METHOD(void, panelMustBeSeenNative)
++(JNIEnv*, jobject, jboolean aMust) {
++  crow::BrowserWorld::Instance().PanelMustBeSeen(aMust);
++}
++
++JNI_METHOD(void, keepPanelRestingNative)
+ (JNIEnv*, jobject, jint aHandle) {
+-  crow::BrowserWorld::Instance().SetImmersivePanel(aHandle);
++  crow::BrowserWorld::Instance().KeepPanelResting(aHandle);
+ }
+ 
+ JNI_METHOD(void, raisePanelNative)
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index eed548d..cb0caaa 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -10,6 +10,7 @@
+ #include "vrb/MacroUtils.h"
+ 
+ #include "BoxWatch.h"
++#include "HandShare.h"
+ #include "PanelRest.h"
+ #include "PanelWatch.h"
+ #include "DeviceDelegate.h"
+@@ -93,7 +94,10 @@ public:
+   enum class WebXRInterstialState { FORCED, ALLOW_DISMISS, HIDDEN };
+   void SetWebXRInterstitalState(const WebXRInterstialState aState);
+   // BitBrowser: the widget shown as a panel over a running session, or 0.
+-  void SetImmersivePanel(const int32_t aHandle);
++  void SetImmersivePanel(const int32_t aHandle, const int32_t aSaid = 0);
++  void CarryPanel(const int32_t aController);
++  void PanelMustBeSeen(const bool aMust);
++  void KeepPanelResting(const int32_t aHandle);
+   bool RestPanel(const int32_t aHandle);
+   bool RaisePanel();
+   void WatchBox();
+@@ -118,6 +122,7 @@ protected:
+   ~BrowserWorld() = default;
+   void TickWorld();
+   void TickImmersive();
++  void ShareHands(const bool aLoading);
+   bool TickOverlapped();
+   void TickSplashAnimation();
+   void TickWebXRInterstitial();
+diff --git a/app/src/main/cpp/Controller.cpp b/app/src/main/cpp/Controller.cpp
+index 336541a..c78c219 100644
+--- a/app/src/main/cpp/Controller.cpp
++++ b/app/src/main/cpp/Controller.cpp
+@@ -44,6 +44,7 @@ Controller::operator=(const Controller& aController) {
+   lastTouchY = aController.lastTouchY;
+   scrollStart = aController.scrollStart;
+   scrollDeltaX = aController.scrollDeltaX;
++  worldSees = aController.worldSees;
+   scrollDeltaY = aController.scrollDeltaY;
+   transform = aController.transform;
+   beamToggle = aController.beamToggle;
+@@ -88,6 +89,7 @@ Controller::operator=(const Controller& aController) {
+ void
+ Controller::Reset() {
+   index = -1;
++  worldSees = WorldSees::All;
+   enabled = false;
+   focused = false;
+   widget = 0;
+diff --git a/app/src/main/cpp/Controller.h b/app/src/main/cpp/Controller.h
+index 3cad59b..3fba5c6 100644
+--- a/app/src/main/cpp/Controller.h
++++ b/app/src/main/cpp/Controller.h
+@@ -20,7 +20,11 @@ typedef std::shared_ptr<Pointer> PointerPtr;
+ static const int kControllerMaxButtonCount = 7;
+ static const int kControllerMaxAxes = 6;
+ 
++// BitBrowser: what a world is told of a hand. NoPlace: there, with its stick, but not tracked. Gone: not there.
++enum class WorldSees : uint8_t { All, NoPlace, Gone };
++
+ struct Controller {
++  WorldSees worldSees = WorldSees::All;  // set anew before each time the poses are pushed
+   int32_t index;
+   bool enabled;
+   bool focused;
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 9928bba..c6f55bb 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -549,7 +549,7 @@ ExternalVR::PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<
+   memset(m.system.controllerState.data(), 0, arraySize(m.system.controllerState));
+   for (int i = 0; i < aControllers.size(); ++i) {
+     const Controller& controller = aControllers[i];
+-    if (controller.immersiveName.empty() || !controller.enabled) {
++    if (controller.immersiveName.empty() || !controller.enabled || controller.worldSees == WorldSees::Gone) {
+       continue;
+     }
+     mozilla::gfx::VRControllerState& immersiveController = m.system.controllerState[i];
+@@ -568,7 +568,8 @@ ExternalVR::PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<
+     immersiveController.hand = controller.leftHanded ? mozilla::gfx::ControllerHand::Left : mozilla::gfx::ControllerHand::Right;
+     immersiveController.type = GetVRControllerTypeByDevice(controller.type);
+ 
+-    const uint16_t flags = GetControllerCapabilityFlags(controller.deviceCapabilities);
++    // Without any of these the engine gives the page no pose for the hand, and all the rest of it.
++    const uint16_t flags = controller.worldSees == WorldSees::NoPlace ? 0 : GetControllerCapabilityFlags(controller.deviceCapabilities);
+     immersiveController.flags = static_cast<mozilla::gfx::ControllerCapabilityFlags>(flags);
+ 
+     if (flags & static_cast<uint16_t>(mozilla::gfx::ControllerCapabilityFlags::Cap_Orientation)) {
+diff --git a/app/src/main/cpp/HandShare.h b/app/src/main/cpp/HandShare.h
+new file mode 100644
+index 0000000..3620300
+--- /dev/null
++++ b/app/src/main/cpp/HandShare.h
+@@ -0,0 +1,99 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_HANDSHARE_H
++#define VRBROWSER_HANDSHARE_H
++
++#include <cstdint>
++
++namespace crow {
++
++// BitBrowser: a window on the arm leaves the world running and in use. What each hand does is then
++// either the window's or the world's, never both. It is decided as a button goes down or a stick is
++// pushed, by where the hand's ray is at that moment, and holds until it is let go: a shot goes on while
++// the ray crosses the window, and a press on the window never ends in the world. One a controller.
++class HandShare {
++public:
++  // The window comes: what is held now belongs to the world.
++  void Begin(uint64_t aPressed, bool aStick) {
++    mOurs &= aPressed;
++    mBefore = aPressed;
++    mStick = aStick;
++    mStickOurs = mStickOurs && aStick;
++  }
++  // Once a picture, also with no window (then aOnWindow is false).
++  void Frame(bool aOnWindow, uint64_t aPressed, bool aStick) {
++    if (aOnWindow) mOurs |= aPressed & ~mBefore;
++    mOurs &= aPressed;
++    mBefore = aPressed;
++    if (!aStick) mStickOurs = false;
++    else if (!mStick) mStickOurs = aOnWindow;
++    mStick = aStick;
++  }
++  // The hand that carries the window: none of its buttons is heard, by the world or the window.
++  // Its stick is the world's.
++  void Carry(uint64_t aPressed, bool aStick) {
++    mOurs = mBefore = aPressed;
++    mStick = aStick;
++    mStickOurs = false;
++  }
++  // The buttons the world isn't to see.
++  uint64_t Ours() const { return mOurs; }
++  bool StickOurs() const { return mStickOurs; }
++
++private:
++  uint64_t mOurs = 0, mBefore = 0;
++  bool mStick = false, mStickOurs = false;
++};
++
++// The carrying hand takes hold of something: the window goes and the hand has its place again in that
++// same picture. The world hears the squeeze only once the page has shown pictures made since, or it would
++// reach for something with a hand it can't place yet. Let go meanwhile, it still hears both, in order.
++class SqueezeBack {
++public:
++  enum class Says { Nothing, Off, On };  // Nothing: as the hand itself says
++
++  void Start(uint64_t aPicture, double aSeconds) {
++    mStep = Step::Wait;
++    Mark(aPicture, aSeconds);
++  }
++  Says Frame(uint64_t aPicture, double aSeconds, bool aHeld) {
++    if (mStep == Step::None) return Says::Nothing;
++    if (aPicture != mPicture) {
++      mPicture = aPicture;
++      ++mPictures;
++    }
++    // One may have been on its way already. Two can't both have been. A page that shows none isn't waited for.
++    const bool passed = mPictures >= 2 || aSeconds - mSince >= kMost;
++    if (mStep == Step::Wait) {
++      if (!passed) return Says::Off;
++      mStep = Step::Told;
++      Mark(aPicture, aSeconds);
++      return Says::On;
++    }
++    if (aHeld || !passed) {
++      if (aHeld && passed) mStep = Step::None;
++      return Says::On;
++    }
++    mStep = Step::None;
++    return Says::Nothing;
++  }
++  bool Waits() const { return mStep != Step::None; }
++
++  static constexpr double kMost = 0.1;
++
++private:
++  enum class Step { None, Wait, Told };
++  void Mark(uint64_t aPicture, double aSeconds) {
++    mPicture = aPicture;
++    mSince = aSeconds;
++    mPictures = 0;
++  }
++  Step mStep = Step::None;
++  uint64_t mPicture = 0;
++  int mPictures = 0;
++  double mSince = 0;
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_HANDSHARE_H
+diff --git a/app/src/main/cpp/PanelRest.h b/app/src/main/cpp/PanelRest.h
+index a5d6b95..799fea4 100644
+--- a/app/src/main/cpp/PanelRest.h
++++ b/app/src/main/cpp/PanelRest.h
+@@ -14,11 +14,19 @@ class PanelRest {
+ public:
+   // aHandle, and only if it is what stands in front. A question over it can't be sent to rest for it.
+   bool Rest(int32_t& aFront, int32_t aHandle) {
+-    if (!aHandle || aFront != aHandle) return false;
++    if (!aHandle || aFront != aHandle || mMustBeSeen) return false;
+     mResting = aHandle;
+     aFront = 0;
+     return true;
+   }
++  // Something in it has to be answered or chosen: until then it doesn't go out of sight. Known here
++  // before anything starts, or a lowered arm would hide it and the answer bring it back, over and over.
++  void MustBeSeen(bool aMust) { mMustBeSeen = aMust; }
++  bool MustBeSeen() const { return mMustBeSeen; }
++  // The app says it rests, and it isn't in front.
++  void Keep(int32_t aFront, int32_t aHandle) {
++    if (aHandle && aFront != aHandle) mResting = aHandle;
++  }
+   // The panel to bring back, or 0: none rests, or something else came in front meanwhile.
+   int32_t Waiting(int32_t aFront) const { return aFront ? 0 : mResting; }
+   // A panel comes in front. The resting one is up again; any other leaves it resting.
+@@ -33,6 +41,7 @@ public:
+ 
+ private:
+   int32_t mResting = 0;
++  bool mMustBeSeen = false;
+ };
+ 
+ } // namespace crow
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index 7953c14..b1532c8 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -40,7 +40,7 @@ const char* const kOnDismissWebXRInterstitialSignature = "()V";
+ const char* const kHandleImmersivePanelDismissName = "handleImmersivePanelDismiss";
+ const char* const kHandleImmersivePanelDismissSignature = "()V";
+ const char* const kHandlePanelRestedName = "handlePanelRested";
+-const char* const kHandlePanelRestedSignature = "(IZ)V";
++const char* const kHandlePanelRestedSignature = "(IZI)V";
+ const char* const kOnVrFailedName = "onVrFailed";
+ const char* const kOnVrFailedSignature = "()V";
+ const char* const kOnRoomWindowMovedName = "onRoomWindowMoved";
+@@ -359,9 +359,9 @@ void VRBrowser::OnDismissWebXRInterstitial() {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
+-void VRBrowser::HandlePanelRested(int32_t aHandle, bool aResting) {
++void VRBrowser::HandlePanelRested(int32_t aHandle, bool aResting, int32_t aSaid) {
+   if (!ValidateMethodID(sEnv, sActivity, sHandlePanelRested, __FUNCTION__)) { return; }
+-  sEnv->CallVoidMethod(sActivity, sHandlePanelRested, (jint) aHandle, (jboolean) aResting);
++  sEnv->CallVoidMethod(sActivity, sHandlePanelRested, (jint) aHandle, (jboolean) aResting, (jint) aSaid);
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index 2a85371..fabef0a 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -33,7 +33,7 @@ void OnEnterWebXR();
+ void OnExitWebXR(const std::function<void()>& aCallback);
+ void OnDismissWebXRInterstitial();
+ void HandleImmersivePanelDismiss();
+-void HandlePanelRested(int32_t aHandle, bool aResting);
++void HandlePanelRested(int32_t aHandle, bool aResting, int32_t aSaid);
+ void OnWebXRRenderStateChange(const bool aRendering);
+ void OnWebXRCrossing(const bool aOldWorldLive);
+ void OnVrFailed();
+-- 
+2.43.0
+
