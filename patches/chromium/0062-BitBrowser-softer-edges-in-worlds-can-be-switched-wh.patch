@@ -1,4 +1,4 @@
-From 5603d9287ed32d1f235aba1f190594364af6f0d8 Mon Sep 17 00:00:00 2001
+From 4bf959cfeb294e86fbedee603b51fc5e2c2e2f09 Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Tue, 29 Dec 2026 00:23:26 -0500
 Subject: [PATCH] BitBrowser: softer edges in worlds can be switched while a
@@ -29,7 +29,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 ---
  .../common/bitbrowser_foveation.h             |  38 +++
  gpu/command_buffer/common/gles2_cmd_utils.cc  |   5 +
- .../service/bitbrowser_foveation.cc           |  46 ++-
+ .../service/bitbrowser_foveation.cc           |  51 +++-
  .../service/bitbrowser_foveation.h            |  14 +-
  gpu/command_buffer/service/feature_info.cc    |   5 +-
  .../service/gles2_cmd_decoder.cc              |  15 +
@@ -57,7 +57,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  wolvic/renderer/bitbrowser_nswp_bridge.h      |   4 +
  .../browser_exposed_renderer_interfaces.cc    |  22 ++
  wolvic/wolvic_content_browser_client.cc       |  11 +-
- 30 files changed, 981 insertions(+), 61 deletions(-)
+ 30 files changed, 984 insertions(+), 63 deletions(-)
  create mode 100644 third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
  create mode 100644 third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h
  create mode 100644 wolvic/bitbrowser/nswp_foveation.cc
@@ -145,10 +145,18 @@ index f758338558..000c1f6414 100644
        return 1;
      case GL_TEXTURE_SWIZZLE_R:
 diff --git a/gpu/command_buffer/service/bitbrowser_foveation.cc b/gpu/command_buffer/service/bitbrowser_foveation.cc
-index 5b3c4d4574..1fbf6e0c80 100644
+index 5b3c4d4574..e68efba594 100644
 --- a/gpu/command_buffer/service/bitbrowser_foveation.cc
 +++ b/gpu/command_buffer/service/bitbrowser_foveation.cc
-@@ -22,6 +22,9 @@
+@@ -5,6 +5,7 @@
+ #include "gpu/command_buffer/service/bitbrowser_foveation.h"
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ 
+ #include "base/logging.h"
+@@ -22,6 +23,9 @@
  #ifndef GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM
  #define GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM 0x8BFB
  #endif
@@ -158,7 +166,7 @@ index 5b3c4d4574..1fbf6e0c80 100644
  #ifndef GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM
  #define GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM 0x8BFD
  #endif
-@@ -61,12 +64,15 @@ TextureFoveationParametersQCOMProc TextureFoveationParameters() {
+@@ -61,13 +65,16 @@ TextureFoveationParametersQCOMProc TextureFoveationParameters() {
  struct LevelParameters {
    float gain;
    float fovea_area;
@@ -166,19 +174,22 @@ index 5b3c4d4574..1fbf6e0c80 100644
 +  // (chromium 0062).
 +  float least_density;
  };
- constexpr LevelParameters kLevels[] = {
+-constexpr LevelParameters kLevels[] = {
 -    {0.0f, 0.0f},   // off: gain 0 is full density everywhere
 -    {1.5f, 0.30f},  // low
 -    {2.0f, 0.40f},  // medium
 -    {2.5f, 0.25f},  // high
+-};
++constexpr auto kLevels = std::to_array<LevelParameters>({
 +    {0.0f, 0.0f, 0.0f},     // off: gain 0 is full density everywhere
 +    {1.5f, 0.30f, 0.5f},    // low
 +    {2.0f, 0.40f, 0.25f},   // medium
 +    {2.5f, 0.25f, 0.125f},  // high
- };
++});
  
  enum class Outcome {
-@@ -82,7 +88,7 @@ enum class Outcome {
+   kApplied,
+@@ -82,7 +89,7 @@ enum class Outcome {
  const char* Describe(Outcome outcome) {
    switch (outcome) {
      case Outcome::kApplied:
@@ -187,7 +198,7 @@ index 5b3c4d4574..1fbf6e0c80 100644
      case Outcome::kOff:
        return "off (the page asked 0)";
      case Outcome::kNoQcom:
-@@ -131,9 +137,9 @@ void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
+@@ -131,9 +138,9 @@ void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
                                     bool passthrough,
                                     bool has_qcom,
                                     GLenum target,
@@ -200,7 +211,7 @@ index 5b3c4d4574..1fbf6e0c80 100644
    if (!has_qcom) {
      LogOnce(Outcome::kNoQcom, passthrough, asked, 0, 0);
      return;
-@@ -198,17 +204,31 @@ void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
+@@ -198,17 +205,31 @@ void ApplyBitBrowserFixedFoveation(gl::GLApi* api,
    }
  
    // The texture holds both eyes side by side: the left eye's centre is at
