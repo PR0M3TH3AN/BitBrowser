@@ -449,6 +449,9 @@ The answer stands for as long as the panel is up, and a box that is closed gives
 
 **A world begins without waiting (0285).** The render thread no longer waits for the app to stop its windows (`VrTurn.h`). Put aside by the headset at that moment, both waited for each other for good. `tests/entry/test.sh`, and `tests/vr-state/test.sh`, which runs the app's own `ExternalVR.cpp` against a made-up engine. Not tried on a headset.
 
+**The way back with the speed switches off** (wolvic 0289, never merge). The same engine and app, without softer edges,
+overlapped frames or Vulkan, and without their rows. What somebody chose before stays saved.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

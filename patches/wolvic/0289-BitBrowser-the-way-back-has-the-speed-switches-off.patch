@@ -1,0 +1,124 @@
+From a2529910cf08ccc8d5712ceace608ea7913f0f40 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 18:28:19 -0500
+Subject: [PATCH] BitBrowser: the way back has the speed switches off
+
+Softer edges, overlapped frames and Vulkan for one start aren't used and their
+rows aren't shown. What was chosen before stays saved.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../igalia/wolvic/browser/api/impl/RuntimeImpl.java |  3 ++-
+ .../com/igalia/wolvic/ui/widgets/BitMenuView.java   |  1 +
+ .../ui/widgets/settings/DeveloperOptionsView.java   |  5 +++++
+ .../com/igalia/wolvic/utils/BitBrowserPerf.java     |  8 +++++++-
+ .../com/igalia/wolvic/utils/SofterEdgesTest.java    | 13 ++++++++-----
+ 5 files changed, 23 insertions(+), 7 deletions(-)
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+index 15bbedb..19ef076 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
+@@ -235,7 +235,8 @@ public class RuntimeImpl implements WRuntime {
+         PathUtils.setPrivateDataDirectorySuffix(PRIVATE_DATA_DIRECTORY_SUFFIX);
+ 
+         CommandLine.init(new String[] {});
+-        if (com.igalia.wolvic.utils.BitBrowserVulkan.take(context.getNoBackupFilesDir())) {
++        if (com.igalia.wolvic.utils.BitBrowserVulkan.take(context.getNoBackupFilesDir())
++                && com.igalia.wolvic.utils.BitBrowserPerf.SPEED_SWITCHES) {
+             CommandLine.getInstance().appendSwitchWithValue("use-gl", "angle");
+             CommandLine.getInstance().appendSwitchWithValue("use-angle", "vulkan");
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 951055f..1dcc73c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -1688,6 +1688,7 @@ final class BitMenuView extends LinearLayout {
+ 
+     /** The menu stays open, so a world can be seen each way. */
+     private void softerEdges(Page page,int section) {
++        if(!com.igalia.wolvic.utils.BitBrowserPerf.SPEED_SWITCHES) return;
+         int most=com.igalia.wolvic.utils.BitBrowserPerf.softerEdges(activity);
+         item(bb_eye,"Softer edges in worlds",most==com.igalia.wolvic.utils.BitBrowserPerf.EDGES_OFF?"Off · turn on if a world runs slowly"
+                 :(most==com.igalia.wolvic.utils.BitBrowserPerf.EDGES_MEDIUM?"Medium":"Strong")
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+index f94b512..f6b12b2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+@@ -87,6 +87,11 @@ class DeveloperOptionsView extends SettingsView {
+         setBaseLayer(com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(getContext()), false);
+         setOverlapFrames(com.igalia.wolvic.utils.BitBrowserPerf.overlapsFrames(getContext()), false);
+         showVulkanRequest();
++        if (!com.igalia.wolvic.utils.BitBrowserPerf.SPEED_SWITCHES) {
++            mBinding.overlapFramesSwitch.setVisibility(View.GONE);
++            mBinding.bitbrowserOverlapNote.setVisibility(View.GONE);
++            mBinding.vulkanWorldsSwitch.setVisibility(View.GONE);
++        }
+         setCodeCache(com.igalia.wolvic.utils.BitBrowserPerf.keepsCompiledCode(getContext()), false);
+ 
+         mBinding.performanceMonitorSwitch.setOnCheckedChangeListener(mPerformanceListener);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+index 7c3788e..5341481 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -77,6 +77,10 @@ public final class BitBrowserPerf {
+         return sLastFps;
+     }
+ 
++    // Only the way back is built with this off: what was chosen before stays saved and counts for
++    // nothing, and the rows for it aren't shown.
++    public static final boolean SPEED_SWITCHES = false;
++
+     // wolvic 0251: worlds may draw the edges of view with fewer pixels (chromium 0057, 0062). The
+     // engine follows from the next picture of a running world. The engine's own numbers.
+     public static final String PREF_SOFTER_EDGES = "bitbrowser_softer_edges";
+@@ -86,6 +90,7 @@ public final class BitBrowserPerf {
+ 
+     /** The most a world may have; a page can ask for less, never for more. */
+     public static int softerEdges(@NonNull Context context) {
++        if (!SPEED_SWITCHES) return EDGES_OFF;
+         int most = android.preference.PreferenceManager.getDefaultSharedPreferences(context).getInt(PREF_SOFTER_EDGES, EDGES_OFF);
+         return most == EDGES_MEDIUM || most == EDGES_STRONG ? most : EDGES_OFF;
+     }
+@@ -101,7 +106,8 @@ public final class BitBrowserPerf {
+ 
+     /** Whether a world may start its next frame before the last one is shown. Off unless switched on; read as VR starts. */
+     public static boolean overlapsFrames(@NonNull Context context) {
+-        return android.preference.PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_OVERLAP_FRAMES, false);
++        return SPEED_SWITCHES
++                && android.preference.PreferenceManager.getDefaultSharedPreferences(context).getBoolean(PREF_OVERLAP_FRAMES, false);
+     }
+ 
+     public static void setOverlapsFrames(@NonNull Context context, boolean on) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/SofterEdgesTest.java b/app/src/test/java/com/igalia/wolvic/utils/SofterEdgesTest.java
+index a35676d..daef89b 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/SofterEdgesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/SofterEdgesTest.java
+@@ -13,16 +13,19 @@ import org.junit.runner.RunWith;
+ import org.robolectric.RobolectricTestRunner;
+ import org.robolectric.annotation.Config;
+ 
+-/** wolvic 0251: off until the visitor asks, then medium, then strong. */
++/** The way back: off, whatever was chosen before, and the choice stays saved. */
+ @RunWith(RobolectricTestRunner.class)
+ @Config(application = Application.class)
+ public class SofterEdgesTest {
+     @Test
+-    public void offAtFirstThenMediumThenStrongThenOff() {
++    public void offWhateverWasChosen() {
+         Context context = ApplicationProvider.getApplicationContext();
+-        for (int expected : new int[]{0, 2, 3, 0}) {
+-            assertEquals(expected, BitBrowserPerf.softerEdges(context));
+-            BitBrowserPerf.nextSofterEdges(context);
++        for (int chosen : new int[]{0, 2, 3}) {
++            android.preference.PreferenceManager.getDefaultSharedPreferences(context).edit()
++                    .putInt(BitBrowserPerf.PREF_SOFTER_EDGES, chosen).commit();
++            assertEquals(0, BitBrowserPerf.softerEdges(context));
++            assertEquals(chosen, android.preference.PreferenceManager.getDefaultSharedPreferences(context)
++                    .getInt(BitBrowserPerf.PREF_SOFTER_EDGES, -1));
+         }
+     }
+ 
+-- 
+2.43.0
+
