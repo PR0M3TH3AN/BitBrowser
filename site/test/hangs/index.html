@@ -1,0 +1,170 @@
+<!doctype html>
+<!-- SPDX-License-Identifier: MIT -->
+<!-- A test page for BitBrowser: a world that stops on purpose, while a window of the browser's is open over it.
+     Linked from nowhere. Nothing is loaded and nothing is sent. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<meta name="robots" content="noindex">
+<title>A world that stops</title>
+<style>
+body{margin:0;background:#050d20;color:#f7faff;font:18px/1.5 system-ui,sans-serif;display:grid;place-content:center;min-height:100vh;text-align:center;padding:0 24px}
+button{font:inherit;margin:6px;padding:14px 28px;border:0;border-radius:12px;background:#65e5ff;color:#050d20;font-weight:700}
+</style>
+</head>
+<body>
+<h1>A world that stops</h1>
+<p id="say">In VR, press a plate. Ten seconds later the world stops on purpose, and goes on by itself.</p>
+<p><button id="go">Enter VR</button><button id="room">Enter with your room</button></p>
+<script>
+'use strict';
+const say = t => { document.getElementById('say').textContent = t; };
+const born = performance.now();
+const READY_MS = 10000;
+let session = null;
+
+async function enter(mode) {
+  if (session) return;
+  if (!navigator.xr) { say('This browser has no WebXR.'); return; }
+  try {
+    session = await navigator.xr.requestSession(mode, {requiredFeatures: ['local-floor']});
+  } catch (e) {
+    say('VR did not start: ' + e.message);
+    return;
+  }
+  session.addEventListener('end', () => { session = null; });
+  await run(session, mode === 'immersive-ar');
+}
+document.getElementById('go').onclick = () => enter('immersive-vr');
+document.getElementById('room').onclick = () => enter('immersive-ar');
+if (navigator.xr) navigator.xr.addEventListener('sessiongranted', () => enter('immersive-vr'));
+
+// busy: the page itself is stuck, as in a long piece of work. quiet: it lives, but asks for no picture; a page stuck
+// for that long could be closed by the browser. slow: a picture now and then, which must not switch to and fro.
+const PLATES = [
+  {x: -1.3, z: -2.4, title: 'Stops for 5 s', how: 'busy', ms: 5000},
+  {x: 0, z: -2.4, title: 'Stops for 20 s', how: 'quiet', ms: 20000},
+  {x: 1.3, z: -2.4, title: '1 picture a second', how: 'slow', ms: 15000},
+];
+const W = 1.1, H = 1.1, MID = 1.2;
+
+function picture(gl, draw, w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const t = gl.createTexture();
+  const show = () => {
+    const k = c.getContext('2d'); k.clearRect(0, 0, w, h); draw(k, w, h);
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  };
+  show();
+  return {t, show};
+}
+
+async function run(xr, room) {
+  const gl = document.createElement('canvas').getContext('webgl', {xrCompatible: true, antialias: true});
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); gl.attachShader(p, s); };
+  const p = gl.createProgram();
+  sh(gl.VERTEX_SHADER, 'attribute vec2 q;uniform mat4 v,m;varying vec2 u;void main(){u=q+.5;gl_Position=v*m*vec4(q,0.,1.);}');
+  sh(gl.FRAGMENT_SHADER, 'precision mediump float;varying vec2 u;uniform sampler2D s;uniform float lit;void main(){vec4 c=texture2D(s,u);gl_FragColor=vec4(c.rgb*lit,1.);}');
+  gl.bindAttribLocation(p, 0, 'q'); gl.linkProgram(p); gl.useProgram(p);
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-.5, -.5, .5, -.5, -.5, .5, .5, .5]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.enable(gl.DEPTH_TEST);
+  const at = n => gl.getUniformLocation(p, n);
+  const uV = at('v'), uM = at('m'), uLit = at('lit');
+
+  for (const d of PLATES) {
+    d.pic = picture(gl, (k, w, h) => {
+      k.fillStyle = '#0a1c3f'; k.fillRect(0, 0, w, h);
+      k.strokeStyle = '#65e5ff'; k.lineWidth = 12; k.strokeRect(6, 6, w - 12, h - 12);
+      k.fillStyle = '#f7faff'; k.textAlign = 'center'; k.font = '700 46px sans-serif'; k.fillText(d.title, w / 2, h / 2, w - 50);
+    }, 512, 512);
+  }
+  // The seconds go on while pictures come: whether the world stands still can be read off it.
+  const seconds = () => Math.floor((performance.now() - born) / 1000);
+  let plan = null, note = 'Press a plate.';
+  const board = picture(gl, (k, w, h) => {
+    k.fillStyle = '#050d20'; k.fillRect(0, 0, w, h);
+    k.fillStyle = '#f7faff'; k.textAlign = 'center'; k.font = '700 54px sans-serif';
+    const left = plan ? Math.ceil((plan.from - performance.now()) / 1000) : 0;
+    k.fillText(left > 0 ? plan.title + ' in ' + left : plan ? plan.title : 'A world that stops', w / 2, 80, w - 40);
+    k.fillStyle = '#b2c7df'; k.font = '44px sans-serif';
+    k.fillText(left > 0 ? 'Raise the arm with BitAgents on it now.' : note, w / 2, 170, w - 40);
+    k.fillText('Open for ' + seconds() + ' s', w / 2, 240);
+  }, 1024, 290);
+  const floor = picture(gl, (k, w) => {
+    k.fillStyle = '#081530'; k.fillRect(0, 0, w, w); k.strokeStyle = '#27508a'; k.lineWidth = 2;
+    for (let i = 0; i <= 12; i++) { const a = i * w / 12; k.beginPath(); k.moveTo(a, 0); k.lineTo(a, w); k.moveTo(0, a); k.lineTo(w, a); k.stroke(); }
+  }, 1024, 1024);
+  const beam = picture(gl, (k, w, h) => { k.fillStyle = '#65e5ff'; k.fillRect(0, 0, w, h); }, 4, 4);
+
+  const layer = new XRWebGLLayer(xr, gl);
+  xr.updateRenderState({baseLayer: layer});
+  const space = await xr.requestReferenceSpace('local-floor');
+  const quad = (view, m, pic, lit) => {
+    gl.uniformMatrix4fv(uV, false, view); gl.uniformMatrix4fv(uM, false, m); gl.uniform1f(uLit, lit);
+    gl.bindTexture(gl.TEXTURE_2D, pic.t); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+  const upright = (x, y, z, w, h) => [w, 0, 0, 0, 0, h, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+  const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let i = 0; i < 4; i++) o[c * 4 + r] += a[i * 4 + r] * b[c * 4 + i]; return o; };
+
+  function aimed(pose) {
+    if (!pose) return null;
+    const m = pose.transform.matrix, dz = -m[10];
+    if (dz >= 0) return null;
+    const t = (PLATES[0].z - m[14]) / dz, x = m[12] - m[8] * t, y = m[13] - m[9] * t;
+    return t > 0 && Math.abs(y - MID) < H / 2 ? PLATES.find(d => Math.abs(x - d.x) < W / 2) || null : null;
+  }
+  xr.addEventListener('select', e => {
+    const d = aimed(e.frame.getPose(e.inputSource.targetRaySpace, space));
+    if (d && !plan) plan = {title: d.title, how: d.how, ms: d.ms, from: performance.now() + READY_MS};
+  });
+
+  let shown = -1;
+  xr.requestAnimationFrame(function frame(_, f) {
+    const now = performance.now();
+    let wait = 0;
+    if (plan && now >= plan.from) {
+      const end = plan.from + plan.ms;
+      if (now >= end) {
+        note = 'It went on. Press a plate.';
+        plan = null;
+      } else if (plan.how === 'busy') {
+        while (performance.now() < end);
+      } else {
+        wait = plan.how === 'slow' ? 1000 : end - now;
+      }
+      shown = -1;
+    }
+    if (wait) setTimeout(() => { if (session === xr) xr.requestAnimationFrame(frame); }, wait);
+    else xr.requestAnimationFrame(frame);
+    const pose = f.getViewerPose(space);
+    if (!pose) return;
+    if (seconds() !== shown) { shown = seconds(); board.show(); }
+    const rays = [...xr.inputSources].map(s => f.getPose(s.targetRaySpace, space)).filter(Boolean);
+    const lit = new Set(rays.map(aimed));
+    gl.bindFramebuffer(gl.FRAMEBUFFER, layer.framebuffer);
+    gl.clearColor(...(room ? [0, 0, 0, 0] : [.02, .05, .125, 1])); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    for (const v of pose.views) {
+      const r = layer.getViewport(v); gl.viewport(r.x, r.y, r.width, r.height);
+      const view = mul(v.projectionMatrix, v.transform.inverse.matrix);
+      if (!room) quad(view, [12, 0, 0, 0, 0, 0, -12, 0, 0, 1, 0, 0, 0, 0, 0, 1], floor, 1);
+      for (const d of PLATES) quad(view, upright(d.x, MID, d.z, W, H), d.pic, lit.has(d) ? 1.6 : 1);
+      quad(view, upright(0, 2.6, -2.4, 2.4, .68), board, 1);
+      for (const ray of rays) {
+        const m = ray.transform.matrix;
+        // A strip 2.5 m long, lying along the ray.
+        quad(view, mul(m, [.006, 0, 0, 0, 0, 0, -2.5, 0, 0, 1, 0, 0, 0, 0, -1.25, 1]), beam, 1);
+      }
+    }
+  });
+}
+</script>
+</body>
+</html>

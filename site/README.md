@@ -25,6 +25,10 @@ Draw it again when the door changes.
   from nowhere and asks not to be indexed. In VR it has three doors: one to
   an address nobody answers, one to a world that takes 20 seconds to load, one
   to a world that never finishes loading. A deploy must copy `test/` too.
+- `test/hangs/` is a world that stops on purpose, for trying a window of the
+  browser's over it. Linked from nowhere, too. Three plates: it stops for 5
+  seconds, for 20, or shows one picture a second for 15. Each begins ten
+  seconds after the press.
 
 ## The dev build and its update file
 
