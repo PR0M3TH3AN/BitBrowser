@@ -1,0 +1,2114 @@
+From 441a915aebc7f166743a6c413dc53e79e9f80a8b Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:13:40 -0500
+Subject: [PATCH] The keys of a window on an arm stand in its lower part
+
+Ten keys in a row, each at least 2.5 degrees wide at 45 cm, instead of the
+whole keyboard made small. The page gives way in one step and keeps its
+width. The key under the ray as the trigger was pulled is the one typed.
+Lowered and raised, the keys come back with the window. The bar has "In
+front of me", and there "On my arm".
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  13 +
+ .../com/igalia/wolvic/input/ArmKeys.java      | 154 +++++
+ .../igalia/wolvic/input/CustomKeyboard.java   | 113 +++-
+ .../wolvic/ui/views/CustomKeyboardView.java   |  28 +-
+ .../wolvic/ui/views/KeyboardSelectorView.java |  20 +-
+ .../wolvic/ui/widgets/AgentsSurface.java      |  82 ++-
+ .../igalia/wolvic/ui/widgets/BitMenuView.java |  41 +-
+ .../wolvic/ui/widgets/KeyboardWidget.java     | 239 ++++++-
+ .../wolvic/ui/widgets/VrMenuWidget.java       |   7 +
+ .../ui/widgets/WidgetManagerDelegate.java     |   4 +
+ app/src/main/cpp/ArmFollow.h                  |  15 +-
+ app/src/main/cpp/BrowserWorld.cpp             |  14 +
+ app/src/main/cpp/BrowserWorld.h               |   1 +
+ .../res/drawable/ic_icon_keyboard_hide.xml    |  12 +
+ .../main/res/drawable/keyboard_arm_key.xml    |  24 +
+ app/src/main/res/values/non_L10n.xml          |   3 +
+ app/src/main/res/xml/keyboard_arm_numbers.xml |  59 ++
+ app/src/main/res/xml/keyboard_arm_signs.xml   |  58 ++
+ .../wolvic/ui/widgets/KeysOnArmTest.java      | 617 ++++++++++++++++++
+ 19 files changed, 1472 insertions(+), 32 deletions(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/input/ArmKeys.java
+ create mode 100644 app/src/main/res/drawable/ic_icon_keyboard_hide.xml
+ create mode 100644 app/src/main/res/drawable/keyboard_arm_key.xml
+ create mode 100644 app/src/main/res/xml/keyboard_arm_numbers.xml
+ create mode 100644 app/src/main/res/xml/keyboard_arm_signs.xml
+ create mode 100644 app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index d602c75..32ab1f6 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -3008,6 +3008,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 return;
+             }
+             if (aStands != 0) {
++                // First where, then that it is seen: its keys come up in the right place.
++                mVrMenu.stands(aStands == 2);
+                 mVrMenu.wake();
+                 mPanelInFront = aHandle;
+                 coverWorld(true, aStands == 1);
+@@ -3032,6 +3034,16 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (mPanelForArm) panelForArm(false);
+     }
+ 
++    @Override
++    public boolean panelGoesWithArm() {
++        return mPanelForArm;
++    }
++
++    @Override
++    public void panelInFront(boolean aInFront) {
++        queueRunnable(() -> panelInFrontNative(aInFront));
++    }
++
+     @Override
+     public void setPanelMustBeSeen(boolean aMust) {
+         queueRunnable(() -> panelMustBeSeenNative(aMust));
+@@ -3694,6 +3706,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void setImmersivePanelNative(int aHandle, int aSaid);
+     private native void panelForArmNative(int aHandle);
+     private native void panelMustBeSeenNative(boolean aMust);
++    private native void panelInFrontNative(boolean aInFront);
+     private native void keepPanelRestingNative(int aHandle);
+     private native void raisePanelNative();
+     private native int[] watchBoxNative(boolean aOpen);
+diff --git a/app/src/common/shared/com/igalia/wolvic/input/ArmKeys.java b/app/src/common/shared/com/igalia/wolvic/input/ArmKeys.java
+new file mode 100644
+index 0000000..f16589e
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/input/ArmKeys.java
+@@ -0,0 +1,154 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++package com.igalia.wolvic.input;
++
++import java.util.ArrayList;
++import java.util.List;
++
++/**
++ * BitBrowser: where a language's keys go while the keyboard is the lower part of a window on an arm. No
++ * number block, no buttons beside it, and each row as wide as the window, so that a key stays big enough for
++ * a hand that points from the other arm. Sizes in dp; nothing of Android in here, so it can be tried alone.
++ */
++public final class ArmKeys {
++    public static final int DELETE = -5, ENTER = -4, HIDE = -3, MODE = -2, SHIFT = -1, SPACE = ' ',
++            SIGNS = -10, MICROPHONE = -11, DOMAIN = -14;
++
++    /** The window is this wide in the keyboard's own measure, and PAGE_WIDTH in its page's. */
++    public static final int WIDTH = 526, PAGE_WIDTH = 1104, PAGE_HEIGHT = 608;
++    /** Four rows, and five: Thai, or four with the line of suggestions a script can't be written without. */
++    public static final int HEIGHT = 162, HEIGHT_FIVE = 184;
++    public static final int PAD = 4, GAP = 4;
++    private static final float KEY = 36;
++
++    public static int height(int aRows, boolean aSuggestions) {
++        return aRows > 4 || aSuggestions ? HEIGHT_FIVE : HEIGHT;
++    }
++
++    /** How high the page is above keys of this height. */
++    public static int pageHeight(int aHeight) {
++        return PAGE_HEIGHT - (int) Math.ceil(aHeight * (float) PAGE_WIDTH / WIDTH);
++    }
++
++    public static final class Key {
++        public int code;
++        /** Two rows high. */
++        public final boolean tall;
++        /** The space before it, if it is the first of an indented row. */
++        public final float lead;
++        /** What it was made from; null for one that is only there on the arm. */
++        public final Object from;
++        public boolean changed;
++        public float x, y, width, height;
++
++        public Key(int aCode, boolean aTall, float aLead, Object aFrom) {
++            code = aCode;
++            tall = aTall;
++            lead = aLead;
++            from = aFrom;
++        }
++
++        private float wants() {
++            switch (code) {
++                case DELETE: case MODE: case MICROPHONE: return 50;
++                case ENTER: return tall ? 50 : 72;
++                case SPACE: return tall ? 50 : 84;
++                default: return KEY;
++            }
++        }
++        private float least() {
++            switch (code) {
++                case DELETE: return 38;
++                case MODE: case MICROPHONE: return 40;
++                case ENTER: return tall ? 50 : 62;
++                case SPACE: return tall ? 50 : 84;
++                default: return 0;
++            }
++        }
++        private boolean grows() { return code == DELETE || code == ENTER || code == SHIFT; }
++    }
++
++    private ArmKeys() {}
++
++    /** The keys that are left out, changed and added. {@code aLetters}: not a page of signs. */
++    public static void edit(List<List<Key>> aRows, boolean aLetters) {
++        for (List<Key> row : aRows) row.removeIf(key -> key.code == DOMAIN);
++        if (aLetters) {
++            aRows.get(0).removeIf(key -> key.code == '_');
++            if (find(aRows, 0, aRows.size(), 'q') != null) apostrophe(aRows);
++        }
++        List<Key> last = aRows.get(aRows.size() - 1);
++        last.add(new Key(HIDE, false, 0, null));
++        last.add(new Key(MICROPHONE, false, 0, null));
++    }
++
++    // "It's", "don't", "l'eau": nearly every message has one. The signs it takes the place of are on the 123 page.
++    private static void apostrophe(List<List<Key>> aRows) {
++        if (find(aRows, 0, aRows.size(), '\'') != null) return;
++        Key key = find(aRows, 0, aRows.size() - 1, ':');
++        if (key == null) key = find(aRows, 1, aRows.size(), '_');
++        if (key == null) key = find(aRows, 1, aRows.size(), '+');
++        if (key != null) {
++            key.code = '\'';
++            key.changed = true;
++            return;
++        }
++        List<Key> second = aRows.get(1);
++        second.add(second.size() - 1, new Key('\'', false, 0, null));
++    }
++
++    private static Key find(List<List<Key>> aRows, int aFrom, int aTo, int aCode) {
++        for (List<Key> row : aRows.subList(aFrom, aTo))
++            for (Key key : row) if (key.code == aCode) return key;
++        return null;
++    }
++
++    /** Places every key within a width and a height. */
++    public static void place(List<List<Key>> aRows, float aWidth, float aHeight) {
++        final float high = (aHeight - GAP * (aRows.size() - 1)) / aRows.size();
++        float beside = 0; // What a tall key takes of the row under it.
++        for (int r = 0; r < aRows.size(); r++) {
++            List<Key> row = aRows.get(r);
++            float room = aWidth - beside - GAP * (row.size() - 1);
++            beside = 0;
++            float wants = 0, least = 0, lead = r == aRows.size() - 1 || row.get(0).code == SHIFT ? 0 : row.get(0).lead;
++            int plain = 0, growing = 0, low = 0;
++            boolean space = false;
++            for (Key key : row) {
++                wants += key.wants();
++                least += key.least();
++                if (key.least() == 0) plain++;
++                if (!key.tall) low++;
++                if (key.grows() && !key.tall) growing++;
++                space |= key.code == SPACE && !key.tall;
++            }
++            lead = Math.max(0, Math.min(lead, room - wants));
++            final float over = wants + lead - room;
++            float x = lead;
++            for (Key key : row) {
++                float width = key.wants();
++                if (over <= 0) {
++                    if (space ? key.code == SPACE : growing > 0 ? key.grows() && !key.tall : !key.tall)
++                        width -= over / (space ? 1 : growing > 0 ? growing : low);
++                } else {
++                    // First the wide keys give way, then all the others alike.
++                    float give = wants - least - plain * KEY;
++                    if (key.least() > 0) width -= (width - key.least()) * Math.min(1, give > 0 ? over / give : 0);
++                    else if (over > give) width = (room - least) / plain;
++                }
++                key.x = x;
++                key.y = r * (high + GAP);
++                key.width = width;
++                key.height = key.tall ? high * 2 + GAP : high;
++                x += width + GAP;
++                if (key.tall) beside = width + GAP;
++            }
++        }
++    }
++
++    public static List<List<Key>> rows(int aCount) {
++        List<List<Key>> rows = new ArrayList<>();
++        for (int i = 0; i < aCount; i++) rows.add(new ArrayList<>());
++        return rows;
++    }
++}
+diff --git a/app/src/common/shared/com/igalia/wolvic/input/CustomKeyboard.java b/app/src/common/shared/com/igalia/wolvic/input/CustomKeyboard.java
+index 25de581..3b20f74 100644
+--- a/app/src/common/shared/com/igalia/wolvic/input/CustomKeyboard.java
++++ b/app/src/common/shared/com/igalia/wolvic/input/CustomKeyboard.java
+@@ -8,6 +8,7 @@ package com.igalia.wolvic.input;
+ import android.content.Context;
+ import android.content.res.Resources;
+ import android.content.res.XmlResourceParser;
++import android.graphics.drawable.Drawable;
+ import android.view.KeyEvent;
+ 
+ import java.lang.reflect.Field;
+@@ -166,6 +167,110 @@ public class CustomKeyboard extends Keyboard {
+         }
+     }
+ 
++    // BitBrowser: the keys as they are off the arm, while they stand on one.
++    private static final class Before {
++        Key key;
++        int x, y, width, height, edges;
++        int[] codes;
++        CharSequence label;
++    }
++    private List<Before> mBefore;
++    private int mArmWidth, mArmHeight, mArmReach;
++
++    public boolean isOnArm() { return mBefore != null; }
++
++    /**
++     * The keys placed for a window on an arm (ArmKeys), in pixels, until {@link #offArm}.
++     * {@code aNumbers}: for a page of letters, what its key to the numbers says there; null for signs.
++     */
++    public void onArm(String aNumbers, float aDensity, int aWidth, int aHeight, Drawable aHide, Drawable aMicrophone) {
++        offArm();
++        List<Key> keys = getKeys();
++        mBefore = new ArrayList<>();
++        java.util.TreeSet<Integer> tops = new java.util.TreeSet<>();
++        int low = Integer.MAX_VALUE;
++        for (Key key : keys) {
++            Before was = new Before();
++            was.key = key;
++            was.x = key.x;
++            was.y = key.y;
++            was.width = key.width;
++            was.height = key.height;
++            was.edges = key.edgeFlags;
++            was.codes = key.codes;
++            was.label = key.label;
++            mBefore.add(was);
++            tops.add(key.y);
++            low = Math.min(low, key.height);
++        }
++        List<Integer> order = new ArrayList<>(tops);
++        List<List<ArmKeys.Key>> rows = ArmKeys.rows(order.size());
++        for (Key key : keys) {
++            List<ArmKeys.Key> row = rows.get(order.indexOf(key.y));
++            float lead = row.isEmpty() && key.gap > 8 * aDensity ? key.gap / aDensity : 0;
++            row.add(new ArmKeys.Key(key.codes[0], key.height * 2 > low * 3, lead, key));
++        }
++        ArmKeys.edit(rows, aNumbers != null);
++        if (aNumbers != null && mModeChangeKey != null) mModeChangeKey.label = aNumbers;
++        ArmKeys.place(rows, aWidth / aDensity, aHeight / aDensity);
++        keys.clear();
++        for (List<ArmKeys.Key> row : rows) {
++            for (ArmKeys.Key at : row) {
++                Key key = (Key) at.from;
++                if (key == null) {
++                    key = new Key(new Row(this));
++                    key.codes = new int[]{at.code};
++                    if (at.code == ArmKeys.HIDE) key.icon = aHide;
++                    else if (at.code == ArmKeys.MICROPHONE) key.icon = aMicrophone;
++                    else key.label = String.valueOf((char) at.code);
++                } else if (at.changed) {
++                    key.codes = new int[]{at.code};
++                    key.label = String.valueOf((char) at.code);
++                }
++                key.edgeFlags = 0;
++                key.x = Math.round(at.x * aDensity);
++                key.y = Math.round(at.y * aDensity);
++                key.width = Math.round((at.x + at.width) * aDensity) - key.x;
++                key.height = Math.round((at.y + at.height) * aDensity) - key.y;
++                keys.add(key);
++            }
++        }
++        mArmWidth = aWidth;
++        mArmHeight = aHeight;
++        mArmReach = Math.round(ArmKeys.GAP * aDensity / 2);
++        if (mDisabledKeysIndexes != null) mDisabledKeysIndexes = getShiftKeyIndices();
++    }
++
++    public void offArm() {
++        if (mBefore == null) return;
++        List<Key> keys = getKeys();
++        keys.clear();
++        for (Before was : mBefore) {
++            Key key = was.key;
++            key.x = was.x;
++            key.y = was.y;
++            key.width = was.width;
++            key.height = was.height;
++            key.edgeFlags = was.edges;
++            key.codes = was.codes;
++            // The names of Enter and Space may have changed meanwhile. Those are never among the changed keys.
++            if (key != mEnterKey && key != mSpaceKey) key.label = was.label;
++            keys.add(key);
++        }
++        mBefore = null;
++        mArmReach = 0;
++        if (mDisabledKeysIndexes != null) mDisabledKeysIndexes = getShiftKeyIndices();
++    }
++
++    /** How far around a key a press still counts as on it: on an arm there is no dead strip between two keys. */
++    public int reach() { return mArmReach; }
++
++    @Override
++    public int getMinWidth() { return isOnArm() ? mArmWidth : super.getMinWidth(); }
++
++    @Override
++    public int getHeight() { return isOnArm() ? mArmHeight : super.getHeight(); }
++
+     @Override
+     protected Key createKeyFromXml(Resources res, Row parent, int x, int y, XmlResourceParser parser) {
+         Key key = super.createKeyFromXml(res, parent, x, y, parser);
+@@ -187,7 +292,8 @@ public class CustomKeyboard extends Keyboard {
+         Key[] mKeys = keys.toArray(new Key[0]);
+         int i = 0;
+         for (Key key : mKeys) {
+-            if(key.isInside(x, y))
++            if (isOnArm() ? x >= key.x - mArmReach && x < key.x + key.width + mArmReach
++                    && y >= key.y - mArmReach && y < key.y + key.height + mArmReach : key.isInside(x, y))
+                 return new int[]{i};
+             i++;
+         }
+@@ -222,6 +328,11 @@ public class CustomKeyboard extends Keyboard {
+     }
+ 
+     public int[] getShiftKeyIndices() {
++        if (isOnArm()) {
++            List<Integer> found = new ArrayList<>();
++            for (int i = 0; i < getKeys().size(); i++) if (getKeys().get(i).codes[0] == Keyboard.KEYCODE_SHIFT) found.add(i);
++            return found.stream().mapToInt(i -> i).toArray();
++        }
+         try {
+             Field mField = getField(getClass().getSuperclass(), "mShiftKeyIndices");
+             mField.setAccessible(true);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/CustomKeyboardView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/CustomKeyboardView.java
+index e6169fe..870148d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/CustomKeyboardView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/CustomKeyboardView.java
+@@ -244,6 +244,8 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+     private float mOldPointerY;
+ 
+     private Drawable mKeyBackground;
++    // BitBrowser: the look of a key on an arm.
++    private Drawable mArmKeyBackground;
+     private Drawable mKeyCapStartBackground = null;
+     private Drawable mKeyCapEndBackground = null;
+     private Drawable mKeySingleBackground = null;
+@@ -679,7 +681,8 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+     @Override
+     public void onSizeChanged(int w, int h, int oldw, int oldh) {
+         super.onSizeChanged(w, h, oldw, oldh);
+-        if (mKeyboard != null) {
++        // BitBrowser: on an arm the keys were placed for this very size.
++        if (mKeyboard != null && !((CustomKeyboard) mKeyboard).isOnArm()) {
+             if (mResizeMethod == null) {
+                 try {
+                     mResizeMethod = Keyboard.class.getDeclaredMethod("resize", int.class, int.class);
+@@ -781,7 +784,13 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+ 
+             Drawable keyBackground = mKeyBackground;
+             int columns = ((CustomKeyboard)mKeyboard).getMaxColumns();
+-            if (mFeaturedKeyBackground != null && mFeaturedKeyCodes.contains(key.codes[0])) {
++            final boolean onArm = ((CustomKeyboard)mKeyboard).isOnArm();
++            if (onArm) {
++                if (mArmKeyBackground == null) {
++                    mArmKeyBackground = getContext().getDrawable(R.drawable.keyboard_arm_key).mutate();
++                }
++                keyBackground = mArmKeyBackground;
++            } else if (mFeaturedKeyBackground != null && mFeaturedKeyCodes.contains(key.codes[0])) {
+                 keyBackground = mFeaturedKeyBackground;
+             } else if ((i == columns && i == keyCount - 1) && mKeySingleBackground != null) {
+                 keyBackground = mKeySingleBackground;
+@@ -814,9 +823,9 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+ 
+             int targetColor = mKeyTextColor;
+             if (stateHovered) {
+-                targetColor = mForegroundColor;
++                targetColor = onArm ? mKeyTextColor : mForegroundColor;
+             } else if (statePressed) {
+-                targetColor = mSelectedForegroundColor;
++                targetColor = onArm ? 0xFF091425 : mSelectedForegroundColor;
+             }
+ 
+             if (label != null) {
+@@ -893,7 +902,8 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+      * motion event is inside the key if it is an edge key.
+      */
+     public boolean isInside(Key key, int x, int y) {
+-        if ((x >= key.x) && (x < key.x + key.width) && (y >= key.y) && (y < key.y + key.height)) {
++        final int reach = ((CustomKeyboard) mKeyboard).reach();
++        if ((x >= key.x - reach) && (x < key.x + key.width + reach) && (y >= key.y - reach) && (y < key.y + key.height + reach)) {
+             return true;
+         } else {
+             return false;
+@@ -1336,6 +1346,12 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+         }
+         final int action = me.getAction();
+         final long eventTime = me.getEventTime();
++        // BitBrowser: on an arm both hands shake. The key under the ray as the trigger was pulled is the one.
++        final boolean held = ((CustomKeyboard) mKeyboard).isOnArm();
++        if (held && (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP)) {
++            touchX = mStartX;
++            touchY = mStartY;
++        }
+         int keyIndex = getKeyIndices(touchX, touchY, null);
+         mPossiblePoly = possiblePoly;
+ 
+@@ -1352,7 +1368,7 @@ public class CustomKeyboardView extends View implements View.OnClickListener {
+             return true;
+         }
+ 
+-        if (mGestureDetector.onTouchEvent(me)) {
++        if (!held && mGestureDetector.onTouchEvent(me)) {
+             showPreview(NOT_A_KEY);
+             mHandler.removeMessages(MSG_REPEAT);
+             mHandler.removeMessages(MSG_LONGPRESS);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/views/KeyboardSelectorView.java b/app/src/common/shared/com/igalia/wolvic/ui/views/KeyboardSelectorView.java
+index 49fbbac..3281680 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/views/KeyboardSelectorView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/views/KeyboardSelectorView.java
+@@ -1,6 +1,8 @@
+ package com.igalia.wolvic.ui.views;
+ 
+ import android.content.Context;
++import android.view.Gravity;
++import android.view.ViewGroup;
+ import android.util.AttributeSet;
+ import android.util.TypedValue;
+ import android.widget.FrameLayout;
+@@ -39,6 +41,20 @@ public class KeyboardSelectorView extends FrameLayout {
+     private int mNarrowColItemWidth;
+     private int mWideColItemWidth;
+     private static final int kMaxItemsPerColumn = 4;
++    // BitBrowser: on an arm each row has a fixed height, so that the list fits over the keys. 0: as its text is.
++    private int mItemHeight;
++
++    public void setItemHeight(int aHeight) {
++        mItemHeight = aHeight;
++        for (UITextButton button : mButtons) {
++            ViewGroup.LayoutParams params = button.getLayoutParams();
++            params.height = height();
++            button.setPadding(13, vertical(), 13, vertical());
++            button.setLayoutParams(params);
++        }
++    }
++    private int height() { return mItemHeight > 0 ? mItemHeight : ViewGroup.LayoutParams.WRAP_CONTENT; }
++    private int vertical() { return mItemHeight > 0 ? 0 : 13; }
+ 
+     public KeyboardSelectorView(@NonNull Context context) {
+         super(context);
+@@ -80,6 +96,7 @@ public class KeyboardSelectorView extends FrameLayout {
+         for (int i=0; i<aItems.size(); i++) {
+             GridLayout.LayoutParams params = new GridLayout.LayoutParams();
+             params.width = GridLayout.LayoutParams.WRAP_CONTENT;
++            params.height = height();
+             UITextButton button = createItemButton(aItems.get(i));
+             int padding = button.getPaddingStart() + button.getPaddingEnd();
+             float textWidth = button.getPaint().measureText(aItems.get(i).title) + padding;
+@@ -130,7 +147,8 @@ public class KeyboardSelectorView extends FrameLayout {
+         button.setTintColorList(R.drawable.lang_selector_button_color);
+         button.setBackground(getContext().getDrawable(R.drawable.lang_selector_button_background));
+         button.setOnClickListener(clickHandler);
+-        button.setPadding(13, 13, 13, 13);
++        button.setPadding(13, vertical(), 13, vertical());
++        button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+         button.setIncludeFontPadding(false);
+         button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+         button.setText(aItem.title);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index eddceef..3352e2e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -66,6 +66,56 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         p.translationZ=WidgetPlacement.unitFromMeters(0.003f);
+     }
+ 
++    // On an arm the keys are the window's lower part, and the page is what is left above them: always as
++    // wide, and changed in one step. An app's page tells from that where its keys are.
++    private boolean onArm, keysUp, keysBack;
++    private int above=com.igalia.wolvic.input.ArmKeys.PAGE_HEIGHT;
++    private SurfaceTexture buffer;
++    // How long the page has to put the cursor back into its field, once it is seen again.
++    private static final long KEYS_BACK_MS=1500;
++    private final Runnable noKeys=()->{ keysBack=false; fit(); };
++
++    void stands(boolean arm) {
++        if(onArm==arm) return;
++        onArm=arm;
++        // Out of sight it is remembered: they come back wherever the window does.
++        if(!arm && !resting) { keysBack=false; ui.removeCallbacks(noKeys); }
++        if(!resting && showing!=null && keyboard!=null) keyboard.standOnArm(arm);
++        fit();
++        tellSeen();
++    }
++    /** From the keyboard: whether its keys stand under this page, and how high the page is then. */
++    void keysUp(boolean up,int height) {
++        // Out of sight nothing changes: the page finds itself as it was.
++        if(resting) return;
++        keysUp=up;
++        if(up) {
++            above=height;
++            keysBack=false;
++            ui.removeCallbacks(noKeys);
++        }
++        fit();
++    }
++    private void fit() {
++        int now=onArm && (keysUp || keysBack) ? above : com.igalia.wolvic.input.ArmKeys.PAGE_HEIGHT;
++        if(resting || mWidgetPlacement.height==now) return;
++        mWidgetPlacement.height=now;
++        mWidgetPlacement.translationY=WidgetPlacement.unitFromMeters(
++                (com.igalia.wolvic.input.ArmKeys.PAGE_HEIGHT-now)*mWidgetPlacement.worldWidth/mWidgetPlacement.width);
++        if(isVisible()) mWidgetManager.updateWidget(this);
++    }
++    private void attachKeyboard() {
++        if(keyboard==null) return;
++        keyboard.attachWorkspace(this,owner);
++        if(onArm) keyboard.standOnArm(true);
++    }
++    @Override public void resizeSurface(int w,int h) {
++        if(surface==null) return;
++        if(buffer!=null) buffer.setDefaultBufferSize(w,h);
++        width=w; height=h;
++        connectDisplay();
++    }
++
+     // The pages of a closed menu, on the main thread like everything here. Hidden, they stop their own
+     // microphone and sound, and their lists and messages catch up when they are shown again.
+     private static final android.os.Handler sUi=new android.os.Handler(android.os.Looper.getMainLooper());
+@@ -222,7 +272,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         page.setActive(true);
+         page.setFocused(true);
+         page.takeDownloads();
+-        if(keyboard!=null) keyboard.attachWorkspace(this,owner);
++        attachKeyboard();
+         show(REQUEST_FOCUS);
+         connectDisplay();
+         if(resting) {
+@@ -438,10 +488,14 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         ui.post(()->{ if(owner.workspace==this) fallback.run(); });
+     }
+     private com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser;
++    // The listening box stands on the arm like the keys it was opened from. If the arm goes down meanwhile the
++    // window comes before the eyes (rest() says no): nothing listens out of sight, and nothing said is lost.
++    private boolean boxOnArm;
+     boolean choosing() { return chooser!=null; }
+     boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog dialog) {
+         if (resting || !owns(showing) || chooser!=null) return false;
+         chooser=dialog;
++        boxOnArm=onArm && dialog instanceof com.igalia.wolvic.ui.widgets.dialogs.VoiceSearchWidget;
+         tellSeen();
+         WidgetPlacement p=dialog.getPlacement();
+         p.scene=owner.getPlacement().scene;
+@@ -454,19 +508,21 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+         dialog.setVisibilityListener(visible->{
+             if(visible || chooser!=dialog) return;
+             chooser=null;
++            final boolean inFront=!boxOnArm;
++            boxOnArm=false;
+             tellSeen();
+             dialog.setVisibilityListener(null);
+             // Some boxes only hide as they close. Hidden, one would hold a layer's place while the menu is open.
+             mWidgetManager.removeWidget(dialog);
+             if(owner.immersive()) {
+                 mWidgetManager.setImmersivePanelDismiss(null);
+-                if(current()) mWidgetManager.setImmersivePanel(owner.getHandle());
++                if(inFront && current()) mWidgetManager.setImmersivePanel(owner.getHandle());
+             }
+         });
+         // First, not last: behind another dialog it would wait unseen while the menu takes no presses.
+         dialog.show(dialog.menuFocus(),false);
+         if(owner.immersive()) {
+-            mWidgetManager.setImmersivePanel(dialog.getHandle());
++            if(!boxOnArm) mWidgetManager.setImmersivePanel(dialog.getHandle());
+             mWidgetManager.setImmersivePanelDismiss(dialog::cancelMenuChoice);
+         }
+         return true;
+@@ -498,7 +554,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+             // From the page's pixels to the menu's own units. The page fills the menu below its top strip.
+             float unit=WidgetPlacement.unitFromMeters(mWidgetPlacement.worldWidth)/width;
+             float strip=WidgetPlacement.unitFromMeters(mWidgetPlacement.worldWidth)/mWidgetPlacement.width
+-                    *(owner.getPlacement().height-mWidgetPlacement.height);
++                    *(owner.getPlacement().height-com.igalia.wolvic.input.ArmKeys.PAGE_HEIGHT);
+             next.setSelectionRect(new android.graphics.RectF(rect.left*unit,strip+rect.top*unit,
+                     rect.right*unit,strip+rect.bottom*unit));
+         }
+@@ -542,6 +598,9 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+             }
+         }
+         showing=null;
++        keysUp=keysBack=false;
++        ui.removeCallbacks(noKeys);
++        fit();
+         committed=null;
+         if(isVisible()) hide(REMOVE_WIDGET);
+         ui.removeCallbacks(drawn);
+@@ -553,12 +612,15 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private boolean resting;
+     boolean isResting() { return resting; }
+     private void tellSeen() {
+-        if(owner.immersive()) mWidgetManager.setPanelMustBeSeen(chooser!=null || popup!=null);
++        if(owner.immersive()) mWidgetManager.setPanelMustBeSeen((chooser!=null && !boxOnArm) || popup!=null);
+     }
+     /** False if something here has to be seen: an approval, a payment's own page, a file list. */
+     boolean rest() {
+         if(resting) return true;
+         if(closed || chooser!=null || popup!=null || !current()) return false;
++        keysBack=keysUp || keysBack;
++        keysUp=false;
++        ui.removeCallbacks(noKeys);
+         resting=true;
+         hideBar();
+         hideLine();
+@@ -575,13 +637,20 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     void wake() {
+         if(!resting) return;
+         resting=false;
++        // It may have changed its place meanwhile.
++        fit();
+         if(closed || showing==null) return;
+         settled=SystemClock.elapsedRealtime()+SETTLE_MS;
+         showing.setActive(true);
+         showing.setFocused(true);
+         showing.takeDownloads();
+-        if(keyboard!=null) keyboard.attachWorkspace(this,owner);
++        attachKeyboard();
+         requestFocus();
++        if(!keysBack) return;
++        // The keys were up as it went. They are again with the page's cursor, whichever comes first.
++        typing=true;
++        if(keyboard!=null) keyboard.showSoftInput(showing);
++        ui.postDelayed(noKeys,KEYS_BACK_MS);
+     }
+     void dispose() {
+         // BitAgents: not while it asks for approval, or if it isn't the page it should be: then it starts anew.
+@@ -629,6 +698,7 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     }
+     @Override public void setSurfaceTexture(SurfaceTexture texture,int w,int h,Runnable done) {
+         if(texture!=null) texture.setDefaultBufferSize(w,h);
++        buffer=texture;
+         setSurface(texture==null?null:new Surface(texture),w,h,done);
+         allocated=texture!=null;
+         drawn.run();
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 48eefe1..9e1151c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -539,6 +539,7 @@ final class BitMenuView extends LinearLayout {
+             said.announceForAccessibility(line);
+             said.postDelayed(unsaid,6000);
+         };
++        final int first=bar.getChildCount();
+         if(vr) {
+             // Leave VR is in reach here too, but away from Resume: a slip mustn't end the visit.
+             add(bar,button(bb_exit,"Leave VR",false,()->host.runAction(host.leave)),WRAP_CONTENT,54);
+@@ -572,6 +573,7 @@ final class BitMenuView extends LinearLayout {
+             pad(close,14,14,14,14);
+             add(bar,close,56,56);
+         }
++        if(vr) armButtons(bar,first,beside,say,()->{ said.removeCallbacks(unsaid); unsaid.run(); });
+         TextView message=label("Opening "+panel.name+"…",21,agents?AgentsStyle.QUIET:SOFT,false);
+         message.setGravity(Gravity.CENTER);
+         fill(stage,message);
+@@ -601,12 +603,49 @@ final class BitMenuView extends LinearLayout {
+                 origin.setText((login?"BitLogin":panel.name)+"  ·  "
+                         +PageActions.origin(login?BitBrowserBitLogin.ACCOUNT_URL:panel.address));
+                 message.setText("");
+-                if(beside!=null) beside.setVisibility(login?GONE:VISIBLE);
++                loginShown=login;
++                if(beside!=null) beside.setVisibility(login || onArm?GONE:VISIBLE);
+             },say,fallback);
++            host.workspace.stands(onArm);
+             host.workspace.start();
+         });
+     }
+ 
++    private boolean onArm, loginShown;
++    private Runnable arranged;
++    boolean isOnArm() { return onArm; }
++    void stands(boolean arm) {
++        onArm=arm;
++        if(arranged!=null) arranged.run();
++    }
++
++    // On an arm the bar has two buttons, big enough for a hand that points from the other arm: the way before
++    // the eyes, and Close. Before the eyes it has all of them, and the way back onto the arm.
++    private void armButtons(LinearLayout bar,int first,View beside,java.util.function.Consumer<String> say,Runnable unsay) {
++        java.util.List<View> before=new java.util.ArrayList<>();
++        for(int i=first;i<bar.getChildCount();i++) before.add(bar.getChildAt(i));
++        View inFront=button(0,"In front of me",false,()->activity.panelInFront(true));
++        View close=button(0,"Close",false,host::close);
++        View toArm=button(0,"On my arm",false,()->{
++            activity.panelInFront(false);
++            say.accept("Raise that arm and it goes there");
++        });
++        View space=new View(activity), after=new View(activity);
++        bar.addView(toArm,first,new LayoutParams(WRAP_CONTENT,dp(54)));
++        bar.addView(after,first+1,new LayoutParams(dp(10),1));
++        add(bar,inFront,WRAP_CONTENT,54);
++        bar.addView(space,new LayoutParams(dp(10),1));
++        add(bar,close,WRAP_CONTENT,54);
++        loginShown=false;
++        arranged=()->{
++            for(View view:before) view.setVisibility(onArm || (view==beside && loginShown)?GONE:VISIBLE);
++            for(View view:new View[]{inFront,space,close}) view.setVisibility(onArm?VISIBLE:GONE);
++            for(View view:new View[]{toArm,after}) view.setVisibility(!onArm && activity.panelGoesWithArm()?VISIBLE:GONE);
++            if(onArm) unsay.run();
++        };
++        arranged.run();
++    }
++
+     // Only our panels go with an arm; the menu's own pages stand before the eyes.
+     private void offArm() { if(vr) activity.panelOffArm(); }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+index e0a41d3..a3c02fb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/KeyboardWidget.java
+@@ -40,6 +40,7 @@ import com.igalia.wolvic.audio.AudioEngine;
+ import com.igalia.wolvic.browser.SettingsStore;
+ import com.igalia.wolvic.browser.api.WSession;
+ import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.input.ArmKeys;
+ import com.igalia.wolvic.input.CustomKeyboard;
+ import com.igalia.wolvic.input.Keyboard;
+ import com.igalia.wolvic.speech.SpeechRecognizer;
+@@ -102,6 +103,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private Session mPanelSession;
+     private AgentsSurface mWorkspace;
+     private WidgetPlacement mPlacementBeforePanel;
++    // BitBrowser: the lower part of a window that stands on an arm.
++    private boolean mOnArm;
++    private final java.util.Set<CustomKeyboard> mArmKeys = new java.util.HashSet<>();
++    private CustomKeyboard mArmNumbers, mArmSigns;
++    private Drawable mArmHide, mArmMicrophone, mKeysBackground;
+     private InputConnection mInputConnection;
+     private CompletableFuture<Void> mPostInputCmd;
+     private EditorInfo mEditorInfo = new EditorInfo();
+@@ -332,7 +338,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         setDefaultKeyboard();
+ 
+         mKeyboardView.setPreviewEnabled(false);
+-        mKeyboardView.setKeyboard(mCurrentKeyboard.getAlphabeticKeyboard());
++        setKeys(mCurrentKeyboard.getAlphabeticKeyboard());
+         mPopupKeyboardView.setPreviewEnabled(false);
+         mPopupKeyboardView.setKeyBackground(getContext().getDrawable(R.drawable.keyboard_popupkey_background));
+         mPopupKeyboardView.setKeyCapStartBackground(getContext().getDrawable(R.drawable.keyboard_popupkey_capstart_background));
+@@ -475,11 +481,158 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         return (int) height;
+     }
+ 
++    // Every page of keys comes up through here.
++    private void setKeys(Keyboard aKeyboard) {
++        if (mOnArm) {
++            CustomKeyboard keys = (CustomKeyboard) aKeyboard;
++            final float density = getResources().getDisplayMetrics().density;
++            final int pad = Math.round(ArmKeys.PAD * density);
++            final boolean letters = keys == mCurrentKeyboard.getAlphabeticKeyboard() || keys == mCurrentKeyboard.getAlphabeticCapKeyboard();
++            keys.onArm(letters ? getContext().getString(R.string.keyboard_arm_numbers) : null,
++                    density, mWidgetPlacement.viewWidth() - getPaddingLeft() - getPaddingRight() - 2 * pad,
++                    mWidgetPlacement.viewHeight() - getPaddingTop() - getPaddingBottom() - suggestionsHeight() - 2 * pad,
++                    mArmHide, mArmMicrophone);
++            mArmKeys.add(keys);
++        }
++        mKeyboardView.setKeyboard(aKeyboard);
++    }
++
++    private int suggestionsHeight() {
++        return mCurrentKeyboard.supportsAutoCompletion()
++                ? WidgetPlacement.pixelDimension(getContext(), R.dimen.autocompletion_widget_line_height) : 0;
++    }
++
++    /** How high these keys are on an arm, in their own measure. */
++    private int armHeight() {
++        final int rows = mCurrentKeyboard.getAlphabeticKeyboardHeight() > WidgetPlacement.dpDimension(getContext(), R.dimen.keyboard_height) ? 5 : 4;
++        return ArmKeys.height(rows, mCurrentKeyboard.supportsAutoCompletion());
++    }
++
++    /** BitBrowser: the window it types into stands on an arm, or before the eyes again. */
++    void standOnArm(boolean aOnArm) {
++        if (mOnArm == aOnArm || mWorkspace == null) return;
++        hideOverlays();
++        mOnArm = aOnArm;
++        if (aOnArm) {
++            if (mArmNumbers == null) {
++                Context app = getContext().getApplicationContext();
++                mArmNumbers = new CustomKeyboard(app, R.xml.keyboard_arm_numbers);
++                mArmSigns = new CustomKeyboard(app, R.xml.keyboard_arm_signs);
++                mArmHide = getContext().getDrawable(R.drawable.ic_icon_keyboard_hide).mutate();
++                mArmMicrophone = getContext().getDrawable(R.drawable.ic_icon_microphone).mutate();
++                mKeysBackground = mKeyboardView.getBackground();
++            }
++            mKeyboardView.setBackgroundColor(0xff091425);
++            armLayout();
++        } else {
++            leaveArm();
++            standUnderPanel();
++            languageSize();
++            // Before the eyes the listening box stands alone, as ever.
++            if (mIsInVoiceInput) mWidgetPlacement.visible = false;
++        }
++        setKeys(mCurrentKeyboard.getAlphabeticKeyboard());
++        handleShift(mIsCapsLock);
++        updateSpecialKeyLabels();
++        mWidgetManager.updateWidget(this);
++        tellKeys();
++    }
++
++    // The keyboard as the window's lower part, the page above it.
++    private void armLayout() {
++        WidgetPlacement p = mWidgetPlacement;
++        p.width = ArmKeys.WIDTH;
++        p.height = armHeight();
++        p.worldWidth = mWorkspace.getPlacement().worldWidth;
++        p.anchorX = p.parentAnchorX = 0.5f;
++        p.anchorY = p.parentAnchorY = 0.0f;
++        p.translationX = p.translationY = 0.0f;
++        p.translationZ = WidgetPlacement.unitFromMeters(0.006f);
++        p.rotation = 0.0f;
++        final int pad = Math.round(ArmKeys.PAD * getResources().getDisplayMetrics().density);
++        mKeyboardView.setPadding(pad, pad, pad, pad);
++        beside(View.GONE);
++        size(mKeyboardContainer, p.viewWidth() - getPaddingLeft() - getPaddingRight(),
++                p.viewHeight() - getPaddingTop() - getPaddingBottom() - suggestionsHeight());
++        RelativeLayout.LayoutParams all = (RelativeLayout.LayoutParams) mKeyboardLayout.getLayoutParams();
++        all.height = p.viewHeight() - getPaddingTop() - getPaddingBottom() - suggestionsHeight();
++        all.topMargin = suggestionsHeight();
++        mKeyboardLayout.setLayoutParams(all);
++        margin(mAutoCompletionView, 0);
++        margin(mAutocompletionLayer, 0);
++        margin(mPopupKeyboardLayer, 0, 0);
++        margin(mLanguageSelectorView, 0, 0);
++        mAutoCompletionView.setExtendedHeight(p.viewHeight() - getPaddingTop() - getPaddingBottom());
++        mLanguageSelectorView.setItemHeight(WidgetPlacement.pixelDimension(getContext(), R.dimen.keyboard_key_height));
++    }
++
++    // All that armLayout changed, as the layout file has it.
++    private void leaveArm() {
++        mOnArm = false;
++        final float density = getResources().getDisplayMetrics().density;
++        final int pad = Math.round(15 * density);
++        for (CustomKeyboard keys : mArmKeys) keys.offArm();
++        mArmKeys.clear();
++        mKeyboardView.setBackground(mKeysBackground);
++        mKeyboardView.setPadding(pad, pad, pad, pad);
++        beside(View.VISIBLE);
++        margin(mAutoCompletionView, Math.round(38 * density));
++        margin(mAutocompletionLayer, Math.round(38 * density));
++        margin(mPopupKeyboardLayer, pad, pad);
++        margin(mLanguageSelectorView, Math.round(20 * density), Math.round(20 * density));
++        mLanguageSelectorView.setItemHeight(0);
++    }
++
++    // The number block, the two buttons beside the keys and the bar under them.
++    private void beside(int aVisibility) {
++        mKeyboardVoiceButton.setVisibility(aVisibility);
++        mCloseKeyboardButton.setVisibility(aVisibility);
++        mKeyboardMoveBar.setVisibility(aVisibility);
++        ((View) mKeyboardNumericView.getParent()).setVisibility(aVisibility);
++    }
++
++    private static void size(View aView, int aWidth, int aHeight) {
++        ViewGroup.LayoutParams params = aView.getLayoutParams();
++        params.width = aWidth;
++        params.height = aHeight;
++        aView.setLayoutParams(params);
++    }
++
++    private static void margin(View aView, int aStart) {
++        ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) aView.getLayoutParams();
++        params.setMarginStart(aStart);
++        aView.setLayoutParams(params);
++    }
++
++    private static void margin(View aView, int aStart, int aBottom) {
++        ViewGroup.MarginLayoutParams params = (ViewGroup.MarginLayoutParams) aView.getLayoutParams();
++        if (aView instanceof ImageView) params.setMargins(aStart, aStart, aStart, aBottom);
++        else params.bottomMargin = aBottom;
++        params.setMarginStart(aStart);
++        aView.setLayoutParams(params);
++    }
++
++    // The page above gives way to the keys, and gets its height back.
++    private void tellKeys() {
++        if (mWorkspace == null) return;
++        mWorkspace.keysUp(mOnArm && mWidgetPlacement.visible, ArmKeys.pageHeight(armHeight()));
++    }
++
++    private boolean isSigns(Keyboard aKeyboard) {
++        return aKeyboard == getSymbolsKeyboard() || (mOnArm && aKeyboard == signsOnArm());
++    }
++
++    // A script with signs of its own has them behind the numbers.
++    private CustomKeyboard signsOnArm() {
++        CustomKeyboard own = mCurrentKeyboard.supportsAutoCompletion() ? mCurrentKeyboard.getSymbolsKeyboard() : null;
++        return own != null ? own : mArmSigns;
++    }
++
+     private void resetKeyboardLayout() {
+         if ((mEditorInfo.inputType & EditorInfo.TYPE_CLASS_NUMBER) == EditorInfo.TYPE_CLASS_NUMBER) {
+-            mKeyboardView.setKeyboard(getSymbolsKeyboard());
++            setKeys(getSymbolsKeyboard());
+         } else {
+-            mKeyboardView.setKeyboard(mCurrentKeyboard.getAlphabeticKeyboard());
++            setKeys(mCurrentKeyboard.getAlphabeticKeyboard());
+         }
+         handleShift(false);
+         cleanComposingText();
+@@ -539,6 +692,14 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         p.parentHandle = handle;
+         p.panelLayer();
+         if (p.layer) p.layerPriority = VrMenuWidget.PRIORITY + 1;
++        standUnderPanel();
++        p.visible = false;
++        mWidgetManager.addWidget(this);
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "attached to the panel");
++    }
++
++    private void standUnderPanel() {
++        WidgetPlacement p = mWidgetPlacement;
+         p.anchorX = 0.5f;
+         p.anchorY = 1.0f;
+         p.parentAnchorX = 0.5f;
+@@ -552,9 +713,21 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         p.rotationAxisZ = 0.0f;
+         p.rotation = (float) Math.toRadians(-25.0f);
+         p.worldWidth = 0.75f;
+-        p.visible = false;
+-        mWidgetManager.addWidget(this);
+-        com.igalia.wolvic.utils.BitBrowserDebugLog.record("keyboard", "attached to the panel");
++    }
++
++    // Its size and views as the language in use has them, whatever they were before.
++    private void languageSize() {
++        WidgetPlacement p = mWidgetPlacement;
++        p.width = getKeyboardWidth(mCurrentKeyboard.getAlphabeticKeyboardWidth());
++        p.height = getKeyboardHeight(mCurrentKeyboard.getAlphabeticKeyboardHeight());
++        final int height = WidgetPlacement.convertDpToPixel(getContext(), mCurrentKeyboard.getAlphabeticKeyboardHeight());
++        size(mKeyboardContainer, WidgetPlacement.convertDpToPixel(getContext(), mCurrentKeyboard.getAlphabeticKeyboardWidth()), height);
++        RelativeLayout.LayoutParams all = (RelativeLayout.LayoutParams) mKeyboardLayout.getLayoutParams();
++        all.height = height;
++        all.topMargin = mCurrentKeyboard.supportsAutoCompletion()
++                ? WidgetPlacement.pixelDimension(getContext(), R.dimen.keyboard_margin_top_without_autocompletion) : 0;
++        mKeyboardLayout.setLayoutParams(all);
++        mAutoCompletionView.setExtendedHeight((int) (p.height * p.density));
+     }
+ 
+     /** BitBrowser: the panel went: the keyboard is the window's again. */
+@@ -565,6 +738,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             updateFocusedView(null);
+         }
+         menuOwnsInput = false;
++        final boolean wasOnArm = mOnArm;
++        if (mOnArm) leaveArm();
+         mWorkspace=null;
+         if (mPanelSession!=null) mPanelSession.removeTextInputListener(this);
+         mPanelSession = null;
+@@ -574,6 +749,15 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             mWidgetPlacement.copyFrom(mPlacementBeforePanel);
+             mPlacementBeforePanel = null;
+         }
++        if (wasOnArm) {
++            languageSize();
++            // Another language may be in use than when it left the window: as updateKeyboardView has it.
++            mWidgetPlacement.translationY = mCurrentKeyboard.getKeyboardTranslateYInWorld()
++                    - WidgetPlacement.unitFromMeters(getContext(), R.dimen.window_world_y);
++            mWidgetPlacement.worldWidth = mCurrentKeyboard.getKeyboardWorldWidth() * mWidgetPlacement.width
++                    / getKeyboardWidth(mKeyboards.get(0).getAlphabeticKeyboardWidth());
++            setKeys(mCurrentKeyboard.getAlphabeticKeyboard());
++        }
+         mWidgetPlacement.visible = false;
+         if (mAttachedWindow != null) {
+             mWidgetPlacement.parentHandle = mAttachedWindow.getHandle();
+@@ -623,6 +807,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             getPlacement().visible = showKeyboard;
+             mWidgetManager.updateWidget(this);
+         }
++        if (mOnArm) tellKeys();
+ 
+         mCurrentKeyboard.clear();
+         updateCandidates(ResetComposingText.No);
+@@ -644,6 +829,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         }
+         mWidgetPlacement.visible = false;
+         mWidgetManager.updateWidget(this);
++        if (mOnArm) tellKeys();
+ 
+         mWidgetManager.popBackHandler(mBackHandler);
+ 
+@@ -728,6 +914,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+             CustomKeyboard popupKeyboard = new CustomKeyboard(getContext(), popupKey.popupResId,
+                     popupCharacters, MAX_CHARS_PER_POPUP_LINE, 0, getContext().getResources().getDimensionPixelSize(R.dimen.keyboard_vertical_gap));
++            // On an arm there is nothing under the keys: all of it has to be over them.
++            if (mOnArm) params.topMargin = Math.max(0, Math.min(params.topMargin, mKeyboardView.getHeight() - popupKeyboard.getHeight()
++                    - mPopupKeyboardView.getPaddingTop() - mPopupKeyboardView.getPaddingBottom()));
+             mPopupKeyboardView.setKeyboard(popupKeyboard);
+             mPopupKeyboardView.setLayoutParams(params);
+             mPopupKeyboardView.setShifted(mIsCapsLock || mKeyboardView.isShifted());
+@@ -758,6 +947,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     @Override
+     public void onKey(int primaryCode, int[] keyCodes, boolean hasPopup) {
+         Log.d(LOGTAG, "Keyboard onPress++ " + primaryCode);
++        // On an arm the keys are still there behind the listening box.
++        if (mOnArm && mIsInVoiceInput) return;
+         switch (primaryCode) {
+             case Keyboard.KEYCODE_MODE_CHANGE:
+                 handleModeChange();
+@@ -772,6 +963,13 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             case Keyboard.KEYCODE_DONE:
+                 handleDone();
+                 break;
++            case Keyboard.KEYCODE_CANCEL:
++                dismiss();
++                break;
++            case CustomKeyboard.KEYCODE_SYMBOLS_CHANGE:
++                handleShowKeyboard(mKeyboardView.getKeyboard() == mArmNumbers ? signsOnArm() : getSymbolsKeyboard());
++                updateSpecialKeyLabels();
++                break;
+             case CustomKeyboard.KEYCODE_VOICE_INPUT:
+                 handleVoiceInput();
+                 break;
+@@ -809,7 +1007,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+ 
+     @Override
+     public void onText(CharSequence text) {
+-        if (!mIsLongPress) {
++        if (!mIsLongPress && !(mOnArm && mIsInVoiceInput)) {
+             handleText(text.toString());
+         }
+ 
+@@ -879,6 +1077,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     }
+ 
+     private CustomKeyboard getSymbolsKeyboard() {
++        if (mOnArm) return mArmNumbers;
+         CustomKeyboard custom = mCurrentKeyboard.getSymbolsKeyboard();
+         return  custom != null ? custom : mDefaultKeyboardSymbols;
+     }
+@@ -896,14 +1095,14 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     private void handleShift(boolean isShifted) {
+         final boolean statusChanged = mKeyboardView.isShifted() != isShifted;
+ 
+-        if (mKeyboardView.getKeyboard() != getSymbolsKeyboard()) {
++        if (!isSigns(mKeyboardView.getKeyboard())) {
+             if (isShifted || mIsCapsLock) {
+                 if (mCurrentKeyboard.getAlphabeticCapKeyboard() != null) {
+-                    mKeyboardView.setKeyboard(mCurrentKeyboard.getAlphabeticCapKeyboard());
++                    setKeys(mCurrentKeyboard.getAlphabeticCapKeyboard());
+                 }
+ 
+             } else if (mKeyboardView.getKeyboard() != mCurrentKeyboard.getAlphabeticKeyboard()) {
+-                mKeyboardView.setKeyboard(mCurrentKeyboard.getAlphabeticKeyboard());
++                setKeys(mCurrentKeyboard.getAlphabeticKeyboard());
+             }
+         }
+ 
+@@ -914,7 +1113,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+                 // Update shift icon
+                 Keyboard.Key key = keyboard.getKeys().get(shiftIndex);
+                 if (key != null) {
+-                    if (keyboard == getSymbolsKeyboard()) {
++                    if (isSigns(keyboard)) {
+                         key.icon = mShiftDisabledIcon;
+                         key.pressed = false;
+ 
+@@ -1038,6 +1237,12 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+     }
+ 
+     private void updateKeyboardView() {
++        if (mOnArm) {
++            armLayout();
++            mWidgetManager.updateWidget(this);
++            tellKeys();
++            return;
++        }
+         // For the case when switching from a symbol keyboard to a alphabetic keyboard.
+         float currentHeight = 0.0f;
+         if (mKeyboardView.getKeyboard() == mCurrentKeyboard.getSymbolsKeyboard()) {
+@@ -1089,7 +1294,7 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             SettingsStore.getInstance(getContext()).setSelectedKeyboard(aKeyboard.getLocale());
+         }
+ 
+-        mKeyboardView.setKeyboard(mCurrentKeyboard.getAlphabeticKeyboard());
++        setKeys(mCurrentKeyboard.getAlphabeticKeyboard());
+         updateSpaceBarLanguageLabel();
+         disableShift(getSymbolsKeyboard());
+         mIsCapsLock = false;
+@@ -1156,8 +1361,9 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         Keyboard alphabeticCap = mCurrentKeyboard.getAlphabeticCapKeyboard();
+         final boolean switchToAlphabeticMode = aKeyboard == alphabetic || aKeyboard == alphabeticCap;
+ 
+-        mKeyboardView.setKeyboard(aKeyboard);
++        setKeys(aKeyboard);
+         mKeyboardView.setLayoutParams(mKeyboardView.getLayoutParams());
++        if (mOnArm) return;
+ 
+         // Adjust the layout of the keyboard container because it might be changed by alphabetic keyboards
+         // which have various height.
+@@ -1361,6 +1567,8 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+             mIsInVoiceInput = false;
+             return;
+         }
++        // On an arm the keys stay behind the box, or the page would grow and shrink around it.
++        if (mOnArm) return;
+         mWidgetPlacement.visible = false;
+         mWidgetManager.updateWidget(this);
+     }
+@@ -1471,6 +1679,11 @@ public class KeyboardWidget extends UIWidget implements CustomKeyboardView.OnKey
+         CustomKeyboard symbolsKeyboard = getSymbolsKeyboard();
+         changed |= symbolsKeyboard.setModeChangeKeyLabel(modeChangeText);
+         symbolsKeyboard.setEnterKeyLabel(enterText);
++        if (mOnArm) {
++            signsOnArm().setModeChangeKeyLabel(modeChangeText);
++            signsOnArm().setEnterKeyLabel(enterText);
++            changed = true;
++        }
+         if (changed) {
+             mKeyboardView.invalidateAllKeys();
+         }
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index f2c4176..25c93b9 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -18,6 +18,13 @@ public class VrMenuWidget extends UIWidget {
+     public boolean isResting() { return workspace!=null && workspace.isResting(); }
+     public boolean rest() { return workspace!=null && isOpen() && workspace.rest(); }
+     public void wake() { if(isResting()) workspace.wake(); }
++    /** The shell says where it stands: on an arm, or before the eyes. */
++    public void stands(boolean onArm) {
++        if(!isOpen()) return;
++        content.stands(onArm);
++        if(workspace!=null) workspace.stands(onArm);
++    }
++    boolean isOnArm() { return content!=null && content.isOnArm(); }
+     public boolean showsPanel(MenuPanel panel) { return workspace!=null && workspace.panel==panel; }
+     public boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+         return workspace!=null && workspace.showChooser(chooser);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 7817a06..94a797e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -154,6 +154,10 @@ public interface WidgetManagerDelegate {
+     default void restingPanelClosed() {}
+     /** BitBrowser: the menu shows a page of its own now, not one of our panels: it stands before the eyes. */
+     default void panelOffArm() {}
++    /** Whether the menu in front goes with an arm, wherever it stands at the moment. */
++    default boolean panelGoesWithArm() { return false; }
++    /** The visitor wants it before the eyes, and there it stays; or on its arm again. */
++    default void panelInFront(boolean aInFront) {}
+     /** BitBrowser: something in the panel waits for an answer: it isn't put out of sight until then. */
+     default void setPanelMustBeSeen(boolean aMust) {}
+     /** BitBrowser: counts what the view does while a box is open; the counts come on the render thread. */
+diff --git a/app/src/main/cpp/ArmFollow.h b/app/src/main/cpp/ArmFollow.h
+index 5244ac6..459ddd3 100644
+--- a/app/src/main/cpp/ArmFollow.h
++++ b/app/src/main/cpp/ArmFollow.h
+@@ -30,11 +30,18 @@ public:
+   // It came in front, newly or again.
+   void Open() {
+     mAsked = true;
+-    mStays = false;
+     mStands = Stands::Eyes;
+   }
++  // Opened from an arm's menu: what they wanted of an earlier window doesn't count.
++  void Anew() { mStays = false; }
+   // They want it on the arm: there as soon as the arm is up.
+   void OnArm() { mStays = false; }
++  // They want it before the eyes, and there it stays, also when a file list was in front of it meanwhile.
++  void InFront() {
++    mRaised.Away();
++    mStays = true;
++    mStands = Stands::Eyes;
++  }
+   // Something else is in front.
+   void Elsewhere() { mStands = Stands::Eyes; }
+   // The app wouldn't have it out of sight: then it stands before the eyes, or it would come and go.
+@@ -54,8 +61,8 @@ public:
+     const bool up = mRaised.Frame(aSeconds, grip, aHead, aFacing, aPresses, aOther);
+     if (mAsked) {
+       mAsked = false;
+-      mStays = aPresses;
+-      if (!aAnswer && !aPresses && grip && IsUp(*grip, aHead, aFacing, true, false)) {
++      mStays = mStays || aPresses;
++      if (!aAnswer && !mStays && grip && IsUp(*grip, aHead, aFacing, true, false)) {
+         mRaised.Take();
+         return mStands = Stands::Arm;
+       }
+@@ -63,7 +70,7 @@ public:
+       return mStands = Stands::Eyes;
+     }
+     if (aAnswer) return mStands = Stands::Eyes;
+-    if (up && !(mStays && mStands == Stands::Eyes)) return mStands = Stands::Arm;
++    if (up && !mStays) return mStands = Stands::Arm;
+     if (mStands == Stands::Arm) mStands = Stands::Away;
+     return mStands;
+   }
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 144984b..4d18bcf 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -2891,6 +2891,7 @@ BrowserWorld::PanelForArm(const int32_t aHandle) {
+   const auto up = [&](arm::Side aSide, arm::Grip& aGrip) {
+     return m.ArmOf(aSide, aGrip) && arm::IsUp(aGrip, eyes, facing, true, false);
+   };
++  m.armFollow.Anew();
+   // A page opens it at a press. An older one was for something else.
+   const bool known = m.context->GetTimestamp() - m.pressedAt < 3.0;
+   m.armSide = arm::ArmFor(known ? &m.pressedSide : nullptr, up(arm::Side::Left, left), up(arm::Side::Right, right));
+@@ -2912,6 +2913,14 @@ BrowserWorld::CarryPanel(const int32_t aController) {
+   }
+ }
+ 
++// BitBrowser: "In front of me" and "On my arm", in the window's own bar.
++void
++BrowserWorld::PanelInFront(const bool aInFront) {
++  ASSERT_ON_RENDER_THREAD();
++  if (aInFront) m.armFollow.InFront();
++  else m.armFollow.OnArm();
++}
++
+ void
+ BrowserWorld::PanelMustBeSeen(const bool aMust) {
+   ASSERT_ON_RENDER_THREAD();
+@@ -3983,6 +3992,11 @@ JNI_METHOD(void, panelMustBeSeenNative)
+   crow::BrowserWorld::Instance().PanelMustBeSeen(aMust);
+ }
+ 
++JNI_METHOD(void, panelInFrontNative)
++(JNIEnv*, jobject, jboolean aInFront) {
++  crow::BrowserWorld::Instance().PanelInFront(aInFront);
++}
++
+ JNI_METHOD(void, keepPanelRestingNative)
+ (JNIEnv*, jobject, jint aHandle) {
+   crow::BrowserWorld::Instance().KeepPanelResting(aHandle);
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index aa03605..d1d09a8 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -98,6 +98,7 @@ public:
+   void CarryPanel(const int32_t aController);
+   void PanelForArm(const int32_t aHandle);
+   void BringPanelBack();
++  void PanelInFront(const bool aInFront);
+   void PanelMustBeSeen(const bool aMust);
+   void KeepPanelResting(const int32_t aHandle);
+   bool RestPanel(const int32_t aHandle);
+diff --git a/app/src/main/res/drawable/ic_icon_keyboard_hide.xml b/app/src/main/res/drawable/ic_icon_keyboard_hide.xml
+new file mode 100644
+index 0000000..48d1998
+--- /dev/null
++++ b/app/src/main/res/drawable/ic_icon_keyboard_hide.xml
+@@ -0,0 +1,12 @@
++<vector xmlns:android="http://schemas.android.com/apk/res/android"
++    android:width="24dp"
++    android:height="24dp"
++    android:viewportWidth="24"
++    android:viewportHeight="24">
++  <path
++      android:pathData="M6,9.5l6,6 6,-6"
++      android:strokeWidth="2"
++      android:strokeLineCap="round"
++      android:strokeLineJoin="round"
++      android:strokeColor="@color/white"/>
++</vector>
+diff --git a/app/src/main/res/drawable/keyboard_arm_key.xml b/app/src/main/res/drawable/keyboard_arm_key.xml
+new file mode 100644
+index 0000000..68df659
+--- /dev/null
++++ b/app/src/main/res/drawable/keyboard_arm_key.xml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- BitBrowser: a key of the window on an arm, in the colours of docs/design.md. -->
++<selector xmlns:android="http://schemas.android.com/apk/res/android">
++    <item android:state_pressed="true">
++        <shape android:shape="rectangle">
++            <corners android:radius="7dp"/>
++            <solid android:color="#83EBFF"/>
++        </shape>
++    </item>
++    <item android:state_hovered="true">
++        <shape android:shape="rectangle">
++            <corners android:radius="7dp"/>
++            <solid android:color="#316186"/>
++            <stroke android:width="1dp" android:color="#83EBFF"/>
++        </shape>
++    </item>
++    <item>
++        <shape android:shape="rectangle">
++            <corners android:radius="7dp"/>
++            <solid android:color="#172842"/>
++            <stroke android:width="1dp" android:color="#2D405A"/>
++        </shape>
++    </item>
++</selector>
+diff --git a/app/src/main/res/values/non_L10n.xml b/app/src/main/res/values/non_L10n.xml
+index a303835..7cfc59f 100644
+--- a/app/src/main/res/values/non_L10n.xml
++++ b/app/src/main/res/values/non_L10n.xml
+@@ -126,6 +126,9 @@
+     <string name="about_private_browsing" translatable="false">about:privatebrowsing</string>
+     <string name="about_bookmarks" translatable="false">about:bookmarks</string>
+     <string name="about_history" translatable="false">about:history</string>
++    <!-- BitBrowser: on an arm. -->
++    <string name="keyboard_arm_numbers" translatable="false">123</string>
++    <string name="keyboard_arm_signs" translatable="false">#+=</string>
+     <string name="keyboard_mode_change" translatable="false">ABC</string>
+     <string name="keyboard_symbol" translatable="false">%&amp;=</string>
+     <string name="ellipsis" translatable="false">…</string>
+diff --git a/app/src/main/res/xml/keyboard_arm_numbers.xml b/app/src/main/res/xml/keyboard_arm_numbers.xml
+new file mode 100644
+index 0000000..483a8b6
+--- /dev/null
++++ b/app/src/main/res/xml/keyboard_arm_numbers.xml
+@@ -0,0 +1,59 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- BitBrowser: only on an arm. The microphone and the key that puts the keys away are added by ArmKeys. -->
++<Keyboard xmlns:app="http://schemas.android.com/apk/res-auto"
++    app:horizontalGap="@dimen/keyboard_horizontal_gap"
++    app:verticalGap="@dimen/keyboard_vertical_gap"
++    app:keyWidth="@dimen/keyboard_key_width"
++    app:keyHeight="@dimen/keyboard_key_height">
++    <Row>
++        <Key app:codes="49" app:keyLabel="1" />
++        <Key app:codes="50" app:keyLabel="2" />
++        <Key app:codes="51" app:keyLabel="3" />
++        <Key app:codes="52" app:keyLabel="4" />
++        <Key app:codes="53" app:keyLabel="5" />
++        <Key app:codes="54" app:keyLabel="6" />
++        <Key app:codes="55" app:keyLabel="7" />
++        <Key app:codes="56" app:keyLabel="8" />
++        <Key app:codes="57" app:keyLabel="9" />
++        <Key app:codes="48" app:keyLabel="0" />
++        <Key app:codes="95" app:keyLabel="_" />
++        <Key app:codes="-5" app:keyIcon="@drawable/ic_icon_keyboard_backspace" app:isRepeatable="true" />
++    </Row>
++    <Row>
++        <Key app:codes="36" app:keyLabel="$" app:horizontalGap="@dimen/keyboard_left_margin" />
++        <Key app:codes="37" app:keyLabel="%" />
++        <Key app:codes="38" app:keyLabel="&amp;" />
++        <Key app:codes="40" app:keyLabel="(" />
++        <Key app:codes="41" app:keyLabel=")" />
++        <Key app:codes="61" app:keyLabel="=" />
++        <Key app:codes="59" app:keyLabel=";" />
++        <Key app:codes="58" app:keyLabel=":" />
++        <Key app:codes="39" app:keyLabel="&#x27;" />
++        <Key app:codes="34" app:keyLabel="&quot;" />
++        <Key app:codes="-4" app:keyLabel="@string/keyboard_enter_label" />
++    </Row>
++    <Row>
++        <Key app:codes="-10" app:keyLabel="@string/keyboard_arm_signs" />
++        <Key app:codes="91" app:keyLabel="[" />
++        <Key app:codes="93" app:keyLabel="]" />
++        <Key app:codes="123" app:keyLabel="{" />
++        <Key app:codes="125" app:keyLabel="}" />
++        <Key app:codes="60" app:keyLabel="&lt;" />
++        <Key app:codes="62" app:keyLabel="&gt;" />
++        <Key app:codes="94" app:keyLabel="^" />
++        <Key app:codes="124" app:keyLabel="|" />
++        <Key app:codes="45" app:keyLabel="-" />
++        <Key app:codes="43" app:keyLabel="+" />
++        <Key app:codes="47" app:keyLabel="/" />
++    </Row>
++    <Row>
++        <Key app:codes="-2" app:keyLabel="@string/keyboard_mode_change" />
++        <Key app:codes="-12" app:keyIcon="@drawable/ic_icon_keyboard_globe" />
++        <Key app:codes="32" app:keyLabel="" app:isRepeatable="true" />
++        <Key app:codes="44" app:keyLabel="," />
++        <Key app:codes="46" app:keyLabel="." />
++        <Key app:codes="33" app:keyLabel="!" />
++        <Key app:codes="63" app:keyLabel="\?" />
++        <Key app:codes="64" app:keyLabel="\@" />
++    </Row>
++</Keyboard>
+diff --git a/app/src/main/res/xml/keyboard_arm_signs.xml b/app/src/main/res/xml/keyboard_arm_signs.xml
+new file mode 100644
+index 0000000..d44f2cb
+--- /dev/null
++++ b/app/src/main/res/xml/keyboard_arm_signs.xml
+@@ -0,0 +1,58 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!-- BitBrowser: only on an arm. The microphone and the key that puts the keys away are added by ArmKeys. -->
++<Keyboard xmlns:app="http://schemas.android.com/apk/res-auto"
++    app:horizontalGap="@dimen/keyboard_horizontal_gap"
++    app:verticalGap="@dimen/keyboard_vertical_gap"
++    app:keyWidth="@dimen/keyboard_key_width"
++    app:keyHeight="@dimen/keyboard_key_height">
++    <Row>
++        <Key app:codes="8364" app:keyLabel="€" />
++        <Key app:codes="163" app:keyLabel="£" />
++        <Key app:codes="165" app:keyLabel="¥" />
++        <Key app:codes="162" app:keyLabel="¢" />
++        <Key app:codes="42" app:keyLabel="*" />
++        <Key app:codes="35" app:keyLabel="#" />
++        <Key app:codes="126" app:keyLabel="~" />
++        <Key app:codes="96" app:keyLabel="`" />
++        <Key app:codes="92" app:keyLabel="\\" />
++        <Key app:codes="167" app:keyLabel="§" />
++        <Key app:codes="176" app:keyLabel="°" />
++        <Key app:codes="-5" app:keyIcon="@drawable/ic_icon_keyboard_backspace" app:isRepeatable="true" />
++    </Row>
++    <Row>
++        <Key app:codes="171" app:keyLabel="«" app:horizontalGap="@dimen/keyboard_left_margin" />
++        <Key app:codes="187" app:keyLabel="»" />
++        <Key app:codes="8220" app:keyLabel="“" />
++        <Key app:codes="8221" app:keyLabel="”" />
++        <Key app:codes="8216" app:keyLabel="‘" />
++        <Key app:codes="8217" app:keyLabel="’" />
++        <Key app:codes="8230" app:keyLabel="…" />
++        <Key app:codes="8211" app:keyLabel="–" />
++        <Key app:codes="8212" app:keyLabel="—" />
++        <Key app:codes="8226" app:keyLabel="•" />
++        <Key app:codes="-4" app:keyLabel="@string/keyboard_enter_label" />
++    </Row>
++    <Row>
++        <Key app:codes="-10" app:keyLabel="@string/keyboard_arm_numbers" />
++        <Key app:codes="191" app:keyLabel="¿" />
++        <Key app:codes="161" app:keyLabel="¡" />
++        <Key app:codes="231" app:keyLabel="ç" />
++        <Key app:codes="186" app:keyLabel="º" />
++        <Key app:codes="177" app:keyLabel="±" />
++        <Key app:codes="215" app:keyLabel="×" />
++        <Key app:codes="247" app:keyLabel="÷" />
++        <Key app:codes="169" app:keyLabel="©" />
++        <Key app:codes="174" app:keyLabel="®" />
++        <Key app:codes="8482" app:keyLabel="™" />
++    </Row>
++    <Row>
++        <Key app:codes="-2" app:keyLabel="@string/keyboard_mode_change" />
++        <Key app:codes="-12" app:keyIcon="@drawable/ic_icon_keyboard_globe" />
++        <Key app:codes="32" app:keyLabel="" app:isRepeatable="true" />
++        <Key app:codes="44" app:keyLabel="," />
++        <Key app:codes="46" app:keyLabel="." />
++        <Key app:codes="33" app:keyLabel="!" />
++        <Key app:codes="63" app:keyLabel="\?" />
++        <Key app:codes="64" app:keyLabel="\@" />
++    </Row>
++</Keyboard>
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
+new file mode 100644
+index 0000000..ed48020
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
+@@ -0,0 +1,617 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. */
++package com.igalia.wolvic.ui.widgets;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertFalse;
++import static org.junit.Assert.assertNotNull;
++import static org.junit.Assert.assertTrue;
++
++import android.app.Activity;
++import android.view.MotionEvent;
++import android.view.View;
++import android.view.ViewGroup;
++import android.view.inputmethod.BaseInputConnection;
++import android.view.inputmethod.EditorInfo;
++import android.widget.FrameLayout;
++import android.widget.TextView;
++
++import com.igalia.wolvic.VRBrowserActivity;
++import com.igalia.wolvic.browser.api.WDisplay;
++import com.igalia.wolvic.browser.api.WSession;
++import com.igalia.wolvic.browser.api.WSessionSettings;
++import com.igalia.wolvic.browser.api.WTextInput;
++import com.igalia.wolvic.browser.engine.Session;
++import com.igalia.wolvic.browser.engine.SessionState;
++import com.igalia.wolvic.input.ArmKeys;
++import com.igalia.wolvic.input.CustomKeyboard;
++import com.igalia.wolvic.input.Keyboard;
++import com.igalia.wolvic.ui.views.CustomKeyboardView;
++
++import org.junit.Before;
++import org.junit.Test;
++import org.junit.runner.RunWith;
++import org.robolectric.Robolectric;
++import org.robolectric.RobolectricTestRunner;
++import org.robolectric.annotation.Config;
++import org.robolectric.shadows.ShadowLooper;
++
++import java.lang.reflect.Field;
++import java.lang.reflect.InvocationHandler;
++import java.lang.reflect.Method;
++import java.lang.reflect.Proxy;
++import java.util.ArrayList;
++import java.util.List;
++
++/** BitBrowser: the real menu, page and keyboard of a window on an arm. Only the engine and the native side are stood in for. */
++@RunWith(RobolectricTestRunner.class)
++@Config(application = KeysOnArmTest.App.class, instrumentedPackages = {"com.igalia.wolvic", "jp.co.omronsoft.openwnn"}, qualifiers = "w1600dp-h1600dp-mdpi")
++public class KeysOnArmTest {
++    /** The app itself starts the engine and the network. Not here. */
++    public static class App extends com.igalia.wolvic.VRBrowserApplication {
++        @Override public void onCreate() {}
++        @Override public com.igalia.wolvic.speech.SpeechRecognizer getSpeechRecognizer() {
++            return stand(com.igalia.wolvic.speech.SpeechRecognizer.class, (self, method, args) -> null);
++        }
++    }
++
++    /** What native would hear. */
++    public static class Host extends VRBrowserActivity {
++        final List<Boolean> inFront = new ArrayList<>();
++        final List<Integer> pageHeights = new ArrayList<>();
++        final List<Boolean> mustBeSeen = new ArrayList<>();
++        final List<Integer> front = new ArrayList<>();
++        boolean goes = true;
++        @Override public void panelInFront(boolean aInFront) { inFront.add(aInFront); }
++        @Override public boolean panelGoesWithArm() { return goes; }
++        @Override public void setPanelMustBeSeen(boolean aMust) { mustBeSeen.add(aMust); }
++        @Override public void setImmersivePanel(int aHandle) { front.add(aHandle); }
++        @Override public void panelOffArm() { goes = false; }
++        @Override public boolean isWebXRPresenting() { return true; }
++        FrameLayout stage;
++        // Native answers with a surface, and only then is the view drawn.
++        @Override public void addWidget(Widget aWidget) {
++            super.addWidget(aWidget);
++            View view = (View) aWidget;
++            if (view.getParent() != null) stage.removeView(view);
++            stage.addView(view, new FrameLayout.LayoutParams(aWidget.getPlacement().viewWidth(), aWidget.getPlacement().viewHeight()));
++        }
++        @Override public void keyboardDismissed() {}
++        // The box opens and waits for the visitor's yes to the microphone. Nothing listens in a test.
++        @Override public boolean isPermissionGranted(String aPermission) { return false; }
++        @Override public void requestPermission(String aFrom, String aPermission, OriginatorType aType,
++                                                WSession.PermissionDelegate.Callback aAnswer) {}
++        @Override public void pushWorldBrightness(Object aKey, float aBrightness) {}
++        @Override public void popWorldBrightness(Object aKey) {}
++        VrMenuWidget menu;
++        @Override public boolean workspaceActive() { return menu != null && menu.hasWorkspace(); }
++        @Override public boolean showWorkspaceChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog dialog) {
++            return workspaceActive() && menu.showChooser(dialog);
++        }
++        @Override public AppServicesProvider getServicesProvider() {
++            // Nothing is downloaded in a test.
++            return stand(AppServicesProvider.class, (self, method, args) -> !method.getName().equals("getDictionariesManager") ? null
++                    : new com.igalia.wolvic.utils.DictionariesManager(this) {
++                @Override public void getOrDownloadDictionary(String lang) {}
++            });
++        }
++        @Override public void updateWidget(Widget aWidget) {
++            if (aWidget instanceof AgentsSurface) pageHeights.add(aWidget.getPlacement().height);
++            super.updateWidget(aWidget);
++        }
++    }
++
++    private Host host;
++    private VrMenuWidget menu;
++    private KeyboardWidget keyboard;
++    private CustomKeyboardView view;
++    private final StringBuilder typed = new StringBuilder();
++    private boolean field;
++
++    static Object make(Class<?> type) throws Exception {
++        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
++        Field one = unsafe.getDeclaredField("theUnsafe");
++        one.setAccessible(true);
++        return unsafe.getMethod("allocateInstance", Class.class).invoke(one.get(null), type);
++    }
++    static void set(Object at, Class<?> type, String name, Object value) throws Exception {
++        Field field = type.getDeclaredField(name);
++        field.setAccessible(true);
++        field.set(at, value);
++    }
++    @SuppressWarnings("unchecked") static <T> T get(Object at, Class<?> type, String name) throws Exception {
++        Field field = type.getDeclaredField(name);
++        field.setAccessible(true);
++        return (T) field.get(at);
++    }
++    @SuppressWarnings("unchecked") static <T> T stand(Class<T> type, InvocationHandler does) {
++        return (T) Proxy.newProxyInstance(type.getClassLoader(), new Class<?>[]{type}, (self, method, args) -> {
++            Object answer = does.invoke(self, method, args);
++            if (answer != null) return answer;
++            Class<?> back = method.getReturnType();
++            if (method.getName().equals("equals")) return self == args[0];
++            if (method.getName().equals("hashCode")) return System.identityHashCode(self);
++            if (back == boolean.class) return false;
++            if (back == int.class) return 0;
++            if (back == float.class) return 0f;
++            if (back == long.class) return 0L;
++            return null;
++        });
++    }
++
++    // A closed menu keeps its page for a while, and the next test must not find it.
++    @org.junit.After public void drop() {
++        if (menu != null) menu.close();
++        AgentsSurface.dropKept();
++    }
++
++    @Before public void open() throws Exception {
++        host = Robolectric.buildActivity(Host.class).get();
++        // onCreate makes these. It also starts the engine, so it isn't run here.
++        for (Field list : VRBrowserActivity.class.getDeclaredFields()) {
++            list.setAccessible(true);
++            if (list.getType() == java.util.LinkedList.class && list.get(host) == null) list.set(host, new java.util.LinkedList<>());
++            if (list.getType() == java.util.concurrent.ConcurrentHashMap.class && list.get(host) == null) list.set(host, new java.util.concurrent.ConcurrentHashMap<>());
++            if (list.getType() == java.util.HashMap.class && list.get(host) == null) list.set(host, new java.util.HashMap<>());
++        }
++        FrameLayout stage = new FrameLayout(host);
++        Activity window = Robolectric.buildActivity(Activity.class).setup().get();
++        window.setContentView(stage, new ViewGroup.LayoutParams(1600, 1600));
++        set(host, VRBrowserActivity.class, "mWidgetContainer", stage);
++        host.stage = stage;
++
++        View target = new View(host);
++        WTextInput input = stand(WTextInput.class, (self, method, args) -> {
++            if (!method.getName().equals("onCreateInputConnection") || !field) return null;
++            return new BaseInputConnection(target, false) {
++                @Override public boolean commitText(CharSequence text, int cursor) { typed.append(text); return true; }
++                @Override public android.view.inputmethod.ExtractedText getExtractedText(android.view.inputmethod.ExtractedTextRequest request, int flags) {
++                    android.view.inputmethod.ExtractedText all = new android.view.inputmethod.ExtractedText();
++                    all.text = typed.toString();
++                    return all;
++                }
++                @Override public boolean performEditorAction(int action) { typed.append('\n'); return true; }
++                @Override public boolean deleteSurroundingText(int before, int after) { typed.setLength(Math.max(0, typed.length() - before)); return true; }
++            };
++        });
++        WSessionSettings settings = stand(WSessionSettings.class, (self, method, args) -> null);
++        WDisplay display = stand(WDisplay.class, (self, method, args) -> null);
++        WSession page = stand(WSession.class, (self, method, args) -> {
++            switch (method.getName()) {
++                case "menuAddress": return MenuPanel.AGENTS.address;
++                case "getTextInput": return input;
++                case "acquireDisplay": return display;
++                case "isOpen": return true;
++                default: return null;
++            }
++        });
++        WSession tab = stand(WSession.class, (self, method, args) -> {
++            switch (method.getName()) {
++                case "newMenuClient": return page;
++                case "getSettings": return settings;
++                case "isOpen": return true;
++                default: return null;
++            }
++        });
++        Windows windows = (Windows) make(Windows.class);
++        WindowWidget front = (WindowWidget) make(WindowWidget.class);
++        Session session = (Session) make(Session.class);
++        SessionState state = (SessionState) make(SessionState.class);
++        set(state, SessionState.class, "mSession", tab);
++        set(session, Session.class, "mState", state);
++        set(front, WindowWidget.class, "mSession", session);
++        set(windows, Windows.class, "mFocusedWindow", front);
++        set(host, VRBrowserActivity.class, "mWindows", windows);
++
++        new com.igalia.wolvic.audio.AudioEngine(host, null) {
++            @Override public void playSound(Sound aSound) {}
++        };
++        keyboard = new KeyboardWidget(host);
++        set(host, VRBrowserActivity.class, "mKeyboard", keyboard);
++        host.addWidget(keyboard);
++        view = get(keyboard, KeyboardWidget.class, "mKeyboardView");
++        menu = host.menu = new VrMenuWidget(host);
++        menu.present(BitMenuState.Page.AGENTS);
++        settle();
++        assertNotNull("the page is in the menu", menu.workspace);
++        assertTrue(menu.workspace.isVisible());
++    }
++    // What is typed goes to the page from a thread of its own, and back over this one.
++    private void settle() {
++        for (int i = 0; i < 3; i++) {
++            ShadowLooper.idleMainLooper(10, java.util.concurrent.TimeUnit.MILLISECONDS);
++            try {
++                java.util.concurrent.CompletableFuture<Void> sent = get(keyboard, KeyboardWidget.class, "mPostInputCmd");
++                if (sent != null) sent.get(5, java.util.concurrent.TimeUnit.SECONDS);
++            } catch (Exception e) {
++                throw new AssertionError(e);
++            }
++        }
++    }
++
++    /** A press on the page's text field, as the engine tells of it. */
++    private void focusField() throws Exception {
++        field = true;
++        set(menu.workspace, AgentsSurface.class, "typing", true);
++        keyboard.showSoftInput(get(menu.workspace, AgentsSurface.class, "showing"));
++        settle();
++    }
++    private void onArm(boolean arm) { menu.stands(arm); menu.wake(); settle(); }
++    private int pageHeight() { return menu.workspace.getPlacement().height; }
++    private boolean keysUp() { return keyboard.getPlacement().visible; }
++    private Keyboard.Key key(int code) {
++        for (Keyboard.Key key : view.getKeyboard().getKeys()) if (key.codes[0] == code) return key;
++        throw new AssertionError("no key " + code);
++    }
++    private boolean has(int code) {
++        for (Keyboard.Key key : view.getKeyboard().getKeys()) if (key.codes[0] == code) return true;
++        return false;
++    }
++    private void touch(int action, long at, float x, float y) {
++        MotionEvent event = MotionEvent.obtain(1000, at, action, x, y, 0);
++        view.dispatchTouchEvent(event);
++        event.recycle();
++    }
++    private void press(int code) {
++        Keyboard.Key key = key(code);
++        float x = view.getPaddingLeft() + key.x + key.width / 2f, y = view.getPaddingTop() + key.y + key.height / 2f;
++        touch(MotionEvent.ACTION_DOWN, 1000, x, y);
++        touch(MotionEvent.ACTION_UP, 1080, x, y);
++        settle();
++    }
++    private void fits() {
++        assertEquals("one width with the window", (double) ArmKeys.WIDTH, keyboard.getPlacement().width, 0);
++        assertEquals("no strip between the page and the keys", 608,
++                pageHeight() + Math.round(keyboard.getPlacement().height * 1104f / ArmKeys.WIDTH), 1);
++        int right = 0, low = 0;
++        for (Keyboard.Key key : view.getKeyboard().getKeys()) {
++            right = Math.max(right, key.x + key.width);
++            low = Math.max(low, key.y + key.height);
++        }
++        assertEquals("the keys fill their view", view.getWidth() - view.getPaddingLeft() - view.getPaddingRight(), right, 1);
++        assertEquals(view.getHeight() - view.getPaddingTop() - view.getPaddingBottom(), low, 1);
++    }
++
++    @Test public void thePageGivesWayInOneStep() throws Exception {
++        onArm(true);
++        assertEquals(608, pageHeight());
++        host.pageHeights.clear();
++        focusField();
++        assertTrue(keysUp());
++        assertEquals(267, pageHeight());
++        for (int height : host.pageHeights) assertEquals("never a height in between", 267, height);
++        assertEquals(1104, menu.workspace.getPlacement().width);
++        fits();
++        host.pageHeights.clear();
++        press(ArmKeys.HIDE);
++        assertFalse(keysUp());
++        assertEquals(608, pageHeight());
++        for (int height : host.pageHeights) assertEquals(608, height);
++        focusField();
++        assertTrue("a press on the field brings them again", keysUp());
++        assertEquals(267, pageHeight());
++    }
++
++    @Test public void typing() throws Exception {
++        onArm(true);
++        focusField();
++        press('h');
++        press('i');
++        press('\'');
++        press(ArmKeys.SPACE);
++        press(ArmKeys.MODE);
++        fits();
++        press('7');
++        press(ArmKeys.SIGNS);
++        fits();
++        press(0x20ac);
++        assertTrue("a sign leaves the page of signs up", has(0x20ac));
++        press(ArmKeys.SIGNS);
++        assertTrue(has('7'));
++        press(ArmKeys.MODE);
++        assertTrue(has('q'));
++        press(ArmKeys.SHIFT);
++        fits();
++        press('a');
++        press('b');
++        assertEquals("hi' 7\u20acAb", typed.toString());
++        press(ArmKeys.DELETE);
++        assertEquals("hi' 7\u20acA", typed.toString());
++    }
++
++    @Test public void aShakingHandTypesTheKeyItBeganOn() throws Exception {
++        onArm(true);
++        focusField();
++        Keyboard.Key key = key('g');
++        float x = view.getPaddingLeft() + key.x + key.width / 2f, y = view.getPaddingTop() + key.y + key.height / 2f;
++        touch(MotionEvent.ACTION_DOWN, 1000, x, y);
++        touch(MotionEvent.ACTION_MOVE, 1016, x + 60, y + 10);
++        touch(MotionEvent.ACTION_MOVE, 1032, x + 130, y - 40);
++        touch(MotionEvent.ACTION_UP, 1048, x + 130, y - 40);
++        settle();
++        assertEquals("g", typed.toString());
++    }
++
++    @Test public void aJerkIsNotASwipe() throws Exception {
++        onArm(true);
++        focusField();
++        Keyboard.Key p = key('p'), q = key('q');
++        float y = view.getPaddingTop() + p.y + p.height / 2f, from = view.getPaddingLeft() + p.x + p.width / 2f, to = view.getPaddingLeft() + q.x + 5;
++        touch(MotionEvent.ACTION_DOWN, 1000, from, y);
++        for (int i = 1; i <= 5; i++) touch(MotionEvent.ACTION_MOVE, 1000 + 8 * i, from + (to - from) * i / 5, y);
++        touch(MotionEvent.ACTION_UP, 1041, to, y);
++        settle();
++        assertEquals("p", typed.toString());
++    }
++
++    @Test public void aLongPressCountsThoughTheHandShakes() throws Exception {
++        onArm(true);
++        focusField();
++        Keyboard.Key a = key('a');
++        float x = view.getPaddingLeft() + a.x + a.width / 2f, y = view.getPaddingTop() + a.y + a.height / 2f;
++        View accents = get(keyboard, KeyboardWidget.class, "mPopupKeyboardView");
++        assertFalse(accents.isShown());
++        touch(MotionEvent.ACTION_DOWN, 1000, x, y);
++        for (int i = 1; i <= 12; i++) {
++            ShadowLooper.idleMainLooper(50, java.util.concurrent.TimeUnit.MILLISECONDS);
++            touch(MotionEvent.ACTION_MOVE, 1000 + 50 * i, x + (i % 2 == 0 ? 0 : a.width + 6), y);
++        }
++        assertTrue("held for 0.6 s: its accents are there", accents.isShown());
++    }
++
++    @Test public void noDeadStripBetweenTwoKeys() throws Exception {
++        onArm(true);
++        focusField();
++        Keyboard.Key g = key('g'), h = key('h');
++        for (float x = g.x + 1; x < h.x + h.width - 1; x++) {
++            typed.setLength(0);
++            touch(MotionEvent.ACTION_DOWN, 1000, view.getPaddingLeft() + x, view.getPaddingTop() + g.y + g.height / 2f);
++            touch(MotionEvent.ACTION_UP, 1080, view.getPaddingLeft() + x, view.getPaddingTop() + g.y + g.height / 2f);
++            settle();
++            assertTrue("at " + x + " (g from " + g.x + ", " + g.width + " wide): " + typed, typed.toString().equals("g") || typed.toString().equals("h"));
++        }
++    }
++
++    @Test public void loweredAndRaised() throws Exception {
++        onArm(true);
++        focusField();
++        press('h');
++        host.pageHeights.clear();
++        assertTrue(menu.rest());
++        settle();
++        assertFalse(keysUp());
++        assertEquals("out of sight the page finds itself as it was", 267, pageHeight());
++        onArm(true);
++        assertTrue("the keys come back with the window", keysUp());
++        assertEquals(267, pageHeight());
++        for (int height : host.pageHeights) assertEquals(267, height);
++        fits();
++        press('i');
++        assertEquals("hi", typed.toString());
++    }
++
++    @Test public void theFieldMayComeBackLater() throws Exception {
++        onArm(true);
++        focusField();
++        assertTrue(menu.rest());
++        field = false;
++        onArm(true);
++        assertEquals("the page is given time", 267, pageHeight());
++        focusField();
++        assertTrue(keysUp());
++        ShadowLooper.idleMainLooper(3, java.util.concurrent.TimeUnit.SECONDS);
++        assertEquals(267, pageHeight());
++
++        assertTrue(menu.rest());
++        field = false;
++        onArm(true);
++        keyboard.dismiss();
++        ShadowLooper.idleMainLooper(3, java.util.concurrent.TimeUnit.SECONDS);
++        assertEquals("no cursor came: the page is whole", 608, pageHeight());
++    }
++
++    @Test public void loweredOnTheArmAndBackBeforeTheEyes() throws Exception {
++        onArm(true);
++        focusField();
++        assertTrue(menu.rest());
++        onArm(false);
++        assertEquals("no hole where the keys were", 608, pageHeight());
++        assertTrue(keysUp());
++        assertEquals("today's keyboard", 0.75f, keyboard.getPlacement().worldWidth, 0);
++    }
++
++    @Test public void beforeTheEyesWhileTyping() throws Exception {
++        WidgetPlacement before = keyboard.getPlacement().clone();
++        List<Keyboard.Key> keys = new ArrayList<>(view.getKeyboard().getKeys());
++        List<String> were = new ArrayList<>();
++        for (Keyboard.Key key : keys) were.add(place(key));
++        onArm(true);
++        focusField();
++        press('h');
++        press(ArmKeys.SHIFT);
++        onArm(false);
++        assertEquals(608, pageHeight());
++        assertTrue("they go on typing", keysUp());
++        WidgetPlacement now = keyboard.getPlacement();
++        assertEquals(before.width, now.width, 0);
++        assertEquals(before.height, now.height, 0);
++        press('i');
++        assertEquals("h", typed.toString().substring(0, 1));
++        onArm(true);
++        onArm(false);
++        List<Keyboard.Key> after = ((CustomKeyboard) get(get(keyboard, KeyboardWidget.class, "mCurrentKeyboard"),
++                com.igalia.wolvic.ui.keyboards.EnglishKeyboard.class, "mKeyboard")).getKeys();
++        List<String> are = new ArrayList<>();
++        for (Keyboard.Key key : after) are.add(place(key));
++        assertEquals("today's keys, each in its old place", were, are);
++    }
++    private static String place(Keyboard.Key key) {
++        return key.codes[0] + " " + key.x + " " + key.y + " " + key.width + " " + key.height + " " + key.edgeFlags;
++    }
++
++    @Test public void closedOnTheArmTheTabHasItsKeyboard() throws Exception {
++        WidgetPlacement before = keyboard.getPlacement().clone();
++        set(keyboard, KeyboardWidget.class, "mPlacementBeforePanel", null);
++        onArm(true);
++        focusField();
++        menu.close();
++        settle();
++        assertFalse(((CustomKeyboard) view.getKeyboard()).isOnArm());
++        assertEquals(before.width, keyboard.getPlacement().width, 0);
++        assertEquals(before.height, keyboard.getPlacement().height, 0);
++        assertFalse(keysUp());
++        assertEquals(View.VISIBLE, ((View) get(keyboard, KeyboardWidget.class, "mCloseKeyboardButton")).getVisibility());
++    }
++
++    @Test public void everyLanguage() throws Exception {
++        onArm(true);
++        focusField();
++        List<com.igalia.wolvic.ui.keyboards.KeyboardInterface> all = get(keyboard, KeyboardWidget.class, "mKeyboards");
++        Method change = null;
++        for (Method method : KeyboardWidget.class.getDeclaredMethods())
++            if (method.getName().equals("handleLanguageChange")) change = method;
++        assertNotNull(change);
++        change.setAccessible(true);
++        Object remember = change.getParameterTypes()[1].getEnumConstants()[1];
++        assertEquals(18, all.size());
++        for (com.igalia.wolvic.ui.keyboards.KeyboardInterface language : all) {
++            change.invoke(keyboard, language, remember);
++            settle();
++            String name = language.getClass().getSimpleName();
++            boolean five = language.supportsAutoCompletion() || name.startsWith("Thai");
++            assertEquals(name, five ? 221 : 267, pageHeight());
++            fits();
++            if (has(ArmKeys.SHIFT)) { press(ArmKeys.SHIFT); fits(); press(ArmKeys.SHIFT); }
++            press(ArmKeys.MODE);
++            fits();
++            assertTrue(name + ": the numbers first", has('1'));
++            press(ArmKeys.SIGNS);
++            fits();
++            press(ArmKeys.MODE);
++            fits();
++        }
++        // A tab's keyboard is then the last language's.
++        onArm(false);
++        assertEquals(608, pageHeight());
++        assertTrue(keysUp());
++    }
++
++    private com.igalia.wolvic.ui.widgets.dialogs.VoiceSearchWidget box() throws Exception {
++        return get(keyboard, KeyboardWidget.class, "mVoiceSearchWidget");
++    }
++
++    @Test public void theListeningBoxStandsOnTheArmToo() throws Exception {
++        onArm(true);
++        focusField();
++        host.front.clear();
++        host.mustBeSeen.clear();
++        host.pageHeights.clear();
++        press(ArmKeys.MICROPHONE);
++        assertTrue(box().isVisible());
++        assertEquals("the window keeps its place", List.of(), host.front);
++        assertFalse(host.mustBeSeen.contains(true));
++        assertTrue("the keys stay behind it", keysUp());
++        assertEquals("and the page keeps still", 267, pageHeight());
++        press('x');
++        press(ArmKeys.HIDE);
++        assertEquals("nothing is typed past it", "", typed.toString());
++        assertTrue(keysUp());
++        keyboard.OnVoicePiece("hello");
++        settle();
++        assertTrue(typed.toString(), typed.toString().contains("hello"));
++        assertFalse("lowered meanwhile it isn't put out of sight: nothing listens unseen", menu.rest());
++        box().cancelMenuChoice();
++        settle();
++        assertEquals(List.of(), host.front);
++        for (int height : host.pageHeights) assertEquals(267, height);
++        int before = typed.length();
++        press('x');
++        assertEquals("then they type again", before + 1, typed.length());
++        assertTrue(menu.rest());
++    }
++
++    @Test public void beforeTheEyesTheListeningBoxIsAsToday() throws Exception {
++        onArm(false);
++        focusField();
++        host.front.clear();
++        keyboard.onKey(CustomKeyboard.KEYCODE_VOICE_INPUT, new int[0], false);
++        settle();
++        assertTrue(box().isVisible());
++        assertEquals(List.of(box().getHandle()), host.front);
++        assertTrue(host.mustBeSeen.contains(true));
++        assertFalse(keysUp());
++    }
++
++    @Test public void whatComesUpOverTheKeysFits() throws Exception {
++        onArm(true);
++        focusField();
++        CustomKeyboardView popup = get(keyboard, KeyboardWidget.class, "mPopupKeyboardView");
++        int shown = 0;
++        for (Keyboard.Key key : new ArrayList<>(view.getKeyboard().getKeys())) {
++            if (key.popupCharacters == null || key.popupCharacters.length() == 0) continue;
++            keyboard.onLongPress(key);
++            settle();
++            within(popup, "over " + (char) key.codes[0]);
++            shown++;
++            keyboard.onNoKey();
++        }
++        assertTrue("letters with accents: " + shown, shown > 5);
++        press(CustomKeyboard.KEYCODE_LANGUAGE_CHANGE);
++        View list = get(keyboard, KeyboardWidget.class, "mLanguageSelectorView");
++        assertEquals(View.VISIBLE, list.getVisibility());
++        within(list, "all languages");
++    }
++    private void within(View at, String what) {
++        android.graphics.Rect box = new android.graphics.Rect(0, 0, at.getWidth(), at.getHeight());
++        assertTrue(what, box.width() > 0 && box.height() > 0);
++        keyboard.offsetDescendantRectToMyCoords(at, box);
++        assertTrue(what + ": " + box + " in " + keyboard.getWidth() + " x " + keyboard.getHeight(),
++                box.left >= 0 && box.top >= 0 && box.right <= keyboard.getWidth() && box.bottom <= keyboard.getHeight());
++    }
++
++    private List<String> bar() {
++        List<String> shown = new ArrayList<>();
++        words(menu, shown);
++        return shown;
++    }
++    private static void words(View at, List<String> into) {
++        if (at.getVisibility() != View.VISIBLE) return;
++        if (at instanceof TextView) into.add(((TextView) at).getText().toString());
++        if (at instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) at).getChildCount(); i++) words(((ViewGroup) at).getChildAt(i), into);
++    }
++    private boolean click(View at, String words) {
++        if (at.getVisibility() != View.VISIBLE) return false;
++        if (at instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) at).getChildCount(); i++) if (click(((ViewGroup) at).getChildAt(i), words)) return true;
++        if (!at.hasOnClickListeners()) return false;
++        List<String> says = new ArrayList<>();
++        words(at, says);
++        return says.contains(words) && at.performClick();
++    }
++
++    @Test public void theWayBeforeTheEyesAndBack() {
++        onArm(true);
++        assertTrue(bar().toString(), bar().contains("In front of me") && bar().contains("Close"));
++        assertFalse(bar().contains("Leave VR") || bar().contains("Resume") || bar().contains("On my arm"));
++        assertTrue(click(menu, "In front of me"));
++        assertEquals(List.of(true), host.inFront);
++        onArm(false);
++        assertTrue(bar().toString(), bar().contains("On my arm") && bar().contains("Resume") && bar().contains("Leave VR"));
++        assertFalse(bar().contains("In front of me"));
++        assertTrue(click(menu, "On my arm"));
++        assertEquals(List.of(true, false), host.inFront);
++        assertTrue("said where the eyes are", bar().contains("Raise that arm and it goes there"));
++        onArm(true);
++        assertFalse(bar().contains("Raise that arm and it goes there"));
++        assertTrue(click(menu, "Close"));
++        assertFalse(menu.isOpen());
++    }
++
++    @Test public void aWindowThatNeverStoodOnAnArmIsAsToday() {
++        host.goes = false;
++        menu.stands(false);
++        menu.close();
++        menu.present(BitMenuState.Page.AGENTS);
++        settle();
++        assertFalse(bar().contains("On my arm") || bar().contains("In front of me"));
++        assertTrue(bar().contains("Resume"));
++    }
++}
+-- 
+2.43.0
+

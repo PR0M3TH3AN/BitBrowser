@@ -458,6 +458,12 @@ drawing. A window, beam or dot whose place isn't a number is never drawn. `tests
 **Beside a window on an arm, a bare hand stays in the world's list** (wolvic 0272), without a place, as a controller does.
 A window asked for while its hand is busy stays before the eyes until it is asked onto the arm. `tests/arm/test.sh`.
 
+**The keys of a window on an arm stand in its lower part** (wolvic 0273). The page above them gives way in one step and
+keeps its width. A letter is 2.5 x 2.4 cm, which is 3.1 degrees at 45 cm and 2.6 at 55; Zhuyin, with 13 keys in a row, has
+2.7 and 2.2. The key under the ray as the trigger was pulled is the one typed, however the hands shake. What was up as the
+arm went down is up again as it is raised. Before the eyes it is the keyboard as ever, and the bar's button leads there and
+back. `tests/arm` measures every language's keys; `KeysOnArmTest` presses them.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

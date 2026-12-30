@@ -86,4 +86,16 @@ check("worldCovered(aUp)" in cover and "setBrowserPanelUp(aBlurred)" in cover an
       "with the window on an arm the world goes on in view")
 menu = (java / "ui/widgets/BitMenuView.java").read_text() if "java" in globals() else next(root.rglob("BitMenuView.java")).read_text()
 check(menu.count("offArm();") == 2 and "if(panel==null) offArm();" in menu, "the menu's own pages don't go with an arm")
+# The keys on an arm (wolvic 0273).
+keys = (java / "ui/widgets/KeyboardWidget.java").read_text()
+view = (java / "ui/views/CustomKeyboardView.java").read_text()
+check(keys.count("mKeyboardView.setKeyboard(") == 1 and "mKeyboardView.setKeyboard(" in body(keys, "private void setKeys("),
+      "no page of keys comes up on an arm without being placed for it")
+check(rested.index("mVrMenu.stands(aStands == 2)") < rested.index("mVrMenu.wake()"), "first where it stands, then that it is seen")
+check("m.armFollow.InFront()" in body(world, "BrowserWorld::PanelInFront(") and "m.armFollow.Anew()" in body(world, "BrowserWorld::PanelForArm("),
+      "the bar's two buttons reach the arm")
+check("mWidgetPlacement.width=" not in page.replace("mWidgetPlacement.width==", ""), "the page keeps its width: an app tells its keys by that")
+check(page.count("mWidgetPlacement.height=now") == 1, "one place changes the page's height")
+check("panelInFrontNative" in world and "native void panelInFrontNative(boolean" in activity, "native has the method")
+check("keysBack=keysUp || keysBack" in rest and "fit();" in wake, "what was up as it went is up as it comes")
 print("Wiring checks passed")

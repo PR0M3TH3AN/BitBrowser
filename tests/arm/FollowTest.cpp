@@ -71,6 +71,31 @@ int main() {
   {
     Person p;
     p.follow.Open();
+    is(p.one(&up) == Stands::Arm, "on the arm");
+    p.follow.InFront();
+    is(p.one(&up) == Stands::Eyes && p.after(&up, 60) == Stands::Eyes, "\"In front of me\": there at once, though the arm stays up");
+    is(p.after(&down, 60) == Stands::Eyes && p.after(&up, 60) == Stands::Eyes, "and there it stays, whatever the arm does");
+    p.answer = true;
+    p.one(&up);
+    p.answer = false;
+    p.follow.Open();
+    is(p.one(&up) == Stands::Eyes && p.after(&up, 5) == Stands::Eyes, "also after a file list was in front of it");
+    p.follow.OnArm();
+    is(p.after(&up, 1) == Stands::Arm, "\"On my arm\": there again");
+    p.follow.InFront();
+    p.one(&down);
+    p.follow.OnArm();
+    is(p.after(&down, 60) == Stands::Eyes, "pressed with the arm down: it isn't taken away from their eyes");
+    is(p.after(&up, 1) == Stands::Arm, "and goes there once it is raised");
+    p.follow.InFront();
+    p.one(&up);
+    p.follow.Anew();
+    p.follow.Open();
+    is(p.one(&up) == Stands::Arm, "opened anew from an arm's menu: on the arm");
+  }
+  {
+    Person p;
+    p.follow.Open();
     p.one(&up);
     p.answer = true;
     int changes = 0;
