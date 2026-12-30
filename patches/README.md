@@ -435,6 +435,8 @@ bar with Copy and Paste and the short line are as sharp as a page, if the headse
 hands' dots and a tooltip keep their places first. Without room they are painted as before. Over a world nothing changes.
 The answer stands for as long as the panel is up, and a box that is closed gives its place back (wolvic 0267).
 
+**A world begins without waiting (0285).** The render thread no longer waits for the app to stop its windows (`VrTurn.h`). Put aside by the headset at that moment, both waited for each other for good. `tests/entry/test.sh`. Not tried on a headset.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
