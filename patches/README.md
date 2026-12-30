@@ -402,6 +402,9 @@ window came in front of one that belongs before it, or the sky or the hands went
 **The windows are sorted by a real order** (wolvic 0260): what lies in front is worked out for each window
 before the sorting, so three windows can't each come before the next. `tests/order/test.sh`.
 
+**The pointer's dot is seen on our own panels** (wolvic 0261): on the menu, Agents and other panels painted into
+the eyes' picture, in the room and over a world. Until now the dot lay under them.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
