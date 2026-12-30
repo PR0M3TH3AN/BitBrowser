@@ -5,11 +5,11 @@ Subject: [PATCH] BitBrowser: try ANGLE on Vulkan for one cold start
 
 ---
  .../wolvic/browser/api/impl/RuntimeImpl.java  |  4 ++
- .../settings/DeveloperOptionsView.java        | 20 +++++++++
- .../igalia/wolvic/utils/BitBrowserVulkan.java | 42 +++++++++++++++++++
+ .../settings/DeveloperOptionsView.java        | 20 +++++++
+ .../igalia/wolvic/utils/BitBrowserVulkan.java | 53 +++++++++++++++++++
  app/src/main/res/layout/options_developer.xml |  6 +++
  app/src/main/res/values/strings.xml           |  1 +
- 5 files changed, 73 insertions(+)
+ 5 files changed, 84 insertions(+)
  create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/BitBrowserVulkan.java
 
 diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/RuntimeImpl.java
@@ -74,16 +74,21 @@ index f82ed2f..f94b512 100644
          mBinding.overlapFramesSwitch.setOnCheckedChangeListener(null);
 diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserVulkan.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserVulkan.java
 new file mode 100644
-index 0000000..6f87720
+index 0000000..f2fea0f
 --- /dev/null
 +++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserVulkan.java
-@@ -0,0 +1,42 @@
+@@ -0,0 +1,53 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 +package com.igalia.wolvic.utils;
 +
++import android.system.ErrnoException;
++import android.system.Os;
++import android.system.OsConstants;
++
 +import java.io.File;
++import java.io.FileDescriptor;
 +import java.io.IOException;
 +
 +/** One cold launch only. Never retry an experimental GPU path on recovery. */
@@ -111,22 +116,28 @@ index 0000000..6f87720
 +
 +    public static boolean take(File directory) {
 +        try {
-+            // Only the browser process calls this, before loading Chromium.
-+            // Delete synchronously. A crash, black window, or failed GPU
-+            // child cannot leave a request for the following launch.
-+            return armed(directory) && marker(directory).delete();
-+        } catch (SecurityException e) {
++            if (!armed(directory) || !marker(directory).delete()) return false;
++            // Persist the unlink before selecting Vulkan, even if the headset
++            // has to reboot during renderer startup.
++            FileDescriptor fd = Os.open(directory.getAbsolutePath(), OsConstants.O_RDONLY, 0);
++            try {
++                Os.fsync(fd);
++            } finally {
++                Os.close(fd);
++            }
++            return true;
++        } catch (ErrnoException | SecurityException e) {
 +            return false;
 +        }
 +    }
 +}
 diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
-index 12d9e53..9fe2798 100644
+index 12d9e53..e01334a 100644
 --- a/app/src/main/res/layout/options_developer.xml
 +++ b/app/src/main/res/layout/options_developer.xml
-@@ -91,6 +91,12 @@
-                     android:layout_height="wrap_content"
-                     app:description="@string/bitbrowser_overlap_frames" />
+@@ -100,6 +100,12 @@
+                     android:textSize="12sp"
+                     android:text="@string/bitbrowser_overlap_note" />
  
 +                <com.igalia.wolvic.ui.views.settings.SwitchSetting
 +                    android:id="@+id/vulkan_worlds_switch"
@@ -134,9 +145,9 @@ index 12d9e53..9fe2798 100644
 +                    android:layout_height="wrap_content"
 +                    app:description="@string/bitbrowser_vulkan_worlds" />
 +
-                 <TextView
-                     android:id="@+id/bitbrowser_overlap_note"
-                     style="@style/settingsDescription"
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/code_cache_switch"
+                     android:layout_width="match_parent"
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
 index 1c3d0ea..0f2f997 100644
 --- a/app/src/main/res/values/strings.xml
