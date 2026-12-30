@@ -1,0 +1,359 @@
+From 6b0ddf04880f106ad40ee256cd2cf400d2af9bd8 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:39:38 -0500
+Subject: [PATCH] BitBrowser: the file list stays where it was scrolled to; a
+ round the headset refuses is counted
+
+Out of touch mode, as a headset's app often is, Android keeps one tile chosen,
+the first. Every small picture that arrived laid the list out again around that
+tile, so it went back to the top after about one row. The list is pointed at,
+never walked through with arrow keys, so it now counts as in touch mode.
+
+The headset refuses a whole round for one window whose place or size is no
+number, and the view is black. Such a window is now left out of the round, and
+the line about a box beside Last crash says how often a round was refused, with
+the headset's own number for why, and how often a window was left out.
+
+Whether that is what turns the view black when pointing past an open box isn't
+known yet: these counts are there to tell.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/adapters/FileGallery.java       |  6 +++-
+ .../com/igalia/wolvic/utils/BoxNotes.java     |  6 +++-
+ app/src/main/cpp/BoxWatch.h                   | 19 ++++++++---
+ app/src/main/cpp/BrowserWorld.cpp             |  4 +--
+ app/src/main/cpp/DeviceDelegate.h             |  4 +++
+ app/src/main/cpp/LayerNumbers.h               | 29 ++++++++++++++++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 34 +++++++++++++++++--
+ .../wolvic/ui/adapters/FileGalleryTest.java   | 29 ++++++++++++++++
+ .../com/igalia/wolvic/utils/BoxNotesTest.java |  8 ++---
+ 9 files changed, 123 insertions(+), 16 deletions(-)
+ create mode 100644 app/src/main/cpp/LayerNumbers.h
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+index 523047f..49f447c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/adapters/FileGallery.java
+@@ -67,7 +67,11 @@ public final class FileGallery extends LinearLayout {
+         pictures.setVisibility(GONE);
+         FrameLayout body = new FrameLayout(context);
+         addView(body, new LayoutParams(MATCH_PARENT, 0, 1));
+-        grid = new GridView(context);
++        // BitBrowser: pointed at, never walked through with arrow keys. Out of touch mode Android keeps one
++        // tile chosen, the first, and every small picture that arrived took the list back to it.
++        grid = new GridView(context) {
++            @Override public boolean isInTouchMode() { return true; }
++        };
+         grid.setPadding(dp(this, 22), dp(this, 10), dp(this, 22), dp(this, 10));
+         grid.setHorizontalSpacing(dp(this, 14));
+         grid.setVerticalSpacing(dp(this, 12));
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+index 95e081c..9efc406 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+@@ -37,7 +37,8 @@ public final class BoxNotes {
+     private static final int OUT_OF_THE_WAY = Process.THREAD_PRIORITY_BACKGROUND - 1;
+ 
+     /** What the shell counted while a box was open; the order is BoxWatch.h's. */
+-    static final int STOPS = 0, LONGEST_STOP = 1, UNSEEN = 2, HOLDS = 3, LONGEST_HOLD = 4, HELD = 5, COUNTS = 6;
++    static final int STOPS = 0, LONGEST_STOP = 1, UNSEEN = 2, HOLDS = 3, LONGEST_HOLD = 4, HELD = 5,
++            REFUSED = 6, WHY = 7, LEFT_OUT = 8, COUNTS = 9;
+ 
+     private static final class Work {
+         int times;
+@@ -146,6 +147,9 @@ public final class BoxNotes {
+         if (aCounts == null || aCounts.length != COUNTS) return line;
+         line += " Picture stopped " + times(aCounts[STOPS]) + ", longest " + seconds(aCounts[LONGEST_STOP]) + ".";
+         line += " Nothing shown: " + times(aCounts[UNSEEN]) + ".";
++        // A picture the headset refuses is black too.
++        line += " Refused: " + times(aCounts[REFUSED]) + (aCounts[REFUSED] > 0 ? " (" + aCounts[WHY] + ")." : ".");
++        if (aCounts[LEFT_OUT] > 0) line += " A window left out: " + times(aCounts[LEFT_OUT]) + ".";
+         return line + (aCounts[HOLDS] < 0 ? " Not in a world."
+                 : " World held " + times(aCounts[HOLDS]) + ", longest " + seconds(aCounts[LONGEST_HOLD])
+                 + ", " + seconds(aCounts[HELD]) + " in all.");
+diff --git a/app/src/main/cpp/BoxWatch.h b/app/src/main/cpp/BoxWatch.h
+index ceb601e..d03412e 100644
+--- a/app/src/main/cpp/BoxWatch.h
++++ b/app/src/main/cpp/BoxWatch.h
+@@ -3,6 +3,8 @@
+ #ifndef VRBROWSER_BOXWATCH_H
+ #define VRBROWSER_BOXWATCH_H
+ 
++#include "LayerNumbers.h"
++
+ #include <algorithm>
+ #include <array>
+ #include <cstdint>
+@@ -13,8 +15,9 @@ namespace crow {
+ class BoxWatch {
+ public:
+   // Stops, the longest, rounds with nothing shown, holds, the longest, all of them. Times in ms.
+-  // Holds are -1 if no world was running.
+-  using Counts = std::array<int32_t, 6>;
++  // Holds are -1 if no world was running. Then rounds the headset refused, its number for the last of
++  // them, and rounds a window was left out of.
++  using Counts = std::array<int32_t, 9>;
+ 
+   void Start(int64_t aNowNs) {
+     *this = BoxWatch();
+@@ -22,13 +25,18 @@ public:
+     mLastRound = aNowNs;
+   }
+   // A round has gone to the headset; not shown: with nothing in it, which is black.
+-  void Round(int64_t aNowNs, bool aShown) {
++  void Round(int64_t aNowNs, bool aShown, const RoundSaid& aSaid = RoundSaid()) {
+     if (!mOn) return;
+     const int64_t gap = aNowNs - mLastRound;
+     mLastRound = aNowNs;
+     if (gap > kStopNs) ++mStops;
+     mLongestStop = std::max(mLongestStop, gap);
+     if (!aShown) ++mUnseen;
++    if (aSaid.refused) {
++      ++mRefused;
++      mWhy = aSaid.refused;
++    }
++    if (aSaid.leftOut) ++mLeftOut;
+   }
+   // A world is running, and gave a new picture for this round or didn't.
+   void World(int64_t aNowNs, bool aPicture) {
+@@ -43,7 +51,8 @@ public:
+   Counts Stop(int64_t aNowNs) {
+     if (mWorld && !mPaused) Picture(aNowNs);  // One still held as the box closes counts up to here.
+     mOn = false;
+-    return {mStops, Ms(mLongestStop), mUnseen, mWorld ? mHolds : -1, Ms(mLongestHold), Ms(mHeld)};
++    return {mStops, Ms(mLongestStop), mUnseen, mWorld ? mHolds : -1, Ms(mLongestHold), Ms(mHeld),
++            mRefused, mWhy, mLeftOut};
+   }
+ 
+ private:
+@@ -59,7 +68,7 @@ private:
+     mLongestHold = std::max(mLongestHold, gap);
+   }
+   bool mOn = false, mWorld = false, mPaused = false;
+-  int32_t mStops = 0, mUnseen = 0, mHolds = 0;
++  int32_t mStops = 0, mUnseen = 0, mHolds = 0, mRefused = 0, mWhy = 0, mLeftOut = 0;
+   int64_t mLastRound = 0, mLongestStop = 0, mLastPicture = 0, mLongestHold = 0, mHeld = 0;
+ };
+ 
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 77c85da..368e31c 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -1631,7 +1631,7 @@ BrowserWorld::EndFrame() {
+   } else {
+     m.device->EndFrame();
+   }
+-  m.box.Round(BitBrowserPerf::Now(), m.device->ShouldRender());
++  m.box.Round(BitBrowserPerf::Now(), m.device->ShouldRender(), m.device->LastRound());
+   m.drawHandler = nullptr;
+ }
+ 
+@@ -2721,7 +2721,7 @@ BrowserWorld::DrawWhilePaused() {
+     DrawSurroundings(device::Eye::Right);
+   }
+   m.device->EndFrame();
+-  m.box.Round(BitBrowserPerf::Now(), m.device->ShouldRender());
++  m.box.Round(BitBrowserPerf::Now(), m.device->ShouldRender(), m.device->LastRound());
+ }
+ 
+ void
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index 8cb1972..dae1563 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -6,6 +6,7 @@
+ #ifndef DEVICE_DELEGATE_DOT_H
+ #define DEVICE_DELEGATE_DOT_H
+ 
++#include "LayerNumbers.h"
+ #include "vrb/MacroUtils.h"
+ #include "vrb/Forward.h"
+ #include "Device.h"
+@@ -110,6 +111,8 @@ public:
+   virtual bool BeginSurround() { return false; }
+   virtual void EndSurround() {}
+   virtual void EndFrame(const FrameEndMode aMode = FrameEndMode::APPLY) = 0;
++  // BitBrowser: what the headset said to the last round.
++  const RoundSaid& LastRound() const { return mLastRound; }
+   virtual bool IsInGazeMode() const { return false; };
+   virtual int32_t GazeModeIndex() const { return -1; };
+   virtual VRLayerQuadPtr CreateLayerQuad(int32_t aWidth, int32_t aHeight,
+@@ -168,6 +171,7 @@ protected:
+   virtual ~DeviceDelegate() {}
+ 
+   bool mShouldRender { false };
++  RoundSaid mLastRound;
+   ReorientClient* mReorientClient { nullptr };
+   bool mIsPassthroughEnabled { false };
+   ImmersiveXRSessionType mImmersiveXrSessionType { ImmersiveXRSessionType::VR };
+diff --git a/app/src/main/cpp/LayerNumbers.h b/app/src/main/cpp/LayerNumbers.h
+new file mode 100644
+index 0000000..cc2f1c3
+--- /dev/null
++++ b/app/src/main/cpp/LayerNumbers.h
+@@ -0,0 +1,29 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_LAYERNUMBERS_H
++#define VRBROWSER_LAYERNUMBERS_H
++
++#include <cmath>
++#include <cstdint>
++#include <initializer_list>
++
++namespace crow {
++
++// BitBrowser: the headset refuses a whole round for one window with a place or size that is no number,
++// or with no size at all, and then nothing is shown: black. Such a window is left out of the round.
++inline bool LayerNumbersFit(std::initializer_list<float> aPlace, std::initializer_list<float> aSizes,
++                            int32_t aWidth, int32_t aHeight) {
++  for (float one: aPlace) if (!std::isfinite(one)) return false;
++  for (float one: aSizes) if (!std::isfinite(one) || one <= 0.0f) return false;
++  return aWidth > 0 && aHeight > 0;
++}
++
++// What became of the last round, for BoxWatch.
++struct RoundSaid {
++  int32_t refused = 0;  // the headset's own number for why (an XrResult, below 0), or 0
++  int32_t leftOut = 0;  // windows left out of it, above
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_LAYERNUMBERS_H
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 212b231..679538a 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -1839,8 +1839,30 @@ DeviceDelegateOpenXR::IsPassthroughEnabled() const {
+              mImmersiveXrSessionType == DeviceDelegate::ImmersiveXRSessionType::AR);
+ };
+ 
++// BitBrowser: LayerNumbers.h.
++static bool
++LayerFits(const XrCompositionLayerBaseHeader* aHeader) {
++  const auto fits = [](const XrPosef& aPose, std::initializer_list<float> aSizes, const XrExtent2Di& aPicture) {
++    const auto& p = aPose.position;
++    const auto& q = aPose.orientation;
++    return LayerNumbersFit({p.x, p.y, p.z, q.x, q.y, q.z, q.w}, aSizes, aPicture.width, aPicture.height);
++  };
++  if (aHeader->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
++    const auto& quad = *reinterpret_cast<const XrCompositionLayerQuad*>(aHeader);
++    return fits(quad.pose, {quad.size.width, quad.size.height}, quad.subImage.imageRect.extent);
++  }
++  if (aHeader->type == XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR) {
++    const auto& curved = *reinterpret_cast<const XrCompositionLayerCylinderKHR*>(aHeader);
++    // A radius of 0, or without end, is a flat one to the headset.
++    return curved.radius >= 0.0f &&
++           fits(curved.pose, {curved.centralAngle, curved.aspectRatio}, curved.subImage.imageRect.extent);
++  }
++  return true;
++}
++
+ void
+ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
++  mLastRound = RoundSaid();
+   if (!m.vrReady) {
+     VRB_ERROR("OpenXR EndFrame called while not in VR mode");
+     return;
+@@ -1910,7 +1932,11 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+ 
+       // BitBrowser: no picture reaches the eyes without it, so it counts too: with the next round, as
+       // this one's count is closed above.
+-      m.Guarded("the end of a round", true, [&] { CHECK_XRCMD(xrEndFrame(session, &frameEndInfo)); });
++      m.Guarded("the end of a round", true, [&] {
++        const XrResult said = xrEndFrame(session, &frameEndInfo);
++        if (XR_FAILED(said)) mLastRound.refused = (int32_t) said;
++        CHECK_XRCMD(said);
++      });
+   };
+ 
+   auto canAddLayers = [&layers, maxLayers = m.systemProperties.graphicsProperties.maxLayerCount]() {
+@@ -1966,7 +1992,8 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+     if (!layer->GetDrawInFront() && layer->IsDrawRequested() && canAddLayers()) {
+       layer->Update(m.layersSpace, reorientPose, XR_NULL_HANDLE);
+       for (uint32_t i = 0; i < layer->HeaderCount() && canAddLayers(); ++i) {
+-        layers.push_back(layer->Header(i));
++        if (LayerFits(layer->Header(i))) layers.push_back(layer->Header(i));
++        else ++mLastRound.leftOut;
+       }
+       layer->ClearRequestDraw();
+     }
+@@ -2050,7 +2077,8 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+     if (layer->GetDrawInFront() && layer->IsDrawRequested() && canAddLayers()) {
+       layer->Update(m.layersSpace, reorientPose, XR_NULL_HANDLE);
+       for (uint32_t i = 0; i < layer->HeaderCount() && canAddLayers(); ++i) {
+-        layers.push_back(layer->Header(i));
++        if (LayerFits(layer->Header(i))) layers.push_back(layer->Header(i));
++        else ++mLastRound.leftOut;
+       }
+       layer->ClearRequestDraw();
+     }
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+index 15ea86f..2e4dd95 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/adapters/FileGalleryTest.java
+@@ -239,4 +239,33 @@ public class FileGalleryTest {
+         gallery.picturesOn();
+         assertEquals(View.GONE, row.getVisibility());
+     }
++
++    /** The headset's app is often out of touch mode, and a small picture that arrives lays the list out again. */
++    @Test public void theListStaysWhereItWasScrolledTo() {
++        org.robolectric.util.ReflectionHelpers.callStaticMethod(org.robolectric.shadows.ShadowWindowManagerGlobal.class,
++                "setInTouchMode", org.robolectric.util.ReflectionHelpers.ClassParameter.from(boolean.class, false));
++        android.app.Activity activity = org.robolectric.Robolectric.buildActivity(android.app.Activity.class).setup().get();
++        activity.setContentView(gallery);
++        org.robolectric.shadows.ShadowLooper.idleMainLooper();
++        assertFalse(gallery.isInTouchMode());
++        java.util.List<FileUploadItem> many = new java.util.ArrayList<>();
++        for (int i = 0; i < 60; i++)
++            many.add(new FileUploadItem(i + ".txt", Uri.parse("file:///" + i + ".txt"), "text/plain", 1));
++        gallery.setFiles(many, null, true);
++        layout();
++        int before = 0;
++        for (int i = 0; i < 40; i++) {
++            gallery.grid.scrollListBy(80);
++            if (i == 12) gallery.grid.performItemClick(gallery.grid.getChildAt(4), gallery.grid.getFirstVisiblePosition() + 4, 0);
++            ((FileGallery.Tile) gallery.grid.getChildAt(0)).image.requestLayout();
++            layout();
++            assertTrue("back up at " + i, gallery.grid.getFirstVisiblePosition() >= before);
++            before = gallery.grid.getFirstVisiblePosition();
++        }
++        assertTrue("only down to " + before, before >= 30);
++        gallery.grid.performItemClick(gallery.grid.getChildAt(4), before + 4, 0);
++        gallery.confirm.performClick();
++        assertEquals(2, chosen.length);
++        assertEquals(many.get(before + 4).getUri(), chosen[1]);
++    }
+ }
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+index 6c5874b..a1470c5 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+@@ -8,15 +8,15 @@ import org.junit.Test;
+ public class BoxNotesTest {
+     @Test public void aWorldThatWasHeld() {
+         assertEquals("22 Dec 20:41:07  1.5-dev  Dictation, open 6.2 s. Speech model 1.9 s. Menus stood still at most 0.1 s."
+-                        + " Picture stopped 3 times, longest 0.3 s. Nothing shown: 0 times. World held once, longest 1.1 s, 1.1 s in all.",
++                        + " Picture stopped 3 times, longest 0.3 s. Nothing shown: 0 times. Refused: 0 times. World held once, longest 1.1 s, 1.1 s in all.",
+                 BoxNotes.line("22 Dec 20:41:07", "1.5-dev", "Dictation", 6200, " Speech model 1.9 s.", 140,
+-                        new int[] {3, 270, 0, 1, 1104, 1104}));
++                        new int[] {3, 270, 0, 1, 1104, 1104, 0, 0, 0}));
+     }
+ 
+     @Test public void theFlatRoomAndNoCounts() {
+         assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Picture stopped once, longest 1.0 s."
+-                        + " Nothing shown: 12 times. Not in a world.",
+-                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, new int[] {1, 1000, 12, -1, 0, 0}));
++                        + " Nothing shown: 12 times. Refused: 40 times (-39). A window left out: once. Not in a world.",
++                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, new int[] {1, 1000, 12, -1, 0, 0, 40, -39, 1}));
+         assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s.",
+                 BoxNotes.line("t", "b", "Attachments", 2000, "", 0, null));
+     }
+-- 
+2.43.0
+
