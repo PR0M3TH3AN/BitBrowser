@@ -392,6 +392,13 @@ next start when it was taken away before, and says that a stop's report has the 
 "(Quest 2)"; any other model isn't named. The desktop version of a site is asked for without it, as before.
 "Desktop site" (0257) asks for the desktop version from its first request on, not only after a reload.
 
+**The file list stays where it was scrolled to** (wolvic 0258): it went back to the top after about one row,
+each time a small picture arrived. And a window whose place or size is no number is left out of a round instead
+of the headset refusing all of it; the line about a box beside Last crash counts rounds the headset refused.
+
+**The line about a box says more** (wolvic 0259): how often a hand pointed past an open box, and how often a
+window came in front of one that belongs before it, or the sky or the hands went missing from the picture.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
