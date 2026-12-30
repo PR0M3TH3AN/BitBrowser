@@ -1,0 +1,197 @@
+From 7b4d7f935d2953968a2ceaf411483fbffbd7e1ab Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 01:44:06 -0500
+Subject: [PATCH] Where a window goes on a forearm, and when an arm is raised
+
+The sums and figures of BitPortal's menu on the arm, in C++. Nothing uses
+them yet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/ArmUp.h | 174 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 174 insertions(+)
+ create mode 100644 app/src/main/cpp/ArmUp.h
+
+diff --git a/app/src/main/cpp/ArmUp.h b/app/src/main/cpp/ArmUp.h
+new file mode 100644
+index 0000000..236acef
+--- /dev/null
++++ b/app/src/main/cpp/ArmUp.h
+@@ -0,0 +1,174 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_ARMUP_H
++#define VRBROWSER_ARMUP_H
++
++#include <cmath>
++
++namespace crow {
++
++// BitBrowser: where a window goes on a forearm, and whether that arm is up. The same sums and the same
++// figures as BitPortal's menu on the arm (NSWP, packages/sdk/src/arm-up.ts, at ff6ff57b3), so both stand
++// in the same place and come and go alike. No figure here is our own. tests/arm holds the kit's written
++// cases against it. Metres, y up, right-handed. Numbers in, numbers out: nothing here draws.
++namespace arm {
++
++struct Vec {
++  double x = 0, y = 0, z = 0;
++};
++inline Vec operator+(const Vec& a, const Vec& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
++inline Vec operator-(const Vec& a, const Vec& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
++inline Vec operator-(const Vec& a) { return {-a.x, -a.y, -a.z}; }
++inline Vec operator*(const Vec& a, double k) { return {a.x * k, a.y * k, a.z * k}; }
++inline double Dot(const Vec& a, const Vec& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
++inline Vec Cross(const Vec& a, const Vec& b) {
++  return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
++}
++inline double Length(const Vec& a) { return std::sqrt(Dot(a, a)); }
++inline Vec Unit(const Vec& a, const Vec& aElse) {
++  const double n = Length(a);
++  return n > 1e-6 ? a * (1.0 / n) : aElse;
++}
++// What of a is square to the unit aAlong, made unit.
++inline Vec Across(const Vec& a, const Vec& aAlong, const Vec& aElse) {
++  return Unit(a - aAlong * Dot(a, aAlong), aElse);
++}
++
++enum class Side { Left, Right };
++enum class Face { Back, Inside };   // of the wrist, as the eyes see it
++enum class Edge { Thumb, Little };  // of the forearm, that the window is beside
++
++// ARM_UP
++struct Limits {
++  double far, inView, up, back, inside;
++};
++constexpr Limits kComes{0.7, 0.5, 0.6, 0.5, 0.75};
++constexpr Limits kStays{0.8, 0.35, 0.35, 0.35, 0.35};
++constexpr double kShowAfter = 0.3;  // seconds
++constexpr double kHideAfter = 0.5;
++constexpr double kHeldAfter = 1.0;
++// FOREARM: in the grip's own space, against the palm, along y, along z
++constexpr double kWristBack = 0.021, kWristY = 0.0335, kWristZ = 0.0335;
++constexpr double kElbowBack = 0.122, kElbowY = 0.702, kElbowZ = 0.702;
++constexpr double kAlong = 0.103, kEdge = 0.031, kLift = 0.0265, kAround = -13, kTip = -11.5;
++constexpr double kAsideEnd = 0.008, kAsideOut = 0.045, kAsideOver = 0.55;
++constexpr double kTurnOver = 0.2;
++// ARM_MENU: of the size before the eyes
++constexpr double kScale = 0.26;
++// WRIST_JOINT: the kit worked it out, nobody has measured it on a headset
++constexpr double kJointUp = 0.0056, kJointBack = 0, kJointThumb = 0;
++
++// A controller's grip: where, the way the palm faces, and its own z.
++struct Grip {
++  Vec at, palm, z;
++};
++// From a grip's place and its own x and z. The x runs out of the left palm and into the right.
++inline Grip GripOf(const Vec& aAt, const Vec& aX, const Vec& aZ, Side aSide) {
++  return {aAt, aSide == Side::Left ? aX : -aX, aZ};
++}
++
++// The grip a controller would have on this bare hand's forearm. Its own grip is turned 45 degrees from
++// that. aY is the way out of the back of the hand, aZ up the forearm: the joint "wrist" as WebXR has it.
++inline Grip GripFromWrist(const Vec& aAt, const Vec& aY, const Vec& aZ, Side aSide) {
++  const Vec elbow = Unit(aZ, {0, 0, 1});
++  const Vec back = Across(aY, elbow, {0, 1, 0});
++  const Vec x = Cross(back, elbow);
++  const Vec thumb = aSide == Side::Left ? x : -x;
++  const double whole = Length({kElbowBack, kElbowY, kElbowZ});
++  const double eb = kElbowBack / whole, ey = kElbowY / whole, ez = kElbowZ / whole;
++  const double b = std::sqrt(1 - eb * eb);
++  const auto inRoom = [&](double gb, double gy, double gz) {
++    return elbow * (gb * eb + gy * ey + gz * ez) + back * (gb * b - ((gy * ey + gz * ez) * eb) / b) +
++           thumb * ((gy * ez - gz * ey) / b);
++  };
++  const Vec from = aAt + elbow * kJointUp + back * kJointBack + thumb * kJointThumb;
++  return {from - inRoom(kWristBack, kWristY, kWristZ), inRoom(-1, 0, 0), inRoom(0, 0, 1)};
++}
++
++struct Place {
++  Vec wrist, elbow;      // and the way up the forearm
++  Face seen = Face::Back;
++  Edge edge = Edge::Thumb;
++  double aside = 0;      // for how wide a bar it was slid toward the hand; 0 if it wasn't
++  Vec foot;              // the middle of the window's lower edge
++  Vec right, up, face;   // the window's own ways
++};
++
++// aWas: the last picture's place on the same arm, or null after the arm changed. Without it face and
++// edge would flicker as an arm is held just between two of them. aBar: how wide the bar is, there.
++inline Place PlaceOn(const Grip& aGrip, Side aSide, const Vec& aHead, const Place* aWas, double aBar) {
++  const Vec x = aSide == Side::Left ? aGrip.palm : -aGrip.palm;
++  const Vec z = aGrip.z;
++  const Vec y = Unit(Cross(z, x), {0, 1, 0});
++  Place r;
++  r.wrist = aGrip.at - aGrip.palm * kWristBack + y * kWristY + z * kWristZ;
++  r.elbow = Unit(y * kElbowY - aGrip.palm * kElbowBack + z * kElbowZ, y);
++  const Vec back = Across(-aGrip.palm, r.elbow, y);
++  const Vec toEyes = Unit(aHead - r.wrist, back);
++  const double turned = Dot(back, toEyes);
++  if (!aWas) r.seen = turned >= 0 ? Face::Back : Face::Inside;
++  else if (aWas->seen == Face::Inside) r.seen = turned > kTurnOver ? Face::Back : Face::Inside;
++  else r.seen = turned < -kTurnOver ? Face::Inside : Face::Back;
++  const Vec top = r.seen == Face::Back ? back : -back;
++  const Vec across = Unit(Cross(top, r.elbow), y);
++  const Vec thumb = Dot(across, z) <= 0 ? across : -across;
++  const double thumbUp = Dot(thumb, Across({0, 1, 0}, toEyes, {0, 1, 0}));
++  // On the other face the edge is chosen afresh.
++  if (!aWas || aWas->seen != r.seen) r.edge = thumbUp >= 0 ? Edge::Thumb : Edge::Little;
++  else if (aWas->edge == Edge::Little) r.edge = thumbUp > kTurnOver ? Edge::Thumb : Edge::Little;
++  else r.edge = thumbUp < -kTurnOver ? Edge::Little : Edge::Thumb;
++  const Vec out = r.edge == Edge::Thumb ? thumb : -thumb;
++  r.right = Cross(out, top);
++  const auto turn = [](const Vec& a, const Vec& b, double aDegrees, Vec& aOutA, Vec& aOutB) {
++    const double c = std::cos(aDegrees * M_PI / 180), s = std::sin(aDegrees * M_PI / 180);
++    aOutA = a * c + b * s;
++    aOutB = b * c - a * s;
++  };
++  Vec roundTop, roundOut;
++  turn(top, out, kAround, roundTop, roundOut);
++  turn(roundOut, roundTop, kTip, r.up, r.face);
++  // Settled as it comes or changes sides, and kept: it never slides under a press.
++  if (aWas && aWas->seen == r.seen && aWas->edge == r.edge) r.aside = aWas->aside;
++  else r.aside = (r.seen == Face::Inside) == (r.edge == Edge::Little) && r.up.y <= kAsideOver ? aBar : 0;
++  r.foot = r.wrist + r.elbow * (r.aside > 0 ? kAsideEnd - r.aside / 2 : kAlong) +
++           roundOut * (r.aside > 0 ? kEdge + kAsideOut : kEdge) + roundTop * kLift;
++  return r;
++}
++
++// Whether this arm is up now: near, in view, and its palm up or a face of its wrist to the eyes.
++// aFacing: the way the head looks. aIsShown: the window is on it already, and is held on to more loosely.
++inline bool IsUp(const Grip& aGrip, const Vec& aHead, const Vec& aFacing, bool aIsShown, bool aBusy) {
++  if (!aIsShown && aBusy) return false;
++  const Limits& t = aIsShown ? kStays : kComes;
++  const Vec to = aGrip.at - aHead;
++  const double far = Length(to);
++  if (!(far > 0) || !(far < t.far) || !(Dot(to, aFacing) / far > t.inView)) return false;
++  const double back = Dot(aGrip.palm, to) / far;
++  return aGrip.palm.y > t.up || back > t.back || -back > t.inside;
++}
++
++// The arm that carries the window, from picture to picture: up a moment and the window comes, down a
++// moment and it goes. A hand that presses anything, and for a second afterwards, doesn't bring it.
++class Raised {
++public:
++  // aGrip is null while nobody knows where the hand is: that is an arm that is down.
++  bool Frame(double aSeconds, const Grip* aGrip, const Vec& aHead, const Vec& aFacing, bool aPresses) {
++    mSincePress = aPresses ? 0 : mSincePress + aSeconds;
++    const bool up = aGrip && IsUp(*aGrip, aHead, aFacing, mShown, mSincePress < kHeldAfter);
++    mUp = up ? mUp + aSeconds : 0;
++    mDown = up ? 0 : mDown + aSeconds;
++    if (!mShown && mUp > kShowAfter) mShown = true;
++    else if (mShown && mDown > kHideAfter) mShown = false;
++    return mShown;
++  }
++  bool Shown() const { return mShown; }
++
++private:
++  bool mShown = false;
++  double mUp = 0, mDown = 0, mSincePress = kHeldAfter;
++};
++
++} // namespace arm
++} // namespace crow
++
++#endif // VRBROWSER_ARMUP_H
+-- 
+2.43.0
+

@@ -435,6 +435,10 @@ bar with Copy and Paste and the short line are as sharp as a page, if the headse
 hands' dots and a tooltip keep their places first. Without room they are painted as before. Over a world nothing changes.
 The answer stands for as long as the panel is up, and a box that is closed gives its place back (wolvic 0267).
 
+**Where a window goes on a forearm** (wolvic 0268): the sums for a window that stands on a raised arm over a world, and
+for when an arm counts as raised. They are those of BitPortal's menu on the arm, and `tests/arm/test.sh` holds that menu's
+own twelve written cases against them. Nothing uses them yet, so nothing looks or behaves differently.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
