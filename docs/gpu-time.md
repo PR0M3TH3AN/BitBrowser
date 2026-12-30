@@ -34,6 +34,7 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `gpuMHz` | the graphics chip's clock, middle reading |
 | `gpuPct`, `cpuPct` | how busy each was, 0 to 100, middle reading |
 | `stale` | frames the headset had to show again, added up |
+| `readings` | each second in order: `{gpuMs, gpuPct, gpuMHz, stale}` |
 | `route` | `"base"` or `"projection"`: the layer the world draws on |
 | `width`, `height` | one eye's drawn size |
 | `samples` | 1, 2 or 4; `null` on a projection layer, where the page chooses |
@@ -44,8 +45,12 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `foveationTest` | how much of a fine pattern was left at the edge of a test picture, in percent; 100 is nothing saved; `null` while off or not known, and at low when nothing was saved there, for a driver may round low up to whole |
 | `pointTest` | how wide a point came out at that edge, in percent of its right size; 400 is four times or more; `null` while off or not known |
 | `interrupted` | restores attempted while drawing, in hundredths per picture. See below for the sample window and limits. |
+| `pictures` | 39 for a complete base-layer sample, otherwise null along with the next four counts |
+| `targetReturns` | pictures with a return to XR drawing after drawing elsewhere |
+| `flushBetween` | pictures with a flush or finish between XR draws |
+| `depthBeforeBreak` | split pictures with full depth discard before a break |
+| `splitPictures` | pictures with either a return or a flush, counted once |
 | `backend` | `"opengles"`, `"vulkan"` or `"other"` |
-| `readings` | each second in order: `{gpuMs, gpuPct, gpuMHz, stale}` |
 
 Each reading is itself an average over one second, so `gpuMsHigh` is a slow
 second, not a slow frame. Compare `gpuMs` only between runs at a like `gpuMHz`:
@@ -75,24 +80,22 @@ framebuffers in the same context, GPU scheduling and the app's own drawing can a
 
 ## Why the driver didn't take softer edges
 
-`foveationWhy` is one number, asked once for each strength in a visit. Take it apart into these:
+`foveationWhy` combines the following codes for each strength. The last part of each line says whether the driver still took the setting.
 
-| Number | Meaning | Taken all the same? |
-|---|---|---|
-| 1 | an error instead of the features the driver has | yes |
-| 2 | it says it can't soften this picture | if setting it worked |
-| 4 | it has no scaled tiles, so it was asked without them | yes |
-| 8 | an error instead of how many points to look at it has | yes |
-| 16 | fewer than two such points | only with both set |
-| 32 | switching it on failed, at least with scaled tiles | if the plain way worked |
-| 64 | setting the least detail failed | no |
-| 128 | setting one of the two eyes' points failed | no |
-| 256 | setting one of the driver's further points failed; full detail everywhere is likely then | yes |
-| 512 | an error when asked what it holds | not known |
-| 1024 | it says it holds nothing, after no error | not known |
-| 2048, 4096, 6144, 8192 | the first error: wrong name, wrong value, not allowed now, any other (one of them) | |
-| 16384 | this GL doesn't offer it at all | no |
-| 32768 | the setting never reached the picture | no |
+* **1** — an error instead of the features the driver has (yes).
+* **2** — it says it can't soften this picture (if setting it worked).
+* **4** — it has no scaled tiles, so it was asked without them (yes).
+* **8** — an error instead of how many points to look at it has (yes).
+* **16** — fewer than two such points (only with both set).
+* **32** — switching it on failed, at least with scaled tiles (if the plain way worked).
+* **64** — setting the least detail failed (no).
+* **128** — setting one of the two eyes' points failed (no).
+* **256** — setting one of the driver's further points failed. Full detail everywhere is likely then (yes).
+* **512** — an error when asked what it holds (not known).
+* **1024** — it says it holds nothing, after no error (not known).
+* **2048, 4096, 6144, 8192** — the first error among wrong name, wrong value, not allowed now, any other (one of them).
+* **16384** — this GL doesn't offer it at all (no).
+* **32768** — the setting never reached the picture (no).
 
 Whatever it says, only `foveationTest`, `pointTest` and the graphics time together show that something was saved.
 
@@ -134,3 +137,23 @@ answer, and that is all.
 - Opening the BitBrowser menu during a call makes it `null`.
 - That the headset writes the line on a build with the debug log off. It has
   only been seen with the log on.
+
+## Breaks between XR draws (Chromium 0066)
+
+On the same private gpuTime path, `pictures` is 39 for a complete shared base
+sample. The following fields count **pictures affected**, once per category
+per picture, even when it happens twice. Divide each by `pictures` for its
+fraction. Missing, incomplete or unsupported gives null. Zero is measured.
+
+* `targetReturns` means XR draw, draw elsewhere, further XR draw.
+* `flushBetween` means flush or finish between two XR draws.
+* `splitPictures` is their union.
+* `depthBeforeBreak` counts split pictures with a full depth discard command
+  for that XR target since the preceding XR draw and before a break.
+
+The target is marked after the engine's full clear. A bind without a draw,
+setup and the final handoff don't count. These are submitted commands, not
+proof of driver acceptance, internal driver flushes or GPU memory traffic.
+The context restore rate keeps its old units. The same scalar read carries
+all counters. A window with a missing XR draw or over 837 restores is invalid.
+Run `sh tests/pixels/pictures.sh <patched chromium/src>` offline.

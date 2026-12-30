@@ -1,0 +1,489 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:38:27 -0500
+Subject: [PATCH] BitBrowser: count breaks between XR draws in the existing
+ gpuTime sample
+
+---
+ gpu/command_buffer/common/BUILD.gn            |   2 +
+ .../common/bitbrowser_picture.cc              |  11 ++
+ .../common/bitbrowser_picture.h               | 119 ++++++++++++++++++
+ .../service/gles2_cmd_decoder_passthrough.h   |   3 +-
+ .../gles2_cmd_decoder_passthrough_doers.cc    |  71 ++++++++++-
+ .../public/platform/bitbrowser_world_frame.h  |   5 +-
+ .../exported/bitbrowser_world_frame.cc        |   8 +-
+ .../graphics/gpu/xr_webgl_drawing_buffer.cc   |   5 +-
+ wolvic/BUILD.gn                               |   1 +
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     |  24 ++--
+ 10 files changed, 229 insertions(+), 20 deletions(-)
+ create mode 100644 gpu/command_buffer/common/bitbrowser_picture.cc
+ create mode 100644 gpu/command_buffer/common/bitbrowser_picture.h
+
+diff --git a/gpu/command_buffer/common/BUILD.gn b/gpu/command_buffer/common/BUILD.gn
+index f966042d6a..d6e74509b2 100644
+--- a/gpu/command_buffer/common/BUILD.gn
++++ b/gpu/command_buffer/common/BUILD.gn
+@@ -51,6 +51,8 @@ source_set("common_sources") {
+ 
+   sources = [
+     "bitbrowser_foveation.h",
++    "bitbrowser_picture.cc",
++    "bitbrowser_picture.h",
+     "buffer.cc",
+     "buffer.h",
+     "capabilities.cc",
+diff --git a/gpu/command_buffer/common/bitbrowser_picture.cc b/gpu/command_buffer/common/bitbrowser_picture.cc
+new file mode 100644
+index 0000000000..a45b83b10a
+--- /dev/null
++++ b/gpu/command_buffer/common/bitbrowser_picture.cc
+@@ -0,0 +1,11 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "gpu/command_buffer/common/bitbrowser_picture.h"
++
++namespace gpu {
++
++WorldPictureSample::WorldPictureSample() = default;
++
++}  // namespace gpu
+diff --git a/gpu/command_buffer/common/bitbrowser_picture.h b/gpu/command_buffer/common/bitbrowser_picture.h
+new file mode 100644
+index 0000000000..5fe6dddd0e
+--- /dev/null
++++ b/gpu/command_buffer/common/bitbrowser_picture.h
+@@ -0,0 +1,119 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef GPU_COMMAND_BUFFER_COMMON_BITBROWSER_PICTURE_H_
++#define GPU_COMMAND_BUFFER_COMMON_BITBROWSER_PICTURE_H_
++
++#include "gpu/command_buffer/common/gpu_command_buffer_common_export.h"
++
++namespace gpu {
++
++// Only while a private gpuTime sample is open. Count affected pictures, not
++// binds. A break has to be bracketed by two draws to the same XR target.
++// No command here asks the driver what actually went into tile memory.
++class GPU_COMMAND_BUFFER_COMMON_EXPORT WorldPictureSample {
++ public:
++  WorldPictureSample();
++
++  static constexpr int kPictures = 39;
++  struct Counts {
++    int interrupted;
++    int target;
++    int flush;
++    int discarded;
++    int split;
++  };
++
++  void Begin(unsigned target) {
++    if (active_ || completed_ >= kPictures) {
++      invalid_ = true;
++    }
++    active_ = true;
++    target_ = target;
++    drawn_ = discarded_ = false;
++    pending_ = seen_ = 0;
++  }
++
++  void Draw(unsigned buffer) {
++    if (!active_) {
++      return;
++    }
++    if (buffer != target_) {
++      Break(kTarget);
++      return;
++    }
++    seen_ |= pending_;
++    pending_ = 0;
++    drawn_ = true;
++    discarded_ = false;
++  }
++
++  void Flush() { Break(kFlush); }
++
++  void DiscardDepth(unsigned buffer) {
++    if (active_ && buffer == target_) {
++      discarded_ = true;
++    }
++  }
++
++  void End() {
++    if (!active_ || !drawn_ || completed_ >= kPictures) {
++      invalid_ = true;
++      return;
++    }
++    active_ = false;
++    ++completed_;
++    target_count_ += (seen_ & kTarget) != 0;
++    flush_count_ += (seen_ & kFlush) != 0;
++    discarded_count_ += (seen_ & kDiscarded) != 0;
++    split_count_ += seen_ != 0;
++  }
++
++  // Reuse 0062's single signed result. Four base-40 digits fit beside 837
++  // context restores. A broken window must never look like a clean one.
++  int Encode(int restores) const {
++    if (invalid_ || active_ || completed_ != kPictures || restores < 0 ||
++        restores > 837) {
++      return -1;
++    }
++    return (((restores * 40 + target_count_) * 40 + flush_count_) * 40 +
++            discarded_count_) * 40 + split_count_;
++  }
++
++  static Counts Decode(int value) {
++    if (value < 0) {
++      return {-1, -1, -1, -1, -1};
++    }
++    return {value / 2560000 * 100 / kPictures, value / 64000 % 40,
++            value / 1600 % 40, value / 40 % 40, value % 40};
++  }
++
++ private:
++  enum { kTarget = 1, kFlush = 2, kDiscarded = 4 };
++  void Break(int kind) {
++    if (active_ && drawn_) {
++      pending_ |= kind;
++      if (discarded_) {
++        pending_ |= kDiscarded;
++      }
++    }
++  }
++
++  unsigned target_ = 0;
++  bool invalid_ = false;
++  bool active_ = false;
++  bool drawn_ = false;
++  bool discarded_ = false;
++  int pending_ = 0;
++  int seen_ = 0;
++  int completed_ = 0;
++  int target_count_ = 0;
++  int flush_count_ = 0;
++  int discarded_count_ = 0;
++  int split_count_ = 0;
++};
++
++}  // namespace gpu
++
++#endif  // GPU_COMMAND_BUFFER_COMMON_BITBROWSER_PICTURE_H_
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+index 9233e038a5..c5d7b801a5 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough.h
+@@ -21,6 +21,7 @@
+ #include "build/build_config.h"
+ #include "gpu/command_buffer/common/debug_marker_manager.h"
+ #include "gpu/command_buffer/common/discardable_handle.h"
++#include "gpu/command_buffer/common/bitbrowser_picture.h"
+ #include "gpu/command_buffer/common/gles2_cmd_format.h"
+ #include "gpu/command_buffer/common/gles2_cmd_utils.h"
+ #include "gpu/command_buffer/common/sync_token.h"
+@@ -736,7 +737,7 @@ class GPU_GLES2_EXPORT GLES2DecoderPassthroughImpl
+ 
+   // BitBrowser (chromium 0062): GL_TEXTURE_WORLD_PICTURE_BITBROWSER.
+   bool bitbrowser_in_picture_ = false;
+-  int bitbrowser_pictures_ = 0;
++  gpu::WorldPictureSample bitbrowser_sample_;
+   int bitbrowser_interruptions_ = 0;
+ 
+   // Creates lazily and holds a SharedContextState on a GLContext that is in the
+diff --git a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+index 94db581c7c..0ff77c4e7d 100644
+--- a/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
++++ b/gpu/command_buffer/service/gles2_cmd_decoder_passthrough_doers.cc
+@@ -1144,6 +1144,9 @@ error::Error GLES2DecoderPassthroughImpl::DoDisableVertexAttribArray(
+ error::Error GLES2DecoderPassthroughImpl::DoDrawArrays(GLenum mode,
+                                                        GLint first,
+                                                        GLsizei count) {
++  if (bitbrowser_in_picture_ && count > 0) {
++    bitbrowser_sample_.Draw(bound_draw_framebuffer_);
++  }
+   api()->glDrawArraysFn(mode, first, count);
+   return error::kNoError;
+ }
+@@ -1152,6 +1155,9 @@ error::Error GLES2DecoderPassthroughImpl::DoDrawElements(GLenum mode,
+                                                          GLsizei count,
+                                                          GLenum type,
+                                                          const void* indices) {
++  if (bitbrowser_in_picture_ && count > 0) {
++    bitbrowser_sample_.Draw(bound_draw_framebuffer_);
++  }
+   api()->glDrawElementsFn(mode, count, type, indices);
+   return error::kNoError;
+ }
+@@ -1196,6 +1202,9 @@ error::Error GLES2DecoderPassthroughImpl::DoFinish() {
+   // amount of time to complete.
+   group_->ReportProgress();
+ 
++  if (bitbrowser_in_picture_) {
++    bitbrowser_sample_.Flush();
++  }
+   api()->glFinishFn();
+ 
+   group_->ReportProgress();
+@@ -1208,6 +1217,9 @@ error::Error GLES2DecoderPassthroughImpl::DoFinish() {
+ }
+ 
+ error::Error GLES2DecoderPassthroughImpl::DoFlush() {
++  if (bitbrowser_in_picture_) {
++    bitbrowser_sample_.Flush();
++  }
+   api()->glFlushFn();
+ 
+   error::Error error = ProcessReadPixels(false);
+@@ -1857,11 +1869,10 @@ error::Error GLES2DecoderPassthroughImpl::DoGetTexParameteriv(GLenum target,
+     if (bufsize < 1) {
+       return error::kOutOfBounds;
+     }
+-    *params = bitbrowser_pictures_ > 0
+-                  ? bitbrowser_interruptions_ * 100 / bitbrowser_pictures_
+-                  : -1;
++    *params = bitbrowser_sample_.Encode(bitbrowser_interruptions_);
+     *length = 1;
+-    bitbrowser_pictures_ = 0;
++    bitbrowser_sample_ = {};
++    bitbrowser_in_picture_ = false;
+     bitbrowser_interruptions_ = 0;
+     return error::kNoError;
+   }
+@@ -2047,6 +2058,16 @@ error::Error GLES2DecoderPassthroughImpl::DoInvalidateFramebuffer(
+ 
+   std::vector<GLenum> attachments_copy(attachments,
+                                        UNSAFE_TODO(attachments + count));
++  if (bitbrowser_in_picture_) {
++    for (GLenum attachment : attachments_copy) {
++      if (attachment == GL_DEPTH_ATTACHMENT ||
++          attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
++        bitbrowser_sample_.DiscardDepth(
++            target == GL_READ_FRAMEBUFFER ? bound_read_framebuffer_
++                                          : bound_draw_framebuffer_);
++      }
++    }
++  }
+   if (IsEmulatedFramebufferBound(target)) {
+     // Update the attachment do the equivalent one in the emulated framebuffer
+     if (!ModifyAttachmentsForEmulatedFramebuffer(&attachments_copy)) {
+@@ -2201,6 +2222,15 @@ error::Error GLES2DecoderPassthroughImpl::DoMultiDrawEndCHROMIUM() {
+   if (!multi_draw_manager_->End(&result)) {
+     return error::kInvalidArguments;
+   }
++  if (bitbrowser_in_picture_ && result.drawcount > 0) {
++    for (size_t i = 0; i < result.counts.size(); ++i) {
++      if (result.counts[i] > 0 &&
++          (result.instance_counts.empty() || result.instance_counts[i] > 0)) {
++        bitbrowser_sample_.Draw(bound_draw_framebuffer_);
++        break;
++      }
++    }
++  }
+   switch (result.draw_function) {
+     case MultiDrawManager::DrawFunction::DrawArrays:
+       api()->glMultiDrawArraysANGLEFn(result.mode, result.firsts.data(),
+@@ -2967,11 +2997,18 @@ error::Error GLES2DecoderPassthroughImpl::DoTexParameteri(GLenum target,
+   }
+   if (pname == GL_TEXTURE_WORLD_PICTURE_BITBROWSER) {
+     if (param < 0) {
+-      bitbrowser_pictures_ = 0;
++      bitbrowser_sample_ = {};
+       bitbrowser_interruptions_ = 0;
++    } else if (param == 2) {
++      // Right after the full XR clear, before restoring the page's binding.
++      if (bitbrowser_in_picture_) {
++        bitbrowser_sample_.Begin(bound_draw_framebuffer_);
++      }
++      return error::kNoError;
++    } else if (param == 0 && bitbrowser_in_picture_) {
++      bitbrowser_sample_.End();
+     }
+     bitbrowser_in_picture_ = param == 1;
+-    bitbrowser_pictures_ += bitbrowser_in_picture_;
+     return error::kNoError;
+   }
+ 
+@@ -4417,6 +4454,9 @@ error::Error GLES2DecoderPassthroughImpl::DoDrawArraysInstancedANGLE(
+     GLint first,
+     GLsizei count,
+     GLsizei primcount) {
++  if (bitbrowser_in_picture_ && count > 0 && primcount > 0) {
++    bitbrowser_sample_.Draw(bound_draw_framebuffer_);
++  }
+   api()->glDrawArraysInstancedANGLEFn(mode, first, count, primcount);
+   return error::kNoError;
+ }
+@@ -4428,6 +4468,9 @@ GLES2DecoderPassthroughImpl::DoDrawArraysInstancedBaseInstanceANGLE(
+     GLsizei count,
+     GLsizei primcount,
+     GLuint baseinstance) {
++  if (bitbrowser_in_picture_ && count > 0 && primcount > 0) {
++    bitbrowser_sample_.Draw(bound_draw_framebuffer_);
++  }
+   api()->glDrawArraysInstancedBaseInstanceANGLEFn(mode, first, count, primcount,
+                                                   baseinstance);
+   return error::kNoError;
+@@ -4439,6 +4482,9 @@ error::Error GLES2DecoderPassthroughImpl::DoDrawElementsInstancedANGLE(
+     GLenum type,
+     const void* indices,
+     GLsizei primcount) {
++  if (bitbrowser_in_picture_ && count > 0 && primcount > 0) {
++    bitbrowser_sample_.Draw(bound_draw_framebuffer_);
++  }
+   api()->glDrawElementsInstancedANGLEFn(mode, count, type, indices, primcount);
+   return error::kNoError;
+ }
+@@ -4452,6 +4498,9 @@ GLES2DecoderPassthroughImpl::DoDrawElementsInstancedBaseVertexBaseInstanceANGLE(
+     GLsizei primcount,
+     GLint basevertex,
+     GLuint baseinstance) {
++  if (bitbrowser_in_picture_ && count > 0 && primcount > 0) {
++    bitbrowser_sample_.Draw(bound_draw_framebuffer_);
++  }
+   api()->glDrawElementsInstancedBaseVertexBaseInstanceANGLEFn(
+       mode, count, type, indices, primcount, basevertex, baseinstance);
+   return error::kNoError;
+@@ -4505,6 +4554,16 @@ error::Error GLES2DecoderPassthroughImpl::DoDiscardFramebufferEXT(
+   std::vector<GLenum> attachments_copy(attachments,
+                                        UNSAFE_TODO(attachments + count));
+ 
++  if (bitbrowser_in_picture_) {
++    for (GLenum attachment : attachments_copy) {
++      if (attachment == GL_DEPTH_ATTACHMENT ||
++          attachment == GL_DEPTH_STENCIL_ATTACHMENT) {
++        bitbrowser_sample_.DiscardDepth(
++            target == GL_READ_FRAMEBUFFER ? bound_read_framebuffer_
++                                          : bound_draw_framebuffer_);
++      }
++    }
++  }
+   if (feature_info_->gl_version_info().is_es3) {
+     api()->glInvalidateFramebufferFn(target, count, attachments_copy.data());
+   } else {
+diff --git a/third_party/blink/public/platform/bitbrowser_world_frame.h b/third_party/blink/public/platform/bitbrowser_world_frame.h
+index 137a41bee5..368fd84ef9 100644
+--- a/third_party/blink/public/platform/bitbrowser_world_frame.h
++++ b/third_party/blink/public/platform/bitbrowser_world_frame.h
+@@ -78,8 +78,9 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+   static void AskInterrupted();
+   // Once for each call, and not when it is old: no world was drawn then.
+   static bool TakeInterruptedAsked();
+-  static void SetInterrupted(int hundredths);
+-  static int Interrupted();
++  // Opaque packed reply for the renderer bridge, -1 if unavailable.
++  static void SetPictureSample(int encoded);
++  static int PictureSample();
+ };
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+index 502a403c60..52929844e3 100644
+--- a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
++++ b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+@@ -95,6 +95,8 @@ void BitBrowserWorldFrame::VrEnded() {
+   // Its last picture doesn't let a late call begin a test.
+   g_last = BitBrowserWorldFrame();
+   g_last_at = base::TimeTicks();
++  g_interrupted_asked_at = base::TimeTicks();
++  g_interrupted = -1;
+ }
+ 
+ // static
+@@ -110,12 +112,12 @@ bool BitBrowserWorldFrame::TakeInterruptedAsked() {
+ }
+ 
+ // static
+-void BitBrowserWorldFrame::SetInterrupted(int hundredths) {
+-  g_interrupted = hundredths;
++void BitBrowserWorldFrame::SetPictureSample(int encoded) {
++  g_interrupted = encoded;
+ }
+ 
+ // static
+-int BitBrowserWorldFrame::Interrupted() {
++int BitBrowserWorldFrame::PictureSample() {
+   return g_interrupted;
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index c1c0492866..12b247ea27 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -389,6 +389,9 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+   }
+ 
+   ClearBoundFramebuffer();
++  if (pictures_to_count_ > 0 && pictures_to_count_ < 40) {
++    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WORLD_PICTURE_BITBROWSER, 2);
++  }
+ 
+   DrawingBuffer::Client* client = drawing_buffer_->client();
+   if (!client)
+@@ -474,7 +477,7 @@ void XRWebGLDrawingBuffer::PictureBegins(gpu::gles2::GLES2Interface* gl) {
+   GLint interrupted = -1;
+   gl->GetTexParameteriv(GL_TEXTURE_2D, GL_TEXTURE_WORLD_PICTURE_BITBROWSER,
+                         &interrupted);
+-  BitBrowserWorldFrame::SetInterrupted(interrupted);
++  BitBrowserWorldFrame::SetPictureSample(interrupted);
+ }
+ 
+ void XRWebGLDrawingBuffer::SendFixedFoveation(gpu::gles2::GLES2Interface* gl,
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index b3e7e7cf66..e882959bef 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -168,6 +168,7 @@ shared_library("libcontent_native") {
+     "//components/zoom",
+     "//device/vr:vr_util",
+     "//device/vr/android:vr_android",
++    "//gpu/command_buffer/common",
+     "//gpu/command_buffer/service:gles2",
+     "//gpu/ipc/common:common",
+     "//ui/gl:gl",
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index af054adb14..63e6b325b4 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -11,6 +11,7 @@
+ #include "v8/include/v8-promise.h"
+ 
+ #include "content/public/renderer/render_frame.h"
++#include "gpu/command_buffer/common/bitbrowser_picture.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "third_party/blink/public/platform/bitbrowser_world_frame.h"
+ #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
+@@ -406,13 +407,22 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+                                  .As<v8::Value>());
+               SetField(isolate, context, object, "pointTest",
+                        number(drawn.point_test));
+-              // Hundredths a picture; 0 is an answer too.
+-              const int interrupted = Drawn::Interrupted();
+-              SetField(isolate, context, object, "interrupted",
+-                       interrupted < 0
+-                           ? null
+-                           : v8::Integer::New(isolate, interrupted)
+-                                 .As<v8::Value>());
++              const auto counts = gpu::WorldPictureSample::Decode(
++                  drawn.route == Drawn::Route::kBase ? Drawn::PictureSample()
++                                                     : -1);
++              auto count = [&](const char* key, int n) {
++                SetField(isolate, context, object, key,
++                         n < 0 ? null
++                               : v8::Integer::New(isolate, n).As<v8::Value>());
++              };
++              count("interrupted", counts.interrupted);
++              count("pictures", counts.split < 0
++                                    ? -1
++                                    : gpu::WorldPictureSample::kPictures);
++              count("targetReturns", counts.target);
++              count("flushBetween", counts.flush);
++              count("depthBeforeBreak", counts.discarded);
++              count("splitPictures", counts.split);
+               SetField(isolate, context, object, "backend",
+                        backend.empty() ? null : word(backend.c_str()));
+               value = object;
