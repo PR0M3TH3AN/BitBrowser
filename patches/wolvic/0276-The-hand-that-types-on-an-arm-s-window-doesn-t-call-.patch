@@ -1,0 +1,399 @@
+From b6fd82749addc2d49a4bf6381c9979519dc7fae9 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:23:49 -0500
+Subject: [PATCH] The hand that types on an arm's window doesn't call up the
+ kit's menu
+
+While its ray is on the window, the world gets it turned about that ray by
+the least angle that doesn't look like a raised arm. Place and pointing stay
+true. Never while it holds something down that is the world's.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/ArmUp.h          |   8 ++-
+ app/src/main/cpp/BrowserWorld.cpp |  71 +++++++++++++++-----
+ app/src/main/cpp/Controller.h     |   1 +
+ app/src/main/cpp/ExternalVR.cpp   |  32 +++++++--
+ app/src/main/cpp/HandShare.h      |   6 +-
+ app/src/main/cpp/WristTurn.h      | 108 ++++++++++++++++++++++++++++++
+ 6 files changed, 199 insertions(+), 27 deletions(-)
+ create mode 100644 app/src/main/cpp/WristTurn.h
+
+diff --git a/app/src/main/cpp/ArmUp.h b/app/src/main/cpp/ArmUp.h
+index 2bdb81e..def7a20 100644
+--- a/app/src/main/cpp/ArmUp.h
++++ b/app/src/main/cpp/ArmUp.h
+@@ -137,15 +137,17 @@ inline Place PlaceOn(const Grip& aGrip, Side aSide, const Vec& aHead, const Plac
+ 
+ // Whether this arm is up now: near, in view, and its palm up or a face of its wrist to the eyes.
+ // aFacing: the way the head looks. aIsShown: the window is on it already, and is held on to more loosely.
+-inline bool IsUp(const Grip& aGrip, const Vec& aHead, const Vec& aFacing, bool aIsShown, bool aBusy) {
+-  if (!aIsShown && aBusy) return false;
+-  const Limits& t = aIsShown ? kStays : kComes;
++inline bool Within(const Grip& aGrip, const Vec& aHead, const Vec& aFacing, const Limits& t) {
+   const Vec to = aGrip.at - aHead;
+   const double far = Length(to);
+   if (!(far > 0) || !(far < t.far) || !(Dot(to, aFacing) / far > t.inView)) return false;
+   const double back = Dot(aGrip.palm, to) / far;
+   return aGrip.palm.y > t.up || back > t.back || -back > t.inside;
+ }
++inline bool IsUp(const Grip& aGrip, const Vec& aHead, const Vec& aFacing, bool aIsShown, bool aBusy) {
++  if (!aIsShown && aBusy) return false;
++  return Within(aGrip, aHead, aFacing, aIsShown ? kStays : kComes);
++}
+ 
+ // The arm that carries the window, from picture to picture: up a moment and the window comes, down a
+ // moment and it goes. A hand that presses anything, and for a second afterwards, doesn't bring it.
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 8ac60c7..4f25b42 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -16,6 +16,7 @@
+ #include "BitBrowserPerf.h"
+ #include "BoxWatch.h"
+ #include "ArmFollow.h"
++#include "WristTurn.h"
+ #include "HeldPress.h"
+ #include "PositionAge.h"
+ #include "RoomLayout.h"
+@@ -393,6 +394,10 @@ struct BrowserWorld::State {
+   double pressedAt = -100;
+   std::array<uint64_t, 8> pressedBefore{};
+   const Controller* ArmOf(arm::Side aSide, arm::Grip& aGrip) const;
++  bool GripAt(const Controller& aController, const arm::Vec& aAxis, double aTurn, arm::Grip& aGrip) const;
++  void TurnWrists();
++  std::array<arm::WristTurn, 8> wristTurns;
++  double turnTime = 0;
+   void BeforeTheEyes();
+   void UpdateImmersivePanelInput();
+   void HandleControllerScroll(Controller& controller, int handle);
+@@ -1129,30 +1134,59 @@ BrowserWorld::State::BeforeTheEyes() {
+ // The controller or bare hand on this side, and the grip its forearm is worked out from. Null: not tracked.
+ const Controller*
+ BrowserWorld::State::ArmOf(arm::Side aSide, arm::Grip& aGrip) const {
+-  const auto way = [](const vrb::Matrix& aFrom, float x, float y, float z) {
++  for (const Controller& controller: controllers->GetControllers()) {
++    if (!controller.enabled || controller.leftHanded != (aSide == arm::Side::Left) || controller.index < 0 ||
++        controller.index >= (int32_t) worldShare.size()) continue;
++    if (GripAt(controller, {0, 0, -1}, 0, aGrip)) return &controller;
++  }
++  return nullptr;
++}
++
++// The grip this hand's forearm is worked out from, with the hand turned about aAxis. False: not tracked.
++bool
++BrowserWorld::State::GripAt(const Controller& aController, const arm::Vec& aAxis, double aTurn, arm::Grip& aGrip) const {
++  const auto way = [&](const vrb::Matrix& aFrom, float x, float y, float z) {
+     const vrb::Vector v = aFrom.MultiplyDirection(vrb::Vector(x, y, z)).Normalize();
+-    return arm::Vec{v.x(), v.y(), v.z()};
++    return arm::Turned({v.x(), v.y(), v.z()}, aAxis, aTurn);
+   };
+   const auto at = [](const vrb::Matrix& aFrom) {
+     const vrb::Vector v = aFrom.GetTranslation();
+     return arm::Vec{v.x(), v.y(), v.z()};
+   };
+-  for (const Controller& controller: controllers->GetControllers()) {
+-    if (!controller.enabled || controller.leftHanded != (aSide == arm::Side::Left) || controller.index < 0 ||
+-        controller.index >= (int32_t) worldShare.size()) continue;
+-    constexpr size_t kWrist = 1;  // after the palm, as OpenXR counts the joints
+-    if (controller.mode == ControllerMode::Hand) {
+-      if (controller.handJointTransforms.size() <= kWrist) continue;
+-      const vrb::Matrix& wrist = controller.handJointTransforms[kWrist];
+-      aGrip = arm::GripFromWrist(at(wrist), way(wrist, 0, 1, 0), way(wrist, 0, 0, 1), aSide);
+-    } else {
+-      if (!(controller.deviceCapabilities & device::GripSpacePosition)) continue;
+-      const vrb::Matrix& grip = controller.immersiveBeamTransform;
+-      aGrip = arm::GripOf(at(grip), way(grip, 1, 0, 0), way(grip, 0, 0, 1), aSide);
+-    }
+-    if (arm::Usable(aGrip)) return &controller;
++  const arm::Side side = aController.leftHanded ? arm::Side::Left : arm::Side::Right;
++  constexpr size_t kWrist = 1;  // after the palm, as OpenXR counts the joints
++  if (aController.mode == ControllerMode::Hand) {
++    if (aController.handJointTransforms.size() <= kWrist) return false;
++    const vrb::Matrix& wrist = aController.handJointTransforms[kWrist];
++    aGrip = arm::GripFromWrist(at(wrist), way(wrist, 0, 1, 0), way(wrist, 0, 0, 1), side);
++  } else {
++    if (!(aController.deviceCapabilities & device::GripSpacePosition)) return false;
++    const vrb::Matrix& grip = aController.immersiveBeamTransform;
++    aGrip = arm::GripOf(at(grip), way(grip, 1, 0, 0), way(grip, 0, 0, 1), side);
++  }
++  return arm::Usable(aGrip);
++}
++
++// BitBrowser: the last that is done to the hands before they go to the page: what is pressed now is the world's.
++void
++BrowserWorld::State::TurnWrists() {
++  const double now = context->GetTimestamp();
++  const double seconds = std::clamp(now - turnTime, 0.0, 0.1);
++  turnTime = now;
++  const vrb::Matrix head = device->GetHeadTransform();
++  const vrb::Vector at = head.GetTranslation(), look = head.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f));
++  const arm::Vec eyes{at.x(), at.y(), at.z()}, facing{look.x(), look.y(), look.z()};
++  for (Controller& controller: controllers->GetControllers()) {
++    controller.worldTurn = 0;
++    if (controller.index < 0 || controller.index >= (int32_t) wristTurns.size()) continue;
++    const vrb::Matrix aim = controller.immersiveBeamTransform.PostMultiply(controller.transformMatrix);
++    const bool aims = controller.enabled && controller.hasAim && controller.worldSees == WorldSees::All && AllNumbers(aim);
++    const vrb::Vector d = aim.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f)).Normalize();
++    const arm::Vec ray{d.x(), d.y(), d.z()};
++    controller.worldTurn = wristTurns[controller.index].Frame(
++        seconds, Worn() && worldShare[controller.index].OnWindow(), controller.immersivePressedState != 0, eyes, facing,
++        [&](double aTurn, arm::Grip& aGrip) { return aims && GripAt(controller, ray, aTurn, aGrip); });
+   }
+-  return nullptr;
+ }
+ 
+ // BitBrowser: whether the window in front is on an arm.
+@@ -3258,6 +3292,7 @@ BrowserWorld::ShareHands(const bool aLoading) {
+     // One on an arm can be used while a world is on its way, too.
+     if (m.Worn()) m.UpdateImmersivePanelInput();
+     m.ClearWebXRControllerData();
++    m.TurnWrists();
+     return;
+   }
+   if (m.Worn()) {
+@@ -3276,6 +3311,7 @@ BrowserWorld::ShareHands(const bool aLoading) {
+         m.KeepFromWorld(controller, share.Ours(), share.StickOurs());
+       }
+     }
++    m.TurnWrists();
+     return;
+   }
+   m.HideHeldPresses();
+@@ -3297,6 +3333,7 @@ BrowserWorld::ShareHands(const bool aLoading) {
+     }
+   }
+   m.WithoutWindow();
++  m.TurnWrists();
+ }
+ 
+ // BitBrowser: one round of the display while the engine overlaps frames. False: it no longer
+diff --git a/app/src/main/cpp/Controller.h b/app/src/main/cpp/Controller.h
+index eb46c9a..8c50db1 100644
+--- a/app/src/main/cpp/Controller.h
++++ b/app/src/main/cpp/Controller.h
+@@ -25,6 +25,7 @@ static const int kControllerMaxAxes = 6;
+ enum class WorldSees : uint8_t { All, NoPlace };
+ 
+ struct Controller {
++  double worldTurn = 0;  // about its own ray, as the world gets it (WristTurn.h)
+   WorldSees worldSees = WorldSees::All;  // set anew before each time the poses are pushed
+   int32_t index;
+   bool enabled;
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 7eeb52b..edb8a7a 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "ExternalVR.h"
++#include "WristTurn.h"
+ #include "VrHold.h"
+ #include "VRBrowser.h"
+ 
+@@ -572,21 +573,37 @@ ExternalVR::PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<
+     const uint16_t flags = controller.worldSees == WorldSees::NoPlace ? 0 : GetControllerCapabilityFlags(controller.deviceCapabilities);
+     immersiveController.flags = static_cast<mozilla::gfx::ControllerCapabilityFlags>(flags);
+ 
++    // BitBrowser: a hand that types on our window, turned about its ray (WristTurn.h). Only here, in what the page gets.
++    vrb::Matrix gripPlace = controller.immersiveBeamTransform, rayInGrip = controller.transformMatrix;
++    arm::Vec along{0, 0, -1};
++    const bool turned = controller.worldTurn != 0;
++    if (turned) {
++      const vrb::Matrix ray = gripPlace.PostMultiply(rayInGrip);
++      const vrb::Vector d = ray.MultiplyDirection(vrb::Vector(0.0f, 0.0f, -1.0f)).Normalize();
++      along = {d.x(), d.y(), d.z()};
++      const auto inPlace = [&](const vrb::Matrix& aPlace) {
++        const vrb::Vector at = aPlace.GetTranslation();
++        return vrb::Matrix::FromColumnMajor(arm::TurnedAbout(aPlace.Data(), {at.x(), at.y(), at.z()}, along, controller.worldTurn).data());
++      };
++      gripPlace = inPlace(gripPlace);
++      rayInGrip = gripPlace.Inverse().PostMultiply(inPlace(ray));
++    }
++
+     if (flags & static_cast<uint16_t>(mozilla::gfx::ControllerCapabilityFlags::Cap_Orientation)) {
+       immersiveController.isOrientationValid = true;
+ 
+-      vrb::Quaternion rotate(controller.transformMatrix.AfineInverse());
++      vrb::Quaternion rotate(rayInGrip.AfineInverse());
+       memcpy(immersiveController.targetRayPose.orientation.data(), rotate.Data(), arraySize(immersiveController.targetRayPose.orientation));
+ 
+       if (flags & static_cast<uint16_t>(mozilla::gfx::ControllerCapabilityFlags::Cap_Position) || flags & static_cast<uint16_t>(mozilla::gfx::ControllerCapabilityFlags::Cap_PositionEmulated)) {
+-        vrb::Vector position(controller.transformMatrix.GetTranslation());
++        vrb::Vector position(rayInGrip.GetTranslation());
+         memcpy(immersiveController.targetRayPose.position.data(), position.Data(), arraySize(immersiveController.targetRayPose.position));
+       }
+     }
+ 
+     if (flags & static_cast<uint16_t>(mozilla::gfx::ControllerCapabilityFlags::Cap_GripSpacePosition)) {
+ #ifdef OPENXR
+-      auto immersiveBeamTransform = controller.immersiveBeamTransform;
++      auto immersiveBeamTransform = gripPlace;
+ #else
+       auto immersiveBeamTransform = controller.transformMatrix.PostMultiply(controller.immersiveBeamTransform);
+ #endif
+@@ -618,8 +635,13 @@ ExternalVR::PushFramePoses(const vrb::Matrix& aHeadTransform, const std::vector<
+       // Since the palm joint is at index zero, we pass joints from 1 to 25 (omitting the palm).
+       assert(controller.handJointTransforms.size() == mozilla::gfx::kHandTrackingNumJoints + 1);
+       for (int j = 0; j < mozilla::gfx::kHandTrackingNumJoints; j++) {
+-        memcpy(immersiveController.handTrackingData.handJointData[j].transform.data(),
+-               &controller.handJointTransforms[j + 1], sizeof(vrb::Matrix));
++        vrb::Matrix joint = controller.handJointTransforms[j + 1];
++        if (turned) {
++          const vrb::Vector wrist = controller.handJointTransforms[1].GetTranslation();
++          joint = vrb::Matrix::FromColumnMajor(
++              arm::TurnedAbout(joint.Data(), {wrist.x(), wrist.y(), wrist.z()}, along, controller.worldTurn).data());
++        }
++        memcpy(immersiveController.handTrackingData.handJointData[j].transform.data(), &joint, sizeof(vrb::Matrix));
+         immersiveController.handTrackingData.handJointData[j].radius = controller.handJointRadii[j + 1];
+       }
+     }
+diff --git a/app/src/main/cpp/HandShare.h b/app/src/main/cpp/HandShare.h
+index 3620300..411191f 100644
+--- a/app/src/main/cpp/HandShare.h
++++ b/app/src/main/cpp/HandShare.h
+@@ -22,6 +22,7 @@ public:
+   }
+   // Once a picture, also with no window (then aOnWindow is false).
+   void Frame(bool aOnWindow, uint64_t aPressed, bool aStick) {
++    mOn = aOnWindow;
+     if (aOnWindow) mOurs |= aPressed & ~mBefore;
+     mOurs &= aPressed;
+     mBefore = aPressed;
+@@ -34,15 +35,16 @@ public:
+   void Carry(uint64_t aPressed, bool aStick) {
+     mOurs = mBefore = aPressed;
+     mStick = aStick;
+-    mStickOurs = false;
++    mStickOurs = mOn = false;
+   }
++  bool OnWindow() const { return mOn; }
+   // The buttons the world isn't to see.
+   uint64_t Ours() const { return mOurs; }
+   bool StickOurs() const { return mStickOurs; }
+ 
+ private:
+   uint64_t mOurs = 0, mBefore = 0;
+-  bool mStick = false, mStickOurs = false;
++  bool mStick = false, mStickOurs = false, mOn = false;
+ };
+ 
+ // The carrying hand takes hold of something: the window goes and the hand has its place again in that
+diff --git a/app/src/main/cpp/WristTurn.h b/app/src/main/cpp/WristTurn.h
+new file mode 100644
+index 0000000..109b744
+--- /dev/null
++++ b/app/src/main/cpp/WristTurn.h
+@@ -0,0 +1,108 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_WRISTTURN_H
++#define VRBROWSER_WRISTTURN_H
++
++#include "ArmUp.h"
++#include <array>
++#include <cmath>
++
++namespace crow {
++namespace arm {
++
++// v, turned about aAxis (of length 1) by aAngle, counterclockwise as the axis points at you.
++inline Vec Turned(const Vec& v, const Vec& aAxis, double aAngle) {
++  const double c = std::cos(aAngle), s = std::sin(aAngle);
++  return v * c + Cross(aAxis, v) * s + aAxis * (Dot(aAxis, v) * (1 - c));
++}
++
++// A place (column-major), turned about an axis through aAbout.
++inline std::array<float, 16> TurnedAbout(const float* m, const Vec& aAbout, const Vec& aAxis, double aAngle) {
++  std::array<float, 16> out{};
++  for (int i = 0; i < 4; ++i) {
++    const Vec v{m[4 * i], m[4 * i + 1], m[4 * i + 2]};
++    const Vec t = i < 3 ? Turned(v, aAxis, aAngle) : aAbout + Turned(v - aAbout, aAxis, aAngle);
++    out[4 * i] = (float) t.x;
++    out[4 * i + 1] = (float) t.y;
++    out[4 * i + 2] = (float) t.z;
++    out[4 * i + 3] = m[4 * i + 3];
++  }
++  return out;
++}
++
++// BitBrowser: a hand that types on the arm's window often has its back or its palm turned as an arm that
++// asks for the kit's menu has. While its ray is on the window the world gets it turned about that ray, by the least
++// angle that doesn't ask. Place and pointing stay true. One a controller.
++class WristTurn {
++public:
++  static constexpr Limits kClear{0.75, 0.45, 0.5, 0.4, 0.65};      // a margin inside kComes
++  static constexpr Limits kAllClear{0.85, 0.3, 0.25, 0.25, 0.25};  // and inside kStays, while the menu is up
++  static constexpr double kTime = 0.035;                           // 95 % of the way in 0.1 s
++  static constexpr double kSide = 20 * M_PI / 180;
++
++  // Once each time the hands were read. aGrip(angle): the grip with that turn, or false: not known.
++  // aHolds: the hand holds something down that is the world's. Then it is as it is, at once: a shot never turns.
++  template <typename GripAt>
++  double Frame(double aSeconds, bool aOnWindow, bool aHolds, const Vec& aHead, const Vec& aFacing, GripAt aGrip) {
++    Grip grip;
++    if (aHolds || !aGrip(0.0, grip)) {
++      mAngle = mSide = 0;
++    } else {
++      const double wanted = aOnWindow ? Least(aHead, aFacing, aGrip) : 0;
++      if (!aOnWindow) mSide = 0;
++      mAngle += (wanted - mAngle) * (1 - std::exp(-aSeconds / kTime));
++      if (std::abs(mAngle - wanted) < 0.001) mAngle = wanted;
++    }
++    // Whether the kit has its menu on this arm, by what it is given.
++    const bool known = aGrip(mAngle, grip);
++    mKit.Frame(aSeconds, known ? &grip : nullptr, aHead, aFacing, false, false);
++    return mAngle;
++  }
++  double Angle() const { return mAngle; }
++
++private:
++  template <typename GripAt>
++  double Least(const Vec& aHead, const Vec& aFacing, GripAt aGrip) {
++    Limits clear = mKit.Shown() ? kAllClear : kClear;
++    if (mSide != 0) {
++      // Turned already: the two edges that aren't about the wrist are held on to a little longer.
++      clear.far += 0.03;
++      clear.inView -= 0.05;
++    }
++    const auto asks = [&](double aAngle) {
++      Grip grip;
++      return aGrip(aAngle, grip) && Within(grip, aHead, aFacing, clear);
++    };
++    if (!asks(0)) {
++      mSide = 0;
++      return 0;
++    }
++    constexpr double kStep = M_PI / 180;
++    double most[2] = {-1, -1};
++    for (int side = 0; side < 2; ++side) {
++      const double way = side ? -1 : 1;
++      for (int i = 1; i <= 180 && most[side] < 0; ++i) {
++        if (asks(way * i * kStep)) continue;
++        // To the edge itself, or it would go in steps.
++        double in = (i - 1) * kStep, out = i * kStep;
++        for (int j = 0; j < 8; ++j) (asks(way * (in + out) / 2) ? in : out) = (in + out) / 2;
++        most[side] = out;
++      }
++    }
++    if (most[0] < 0 && most[1] < 0) return mSide = 0;
++    int side = most[0] < 0 || (most[1] >= 0 && most[1] < most[0]) ? 1 : 0;
++    // Both ways about as far: the one it went.
++    const int was = mSide > 0 ? 0 : 1;
++    if (mSide != 0 && most[was] >= 0 && most[was] < most[side] + kSide) side = was;
++    mSide = side ? -1 : 1;
++    return mSide * most[side];
++  }
++
++  double mAngle = 0, mSide = 0;
++  Raised mKit;
++};
++
++} // namespace arm
++} // namespace crow
++
++#endif // VRBROWSER_WRISTTURN_H
+-- 
+2.43.0
+

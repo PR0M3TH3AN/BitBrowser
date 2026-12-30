@@ -44,7 +44,10 @@ int main() {
     p.holds = true;
     is(p.after(&up, 5) == Stands::Away, "the hand holds something: it stays away");
     p.holds = false;
-    is(p.after(&up, 2) == Stands::Arm, "let go, a moment later it comes");
+    is(p.after(&up, 60) == Stands::Away, "let go of the button, the thing may still be in the hand: the arm was never down");
+    is(p.after(nullptr, 0.3) == Stands::Away && p.after(&up, 5) == Stands::Away, "a moment out of sight isn't down");
+    p.one(&down);
+    is(p.after(&up, 1) == Stands::Arm, "down once, however briefly, and raised: there");
   }
   {
     Person p;

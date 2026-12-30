@@ -1,0 +1,166 @@
+From c4151826048d4e04233c87cb533a7817353bec3f Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:20:36 -0500
+Subject: [PATCH] A window sent off an arm comes back only with a new raising
+
+An arm that stayed up brought it again a second later, over what the hand
+had just taken. What has to be answered ends with its window and with the
+session. A squeeze gives the hand back only if the window really went.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/ArmFollow.h      |  5 ++++-
+ app/src/main/cpp/ArmUp.h          | 18 ++++++++++++++----
+ app/src/main/cpp/BrowserWorld.cpp | 17 +++++++++--------
+ app/src/main/cpp/PanelRest.h      | 10 ++++++++--
+ 4 files changed, 35 insertions(+), 15 deletions(-)
+
+diff --git a/app/src/main/cpp/ArmFollow.h b/app/src/main/cpp/ArmFollow.h
+index 459ddd3..9a4b4fa 100644
+--- a/app/src/main/cpp/ArmFollow.h
++++ b/app/src/main/cpp/ArmFollow.h
+@@ -35,7 +35,10 @@ public:
+   // Opened from an arm's menu: what they wanted of an earlier window doesn't count.
+   void Anew() { mStays = false; }
+   // They want it on the arm: there as soon as the arm is up.
+-  void OnArm() { mStays = false; }
++  void OnArm() {
++    mStays = false;
++    mRaised.Ready();
++  }
+   // They want it before the eyes, and there it stays, also when a file list was in front of it meanwhile.
+   void InFront() {
+     mRaised.Away();
+diff --git a/app/src/main/cpp/ArmUp.h b/app/src/main/cpp/ArmUp.h
+index 4a05bca..2bdb81e 100644
+--- a/app/src/main/cpp/ArmUp.h
++++ b/app/src/main/cpp/ArmUp.h
+@@ -156,7 +156,13 @@ public:
+   // somebody shoots, nothing comes up; one that is up stays.
+   bool Frame(double aSeconds, const Grip* aGrip, const Vec& aHead, const Vec& aFacing, bool aPresses, bool aOther) {
+     mSincePress = aPresses || aOther ? 0 : mSincePress + aSeconds;
+-    const bool up = aGrip && IsUp(*aGrip, aHead, aFacing, mShown, mSincePress < kHeldAfter);
++    // Sent away, it comes only with a new raising: the arm has to be down first, by the looser rule, so that one
++    // held just at the limit doesn't count. A hand out of sight may be where it was: that takes as long as going does.
++    if (mWaits) {
++      mLost = aGrip ? 0 : mLost + aSeconds;
++      if (aGrip ? !IsUp(*aGrip, aHead, aFacing, true, false) : mLost > kHideAfter) mWaits = false;
++    }
++    const bool up = !mWaits && aGrip && IsUp(*aGrip, aHead, aFacing, mShown, mSincePress < kHeldAfter);
+     mUp = up ? mUp + aSeconds : 0;
+     mDown = up ? 0 : mDown + aSeconds;
+     if (!mShown && mUp > kShowAfter) mShown = true;
+@@ -167,17 +173,21 @@ public:
+   // It was just asked for, from this arm's own menu: there at once, whatever the hands do.
+   void Take() {
+     mShown = true;
++    mWaits = false;
+     mDown = 0;
+   }
++  // Asked for by a press: an arm that is up already will do.
++  void Ready() { mWaits = false; }
+   // The hand takes hold of something: gone at once, and only a new raising brings it.
+   void Away() {
+     mShown = false;
+-    mUp = 0;
++    mWaits = true;
++    mUp = mLost = 0;
+   }
+ 
+ private:
+-  bool mShown = false;
+-  double mUp = 0, mDown = 0, mSincePress = kHeldAfter;
++  bool mShown = false, mWaits = false;
++  double mUp = 0, mDown = 0, mLost = 0, mSincePress = kHeldAfter;
+ };
+ 
+ } // namespace arm
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 4d18bcf..8ac60c7 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -1771,6 +1771,7 @@ BrowserWorld::StartFrame() {
+     m.crossingSaid = -1;
+     m.wasWebXRRendering = false;
+     m.panelWatch.Pause();
++    m.panelRest.Ended();
+   } else if (BitBrowserPerf::Wanted()) {
+     // Read before anything hides the controllers from the page.
+     bool trigger = false;
+@@ -2093,11 +2094,10 @@ BrowserWorld::RemoveWidget(int32_t aHandle) {
+   ASSERT_ON_RENDER_THREAD();
+   WidgetPtr widget = m.GetWidget(aHandle);
+   if (widget) {
+-    if (aHandle == m.panelRest.Resting()) {
+-      // Closed out of sight: whatever hung on it, such as the keyboard, can be seen again elsewhere.
+-      m.panelRest.Gone(aHandle);
+-      m.ShowResting(aHandle);
+-    }
++    const bool rested = aHandle == m.panelRest.Resting();
++    m.panelRest.Gone(aHandle);
++    // Closed out of sight: whatever hung on it, such as the keyboard, can be seen again elsewhere.
++    if (rested) m.ShowResting(aHandle);
+     widget->ResetFirstDraw();
+     widget->GetRoot()->RemoveFromParents();
+     auto it = std::find(m.widgets.begin(), m.widgets.end(), widget);
+@@ -2924,7 +2924,7 @@ BrowserWorld::PanelInFront(const bool aInFront) {
+ void
+ BrowserWorld::PanelMustBeSeen(const bool aMust) {
+   ASSERT_ON_RENDER_THREAD();
+-  m.panelRest.MustBeSeen(aMust);
++  m.panelRest.MustBeSeen(aMust, m.armPanel);
+ }
+ 
+ void
+@@ -3202,12 +3202,13 @@ BrowserWorld::FollowArm() {
+   const bool holds = hand && hand->mode != ControllerMode::Hand && (hand->immersivePressedState & kSqueeze);
+   if (front && m.Worn() && holds) {
+     // They take hold of something. In this same picture the window goes and the hand has its place.
+-    m.armFollow.LetGo();
+     if (RestPanel(panel)) {
++      m.armFollow.LetGo();
+       m.squeezeBy = hand->index;
+       m.squeezeBack.Start(m.externalVR->GetFrameId(), now);
++      return;
+     }
+-    return;
++    // Something in it has to be answered: it doesn't go, and below it is put before the eyes.
+   }
+   arm::Stands stands = m.armFollow.Frame(seconds, hand ? &grip : nullptr, eyes, facing,
+                                          hand && hand->immersivePressedState, other, m.panelRest.MustBeSeen());
+diff --git a/app/src/main/cpp/PanelRest.h b/app/src/main/cpp/PanelRest.h
+index 799fea4..89d6d14 100644
+--- a/app/src/main/cpp/PanelRest.h
++++ b/app/src/main/cpp/PanelRest.h
+@@ -21,7 +21,12 @@ public:
+   }
+   // Something in it has to be answered or chosen: until then it doesn't go out of sight. Known here
+   // before anything starts, or a lowered arm would hide it and the answer bring it back, over and over.
+-  void MustBeSeen(bool aMust) { mMustBeSeen = aMust; }
++  void MustBeSeen(bool aMust, int32_t aPanel) {
++    mMustBeSeen = aMust;
++    mAsks = aPanel;
++  }
++  // No session any more: what was open in it is gone, and the app may not say so.
++  void Ended() { mMustBeSeen = false; }
+   bool MustBeSeen() const { return mMustBeSeen; }
+   // The app says it rests, and it isn't in front.
+   void Keep(int32_t aFront, int32_t aHandle) {
+@@ -35,12 +40,13 @@ public:
+   }
+   // A window was closed for good.
+   void Gone(int32_t aHandle) {
++    if (aHandle && aHandle == mAsks) MustBeSeen(false, 0);
+     if (aHandle == mResting) mResting = 0;
+   }
+   int32_t Resting() const { return mResting; }
+ 
+ private:
+-  int32_t mResting = 0;
++  int32_t mResting = 0, mAsks = 0;
+   bool mMustBeSeen = false;
+ };
+ 
+-- 
+2.43.0
+

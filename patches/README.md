@@ -467,6 +467,8 @@ back. `tests/arm` measures every language's keys; `KeysOnArmTest` presses them.
 **A dot in the bar when the page says something is new** (wolvic 0274): a title that begins with "(2) ", as tabs do it.
 Out of sight nothing else happens. The page takes the number away once it has been seen.
 
+**A window on the arm, second round (0275-0279).** 0275: sent off an arm that stays up, it comes back only with a new raising; what has to be answered ends with its window and with the session; a squeeze gives the hand back only if the window went. 0276: the hand that types on it is given to the world turned about its own ray, by the least angle that doesn't look like a raised arm, never while it holds something down that is the world's (`WristTurn.h`). 0277: a squeeze that ended before the world was told isn't handed on. 0278: over a world that gives no picture for a second a window of ours stands among the stars, or in the real room of a see-through session, and its bar says so and has "Leave VR"; the world is back with three pictures within half a second (`WorldHangs.h`). 0279: accents and languages are dark on the arm, and the bar shows the address after a press on the name, always for a page of BitLogin's. Tests: `tests/arm`, `KeysOnArmTest`. Not tried on a headset.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

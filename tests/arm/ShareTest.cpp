@@ -91,11 +91,19 @@ int main() {
     is(s.Frame(5, 1.05, true) == Says::Off && s.Frame(5, 1.1, true) == Says::On, "a page that shows nothing: a tenth of a second");
   }
   {
-    // Let go at once: still a squeeze and its end, each long enough to be seen.
+    // Let go before the world was told: it is never told.
     SqueezeBack s;
     s.Start(5, 1.0);
-    is(s.Frame(6, 1.014, false) == Says::Off && s.Frame(7, 1.028, false) == Says::On, "let go: it still comes");
-    is(s.Frame(8, 1.042, false) == Says::On && s.Frame(9, 1.056, false) == Says::Nothing, "and ends");
+    is(s.Frame(6, 1.014, false) == Says::Off && s.Frame(7, 1.028, false) == Says::Nothing && !s.Waits(), "let go: nothing is handed on");
+    is(s.Frame(8, 1.042, true) == Says::Nothing, "the next squeeze is the hand's own");
+  }
+  {
+    // Let go just after: a squeeze and its end, each long enough to be seen.
+    SqueezeBack s;
+    s.Start(5, 1.0);
+    is(s.Frame(7, 1.014, true) == Says::Off, "one picture");
+    is(s.Frame(8, 1.028, true) == Says::On && s.Frame(9, 1.042, false) == Says::On, "told, then let go: heard");
+    is(s.Frame(10, 1.056, false) == Says::Nothing, "and ended");
   }
 
   // The other hand.
@@ -126,7 +134,7 @@ int main() {
     PanelRest rest;
     int32_t front = 7;
     int changes = 0;
-    rest.MustBeSeen(true);
+    rest.MustBeSeen(true, 7);
     for (int i = 0; i < 360; ++i) {
       if (rest.Rest(front, 7)) {
         ++changes;
@@ -135,7 +143,7 @@ int main() {
       }
     }
     is(changes == 0 && front == 7, "what has to be seen doesn't blink");
-    rest.MustBeSeen(false);
+    rest.MustBeSeen(false, 7);
     is(rest.Rest(front, 7) && front == 0, "answered: now it goes");
     rest.Keep(9, 7);
     is(rest.Waiting(9) == 0 && rest.Waiting(0) == 7, "the app says it rests under a question");

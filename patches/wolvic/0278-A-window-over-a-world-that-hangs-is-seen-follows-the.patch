@@ -1,0 +1,554 @@
+From e829c36d80b7019b9d36e9b9ed660abc1e92d001 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:29:22 -0500
+Subject: [PATCH] A window over a world that hangs is seen, follows the arm and
+ says so
+
+Ours were drawn into the world's pictures only, so with none coming a window
+opened then stayed unseen. After a second it stands among our stars, or in the
+real room where the world is see-through, with "This world isn't answering"
+and "Leave VR" in its bar. The world comes back with three pictures
+within half a second. The hands are read though the world asks for nothing.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  | 16 +++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 16 +++--
+ .../wolvic/ui/widgets/VrMenuWidget.java       |  2 +
+ .../ui/widgets/WidgetManagerDelegate.java     |  1 +
+ app/src/main/cpp/BrowserWorld.cpp             | 69 ++++++++++++++++---
+ app/src/main/cpp/DeviceDelegate.h             |  2 +
+ app/src/main/cpp/ExternalVR.cpp               |  4 +-
+ app/src/main/cpp/ExternalVR.h                 |  3 +-
+ app/src/main/cpp/VRBrowser.cpp                | 14 ++++
+ app/src/main/cpp/VRBrowser.h                  |  1 +
+ app/src/main/cpp/WorldHangs.h                 | 57 +++++++++++++++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 16 +++++
+ app/src/openxr/cpp/DeviceDelegateOpenXR.h     |  1 +
+ .../wolvic/ui/widgets/KeysOnArmTest.java      | 23 ++++++-
+ 14 files changed, 209 insertions(+), 16 deletions(-)
+ create mode 100644 app/src/main/cpp/WorldHangs.h
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 32ab1f6..e858442 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1854,6 +1854,22 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         runOnUiThread(mVrStart::failed);
+     }
+ 
++    // BitBrowser: the world gives no pictures any more, or goes on again.
++    @Keep
++    @SuppressWarnings("unused")
++    void onWorldHangs(boolean aHangs) {
++        runOnUiThread(() -> {
++            mWorldHangs = aHangs;
++            if (mVrMenu != null) mVrMenu.worldHangs(aHangs);
++        });
++    }
++    private boolean mWorldHangs;
++
++    @Override
++    public boolean worldHangs() {
++        return mWorldHangs;
++    }
++
+     // BitBrowser: two seconds into the next world: how long the view stood still on the way there, and since.
+     @Keep
+     @SuppressWarnings("unused")
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index f62b96f..0298c3f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -543,7 +543,11 @@ final class BitMenuView extends LinearLayout {
+         add(names,origin,MATCH_PARENT,WRAP_CONTENT);
+         add(names,said,MATCH_PARENT,WRAP_CONTENT);
+         fill(bar,names);
+-        Runnable unsaid=()->said.setVisibility(GONE);
++        Runnable unsaid=()->{
++            boolean hangs=vr && activity.worldHangs();
++            if(hangs) said.setText("This world isn't answering");
++            said.setVisibility(hangs?VISIBLE:GONE);
++        };
+         java.util.function.Consumer<String> say=line->{
+             said.removeCallbacks(unsaid);
+             said.setText(line);
+@@ -625,7 +629,8 @@ final class BitMenuView extends LinearLayout {
+     }
+ 
+     private boolean onArm, loginShown;
+-    private Runnable arranged;
++    private Runnable arranged, hung;
++    void worldHangs() { if(hung!=null) hung.run(); }
+     boolean isOnArm() { return onArm; }
+     void stands(boolean arm) {
+         onArm=arm;
+@@ -651,11 +656,14 @@ final class BitMenuView extends LinearLayout {
+         add(bar,close,WRAP_CONTENT,54);
+         loginShown=false;
+         arranged=()->{
+-            for(View view:before) view.setVisibility(onArm || (view==beside && loginShown)?GONE:VISIBLE);
++            // The first two are "Leave VR" and the space after it: within reach here too while the world hangs.
++            for(View view:before) view.setVisibility((onArm && !(activity.worldHangs() && before.indexOf(view)<2))
++                    || (view==beside && loginShown)?GONE:VISIBLE);
+             for(View view:new View[]{inFront,space,close}) view.setVisibility(onArm?VISIBLE:GONE);
+             for(View view:new View[]{toArm,after}) view.setVisibility(!onArm && activity.panelGoesWithArm()?VISIBLE:GONE);
+-            if(onArm) unsay.run();
++            if(onArm || activity.worldHangs()) unsay.run();
+         };
++        hung=()->{ unsay.run(); arranged.run(); };
+         arranged.run();
+     }
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+index 25c93b9..cd6516f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/VrMenuWidget.java
+@@ -24,6 +24,8 @@ public class VrMenuWidget extends UIWidget {
+         content.stands(onArm);
+         if(workspace!=null) workspace.stands(onArm);
+     }
++    /** The world gives no pictures, or goes on again: the bar says it. */
++    public void worldHangs(boolean hangs) { if(content!=null) content.worldHangs(); }
+     boolean isOnArm() { return content!=null && content.isOnArm(); }
+     public boolean showsPanel(MenuPanel panel) { return workspace!=null && workspace.panel==panel; }
+     public boolean showChooser(com.igalia.wolvic.ui.widgets.dialogs.UIDialog chooser) {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+index 94a797e..5b74045 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetManagerDelegate.java
+@@ -159,6 +159,7 @@ public interface WidgetManagerDelegate {
+     /** The visitor wants it before the eyes, and there it stays; or on its arm again. */
+     default void panelInFront(boolean aInFront) {}
+     /** BitBrowser: something in the panel waits for an answer: it isn't put out of sight until then. */
++    default boolean worldHangs() { return false; }
+     default void setPanelMustBeSeen(boolean aMust) {}
+     /** BitBrowser: counts what the view does while a box is open; the counts come on the render thread. */
+     default void watchBox(boolean aOpen, @Nullable java.util.function.Consumer<int[]> aCounts) {}
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 4f25b42..31efc67 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -17,6 +17,7 @@
+ #include "BoxWatch.h"
+ #include "ArmFollow.h"
+ #include "WristTurn.h"
++#include "WorldHangs.h"
+ #include "HeldPress.h"
+ #include "PositionAge.h"
+ #include "RoomLayout.h"
+@@ -396,6 +397,10 @@ struct BrowserWorld::State {
+   const Controller* ArmOf(arm::Side aSide, arm::Grip& aGrip) const;
+   bool GripAt(const Controller& aController, const arm::Vec& aAxis, double aTurn, arm::Grip& aGrip) const;
+   void TurnWrists();
++  WorldHangs hangs;
++  bool hangsSaid = false;
++  void SayHangs();
++  bool SeeThrough() const;
+   std::array<arm::WristTurn, 8> wristTurns;
+   double turnTime = 0;
+   void BeforeTheEyes();
+@@ -1167,6 +1172,21 @@ BrowserWorld::State::GripAt(const Controller& aController, const arm::Vec& aAxis
+   return arm::Usable(aGrip);
+ }
+ 
++// BitBrowser: the window's bar says it, and has "Leave VR".
++void
++BrowserWorld::State::SayHangs() {
++  if (hangs.Hangs() == hangsSaid) return;
++  hangsSaid = hangs.Hangs();
++  VRB_LOG("BitBrowser: the world %s", hangsSaid ? "gives no picture" : "goes on");
++  VRBrowser::OnWorldHangs(hangsSaid);
++}
++
++// The world is drawn over the real room. Then the room is what stands behind ours.
++bool
++BrowserWorld::State::SeeThrough() const {
++  return externalVR->IsPresenting() && externalVR->GetImmersiveBlendMode() != device::BlendMode::Opaque;
++}
++
+ // BitBrowser: the last that is done to the hands before they go to the page: what is pressed now is the world's.
+ void
+ BrowserWorld::State::TurnWrists() {
+@@ -1806,6 +1826,8 @@ BrowserWorld::StartFrame() {
+     m.wasWebXRRendering = false;
+     m.panelWatch.Pause();
+     m.panelRest.Ended();
++    m.hangs.Reset();
++    m.SayHangs();
+   } else if (BitBrowserPerf::Wanted()) {
+     // Read before anything hides the controllers from the page.
+     bool trigger = false;
+@@ -3349,13 +3371,14 @@ BrowserWorld::TickOverlapped() {
+     return true;
+   };
+   uint64_t number = 0;
+-  bool picture = false;
++  bool picture = false, answered = false;
+   for (bool waiting = true; waiting;) {
+-    switch (m.externalVR->WaitOverlapped(m.device->ShouldRender(), number)) {
++    switch (m.externalVR->WaitOverlapped(m.device->ShouldRender(), number, !m.hangs.Hangs())) {
+       case ExternalVR::OverlapNews::Over:
+         return false;
+       case ExternalVR::OverlapNews::Wish:
+         waiting = answer(number);
++        answered = answered || waiting;
+         break;
+       case ExternalVR::OverlapNews::Picture:
+         picture = true;
+@@ -3368,6 +3391,8 @@ BrowserWorld::TickOverlapped() {
+   }
+ 
+   m.device->StartOverlappedFrame();
++  m.hangs.Round(m.context->GetTimestamp(), m.device->ShouldRender(), picture, m.immersivePanelHandle != 0);
++  m.SayHangs();
+   bool fetched = false;
+   if (picture) {
+     int32_t surfaceHandle, textureWidth, textureHeight = 0;
+@@ -3397,9 +3422,26 @@ BrowserWorld::TickOverlapped() {
+   }
+   // The page may be waiting for its next position: it gets one now, not after this round. Before
+   // ShowOverlapped, which puts the cameras where this round's picture belongs.
+-  if (const uint64_t wish = m.externalVR->WaitingWish()) answer(wish);
++  if (const uint64_t wish = m.externalVR->WaitingWish()) answered = answer(wish) || answered;
++  const bool ours = m.hangs.Among();
++  // The page asked for nothing for a quarter of a second, or hangs: the hands are ours to read then, or no window
++  // could be raised, pressed or put away.
++  bool own = false;
++  if (ours || (!picture && !answered)) {
++    own = m.device->LocateOwn(ours);
++    if (own) ShareHands(false);
++  }
++  if (ours) {
++    if (own) TickWebXRInterstitial();
++    m.frameEndHandler = [=]() {
++      m.device->EndFrame(own ? DeviceDelegate::FrameEndMode::APPLY : DeviceDelegate::FrameEndMode::DISCARD);
++      m.blitter->EndFrame();
++    };
++    return true;
++  }
+   const bool show = fetched && m.device->ShowOverlapped(number);
+   if (show) {
++    m.flight.end();
+     m.door.picture(BitBrowserPerf::Now());
+     m.SayDoor();
+     if (!m.wasWebXRRendering) {
+@@ -3436,7 +3478,9 @@ BrowserWorld::TickImmersive() {
+   const bool supportsFrameAhead = m.device->SupportsFramePrediction(DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD);
+   auto framePrediction = DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD;
+   bool handsShared = false;
+-  if (!supportsFrameAhead || (m.externalVR->GetVRState() != ExternalVR::VRState::Rendering) || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
++  // The world hangs, and what is drawn is ours alone: as while one is loading, from where the head is now.
++  const bool ours = m.hangs.Among();
++  if (ours || !supportsFrameAhead || (m.externalVR->GetVRState() != ExternalVR::VRState::Rendering) || m.webXRInterstialState != WebXRInterstialState::HIDDEN) {
+       // Do not use one frame ahead prediction if not supported or we are rendering the spinner.
+       framePrediction = DeviceDelegate::FramePrediction::NO_FRAME_AHEAD;
+       m.device->StartFrame(framePrediction);
+@@ -3458,7 +3502,8 @@ BrowserWorld::TickImmersive() {
+     }
+   };
+   observeCarry();
+-  bool aDiscardFrame = !m.externalVR->WaitFrameResult(m.carry.owner() == CarryFrame::Owner::Cover);
++  bool aDiscardFrame = !m.externalVR->WaitFrameResult(m.carry.owner() == CarryFrame::Owner::Cover || m.hangs.Hangs());
++  const bool picture = !aDiscardFrame;
+   PositionAge::Get().Round(!aDiscardFrame ? PositionAge::Page::Handed
+                            : m.externalVR->SkippedFrame() ? PositionAge::Page::Skipped : PositionAge::Page::Late);
+   observeCarry(); // a transition can start while waiting
+@@ -3475,10 +3520,12 @@ BrowserWorld::TickImmersive() {
+     }
+   } else {
+     m.crossingSaid = -1;
+-    if (!m.immersivePanelHandle) m.flight.end();  // with a window of ours open, only a picture ends it
++    if (!m.immersivePanelHandle && !ours) m.flight.end();  // with a window of ours open, only a picture ends it
+   }
+   m.externalVR->GetFrameResult(surfaceHandle, textureWidth, textureHeight, leftEye, rightEye);
+   ExternalVR::VRState state = m.externalVR->GetVRState();
++  const bool rendering = state == ExternalVR::VRState::Rendering && !covering &&
++                         m.webXRInterstialState == WebXRInterstialState::HIDDEN;
+   if (supportsFrameAhead) {
+       if (framePrediction != DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD) {
+           // StartFrame() has been already called to render the spinner, do not call it again.
+@@ -3497,6 +3544,8 @@ BrowserWorld::TickImmersive() {
+   }
+   // DeviceDelegate::StartFrame() might have failed and then we should discard the frame.
+   aDiscardFrame = aDiscardFrame || !m.device->ShouldRender();
++  m.hangs.Round(m.context->GetTimestamp(), rendering && m.device->ShouldRender(), picture, m.immersivePanelHandle != 0);
++  m.SayHangs();
+   m.box.World(BitBrowserPerf::Now(), !aDiscardFrame && state == ExternalVR::VRState::Rendering);
+ 
+   // Pick one background on this thread, before installing either eye's
+@@ -3572,7 +3621,8 @@ BrowserWorld::TickImmersive() {
+       m.blitter->EndFrame();
+     };
+   } else {
+-    if (surfaceHandle != 0) {
++    // A world that hangs has none new: the one it gave last was taken long ago.
++    if (surfaceHandle != 0 && (!ours || picture)) {
+       m.blitter->CancelFrame(surfaceHandle);
+     }
+     TickWebXRInterstitial();
+@@ -3647,7 +3697,10 @@ BrowserWorld::TickWebXRInterstitial() {
+     return;
+   const bool covering = m.carry.owner() == CarryFrame::Owner::Cover;
+   // Among the stars between two worlds, and whenever a window of ours is open: never plain black behind it.
+-  if (covering || m.immersivePanelHandle) {
++  if (!covering && m.wasWebXRRendering && m.SeeThrough()) {
++    // A world over the real room that hangs, or has just come back: the room stays, and no stars.
++    m.flight.end();
++  } else if (covering || m.immersivePanelHandle || m.hangs.Among()) {
+     const double day = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+     if (!m.flight.flying()) {
+       const vrb::Matrix head = m.device->GetHeadTransform();
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index 8d259f0..7a3b3d8 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -102,6 +102,8 @@ public:
+   // the display's rounds, and a picture is shown with its own number's.
+   virtual bool LocateOverlapped(uint64_t aNumber) { return false; }
+   virtual void StartOverlappedFrame() {}
++  // Reads head and hands for the round that has begun, with no picture asked for. aShow: it shows ours.
++  virtual bool LocateOwn(bool aShow) { return false; }
+   virtual bool ShowOverlapped(uint64_t aNumber) { return false; }
+   // BitBrowser, today's way: this round draws the page's new picture. The cameras and the picture
+   // go where it was drawn for. After StartFrame, and after the newest position has gone out.
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index edb8a7a..a289c37 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -714,7 +714,7 @@ ExternalVR::IsOverlapped() const {
+ }
+ 
+ ExternalVR::OverlapNews
+-ExternalVR::WaitOverlapped(bool aCanAnswer, uint64_t& aNumber) {
++ExternalVR::WaitOverlapped(bool aCanAnswer, uint64_t& aNumber, bool aWait) {
+   Wait wait(m.browserMutex, m.browserCond);
+   wait.Lock();
+   while (true) {
+@@ -734,7 +734,7 @@ ExternalVR::WaitOverlapped(bool aCanAnswer, uint64_t& aNumber) {
+       aNumber = m.browser.overlapWish;
+       return OverlapNews::Wish;
+     }
+-    if (!wait.DoWait(0.25f)) return OverlapNews::Nothing;
++    if (!aWait || !wait.DoWait(0.25f)) return OverlapNews::Nothing;
+   }
+ }
+ 
+diff --git a/app/src/main/cpp/ExternalVR.h b/app/src/main/cpp/ExternalVR.h
+index 11e4b7e..a621cf6 100644
+--- a/app/src/main/cpp/ExternalVR.h
++++ b/app/src/main/cpp/ExternalVR.h
+@@ -68,7 +68,8 @@ public:
+   void AllowOverlap(bool aAllowed);
+   bool IsOverlapped() const;
+   // Waits as WaitFrameResult does. aNumber: the wish, or the picture's.
+-  OverlapNews WaitOverlapped(bool aCanAnswer, uint64_t& aNumber);
++  // aWait: false: only looks.
++  OverlapNews WaitOverlapped(bool aCanAnswer, uint64_t& aNumber, bool aWait);
+   // The page drew nothing in its last frame. As of the last wait.
+   bool SkippedFrame() const;
+   // A wish that came in the middle of a round, without waiting. 0: none.
+diff --git a/app/src/main/cpp/VRBrowser.cpp b/app/src/main/cpp/VRBrowser.cpp
+index 5b5b605..4af06f1 100644
+--- a/app/src/main/cpp/VRBrowser.cpp
++++ b/app/src/main/cpp/VRBrowser.cpp
+@@ -49,6 +49,8 @@ const char* const kOnRoomPlacesName = "onRoomPlaces";
+ const char* const kOnRoomPlacesSignature = "([F)V";
+ const char* const kOnWindowsTogetherName = "onWindowsTogether";
+ const char* const kOnWindowsTogetherSignature = "(FF)V";
++const char* const kOnWorldHangsName = "onWorldHangs";
++const char* const kOnWorldHangsSignature = "(Z)V";
+ const char* const kOnDoorDoneName = "onDoorDone";
+ const char* const kOnDoorDoneSignature = "(FF)V";
+ const char* const kOnWebXRRenderStateChangeName = "onWebXRRenderStateChange";
+@@ -120,6 +122,7 @@ jmethodID sOnVrFailed = nullptr;
+ jmethodID sOnRoomWindowMoved = nullptr;
+ jmethodID sOnRoomPlaces = nullptr;
+ jmethodID sOnWindowsTogether = nullptr;
++jmethodID sOnWorldHangs = nullptr;
+ jmethodID sOnDoorDone = nullptr;
+ jmethodID sRenderPointerLayer = nullptr;
+ jmethodID sGetStorageAbsolutePath = nullptr;
+@@ -241,6 +244,7 @@ VRBrowser::ShutdownJava() {
+   sOnRoomWindowMoved = nullptr;
+   sOnRoomPlaces = nullptr;
+   sOnWindowsTogether = nullptr;
++  sOnWorldHangs = nullptr;
+   sOnDoorDone = nullptr;
+   sRenderPointerLayer = nullptr;
+   sGetStorageAbsolutePath = nullptr;
+@@ -395,6 +399,16 @@ void VRBrowser::OnWindowsTogether(const float aMore, const float aSize) {
+   CheckJNIException(sEnv, __FUNCTION__);
+ }
+ 
++void VRBrowser::OnWorldHangs(const bool aHangs) {
++  // Looked up at its first use, not at the start.
++  if (!sOnWorldHangs && sEnv && sBrowserClass) {
++    sOnWorldHangs = FindJNIMethodID(sEnv, sBrowserClass, kOnWorldHangsName, kOnWorldHangsSignature);
++  }
++  if (!ValidateMethodID(sEnv, sActivity, sOnWorldHangs, __FUNCTION__)) { return; }
++  sEnv->CallVoidMethod(sActivity, sOnWorldHangs, (jboolean) aHangs);
++  CheckJNIException(sEnv, __FUNCTION__);
++}
++
+ void VRBrowser::OnDoorDone(const float aStillMs, const float aStillAfterMs) {
+   // Looked up at its first use, as OnRoomPlaces.
+   if (!sOnDoorDone && sEnv && sBrowserClass) {
+diff --git a/app/src/main/cpp/VRBrowser.h b/app/src/main/cpp/VRBrowser.h
+index 598d122..7e3a710 100644
+--- a/app/src/main/cpp/VRBrowser.h
++++ b/app/src/main/cpp/VRBrowser.h
+@@ -42,6 +42,7 @@ void OnRoomWindowMoved(const float aYaw, const float aPitch);
+ // BitBrowser (wolvic 0148): where the wearer left the windows, 7 numbers for each of the three.
+ void OnRoomPlaces(const float* aNumbers, const int aCount);
+ void OnWindowsTogether(const float aMore, const float aSize);
++void OnWorldHangs(const bool aHangs);
+ void OnDoorDone(const float aStillMs, const float aStillAfterMs);
+ void RenderPointerLayer(jobject aSurface, const int32_t color, const std::function<void()>& aFirstCompositeCallback);
+ std::string GetStorageAbsolutePath(const std::string& aRelativePath);
+diff --git a/app/src/main/cpp/WorldHangs.h b/app/src/main/cpp/WorldHangs.h
+new file mode 100644
+index 0000000..031cb46
+--- /dev/null
++++ b/app/src/main/cpp/WorldHangs.h
+@@ -0,0 +1,57 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_WORLDHANGS_H
++#define VRBROWSER_WORLDHANGS_H
++
++namespace crow {
++
++// BitBrowser: a world that gives no picture. Ours are drawn into its pictures, so a window opened then would
++// not be seen until it goes on. After a second the window stands among our stars instead, and
++// the world comes back only with steady pictures: one now and then must not switch to and fro.
++class WorldHangs {
++public:
++  static constexpr double kAfter = 1.0;   // seconds without a picture
++  static constexpr int kSteady = 3;       // so many pictures
++  static constexpr double kWithin = 0.5;  // in so many seconds
++  static constexpr double kGap = 1.0;
++
++  // Once a round. aOught: a world is there, and the headset shows it. aWindow: one of ours is in front.
++  void Round(double aNow, bool aOught, bool aPicture, bool aWindow) {
++    // Nobody asked for a while (the headset was off, or the app away): that isn't the world's doing.
++    const bool gap = mRound >= 0 && aNow - mRound > kGap;
++    mRound = aNow;
++    if (!aOught) {
++      Reset();
++      return;
++    }
++    if (mLast < 0 || gap) mLast = aNow;
++    if (aPicture) {
++      mLast = aNow;
++      for (int i = kSteady - 1; i > 0; --i) mPictures[i] = mPictures[i - 1];
++      mPictures[0] = aNow;
++      if (mPictures[kSteady - 1] >= 0 && aNow - mPictures[kSteady - 1] <= kWithin) mHangs = mAmong = false;
++    } else if (!mHangs && aNow - mLast >= kAfter) {
++      mHangs = true;
++      for (double& at: mPictures) at = -1;
++    }
++    // Once there it stays there, also with the window gone: the world's last picture can't be had back.
++    if (mHangs && aWindow) mAmong = true;
++  }
++  void Reset() {
++    mHangs = mAmong = false;
++    mLast = -1;
++    for (double& at: mPictures) at = -1;
++  }
++  bool Hangs() const { return mHangs; }
++  // What is drawn is ours alone.
++  bool Among() const { return mAmong; }
++
++private:
++  bool mHangs = false, mAmong = false;
++  double mLast = -1, mRound = -1;
++  double mPictures[kSteady] = {-1, -1, -1};
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_WORLDHANGS_H
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index ce4da0d..14dfa2f 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -1735,6 +1735,22 @@ DeviceDelegateOpenXR::StartOverlappedFrame() {
+   mShouldRender = frameState.shouldRender;
+ }
+ 
++// BitBrowser: the page asks for nothing. The hands are read all the same, and if what this round shows
++// is ours alone, it is drawn and shown from where the head is now.
++bool
++DeviceDelegateOpenXR::LocateOwn(bool aShow) {
++  if (!m.vrReady || !mShouldRender || m.roundTime == 0)
++    return false;
++  XrFrameState frameState{XR_TYPE_FRAME_STATE};
++  frameState.predictedDisplayTime = m.roundTime;
++  frameState.predictedDisplayPeriod = m.roundPeriod;
++  m.predictedDisplayTime = m.roundTime;
++  if (!LocateForRound(frameState))
++    return false;
++  if (aShow) m.shown = {m.views, m.cameras[0]->GetHeadTransform(), m.roundTime, m.takenAt, m.newestWhen};
++  return true;
++}
++
+ bool
+ DeviceDelegateOpenXR::ShowOverlapped(uint64_t aNumber) {
+   const auto* placed = m.overlap.find(aNumber);
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.h b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+index 6219115..28600ae 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.h
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.h
+@@ -53,6 +53,7 @@ public:
+   void StartFrame(const FramePrediction aPrediction) override;
+   bool LocateOverlapped(uint64_t aNumber) override;
+   void StartOverlappedFrame() override;
++  bool LocateOwn(bool aShow) override;
+   bool ShowOverlapped(uint64_t aNumber) override;
+   void PlaceForPagePicture() override;
+   bool BeginSurround() override;
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
+index cd0ea62..085482a 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
+@@ -60,7 +60,8 @@ public class KeysOnArmTest {
+         final List<Integer> pageHeights = new ArrayList<>();
+         final List<Boolean> mustBeSeen = new ArrayList<>();
+         final List<Integer> front = new ArrayList<>();
+-        boolean goes = true;
++        boolean goes = true, hangs;
++        @Override public boolean worldHangs() { return hangs; }
+         @Override public void panelInFront(boolean aInFront) { inFront.add(aInFront); }
+         @Override public boolean panelGoesWithArm() { return goes; }
+         @Override public void setPanelMustBeSeen(boolean aMust) { mustBeSeen.add(aMust); }
+@@ -616,6 +617,26 @@ public class KeysOnArmTest {
+         for (String no : new String[]{null, "", "(0) BitAgents", "(a) b", "BitAgents (2)", "(2)"}) assertFalse(AgentsSurface.saysNew(no));
+     }
+ 
++    @Test public void aWorldThatHangsIsSaidAndCanBeLeft() {
++        final String line = "This world isn't answering";
++        onArm(true);
++        assertFalse(bar().contains(line) || bar().contains("Leave VR"));
++        host.hangs = true;
++        menu.worldHangs(true);
++        assertTrue(bar().toString(), bar().contains(line) && bar().contains("Leave VR") && bar().contains("In front of me") && bar().contains("Close"));
++        assertFalse(bar().contains("Resume") || bar().contains("Quick chat"));
++        menu.stands(false);
++        assertTrue(bar().contains(line) && bar().contains("Leave VR"));
++        assertTrue(click(menu, "On my arm"));
++        assertTrue(bar().contains("Raise that arm and it goes there"));
++        ShadowLooper.idleMainLooper(7, java.util.concurrent.TimeUnit.SECONDS);
++        assertTrue("another line gone, this one is there again", bar().contains(line));
++        menu.stands(true);
++        host.hangs = false;
++        menu.worldHangs(false);
++        assertFalse(bar().contains(line) || bar().contains("Leave VR"));
++    }
++
+     @Test public void theWayBeforeTheEyesAndBack() {
+         onArm(true);
+         assertTrue(bar().toString(), bar().contains("In front of me") && bar().contains("Close"));
+-- 
+2.43.0
+

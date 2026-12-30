@@ -44,5 +44,18 @@ int main() {
   is(hand.World(trigger | grip) == trigger, "a press on the panel never ends in the world; the grip is the world's at once");
   is(other.World(trigger) == 0, "nor is anything kept from the other hand");
   is(hand.World(0) == 0 && hand.World(trigger) == 0, "let go and pressed again: the world's");
+
+  // Something to answer ends with its window, and with the session, whether or not the app says so.
+  PanelRest asks;
+  front = panel;
+  asks.MustBeSeen(true, panel);
+  is(!asks.Rest(front, panel), "something to answer stays in sight");
+  asks.Gone(question);
+  is(asks.MustBeSeen(), "another window closed");
+  asks.Gone(panel);
+  is(!asks.MustBeSeen(), "its own window closed");
+  asks.MustBeSeen(true, panel);
+  asks.Ended();
+  is(!asks.MustBeSeen() && asks.Rest(front, panel), "the session is over: the next one begins without it");
   std::puts("Rest tests passed");
 }
