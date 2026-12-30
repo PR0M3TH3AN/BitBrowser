@@ -11,8 +11,10 @@ checks passed. "Quest starts" counts starts on a headset that somebody saw and t
 
 | Build | Version code | Code of | Tests | Quest starts | State | Who, when, what |
 |---|---|---|---|---|---|---|
+| 2026-12-30-nosharp | 203641638 | 2026-12-30-edges | pass | 0 | untried | The way back from sharp: the code and engine of edges again with a higher number. This file itself hasn't been started |
+| 2026-12-30-sharp | 203641633 | own | pass | 0 | untried | edges, plus the menu and its panels as sharp as a page in the room while there is room, reports one after another, and VR begins without waiting for the app |
 | 2026-12-30-noedges | 203640722 | 2026-12-30-namec | pass | 0 | untried | The way back from edges: the code and engine of namec again with a higher number. This file itself hasn't been started |
-| 2026-12-30-edges | 203640715 | own | pass | 0 | untried | namec, plus softer edges in worlds (off at first) on an engine of its own, and a bar that isn't drawn can't be pressed. App 65765326, engine ae6a40d3 |
+| 2026-12-30-edges | 203640715 | own | pass | 2 | confirmed | A Quest 3S, 30 December: two starts seen in its own reports, no stop. How softer edges look was not said yet. On the feed since 30 December: namec, plus softer edges in worlds (off at first) on an engine of its own, and a bar that isn't drawn can't be pressed. App 65765326, engine ae6a40d3 |
 | 2026-12-30-nonamec | 203640041 | 2026-12-29-smallb | pass | 0 | untried | The way back from namec: the code of smallb again with a higher number. This file itself hasn't been started |
 | 2026-12-30-namec | 203640036 | own | pass | 0 | untried | smallb, plus the headset's name for websites, "Desktop site" at once, windows in one fixed order, the pointer's dot on our own panels, and a place for the hands before any window |
 | 2026-12-30-noreportsb | 203640003 | 2026-12-28-files | pass | 0 | untried | The second way back from smallb: the code of files again with a higher number, without reports. The older noreports can't be installed over smallb. This file itself hasn't been started |
