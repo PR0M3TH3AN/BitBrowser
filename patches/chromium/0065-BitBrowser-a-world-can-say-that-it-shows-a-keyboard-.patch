@@ -1,0 +1,406 @@
+From 96e7b67f9e992713d70e3b6ec7d7c7a46df5654e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:56:58 -0500
+Subject: [PATCH] BitBrowser: a world can say that it shows a keyboard of its
+ own
+
+nswp.keys(true) as its keyboard comes, nswp.keys(false) as it goes, so that the
+browser needn't bring a second one. A hint: no reply, nothing about what is
+typed, and nothing opens or closes by it here. It ends with the page.
+
+Offered (nswp.can('keys')) only where the app says that it listens.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ wolvic/BUILD.gn                               |  1 +
+ wolvic/bitbrowser/nswp.mojom                  |  6 +++
+ wolvic/bitbrowser/nswp_host.cc                | 44 +++++++++++++++++++
+ wolvic/bitbrowser/nswp_host.h                 |  1 +
+ wolvic/bitbrowser/nswp_keys.h                 | 28 ++++++++++++
+ wolvic/browser/tab_jni.cc                     |  7 +++
+ .../browser/wolvic_web_contents_delegate.cc   |  6 +++
+ wolvic/browser/wolvic_web_contents_delegate.h |  3 ++
+ wolvic/java/org/chromium/wolvic/Tab.java      | 11 +++++
+ .../wolvic/WolvicWebContentsDelegate.java     | 20 +++++++++
+ wolvic/renderer/bitbrowser_nswp_bridge.cc     | 27 +++++++++++-
+ wolvic/wolvic_content_browser_client.cc       |  2 +
+ 12 files changed, 155 insertions(+), 1 deletion(-)
+ create mode 100644 wolvic/bitbrowser/nswp_keys.h
+
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index 77ea85ecb5..b3e7e7cf66 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -127,6 +127,7 @@ shared_library("libcontent_native") {
+     "bitbrowser/nswp_host.cc",
+     "bitbrowser/nswp_host.h",
+     "bitbrowser/nswp_load_owner.h",
++    "bitbrowser/nswp_keys.h",
+     "bitbrowser/nswp_meter.cc",
+     "bitbrowser/nswp_meter.h",
+     "bitbrowser/nswp_scan.cc",
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index e2470f79eb..43e41fb392 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -64,6 +64,12 @@ interface NswpHost {
+   // only between the two, or for the one; nothing is kept.
+   // chromium 0050: or "device", for the headset's name (nswp_headset.h).
+   Load(string what) => (string? answer_json);
++
++  // chromium 0065: the world in VR shows a keyboard of its own (true), or it
++  // has gone (false), so that the browser doesn't bring a second one. A hint
++  // and nothing more: no reply, it opens and closes nothing by itself, and says
++  // nothing about what is typed. The same value may come twice.
++  Keys(bool shown);
+ };
+ 
+ // chromium 0062: from the browser to every page's process: the most foveation a
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 39896c5500..719f20157f 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -3,6 +3,7 @@
+ #include <map>
+ #include <optional>
+ 
++#include "base/command_line.h"
+ #include "base/json/json_reader.h"
+ #include "base/json/json_writer.h"
+ #include "base/logging.h"
+@@ -16,6 +17,7 @@
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/public/browser/xr_integration_client.h"
++#include "content/public/common/content_switches.h"
+ #include "gpu/config/gpu_info.h"
+ #include "url/gurl.h"
+ #include "url/origin.h"
+@@ -24,6 +26,7 @@
+ #include "wolvic/bitbrowser/nswp_destination.h"
+ #include "wolvic/bitbrowser/nswp_gpu_time.h"
+ #include "wolvic/bitbrowser/nswp_headset.h"
++#include "wolvic/bitbrowser/nswp_keys.h"
+ #include "wolvic/bitbrowser/nswp_load_owner.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/vr/wolvic_xr_integration_client.h"
+@@ -46,6 +49,11 @@ std::map<content::GlobalRenderFrameHostId, NswpHostImpl*>& Hosts() {
+ // The page whose scan is running: one at a time, in the whole browser.
+ NswpHostImpl* g_scanning = nullptr;
+ 
++// chromium 0065: the page that shows its own keyboard, and whether the app
++// listens for it.
++NswpHostImpl* g_keys = nullptr;
++bool g_keys_heard = false;
++
+ // The page whose speed test is running, likewise.
+ LoadOwner g_load_owner;
+ 
+@@ -71,6 +79,17 @@ wolvic::WolvicWebContentsDelegate* DelegateFor(
+ 
+ }  // namespace
+ 
++void SetKeysHeard(bool heard) {
++  g_keys_heard = heard;
++}
++
++void AppendKeysSwitch(base::CommandLine* command_line) {
++  if (g_keys_heard && command_line->GetSwitchValueASCII(
++                          switches::kProcessType) == switches::kRendererProcess) {
++    command_line->AppendSwitch(kNswpKeysSwitch);
++  }
++}
++
+ // static
+ void NswpHostImpl::Create(content::RenderFrameHost* render_frame_host,
+                           mojo::PendingReceiver<mojom::NswpHost> receiver) {
+@@ -90,6 +109,11 @@ NswpHostImpl::NswpHostImpl(content::RenderFrameHost& render_frame_host,
+ 
+ NswpHostImpl::~NswpHostImpl() {
+   Hosts().erase(id_);
++  if (g_keys == this) {
++    g_keys = nullptr;
++    // Its keyboard went with it.
++    wolvic::WolvicWebContentsDelegate::OnNswpKeys(false);
++  }
+   if (g_scanning == this) {
+     g_scanning = nullptr;
+     // The page asking went away: the app stops the camera now.
+@@ -198,6 +222,26 @@ void NswpHostImpl::ShowArrival(ShowArrivalCallback callback) {
+   std::move(callback).Run(shown);
+ }
+ 
++void NswpHostImpl::Keys(bool shown) {
++  if (!g_keys_heard) {
++    return;
++  }
++  if (!shown) {
++    // Only the page whose keyboard is up can take it away.
++    if (g_keys == this) {
++      g_keys = nullptr;
++      wolvic::WolvicWebContentsDelegate::OnNswpKeys(false);
++    }
++    return;
++  }
++  if (!render_frame_host().IsInPrimaryMainFrame()) {
++    return;
++  }
++  // Said again each time: the app forgets it when VR ends, the page may not.
++  g_keys = this;
++  wolvic::WolvicWebContentsDelegate::OnNswpKeys(true);
++}
++
+ void NswpHostImpl::ScanCode(ScanCodeCallback callback) {
+   // Checked again here, before the camera: BitLogin's own headset page, the
+   // page being shown, at the visitor's press.
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 3e7f9349de..76b2df04fd 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -43,6 +43,7 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+                 SignedInCallback callback) override;
+   void GpuTime(int32_t seconds, GpuTimeCallback callback) override;
+   void Load(const std::string& what, LoadCallback callback) override;
++  void Keys(bool shown) override;
+ 
+   // The browser says the door the shown page asked for won't open: the page's
+   // nswp.navigate settles false.
+diff --git a/wolvic/bitbrowser/nswp_keys.h b/wolvic/bitbrowser/nswp_keys.h
+new file mode 100644
+index 0000000000..fbfd2cf5f9
+--- /dev/null
++++ b/wolvic/bitbrowser/nswp_keys.h
+@@ -0,0 +1,28 @@
++// Copyright 2026 The BitBrowser Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// BitBrowser (chromium 0065): whether pages are offered window.nswp.keys, by
++// which a world says that it shows a keyboard of its own. Only where the app
++// listens, so nswp.can("keys") never promises what nobody hears.
++
++#ifndef WOLVIC_BITBROWSER_NSWP_KEYS_H_
++#define WOLVIC_BITBROWSER_NSWP_KEYS_H_
++
++namespace base {
++class CommandLine;
++}
++
++namespace bitbrowser {
++
++// On the command line of a page's process while the app listens.
++inline constexpr char kNswpKeysSwitch[] = "bitbrowser-nswp-keys";
++
++// From the app as it starts; pages in processes begun afterwards see it.
++void SetKeysHeard(bool heard);
++
++void AppendKeysSwitch(base::CommandLine* command_line);
++
++}  // namespace bitbrowser
++
++#endif  // WOLVIC_BITBROWSER_NSWP_KEYS_H_
+diff --git a/wolvic/browser/tab_jni.cc b/wolvic/browser/tab_jni.cc
+index 5e5802f1e8..c1c418c654 100644
+--- a/wolvic/browser/tab_jni.cc
++++ b/wolvic/browser/tab_jni.cc
+@@ -18,6 +18,7 @@
+ #include "url/gurl.h"
+ #include "wolvic/bitbrowser/nswp_foveation.h"
+ #include "wolvic/bitbrowser/nswp_host.h"
++#include "wolvic/bitbrowser/nswp_keys.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/browser/autocomplete/wolvic_autofill_client.h"
+@@ -147,6 +148,12 @@ void JNI_Tab_SetMeterOn(JNIEnv* env, jboolean on) {
+   bitbrowser::NswpMeterImpl::SetOn(on);
+ }
+ 
++// BitBrowser (chromium 0065): pages are offered window.nswp.keys only where the
++// app listens.
++void JNI_Tab_SetKeysHeard(JNIEnv* env, jboolean heard) {
++  bitbrowser::SetKeysHeard(heard);
++}
++
+ // BitBrowser (chromium 0062): the visitor's switch for softer edges in worlds.
+ void JNI_Tab_SetMostFoveation(JNIEnv* env, jint most) {
+   bitbrowser::SetMostFoveation(most);
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index dae4dbd5d2..4a9257ee19 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -175,6 +175,12 @@ void WolvicWebContentsDelegate::OnNswpScanGone() {
+       base::android::AttachCurrentThread());
+ }
+ 
++// static
++void WolvicWebContentsDelegate::OnNswpKeys(bool shown) {
++  Java_WolvicWebContentsDelegate_onNswpKeys(
++      base::android::AttachCurrentThread(), shown);
++}
++
+ // static
+ void WolvicWebContentsDelegate::OnNswpSignedIn(const std::string& npub,
+                                                const std::string& name,
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index e11d06aab6..6c89fca5dd 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -69,6 +69,9 @@ class WolvicWebContentsDelegate
+                   const std::string& steps);
+   static void OnNswpLoadGone();
+   // chromium 0034: BitLogin's page said who is signed in ("" for no one).
++  // chromium 0065: a world shows its own keyboard, or no longer.
++  static void OnNswpKeys(bool shown);
++
+   static void OnNswpSignedIn(const std::string& npub,
+                              const std::string& name,
+                              const std::string& picture);
+diff --git a/wolvic/java/org/chromium/wolvic/Tab.java b/wolvic/java/org/chromium/wolvic/Tab.java
+index 0759045465..3765d3bb0d 100644
+--- a/wolvic/java/org/chromium/wolvic/Tab.java
++++ b/wolvic/java/org/chromium/wolvic/Tab.java
+@@ -254,6 +254,16 @@ public class Tab {
+         TabJni.get().setMeterOn(on);
+     }
+ 
++    /**
++     * BitBrowser (chromium 0065): whether pages are offered window.nswp.keys, by which a world says
++     * that it shows a keyboard of its own
++     * ({@link WolvicWebContentsDelegate#setKeysListener}). Pages in renderers started after a
++     * change see it.
++     */
++    public static void setKeysHeard(boolean heard) {
++        TabJni.get().setKeysHeard(heard);
++    }
++
+     /**
+      * BitBrowser (chromium 0062): the most a world in VR may soften the edges of view to draw
+      * faster: 0 off, 1 low, 2 medium, 3 high. Running worlds follow from their next picture.
+@@ -363,6 +373,7 @@ public class Tab {
+         void setSignInSites(String[] origins);
+         void setDoorAddress(String door);
+         void setMeterOn(boolean on);
++        void setKeysHeard(boolean heard);
+         void setMostFoveation(int most);
+         void setScanTestOrigin(String origin);
+         void nswpDoorDeclined(WebContents webContents);
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index 75e139c42b..2d1f33c005 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -142,6 +142,26 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+         }
+     }
+ 
++    /** BitBrowser (chromium 0065): a world in VR says whether it shows a keyboard of its own. */
++    public interface KeysListener {
++        /** A hint only. The same value may come twice; false also when the page goes away. */
++        void onKeys(boolean shown);
++    }
++
++    private static KeysListener sKeys;
++
++    /** Say {@link Tab#setKeysHeard(boolean)} too, or no page is offered window.nswp.keys. */
++    public static void setKeysListener(KeysListener listener) {
++        sKeys = listener;
++    }
++
++    @CalledByNative
++    private static void onNswpKeys(boolean shown) {
++        if (sKeys != null) {
++            sKeys.onKeys(shown);
++        }
++    }
++
+     /** BitBrowser (chromium 0034): who BitLogin's own page says is signed in. */
+     public interface SignedInListener {
+         /** {@code npub} null: no one. {@code name} and {@code picture} (an https address) may
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index bb383787c9..af054adb14 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -25,6 +25,7 @@
+ #include "v8/include/v8-primitive.h"
+ #include "wolvic/bitbrowser/nswp.mojom.h"
+ #include "wolvic/bitbrowser/nswp_gpu_time.h"
++#include "wolvic/bitbrowser/nswp_keys.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "third_party/blink/public/web/web_document.h"
+@@ -43,6 +44,13 @@ bool MeterOn() {
+       bitbrowser::kNswpMeterSwitch);
+ }
+ 
++// chromium 0065: "keys", a world saying that it shows its own keyboard, is
++// offered only where the app listens.
++bool KeysHeard() {
++  return base::CommandLine::ForCurrentProcess()->HasSwitch(
++      bitbrowser::kNswpKeysSwitch);
++}
++
+ // What this browser offers, by the names agreed in NSWP browser/spec.md
+ // section 4. "windows": a window a page opens in VR is shown as a panel over
+ // the world, with its address drawn by the browser above it, and stays the
+@@ -50,7 +58,8 @@ bool MeterOn() {
+ // payments above all, is no.
+ bool Offers(const std::string& name) {
+   return name == "navigate" || name == "airlock" || name == "windows" ||
+-         name == "showArrival" || (name == "meter" && MeterOn());
++         name == "showArrival" || (name == "meter" && MeterOn()) ||
++         (name == "keys" && KeysHeard());
+ }
+ 
+ constexpr int kMaxDestinationJson = 16 * 1024;
+@@ -188,6 +197,19 @@ void Settle(v8::Isolate* isolate,
+       .FromMaybe(false);
+ }
+ 
++// keys(shown) (chromium 0065): the world shows a keyboard of its own, or no
++// longer. A hint for the browser's keyboard; answers nothing. Anything but true
++// or false is left out.
++void Keys(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  if (!FrameFor(info) || info.Length() < 1 || !info[0]->IsBoolean()) {
++    return;
++  }
++  static_cast<BitBrowserNswpBridge*>(
++      info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault))
++      ->Host()
++      ->Keys(info[0].As<v8::Boolean>()->Value());
++}
++
+ // showArrival() (chromium 0026): a page that arrived through a crossing in VR
+ // and needs the visitor (an airlock, a question) asks to be shown in VR now.
+ // Resolves true if shown (or already), false otherwise.
+@@ -641,6 +663,9 @@ void BitBrowserNswpBridge::DidCreateScriptContext(
+   AddMethod(context, nswp, "navigate", &Navigate, this);
+   AddMethod(context, nswp, "home", &Home);
+   AddMethod(context, nswp, "showArrival", &ShowArrival, this);
++  if (KeysHeard()) {
++    AddMethod(context, nswp, "keys", &Keys, this);
++  }
+   if (MeterOn()) {
+     AddMethod(context, nswp, "meter", &Meter, this);
+   }
+diff --git a/wolvic/wolvic_content_browser_client.cc b/wolvic/wolvic_content_browser_client.cc
+index db1bf98082..bb3d6a09da 100644
+--- a/wolvic/wolvic_content_browser_client.cc
++++ b/wolvic/wolvic_content_browser_client.cc
+@@ -26,6 +26,7 @@
+ #include "wolvic/browser/service_tab_launcher.h"
+ #include "wolvic/browser/session_settings.h"
+ #include "wolvic/bitbrowser/nswp_foveation.h"
++#include "wolvic/bitbrowser/nswp_keys.h"
+ #include "wolvic/bitbrowser/nswp_meter.h"
+ #include "wolvic/bitbrowser/nswp_scan.h"
+ #include "wolvic/browser/wolvic_browser_interface_binders.h"
+@@ -100,6 +101,7 @@ void WolvicContentBrowserClient::AppendExtraCommandLineSwitches(
+     int child_process_id) {
+   bitbrowser::NswpMeterImpl::AppendSwitch(command_line);
+   bitbrowser::AppendScanSwitch(command_line);
++  bitbrowser::AppendKeysSwitch(command_line);
+   // chromium 0042: the anti-aliasing the visitor chose for worlds in VR.
+   const base::CommandLine& own = *base::CommandLine::ForCurrentProcess();
+   if (own.HasSwitch(kXrSamplesSwitch) &&
+-- 
+2.43.0
+

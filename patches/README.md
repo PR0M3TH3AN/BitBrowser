@@ -404,6 +404,10 @@ lines made from neighbouring pixels aren't corrected at the edge. A world on a p
 The numbers 0052 to 0055 and 0058 to 0061 belong to other lines.
 **angle 0001 and 0002** are for ANGLE, a repository of its own inside Chromium's ([RECIPE](../build/RECIPE.md)).
 
+**A world says that its own keyboard is up** (chromium 0065). `nswp.keys(true)` and `nswp.keys(false)`, a hint so that two
+keyboards never stand side by side. It answers nothing, and it says nothing about what is typed. `nswp.can("keys")` is true
+only once the app listens (`Tab.setKeysHeard`), and no app does yet: that comes with an app patch on an engine that has this.
+
 **Softer edges say why** (chromium 0064, angle 0002). ANGLE took any odd answer of the driver's for a refusal, even an error
 from a mere question, and undid the setting. Now only a setting that fails counts, and `nswp.gpuTime` has the reason as a
 number, `foveationWhy`. Two strengths beyond strong can be tried through `nswp.testSofterEdges(4)` and `(5)`, and nowhere
