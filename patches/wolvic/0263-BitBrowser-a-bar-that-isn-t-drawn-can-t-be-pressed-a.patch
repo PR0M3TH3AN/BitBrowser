@@ -1,0 +1,258 @@
+From 3d98d5225eaa861ca76424c08fe151244d403dd6 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:37:21 -0500
+Subject: [PATCH] BitBrowser: a bar that isn't drawn can't be pressed, and a
+ tooltip gives way first
+
+When the headset has no room for all layers, a window's small bar is left out.
+Its buttons, Close among them, could still be hit there. With a box open such a
+press only closes the box; with none, three windows and the keyboard are just
+enough, and one tooltip more left a bar out that could be pressed unseen.
+
+What wasn't drawn in the last round is no longer hit. And a tooltip goes before
+any bar: else a hand on a bar's button would call up the tooltip that makes the
+bar go, and the two would take turns.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/widgets/NotificationManager.java    |  1 +
+ .../igalia/wolvic/ui/widgets/TitleBarWidget.java  |  2 +-
+ .../igalia/wolvic/ui/widgets/TooltipWidget.java   |  1 +
+ .../igalia/wolvic/ui/widgets/TopBarWidget.java    |  2 +-
+ .../igalia/wolvic/ui/widgets/WidgetPlacement.java |  4 ++--
+ app/src/main/cpp/BrowserWorld.cpp                 |  7 ++++++-
+ app/src/main/cpp/LayerRoom.h                      |  8 ++++++--
+ app/src/main/cpp/VRLayer.cpp                      | 15 +++++++++++++--
+ app/src/main/cpp/VRLayer.h                        |  7 +++++--
+ app/src/main/cpp/WidgetPlacement.cpp              |  2 +-
+ app/src/main/cpp/WidgetPlacement.h                |  2 +-
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp       |  1 +
+ 12 files changed, 39 insertions(+), 13 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
+index a7b5589..7efea09 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/NotificationManager.java
+@@ -179,6 +179,7 @@ public class NotificationManager {
+         }
+ 
+         TooltipWidget notificationView = new TooltipWidget(notification.mParent.getContext(), notification.mLayoutRes);
++        notificationView.getPlacement().spare = 0;  // it says something once: it must not be missed
+         notificationView.setDelegate(() -> hide(notificationId));
+ 
+         setPlacement(notificationView, notification);
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TitleBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TitleBarWidget.java
+index 3925534..3a8c36c 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TitleBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TitleBarWidget.java
+@@ -109,7 +109,7 @@ public class TitleBarWidget extends UIWidget {
+         aPlacement.translationY = -35;
+         aPlacement.cylinder = true;
+         aPlacement.visible = true;
+-        aPlacement.spare = true;
++        aPlacement.spare = 1;
+         // FIXME: we temporarily disable the creation of a layer for this widget in order to
+         // limit the amount of layers we create, as Pico's runtime only allows 16 at a given time.
+         if (DeviceType.isPicoXR())
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TooltipWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TooltipWidget.java
+index e5b363a..bff97b2 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TooltipWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TooltipWidget.java
+@@ -40,6 +40,7 @@ public class TooltipWidget extends UIWidget {
+     @Override
+     protected void initializeWidgetPlacement(WidgetPlacement aPlacement) {
+         aPlacement.visible = false;
++        aPlacement.spare = 2;
+         aPlacement.width =  0;
+         aPlacement.height = 0;
+         aPlacement.parentAnchorX = 0.0f;
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 9088e7d..4cb1076 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -79,7 +79,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         aPlacement.anchorY = 0.0f;
+         aPlacement.parentAnchorX = 0.5f;
+         aPlacement.parentAnchorY = 1.0f;
+-        aPlacement.spare = true;
++        aPlacement.spare = 1;
+         // FIXME: we temporarily disable the creation of a layer for this widget in order to
+         // limit the amount of layers we create, as Pico's runtime only allows 16 at a given time.
+         if (DeviceType.isPicoXR())
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+index a16ac15..fa8746b 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+@@ -71,8 +71,8 @@ public class WidgetPlacement {
+     public boolean layer = true;
+     public int layerPriority = 0; // Used for depth sorting
+     public boolean proxifyLayer = false;
+-    /** BitBrowser: a small bar on a window, left out first when the headset has no room for all. */
+-    public boolean spare = false;
++    /** BitBrowser: what goes when the headset has no room for all: 2 a tooltip, first; 1 a window's small bar; 0 stays. */
++    public int spare = 0;
+     public float textureScale = SettingsStore.DISPLAY_DPI_DEFAULT / 100.0f;
+     // Widget will be curved if enabled.
+     public boolean cylinder = true;
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 0a11e4d..8761814 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -10,6 +10,7 @@
+ #include "Device.h"
+ #include "DeviceDelegate.h"
+ #include "DrawOrder.h"
++#include "LayerRoom.h"
+ #include "EngineSurfaceTexture.h"
+ #include "ExternalBlitter.h"
+ #include "BitBrowserPerf.h"
+@@ -607,6 +608,8 @@ BrowserWorld::State::UpdateControllers(bool& aRelayoutWidgets) {
+       }
+     } else if (controllers->IsVisible()){
+       for (const WidgetPtr& widget: widgets) {
++        // BitBrowser: what the headset had no room for isn't seen; the press is for what is.
++        if (widget->GetLayer() && widget->GetLayer()->IsLeftOut()) continue;
+         if (controller.focused) {
+           if (isResizing && resizingWidget != widget) {
+             // Don't interact with other widgets when resizing gesture is active.
+@@ -1211,7 +1214,9 @@ BrowserWorld::State::UpdateWidgetCylinder(const WidgetPtr& aWidget, const float
+     aWidget->SetQuad(quad);
+   }
+   // Flat to round and back makes a new layer.
+-  if (aWidget->GetLayer()) aWidget->GetLayer()->SetSpare(aWidget->GetPlacement()->spare ? aWidget->GetHandle() : 0);
++  if (aWidget->GetLayer()) {
++    aWidget->GetLayer()->SetSpare(LayerRoom::Spare(aWidget->GetPlacement()->spare, aWidget->GetHandle()));
++  }
+ }
+ 
+ static BrowserWorldPtr sWorldInstance;
+diff --git a/app/src/main/cpp/LayerRoom.h b/app/src/main/cpp/LayerRoom.h
+index 7ced4c6..3633179 100644
+--- a/app/src/main/cpp/LayerRoom.h
++++ b/app/src/main/cpp/LayerRoom.h
+@@ -21,9 +21,13 @@ public:
+   struct Ask {
+     int32_t layers = 1;
+     bool dot = false;
+-    int32_t spare = 0;  // a window's small bar: its handle, else 0
++    int32_t spare = 0;  // Spare() below, else 0
+   };
+ 
++  // What can be missed: 1 a window's small bar, 2 a tooltip, which goes first; 0 nothing. If a tooltip took
++  // a bar's place, a hand on that bar would make it go, and with it the tooltip, and so on in turns.
++  static int32_t Spare(int32_t aLevel, int32_t aHandle) { return aLevel ? aLevel * 0x1000000 + aHandle : 0; }
++
+   static int32_t Takes(uint32_t aSaid) { return std::max(1, (int32_t) std::min<uint32_t>(aSaid, kMost)); }
+ 
+   // Which of these, the farthest first, are drawn beside aOthers layers that always are. Room for two
+@@ -33,7 +37,7 @@ public:
+     int32_t dots = 0, panels = 0;
+     for (const Ask& ask: aAsks) (ask.dot ? dots : panels) += ask.layers;
+     int32_t over = panels + aOthers + std::max(dots, kDots) - aTakes;
+-    // The bars of windows first, and always the same ones: by handle, not by what is nearer just now.
++    // Tooltips and the bars of windows first, and always the same ones: by handle, not by what is nearer just now.
+     while (over > 0) {
+       int32_t out = -1;
+       for (int32_t i = 0; i < (int32_t) aAsks.size(); ++i) {
+diff --git a/app/src/main/cpp/VRLayer.cpp b/app/src/main/cpp/VRLayer.cpp
+index c41f828..73cdc35 100644
+--- a/app/src/main/cpp/VRLayer.cpp
++++ b/app/src/main/cpp/VRLayer.cpp
+@@ -21,6 +21,7 @@ struct VRLayer::State {
+   bool drawInFront;
+   bool dot = false;
+   int32_t spare = 0;
++  bool leftOut = false;
+   VRLayer::LayerType layerType;
+   vrb::Matrix modelTransform[2];
+   vrb::Matrix modelView[2];
+@@ -223,8 +224,18 @@ VRLayer::SetDot(bool aDot) {
+ }
+ 
+ void
+-VRLayer::SetSpare(int32_t aHandle) {
+-  m.spare = aHandle;
++VRLayer::SetSpare(int32_t aSpare) {
++  m.spare = aSpare;
++}
++
++bool
++VRLayer::IsLeftOut() const {
++  return m.leftOut;
++}
++
++void
++VRLayer::SetLeftOut(bool aLeftOut) {
++  m.leftOut = aLeftOut;
+ }
+ 
+ void
+diff --git a/app/src/main/cpp/VRLayer.h b/app/src/main/cpp/VRLayer.h
+index 5d6405a..6c6f739 100644
+--- a/app/src/main/cpp/VRLayer.h
++++ b/app/src/main/cpp/VRLayer.h
+@@ -56,6 +56,7 @@ public:
+   bool GetUseSameLayerForBothEyes() const;
+   bool IsDot() const;
+   int32_t GetSpare() const;
++  bool IsLeftOut() const;
+ 
+   bool ShouldDrawBefore(const VRLayer& aLayer);
+   void SetInitialized(bool aInitialized);
+@@ -73,9 +74,11 @@ public:
+   void SetName(const std::string& aName);
+   void SetComposited(bool aComposited);
+   void SetUseSameLayerForBothEyes(bool aUseSame);
+-  // BitBrowser, for LayerRoom.h: a hand's dot, and a window's small bar by its handle, else 0.
++  // BitBrowser, for LayerRoom.h: a hand's dot, and what can be missed (LayerRoom::Spare), else 0.
+   void SetDot(bool aDot);
+-  void SetSpare(int32_t aHandle);
++  void SetSpare(int32_t aSpare);
++  // There was no room for it in the last round: nobody sees it, so no hand may press it.
++  void SetLeftOut(bool aLeftOut);
+   void NotifySurfaceChanged(SurfaceChange aChange, const std::function<void()>& aFirstCompositeCallback);
+ protected:
+   struct State;
+diff --git a/app/src/main/cpp/WidgetPlacement.cpp b/app/src/main/cpp/WidgetPlacement.cpp
+index b915162..bf84fa3 100644
+--- a/app/src/main/cpp/WidgetPlacement.cpp
++++ b/app/src/main/cpp/WidgetPlacement.cpp
+@@ -69,7 +69,7 @@ WidgetPlacement::FromJava(JNIEnv* aEnv, jobject& aObject) {
+   GET_BOOLEAN_FIELD(layer);
+   GET_INT_FIELD(layerPriority);
+   GET_BOOLEAN_FIELD(proxifyLayer);
+-  GET_BOOLEAN_FIELD(spare);
++  GET_INT_FIELD(spare);
+   GET_FLOAT_FIELD(textureScale, "textureScale");
+   GET_BOOLEAN_FIELD(cylinder);
+   GET_FLOAT_FIELD(cylinderMapRadius, "cylinderMapRadius");
+diff --git a/app/src/main/cpp/WidgetPlacement.h b/app/src/main/cpp/WidgetPlacement.h
+index a41c929..edc3b15 100644
+--- a/app/src/main/cpp/WidgetPlacement.h
++++ b/app/src/main/cpp/WidgetPlacement.h
+@@ -43,7 +43,7 @@ struct WidgetPlacement {
+   bool layer;
+   int32_t layerPriority;
+   bool proxifyLayer;
+-  bool spare;
++  int32_t spare;
+   float textureScale;
+   bool cylinder;
+   float cylinderMapRadius;
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 151c732..c81988d 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -2008,6 +2008,7 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+   for (const LayerRoom::Ask& ask: asks) mLastRound.wanted += ask.layers;
+   const std::vector<bool> kept = LayerRoom::Kept(asks, others, mLastRound.takes);
+   for (size_t i = 0; i < asking.size(); ++i) {
++    asking[i]->GetLayer()->SetLeftOut(!kept[i]);
+     if (!kept[i]) asking[i]->ClearRequestDraw();
+   }
+ 
+-- 
+2.43.0
+

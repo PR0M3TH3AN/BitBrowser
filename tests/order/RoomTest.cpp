@@ -39,6 +39,16 @@ int main() {
   kept = LayerRoom::Kept(turned, others, 16);
   is(!kept[turned.size() - 1 - 5] && drawn(turned, kept) == 14, "whatever is nearer");
 
+  // A tooltip goes before any bar, whatever their handles, and whether a hand has a dot or not.
+  Asks tip(room);
+  tip.erase(tip.begin() + 12);  // no box: all fit, until the tooltip comes
+  for (auto& ask: tip) if (ask.spare) ask.spare = LayerRoom::Spare(1, 900 + ask.spare);
+  is(drawn(tip, LayerRoom::Kept(tip, others, 16)) == 14, "three windows and the keyboard just fit");
+  tip.push_back({1, false, LayerRoom::Spare(2, 5)});
+  kept = LayerRoom::Kept(tip, others, 16);
+  is(!kept.back() && drawn(tip, kept) == 14, "only the tooltip goes");
+  is(LayerRoom::Spare(0, 7) == 0, "a window itself is never spare");
+
   // Two windows: everything is drawn.
   Asks two{panel, {1, false, 21}, {1, false, 22}, panel, {1, false, 11}, panel, panel, panel, panel, panel, dot, dot};
   is(drawn(two, LayerRoom::Kept(two, others, 16)) == (int) two.size(), "two windows, the keyboard and a box");

@@ -419,6 +419,9 @@ the eyes' picture, in the room and over a world. Until now the dot lay under the
 windows, the keyboard and a box open there were 17, and the eyes' picture, with the hands in it, was the one left
 out. Now it and the dots come first, and a window's small bar is left out if need be. `tests/order/test.sh`.
 
+**A bar that isn't drawn can't be pressed** (wolvic 0263): when there is no room for a window's bar, no hand hits
+it, and a tooltip gives way before any bar does. `tests/order/test.sh`.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
