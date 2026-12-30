@@ -19,16 +19,19 @@ int main() {
 
   // Leaving a world whose engine has stopped.
   crow::VrLeft left;
-  is(!left.counts(false, 0) && left.counts(true, 1), "a world runs");
+  is(!left.counts(false, false, 0) && left.counts(true, false, 1), "a world runs");
   left.leave(true, 10);
-  is(left.counts(true, 10) && left.counts(true, 10.2), "left: the engine may say so itself, as always");
+  is(left.counts(true, false, 10) && left.counts(true, false, 10.2), "left: the engine may say so itself, as always");
   left.leave(true, 10.2);
-  is(!left.counts(true, 10.31), "it doesn't: the visitor is out, also after pressing twice");
-  is(!left.counts(true, 60), "and the old session never brings them back");
-  is(!left.counts(false, 61) && left.counts(true, 62) && left.counts(true, 99), "it ends at last: the next world counts");
+  is(!left.counts(true, false, 10.31), "it doesn't: the visitor is out, also after pressing twice");
+  is(!left.counts(true, false, 60), "and the old session never brings them back");
+  is(!left.counts(false, false, 61) && left.counts(true, false, 62) && left.counts(true, false, 99), "it ends at last: the next world counts");
   left.leave(true, 100);
-  is(!left.counts(false, 100.02) && left.counts(true, 100.05) && left.counts(true, 101), "an engine that answers: the next one counts at once");
+  is(!left.counts(false, false, 100.02) && left.counts(true, false, 100.05) && left.counts(true, false, 101), "an engine that answers: the next one counts at once");
   left.leave(false, 200);
-  is(left.counts(true, 201), "nothing to leave: nothing is held against the next");
+  is(left.counts(true, false, 201), "nothing to leave: nothing is held against the next");
+  is(left.leave(true, 300) && !left.leave(true, 300.1), "its end is watched for, once");
+  is(!left.counts(true, false, 301) && !left.counts(true, true, 302) && left.counts(true, false, 302.02) && left.counts(true, false, 310),
+     "ended, and begun anew before anybody looked: the old one is over first, then the new one counts");
   std::puts("VrHold tests passed");
 }
