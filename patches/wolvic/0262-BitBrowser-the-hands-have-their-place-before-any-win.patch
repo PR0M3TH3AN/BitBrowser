@@ -1,0 +1,416 @@
+From 050d73b70e82a5832c20f8ff4511c9e080bfc245 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:34:47 -0500
+Subject: [PATCH] BitBrowser: the hands have their place before any window
+
+A headset draws 16 layers in one round. With three windows and their bars, the
+address bar, the tab bar, the dock, the keyboard, a box and both hands' dots
+there are 17. Windows went first, so it was the eyes' picture that found no
+place, with the hands and their beams in it. As a dot is there only while its
+hand points at something, it could come and go with where a hand was held.
+
+The eyes' picture and two dots now have their places first. If there are still
+too many, the small bars on the windows are left out, always the same ones; the
+room for two dots is kept even with none, so that no bar blinks.
+
+The line about a box beside "Last crash" says how many layers there were and
+how many the headset draws; the headset's own number is in the log.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/widgets/TitleBarWidget.java     |  1 +
+ .../wolvic/ui/widgets/TopBarWidget.java       |  1 +
+ .../wolvic/ui/widgets/WidgetPlacement.java    |  3 +
+ .../com/igalia/wolvic/utils/BoxNotes.java     |  7 ++-
+ app/src/main/cpp/BoxWatch.h                   | 14 +++--
+ app/src/main/cpp/BrowserWorld.cpp             |  2 +
+ app/src/main/cpp/LayerNumbers.h               |  2 +
+ app/src/main/cpp/LayerRoom.h                  | 57 +++++++++++++++++++
+ app/src/main/cpp/Pointer.cpp                  |  1 +
+ app/src/main/cpp/VRLayer.cpp                  | 22 +++++++
+ app/src/main/cpp/VRLayer.h                    |  5 ++
+ app/src/main/cpp/WidgetPlacement.cpp          |  1 +
+ app/src/main/cpp/WidgetPlacement.h            |  1 +
+ app/src/openxr/cpp/DeviceDelegateOpenXR.cpp   | 19 +++++++
+ .../com/igalia/wolvic/utils/BoxNotesTest.java |  8 +--
+ 15 files changed, 135 insertions(+), 9 deletions(-)
+ create mode 100644 app/src/main/cpp/LayerRoom.h
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TitleBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TitleBarWidget.java
+index c3ae933..3925534 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TitleBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TitleBarWidget.java
+@@ -109,6 +109,7 @@ public class TitleBarWidget extends UIWidget {
+         aPlacement.translationY = -35;
+         aPlacement.cylinder = true;
+         aPlacement.visible = true;
++        aPlacement.spare = true;
+         // FIXME: we temporarily disable the creation of a layer for this widget in order to
+         // limit the amount of layers we create, as Pico's runtime only allows 16 at a given time.
+         if (DeviceType.isPicoXR())
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+index 78bdafb..9088e7d 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/TopBarWidget.java
+@@ -79,6 +79,7 @@ public class TopBarWidget extends UIWidget implements SharedPreferences.OnShared
+         aPlacement.anchorY = 0.0f;
+         aPlacement.parentAnchorX = 0.5f;
+         aPlacement.parentAnchorY = 1.0f;
++        aPlacement.spare = true;
+         // FIXME: we temporarily disable the creation of a layer for this widget in order to
+         // limit the amount of layers we create, as Pico's runtime only allows 16 at a given time.
+         if (DeviceType.isPicoXR())
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+index ff36b3e..a16ac15 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/WidgetPlacement.java
+@@ -71,6 +71,8 @@ public class WidgetPlacement {
+     public boolean layer = true;
+     public int layerPriority = 0; // Used for depth sorting
+     public boolean proxifyLayer = false;
++    /** BitBrowser: a small bar on a window, left out first when the headset has no room for all. */
++    public boolean spare = false;
+     public float textureScale = SettingsStore.DISPLAY_DPI_DEFAULT / 100.0f;
+     // Widget will be curved if enabled.
+     public boolean cylinder = true;
+@@ -122,6 +124,7 @@ public class WidgetPlacement {
+         this.layer = w.layer;
+         this.layerPriority = w.layerPriority;
+         this.proxifyLayer = w.proxifyLayer;
++        this.spare = w.spare;
+         this.textureScale = w.textureScale;
+         this.cylinder = w.cylinder;
+         this.tintColor = w.tintColor;
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+index 6ca6193..92b0a92 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BoxNotes.java
+@@ -38,7 +38,8 @@ public final class BoxNotes {
+ 
+     /** What the shell counted while a box was open; the order is BoxWatch.h's. */
+     static final int STOPS = 0, LONGEST_STOP = 1, UNSEEN = 2, HOLDS = 3, LONGEST_HOLD = 4, HELD = 5,
+-            REFUSED = 6, WHY = 7, LEFT_OUT = 8, NO_EYES = 9, NO_SKY = 10, COVERED = 11, COUNTS = 12;
++            REFUSED = 6, WHY = 7, LEFT_OUT = 8, NO_EYES = 9, NO_SKY = 10, COVERED = 11,
++            NO_ROOM = 12, MOST = 13, TAKES = 14, COUNTS = 15;
+ 
+     private static final class Work {
+         int times;
+@@ -166,6 +167,10 @@ public final class BoxNotes {
+         if (aCounts[NO_EYES] > 0) line += " Hands went missing: " + times(aCounts[NO_EYES]) + ".";
+         if (aCounts[NO_SKY] > 0) line += " Sky went missing: " + times(aCounts[NO_SKY]) + ".";
+         if (aCounts[COVERED] > 0) line += " A window came in front: " + times(aCounts[COVERED]) + ".";
++        if (aCounts[TAKES] > 0) {
++            line += " Layers: at most " + aCounts[MOST] + ", the headset draws " + aCounts[TAKES] + ".";
++        }
++        if (aCounts[NO_ROOM] > 0) line += " No room for a bar: " + times(aCounts[NO_ROOM]) + ".";
+         return line + (aCounts[HOLDS] < 0 ? " Not in a world."
+                 : " World held " + times(aCounts[HOLDS]) + ", longest " + seconds(aCounts[LONGEST_HOLD])
+                 + ", " + seconds(aCounts[HELD]) + " in all.");
+diff --git a/app/src/main/cpp/BoxWatch.h b/app/src/main/cpp/BoxWatch.h
+index 3b833d5..50feac3 100644
+--- a/app/src/main/cpp/BoxWatch.h
++++ b/app/src/main/cpp/BoxWatch.h
+@@ -17,8 +17,9 @@ public:
+   // Stops, the longest, rounds with nothing shown, holds, the longest, all of them. Times in ms.
+   // Holds are -1 if no world was running. Then rounds the headset refused, its number for the last of
+   // them, and rounds a window was left out of. Then how often the eyes' picture, or the sky, began to
+-  // be missing, and how often a window began to cover one that belongs in front of it.
+-  using Counts = std::array<int32_t, 12>;
++  // be missing, and how often a window began to cover one that belongs in front of it. Then how often
++  // there began to be more layers than the headset draws, the most there were, and how many it draws.
++  using Counts = std::array<int32_t, 15>;
+ 
+   void Start(int64_t aNowNs) {
+     *this = BoxWatch();
+@@ -40,6 +41,9 @@ public:
+     if (aSaid.leftOut) ++mLeftOut;
+     Began(aShown && !aSaid.eyes, mBlind, mNoEyes);
+     Began(aShown && !aSaid.sky, mBare, mNoSky);
++    Began(aSaid.wanted > aSaid.takes, mFull, mNoRoom);
++    mMost = std::max(mMost, aSaid.wanted);
++    mTakes = std::max(mTakes, aSaid.takes);
+   }
+   // Whether a window covers one that belongs in front of it, as this round's are sorted.
+   bool On() const { return mOn; }
+@@ -58,7 +62,8 @@ public:
+     if (mWorld && !mPaused) Picture(aNowNs);  // One still held as the box closes counts up to here.
+     mOn = false;
+     return {mStops, Ms(mLongestStop), mUnseen, mWorld ? mHolds : -1, Ms(mLongestHold), Ms(mHeld),
+-            mRefused, mWhy, mLeftOut, mNoEyes, mNoSky, mCovered};
++            mRefused, mWhy, mLeftOut, mNoEyes, mNoSky, mCovered,
++            mNoRoom, mMost, mTakes};
+   }
+ 
+ private:
+@@ -78,8 +83,9 @@ private:
+     mLongestHold = std::max(mLongestHold, gap);
+   }
+   bool mOn = false, mWorld = false, mPaused = false, mBlind = false, mBare = false, mWrong = false;
++  bool mFull = false;
+   int32_t mStops = 0, mUnseen = 0, mHolds = 0, mRefused = 0, mWhy = 0, mLeftOut = 0;
+-  int32_t mNoEyes = 0, mNoSky = 0, mCovered = 0;
++  int32_t mNoEyes = 0, mNoSky = 0, mCovered = 0, mNoRoom = 0, mMost = 0, mTakes = 0;
+   int64_t mLastRound = 0, mLongestStop = 0, mLastPicture = 0, mLongestHold = 0, mHeld = 0;
+ };
+ 
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 935fbc6..0a11e4d 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -1210,6 +1210,8 @@ BrowserWorld::State::UpdateWidgetCylinder(const WidgetPtr& aWidget, const float
+     QuadPtr quad = Quad::Create(create, w, h, layer);
+     aWidget->SetQuad(quad);
+   }
++  // Flat to round and back makes a new layer.
++  if (aWidget->GetLayer()) aWidget->GetLayer()->SetSpare(aWidget->GetPlacement()->spare ? aWidget->GetHandle() : 0);
+ }
+ 
+ static BrowserWorldPtr sWorldInstance;
+diff --git a/app/src/main/cpp/LayerNumbers.h b/app/src/main/cpp/LayerNumbers.h
+index 0d20c8f..fea6f43 100644
+--- a/app/src/main/cpp/LayerNumbers.h
++++ b/app/src/main/cpp/LayerNumbers.h
+@@ -24,6 +24,8 @@ struct RoundSaid {
+   int32_t leftOut = 0;  // windows left out of it, above
+   bool eyes = true;     // the eyes' picture was in it
+   bool sky = true;      // so was the sky, or the room, if there is one
++  int32_t wanted = 0;   // layers this round asked for, and how many the headset draws (LayerRoom.h)
++  int32_t takes = 0;
+ };
+ 
+ } // namespace crow
+diff --git a/app/src/main/cpp/LayerRoom.h b/app/src/main/cpp/LayerRoom.h
+new file mode 100644
+index 0000000..7ced4c6
+--- /dev/null
++++ b/app/src/main/cpp/LayerRoom.h
+@@ -0,0 +1,57 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_LAYERROOM_H
++#define VRBROWSER_LAYERROOM_H
++
++#include <algorithm>
++#include <cstdint>
++#include <vector>
++
++namespace crow {
++
++// BitBrowser: a headset draws only so many layers in one round, and leaves out what comes after them. The
++// eyes' picture, with the hands and their beams in it, comes after the windows: with three windows, the
++// keyboard and a box open it was the one left out. Now it and the hands' dots have their places first.
++class LayerRoom {
++public:
++  // What Meta's headsets draw, whatever number they give.
++  static constexpr int32_t kMost = 16;
++  static constexpr int32_t kDots = 2;
++
++  struct Ask {
++    int32_t layers = 1;
++    bool dot = false;
++    int32_t spare = 0;  // a window's small bar: its handle, else 0
++  };
++
++  static int32_t Takes(uint32_t aSaid) { return std::max(1, (int32_t) std::min<uint32_t>(aSaid, kMost)); }
++
++  // Which of these, the farthest first, are drawn beside aOthers layers that always are. Room for two
++  // dots is kept even with none there: else a bar would come and go as a hand points here and there.
++  static std::vector<bool> Kept(const std::vector<Ask>& aAsks, int32_t aOthers, int32_t aTakes) {
++    std::vector<bool> kept(aAsks.size(), true);
++    int32_t dots = 0, panels = 0;
++    for (const Ask& ask: aAsks) (ask.dot ? dots : panels) += ask.layers;
++    int32_t over = panels + aOthers + std::max(dots, kDots) - aTakes;
++    // The bars of windows first, and always the same ones: by handle, not by what is nearer just now.
++    while (over > 0) {
++      int32_t out = -1;
++      for (int32_t i = 0; i < (int32_t) aAsks.size(); ++i) {
++        if (!kept[i] || !aAsks[i].spare) continue;
++        if (out < 0 || aAsks[i].spare > aAsks[out].spare) out = i;
++      }
++      // Then whatever is farthest.
++      for (int32_t i = 0; i < (int32_t) aAsks.size() && out < 0; ++i) {
++        if (kept[i] && !aAsks[i].dot) out = i;
++      }
++      if (out < 0) break;
++      kept[out] = false;
++      over -= aAsks[out].layers;
++    }
++    return kept;
++  }
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_LAYERROOM_H
+diff --git a/app/src/main/cpp/Pointer.cpp b/app/src/main/cpp/Pointer.cpp
+index a21b433..a5fbe48 100644
+--- a/app/src/main/cpp/Pointer.cpp
++++ b/app/src/main/cpp/Pointer.cpp
+@@ -149,6 +149,7 @@ Pointer::Load(const DeviceDelegatePtr& aDevice) {
+   if (layer) {
+     m.layer = layer;
+     m.layer->SetTintColor(m.pointerColor);
++    m.layer->SetDot(true);
+     const float size = kOuterRadius *  2.0f;
+     layer->SetWorldSize(size, size);
+     layer->SetSurfaceChangedDelegate([](const VRLayer& aLayer, VRLayer::SurfaceChange aChange, const std::function<void()>& aCallback) {
+diff --git a/app/src/main/cpp/VRLayer.cpp b/app/src/main/cpp/VRLayer.cpp
+index f3961df..c41f828 100644
+--- a/app/src/main/cpp/VRLayer.cpp
++++ b/app/src/main/cpp/VRLayer.cpp
+@@ -19,6 +19,8 @@ struct VRLayer::State {
+   uint64_t drawIndex;
+   bool drawRequested;
+   bool drawInFront;
++  bool dot = false;
++  int32_t spare = 0;
+   VRLayer::LayerType layerType;
+   vrb::Matrix modelTransform[2];
+   vrb::Matrix modelView[2];
+@@ -205,6 +207,26 @@ VRLayer::SetSurfaceChangedDelegate(const crow::VRLayer::SurfaceChangedDelegate &
+   }
+ }
+ 
++bool
++VRLayer::IsDot() const {
++  return m.dot;
++}
++
++int32_t
++VRLayer::GetSpare() const {
++  return m.spare;
++}
++
++void
++VRLayer::SetDot(bool aDot) {
++  m.dot = aDot;
++}
++
++void
++VRLayer::SetSpare(int32_t aHandle) {
++  m.spare = aHandle;
++}
++
+ void
+ VRLayer::SetDrawInFront(bool aDrawInFront) {
+   m.drawInFront = aDrawInFront;
+diff --git a/app/src/main/cpp/VRLayer.h b/app/src/main/cpp/VRLayer.h
+index 1fe73ae..5d6405a 100644
+--- a/app/src/main/cpp/VRLayer.h
++++ b/app/src/main/cpp/VRLayer.h
+@@ -54,6 +54,8 @@ public:
+   std::string GetName() const;
+   bool IsComposited() const;
+   bool GetUseSameLayerForBothEyes() const;
++  bool IsDot() const;
++  int32_t GetSpare() const;
+ 
+   bool ShouldDrawBefore(const VRLayer& aLayer);
+   void SetInitialized(bool aInitialized);
+@@ -71,6 +73,9 @@ public:
+   void SetName(const std::string& aName);
+   void SetComposited(bool aComposited);
+   void SetUseSameLayerForBothEyes(bool aUseSame);
++  // BitBrowser, for LayerRoom.h: a hand's dot, and a window's small bar by its handle, else 0.
++  void SetDot(bool aDot);
++  void SetSpare(int32_t aHandle);
+   void NotifySurfaceChanged(SurfaceChange aChange, const std::function<void()>& aFirstCompositeCallback);
+ protected:
+   struct State;
+diff --git a/app/src/main/cpp/WidgetPlacement.cpp b/app/src/main/cpp/WidgetPlacement.cpp
+index 034083c..b915162 100644
+--- a/app/src/main/cpp/WidgetPlacement.cpp
++++ b/app/src/main/cpp/WidgetPlacement.cpp
+@@ -69,6 +69,7 @@ WidgetPlacement::FromJava(JNIEnv* aEnv, jobject& aObject) {
+   GET_BOOLEAN_FIELD(layer);
+   GET_INT_FIELD(layerPriority);
+   GET_BOOLEAN_FIELD(proxifyLayer);
++  GET_BOOLEAN_FIELD(spare);
+   GET_FLOAT_FIELD(textureScale, "textureScale");
+   GET_BOOLEAN_FIELD(cylinder);
+   GET_FLOAT_FIELD(cylinderMapRadius, "cylinderMapRadius");
+diff --git a/app/src/main/cpp/WidgetPlacement.h b/app/src/main/cpp/WidgetPlacement.h
+index 9268230..a41c929 100644
+--- a/app/src/main/cpp/WidgetPlacement.h
++++ b/app/src/main/cpp/WidgetPlacement.h
+@@ -43,6 +43,7 @@ struct WidgetPlacement {
+   bool layer;
+   int32_t layerPriority;
+   bool proxifyLayer;
++  bool spare;
+   float textureScale;
+   bool cylinder;
+   float cylinderMapRadius;
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 11e269a..151c732 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -3,6 +3,7 @@
+  * License, v. 2.0. If a copy of the MPL was not distributed with this
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
++#include "LayerRoom.h"
+ #include "OverlapFrames.h"
+ #include "PositionAge.h"
+ #include "XrGuard.h"
+@@ -520,6 +521,7 @@ struct DeviceDelegateOpenXR::State {
+     // Retrieve system info
+     CHECK_XRCMD(xrGetSystemProperties(instance, system, &systemProperties))
+     VRB_LOG("OpenXR system name: %s", systemProperties.systemName);
++    VRB_LOG("BitBrowser layers: the headset says it draws %u", systemProperties.graphicsProperties.maxLayerCount);
+ 
+     layersEnabled = systemProperties.graphicsProperties.maxLayerCount > 1 && OpenXRExtensions::IsExtensionSupported(XR_KHR_ANDROID_SURFACE_SWAPCHAIN_EXTENSION_NAME);
+     if (systemProperties.graphicsProperties.maxLayerCount == 0)
+@@ -1992,6 +1994,23 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+     return a->GetLayer()->ShouldDrawBefore(*b->GetLayer());
+   });
+ 
++  // BitBrowser: the eyes' picture and the hands' dots have their places before any window (LayerRoom.h).
++  std::vector<LayerRoom::Ask> asks;
++  std::vector<OpenXRLayerPtr> asking;
++  for (const OpenXRLayerPtr& layer: m.uiLayers) {
++    if (!layer->IsDrawRequested()) continue;
++    asks.push_back({(int32_t) layer->HeaderCount(), layer->GetLayer()->IsDot(), layer->GetLayer()->GetSpare()});
++    asking.push_back(layer);
++  }
++  const int32_t others = (int32_t) layers.size() + 1 + (m.room.wanted ? 1 : 0);
++  mLastRound.takes = LayerRoom::Takes(m.systemProperties.graphicsProperties.maxLayerCount);
++  mLastRound.wanted = others;
++  for (const LayerRoom::Ask& ask: asks) mLastRound.wanted += ask.layers;
++  const std::vector<bool> kept = LayerRoom::Kept(asks, others, mLastRound.takes);
++  for (size_t i = 0; i < asking.size(); ++i) {
++    if (!kept[i]) asking[i]->ClearRequestDraw();
++  }
++
+   // Add back UI layers
+   for (const OpenXRLayerPtr& layer: m.uiLayers) {
+     if (!layer->GetDrawInFront() && layer->IsDrawRequested() && canAddLayers()) {
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+index 58306a1..e6d95b4 100644
+--- a/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
++++ b/app/src/test/java/com/igalia/wolvic/utils/BoxNotesTest.java
+@@ -8,15 +8,15 @@ import org.junit.Test;
+ public class BoxNotesTest {
+     @Test public void aWorldThatWasHeld() {
+         assertEquals("22 Dec 20:41:07  1.5-dev  Dictation, open 6.2 s. Speech model 1.9 s. Menus stood still at most 0.1 s. Pointed past it: 0 times."
+-                        + " Picture stopped 3 times, longest 0.3 s. Nothing shown: 0 times. Refused: 0 times. World held once, longest 1.1 s, 1.1 s in all.",
++                        + " Picture stopped 3 times, longest 0.3 s. Nothing shown: 0 times. Refused: 0 times. Layers: at most 14, the headset draws 16. World held once, longest 1.1 s, 1.1 s in all.",
+                 BoxNotes.line("22 Dec 20:41:07", "1.5-dev", "Dictation", 6200, " Speech model 1.9 s.", 140, 0,
+-                        new int[] {3, 270, 0, 1, 1104, 1104, 0, 0, 0, 0, 0, 0}));
++                        new int[] {3, 270, 0, 1, 1104, 1104, 0, 0, 0, 0, 0, 0, 0, 14, 16}));
+     }
+ 
+     @Test public void theFlatRoomAndNoCounts() {
+         assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Pointed past it: 2 times. Picture stopped once, longest 1.0 s."
+-                        + " Nothing shown: 12 times. Refused: 40 times (-39). A window left out: once. Hands went missing: 3 times. Sky went missing: once. A window came in front: 2 times. Not in a world.",
+-                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 2, new int[] {1, 1000, 12, -1, 0, 0, 40, -39, 1, 3, 1, 2}));
++                        + " Nothing shown: 12 times. Refused: 40 times (-39). A window left out: once. Hands went missing: 3 times. Sky went missing: once. A window came in front: 2 times. Layers: at most 17, the headset draws 16. No room for a bar: once. Not in a world.",
++                BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 2, new int[] {1, 1000, 12, -1, 0, 0, 40, -39, 1, 3, 1, 2, 1, 17, 16}));
+         assertEquals("t  b  Attachments, open 2.0 s. Menus stood still at most 0.0 s. Pointed past it: once.",
+                 BoxNotes.line("t", "b", "Attachments", 2000, "", 0, 1, null));
+     }
+-- 
+2.43.0
+
