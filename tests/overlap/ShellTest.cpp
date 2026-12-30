@@ -21,7 +21,12 @@ static int asleep = 0;                // the engine says nothing for this many s
 static std::function<void()> engine;  // what the engine does while the shell sleeps
 static std::function<void()> left;
 
-void VRBrowser::OnEnterWebXR() { std::puts("the app hears: VR begins"); }
+// The app may answer later (wolvic 0285). Here it does at once, so the record from before still holds;
+// tests/vr-state has the late answers.
+void VRBrowser::OnEnterWebXR(const std::function<void()>& aCallback) {
+  std::puts("the app hears: VR begins");
+  aCallback();
+}
 void VRBrowser::OnExitWebXR(const std::function<void()>& aCallback) {
   std::puts("the app hears: VR ends");
   left = aCallback;
