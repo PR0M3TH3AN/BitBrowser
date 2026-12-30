@@ -1,0 +1,115 @@
+From 5164aa8da761f46a093bd638cfbc23f89808a32c Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 01:35:41 -0500
+Subject: [PATCH] BitBrowser: the shell's answer about a layer stands, and a
+ closed box gives its place back
+
+Java sends the wish for a layer along with every change of a panel. Only the change between flat and round
+reads it, and our panels are always flat, so nothing went wrong. But it was luck. The shell now puts its own
+answer in, for as long as the panel is up.
+
+A box over the menu may only hide as it closes, as Dictation does when it ends by itself. Hidden, it still
+counted, and the next panel was painted without need. It is now taken away.
+
+The counting stands beside the other rules for layers, where a test reaches it.
+
+Not built and not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/widgets/AgentsSurface.java      |  2 ++
+ app/src/main/cpp/BrowserWorld.cpp             | 21 +++++++++----------
+ app/src/main/cpp/LayerRoom.h                  | 20 ++++++++++++++++++
+ 3 files changed, 32 insertions(+), 11 deletions(-)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index a6fc633..1a35377 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -448,6 +448,8 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+             if(visible || chooser!=dialog) return;
+             chooser=null;
+             dialog.setVisibilityListener(null);
++            // Some boxes only hide as they close. Hidden, one would hold a layer's place while the menu is open.
++            mWidgetManager.removeWidget(dialog);
+             if(owner.immersive()) {
+                 mWidgetManager.setImmersivePanelDismiss(null);
+                 if(current()) mWidgetManager.setImmersivePanel(owner.getHandle());
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 111a160..8a69b9e 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -1144,22 +1144,18 @@ BrowserWorld::State::OrderOf(const Widget& aWidget) const {
+ bool
+ BrowserWorld::State::RoomFor(const WidgetPlacement& aPlacement) const {
+   if (aPlacement.GetScene() != WidgetPlacement::Scene::ROOT_TRANSPARENT) return false;
+-  int32_t panels = 0;
++  std::vector<LayerRoom::Panel> panels;
+   for (const WidgetPtr& widget: widgets) {
+     const WidgetPlacementPtr& placement = widget->GetPlacement();
+-    const bool ours = placement && placement->layerIfRoom;
+-    if (!widget->GetLayer()) {
+-      if (ours && (widget->IsVisible() || (int32_t) widget->GetHandle() == aPlacement.parentHandle)) return false;
+-      continue;
+-    }
+-    if (placement && placement->spare == 2) continue;  // a tooltip: its place is kept anyway
+-    if (ours || widget->IsVisible()) ++panels;
++    if (!placement) continue;
++    panels.push_back({(int32_t) widget->GetHandle(), widget->GetLayer() != nullptr, placement->layerIfRoom,
++                      widget->IsVisible(), placement->spare});
+   }
+   // The eyes' picture and the sky, a film around us, and the window to the room.
+   const int32_t others = 2 + (vrVideo ? 1 : 0) + (roomWindowShown ? 1 : 0);
+-  const bool room = LayerRoom::OneMore(panels, others, device->LayersDrawn());
+-  VRB_LOG("BitBrowser layers: %s is %s, beside %d panels and %d others, the headset draws %d",
+-          aPlacement.name.c_str(), room ? "a layer" : "painted", panels, others, device->LayersDrawn());
++  const bool room = LayerRoom::Fits(panels, aPlacement.parentHandle, others, device->LayersDrawn());
++  VRB_LOG("BitBrowser layers: %s is %s, beside %zu panels, shown or not, and %d others, the headset draws %d",
++          aPlacement.name.c_str(), room ? "a layer" : "painted", panels.size(), others, device->LayersDrawn());
+   return room;
+ }
+ 
+@@ -1881,6 +1877,9 @@ BrowserWorld::UpdateWidget(int32_t aHandle, const WidgetPlacementPtr& aPlacement
+       oldHeight = widget->GetPlacement()->height;
+   }
+ 
++  // BitBrowser: decided as it was added. Every later change still comes with the wish, not the answer.
++  if (aPlacement->layerIfRoom) aPlacement->layer = widget->GetLayer() != nullptr;
++
+   widget->SetPlacement(aPlacement);
+   m.UpdateWidgetCylinder(widget, m.together.density(m.cylinderDensity));
+   widget->ToggleWidget(aPlacement->visible);
+diff --git a/app/src/main/cpp/LayerRoom.h b/app/src/main/cpp/LayerRoom.h
+index ca27492..423e1d2 100644
+--- a/app/src/main/cpp/LayerRoom.h
++++ b/app/src/main/cpp/LayerRoom.h
+@@ -36,6 +36,26 @@ public:
+     return aPanels + 1 + aOthers + kDots + 1 <= aTakes;
+   }
+ 
++  struct Panel {
++    int32_t handle;
++    bool layer;  // else it is painted
++    bool ours;   // our menu, or something that stands on it
++    bool shown;
++    int32_t spare;
++  };
++
++  // Whether a panel put up on aParent becomes a layer. Beside a painted one of ours it doesn't: the eyes'
++  // picture lies over all layers, so it would be behind. One of ours that is hidden for now, as the
++  // keyboard is until somebody types, keeps its place; a tooltip's place is kept anyway.
++  static bool Fits(const std::vector<Panel>& aPanels, int32_t aParent, int32_t aOthers, int32_t aTakes) {
++    int32_t count = 0;
++    for (const Panel& panel: aPanels) {
++      if (panel.ours && !panel.layer && (panel.shown || panel.handle == aParent)) return false;
++      if (panel.layer && panel.spare != 2 && (panel.ours || panel.shown)) ++count;
++    }
++    return OneMore(count, aOthers, aTakes);
++  }
++
+   // Which of these, the farthest first, are drawn beside aOthers layers that always are. Room for two
+   // dots is kept even with none there: else a bar would come and go as a hand points here and there.
+   static std::vector<bool> Kept(const std::vector<Ask>& aAsks, int32_t aOthers, int32_t aTakes) {
+-- 
+2.43.0
+

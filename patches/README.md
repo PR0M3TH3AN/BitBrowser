@@ -433,6 +433,7 @@ which build a kept crash came from, and a permission question without an answer 
 **Our menu is a layer in the room** (wolvic 0266): the menu, the BitAgents page on it, its keyboard, its file list, the
 bar with Copy and Paste and the short line are as sharp as a page, if the headset has room for one more layer. Both
 hands' dots and a tooltip keep their places first. Without room they are painted as before. Over a world nothing changes.
+The answer stands for as long as the panel is up, and a box that is closed gives its place back (wolvic 0267).
 
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for

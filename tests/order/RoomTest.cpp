@@ -72,6 +72,38 @@ int main() {
   is(sharp(2 + 3 + 3, 16) == 3, "two windows with three bars: the menu, its page and the keyboard");
   is(sharp(3 + 5 + 3, 16) == 0, "three windows with five bars: painted, as before");
   is(sharp(0, 0) == 0 && sharp(0, 1) == 0, "nobody knows how many: painted");
+
+  // Opened and closed twenty times: the same answers each time, and nothing is left behind.
+  using Panels = std::vector<LayerRoom::Panel>;
+  const auto fits = [&](const Panels& up, int parent) { return LayerRoom::Fits(up, parent, others, 16); };
+  for (int windows = 1; windows <= 3; ++windows) {
+    Panels up;
+    const int shown = windows == 1 ? 4 : windows == 2 ? 8 : 11;
+    for (int i = 0; i < shown; ++i) up.push_back({i, true, false, true, 0});
+    up.push_back({50, true, false, true, 2});  // a tooltip
+    const size_t before = up.size();
+    for (int turn = 0; turn < 20; ++turn) {
+      const bool list = turn == 7;  // once with the file list
+      std::vector<bool> got;
+      const auto put = [&](int handle, int parent, bool visible) {
+        got.push_back(fits(up, parent));
+        up.push_back({handle, got.back(), true, visible, 0});
+      };
+      put(100, 0, true);     // the menu
+      put(101, 100, false);  // its keyboard, not shown yet
+      put(102, 100, true);   // the page
+      if (list) put(103, 100, true);
+      const bool sharp = windows < 3;
+      is(got[0] == sharp && got[1] == sharp && got[2] == sharp, "the menu, its keyboard and its page");
+      is(!list || got[3] == (windows == 1), "the file list");
+      up.resize(before);
+    }
+  }
+  // Painted, a panel takes no place, but what comes in front of it is painted too, whatever the room.
+  is(!fits({{100, false, true, true, 0}}, 0), "beside a painted panel of ours");
+  is(!fits({{100, false, true, false, 0}}, 100), "on a painted one that isn't shown yet");
+  is(fits({{100, false, true, false, 0}, {7, false, false, true, 0}}, 0), "a painted panel that isn't ours says nothing");
+
   Asks menu(8 + 3, panel);
   menu.insert(menu.end(), {{1, false, LayerRoom::Spare(2, 5)}, dot, dot});
   is(drawn(menu, LayerRoom::Kept(menu, others, 16)) == (int) menu.size(), "with as many as fit, a tooltip and both dots are still there");
