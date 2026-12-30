@@ -35,7 +35,7 @@ check(re.search(r"HandleMotionEvent\(0, controller\.index, jboolean\(true\), jbo
 closed = body(world, "BrowserWorld::RemoveWidget(")
 check(-1 < closed.index("Gone(aHandle)") < closed.index("ShowResting(aHandle)") < closed.index("m.widgets.erase"),
       "closed out of sight, it is forgotten, and what hung on it can be seen again")
-rested = body(activity, "void handlePanelRested(")
+rested = body(activity, "void handlePanelStands(")
 rest, wake = body(page, "boolean rest()"), body(page, "void wake()")
 check("setActive(false)" in rest and "setActive(true)" in wake, "the page is told it is hidden, and shown")
 for lost in ("dispose", "conceal", "release", "close(", "loadUri", "clearSurface", "showing=null"):
@@ -43,9 +43,9 @@ for lost in ("dispose", "conceal", "release", "close(", "loadUri", "clearSurface
 check("chooser!=null" in rest and "popup!=null" in rest, "an approval or a file list has to be seen")
 check("!isResting()" in body(menu, "boolean hasWorkspace()"), "a world's own question isn't sent to a hidden panel")
 check("isResting()" in body(activity, "private int panelUnderQuestion()"), "an answer to the world brings nothing up")
-check("coverWorld(false)" in rested, "the world is told it has its view again")
-check(re.search(r"@Keep\s+@SuppressWarnings\(\"unused\"\)\s+void handlePanelRested\(int aHandle, boolean aResting, int aSaid\)",
-                activity) and '"(IZI)V"' in (root / "main/cpp/VRBrowser.cpp").read_text(),
+check("coverWorld(false, false)" in rested, "the world is told it has its view again")
+check(re.search(r"@Keep\s+@SuppressWarnings\(\"unused\"\)\s+void handlePanelStands\(int aHandle, int aStands, int aSaid\)",
+                activity) and '"(III)V"' in (root / "main/cpp/VRBrowser.cpp").read_text(),
       "native finds its method, or the app wouldn't start right")
 check(rested.index("aSaid != mPanelSaid") < rested.index("wake()") and "said = ++mPanelSaid" in activity,
       "an answer that comes too late is known as one")
@@ -66,4 +66,23 @@ check("WorldSees::Gone" in push and re.search(r"NoPlace \? 0 :", push), "a hand 
 front = body(world, "BrowserWorld::SetImmersivePanel(")
 check(-1 < front.find("wornBy = -1") < front.find("m.immersivePanelHandle = aHandle"),
       "closed on an arm and opened before the eyes, it isn't on the arm")
+share = body(world, "BrowserWorld::ShareHands(")
+follow = body(world, "BrowserWorld::FollowArm()")
+draw = body(world, "BrowserWorld::DrawImmersiveWithPanel(")
+steps = [follow.index("m.ArmOf(m.armSide, grip)"), follow.index("m.armStand.Frame("), follow.index("m.immersivePanelAnchor = "),
+         follow.rindex("m.rootWebXRInterstitial->SetTransform(m.immersivePanelAnchor)")]
+check(steps == sorted(steps) and -1 < share.index("FollowArm()") < share.index("UpdateImmersivePanelInput()") and
+      "FollowArm" not in draw and "PlaceOn" not in draw,
+      "in each picture: the arm, the window's place, the hands against it, then what is drawn")
+check("if (aSaid) m.armFollow.Open()" in front, "only the app's asking is an asking")
+hands = body(world, "BrowserWorld::State::UpdateImmersivePanelInput()")
+check("!AllNumbers(aim)" in hands and "if (AllNumbers(dot))" in hands and
+      "AllNumbers(controller.immersiveBeamTransform)" in body(world, "BrowserWorld::State::PlaceImmersiveControllers()") and
+      "AllNumbers(head)" in body(world, "BrowserWorld::State::BeforeTheEyes()"),
+      "no window, no beam and no dot from a place that isn't a number")
+cover = body(activity, "private void coverWorld(")
+check("worldCovered(aUp)" in cover and "setBrowserPanelUp(aBlurred)" in cover and "coverWorld(true, aStands == 1)" in rested,
+      "with the window on an arm the world goes on in view")
+menu = (java / "ui/widgets/BitMenuView.java").read_text() if "java" in globals() else next(root.rglob("BitMenuView.java")).read_text()
+check(menu.count("offArm();") == 2 and "if(panel==null) offArm();" in menu, "the menu's own pages don't go with an arm")
 print("Wiring checks passed")

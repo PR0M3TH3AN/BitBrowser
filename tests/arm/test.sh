@@ -11,4 +11,6 @@ c++ -std=c++17 -Wall -Wextra -Werror -I"$1/app/src/main/cpp" "$here/RestTest.cpp
 "$work/rest"
 c++ -std=c++17 -Wall -Wextra -Werror -I"$1/app/src/main/cpp" "$here/ShareTest.cpp" -o "$work/share"
 "$work/share"
+c++ -std=c++17 -Wall -Wextra -Werror -I"$1/app/src/main/cpp" "$here/FollowTest.cpp" -o "$work/follow"
+"$work/follow"
 python3 "$here/wiring.py" "$1"

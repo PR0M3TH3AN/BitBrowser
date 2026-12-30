@@ -449,6 +449,12 @@ stick in the world and is untracked there meanwhile; when it takes hold of somet
 the grip. A panel with a question in it can't go out of sight, and one closed out of sight leaves nothing hidden. No window
 stands on an arm yet. `tests/arm/test.sh`.
 
+**A window opened from the menu on an arm stands on the other arm** (wolvic 0271): BitAgents, Files, Wallet and Account.
+Raised, it is there; lowered, it is out of sight and the world has everything back. It stands still under a press, a second
+at most. It stands before the eyes while something in it has to be answered, and if the arm isn't up or holds something as it
+is asked for. In each picture the arm comes first, then the window's place, then the hands against that place, then the
+drawing. A window, beam or dot whose place isn't a number is never drawn. `tests/arm/test.sh`.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
