@@ -464,6 +464,9 @@ keeps its width. A letter is 2.5 x 2.4 cm, which is 3.1 degrees at 45 cm and 2.6
 arm went down is up again as it is raised. Before the eyes it is the keyboard as ever, and the bar's button leads there and
 back. `tests/arm` measures every language's keys; `KeysOnArmTest` presses them.
 
+**A dot in the bar when the page says something is new** (wolvic 0274): a title that begins with "(2) ", as tabs do it.
+Out of sight nothing else happens. The page takes the number away once it has been seen.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

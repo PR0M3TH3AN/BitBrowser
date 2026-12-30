@@ -1,0 +1,109 @@
+From 0cfbe8dd224418cf2489b5defe018b210d8b0323 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 03:16:22 -0500
+Subject: [PATCH] A dot in the bar when the page says something is new
+
+A title that begins with a number in brackets, as tabs do it. While the
+window is out of sight nothing else happens: it doesn't come back, and the
+world isn't told. The page takes the number away once it has been seen.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../wolvic/ui/widgets/AgentsSurface.java      |  6 ++++
+ .../igalia/wolvic/ui/widgets/BitMenuView.java | 13 +++++++++
+ .../wolvic/ui/widgets/KeysOnArmTest.java      | 29 +++++++++++++++++++
+ 3 files changed, 48 insertions(+)
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+index 3352e2e..7f5e32e 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/AgentsSurface.java
+@@ -217,8 +217,14 @@ public final class AgentsSurface extends UIWidget implements WSession.Navigation
+     private String title;
+     /** The page in front, for the window to the room: its address and title, or nulls. */
+     String[] inFront() { return showing==null ? new String[2] : new String[]{showing.menuAddress(),title}; }
++    private java.util.function.Consumer<Boolean> news;
++    /** Told whether something in the page waits to be seen. */
++    void onNews(java.util.function.Consumer<Boolean> told) { news=told; }
++    /** A title that begins with a number in brackets, as a tab says it: "(2) BitAgents". The page takes it away once seen. */
++    static boolean saysNew(String title) { return title!=null && title.matches("(?s)\\([1-9][0-9]{0,3}\\) .*"); }
+     @Override public void onTitleChange(WSession page,String now) {
+         if(!closed && page==(popup!=null?popup:portal)) title=now;
++        if(!closed && page==portal && news!=null) news.accept(saysNew(now));
+     }
+     /** Back: out of an approval, then out of a folder or a form in the page. */
+     boolean back() {
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+index 9e1151c..f62b96f 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/BitMenuView.java
+@@ -526,6 +526,18 @@ final class BitMenuView extends LinearLayout {
+         // Under the address, never in its place.
+         TextView said=label("",15,agents?AgentsStyle.QUIET:SOFT,false);
+         said.setVisibility(GONE);
++        // Something came while nobody looked. It says no more than that, and only here.
++        View dot=new View(activity);
++        GradientDrawable round=new GradientDrawable();
++        round.setShape(GradientDrawable.OVAL);
++        round.setColor(ICE);
++        dot.setBackground(round);
++        dot.setContentDescription("Something new");
++        dot.setVisibility(GONE);
++        LinearLayout.LayoutParams place=new LinearLayout.LayoutParams(dp(12),dp(12));
++        place.gravity=Gravity.CENTER_VERTICAL;
++        place.rightMargin=dp(12);
++        bar.addView(dot,place);
+         LinearLayout names=group(true);
+         names.setGravity(Gravity.CENTER_VERTICAL);
+         add(names,origin,MATCH_PARENT,WRAP_CONTENT);
+@@ -606,6 +618,7 @@ final class BitMenuView extends LinearLayout {
+                 loginShown=login;
+                 if(beside!=null) beside.setVisibility(login || onArm?GONE:VISIBLE);
+             },say,fallback);
++            host.workspace.onNews(some->dot.setVisibility(some?VISIBLE:GONE));
+             host.workspace.stands(onArm);
+             host.workspace.start();
+         });
+diff --git a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
+index ed48020..cd0ea62 100644
+--- a/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
++++ b/app/src/test/java/com/igalia/wolvic/ui/widgets/KeysOnArmTest.java
+@@ -587,6 +587,35 @@ public class KeysOnArmTest {
+         return says.contains(words) && at.performClick();
+     }
+ 
++    private static View described(View at, String what) {
++        if (what.contentEquals(at.getContentDescription() == null ? "" : at.getContentDescription())) return at;
++        if (at instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) at).getChildCount(); i++) {
++            View found = described(((ViewGroup) at).getChildAt(i), what);
++            if (found != null) return found;
++        }
++        return null;
++    }
++
++    @Test public void anAnswerWhileTheArmIsDownIsADot() throws Exception {
++        onArm(true);
++        AgentsSurface page = menu.workspace;
++        com.igalia.wolvic.browser.api.WSession portal = get(page, AgentsSurface.class, "portal");
++        View dot = described(menu, "Something new");
++        page.onTitleChange(portal, "BitAgents");
++        assertFalse(dot.isShown());
++        assertTrue(menu.rest());
++        page.onTitleChange(portal, "(2) BitAgents");
++        settle();
++        assertTrue("nothing brings the window back", menu.isResting());
++        menu.wake();
++        settle();
++        assertTrue("seen at the next look", dot.isShown());
++        assertTrue(dot.getWidth() == 12 && dot.getHeight() == 12);
++        page.onTitleChange(portal, "BitAgents");
++        assertFalse("gone once the page says so", dot.isShown());
++        for (String no : new String[]{null, "", "(0) BitAgents", "(a) b", "BitAgents (2)", "(2)"}) assertFalse(AgentsSurface.saysNew(no));
++    }
++
+     @Test public void theWayBeforeTheEyesAndBack() {
+         onArm(true);
+         assertTrue(bar().toString(), bar().contains("In front of me") && bar().contains("Close"));
+-- 
+2.43.0
+
