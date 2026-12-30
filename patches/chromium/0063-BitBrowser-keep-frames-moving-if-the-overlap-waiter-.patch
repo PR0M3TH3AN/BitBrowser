@@ -1,0 +1,143 @@
+From 6b2a196a38f90812e7fe02c743248febc95fe29e Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 15:34:00 -0500
+Subject: [PATCH] BitBrowser: keep frames moving if the overlap waiter cannot
+ start
+
+A failed pthread_create leaves nobody to deliver the first pose. Check
+the waiter before entering overlap or publishing a wish. The transition
+already handed off the previous picture, so deliver the current request
+without repeating that handoff. Retry only on a new presentation.
+---
+ wolvic/browser/vr/wvr_manager.cc       | 35 ++++++++++++++++++--------
+ wolvic/browser/vr/wvr_manager.h        |  4 ++-
+ wolvic/browser/vr/wvr_overlap_waiter.h |  2 ++
+ 3 files changed, 29 insertions(+), 12 deletions(-)
+
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index 11248e5d2a..037f2d37ba 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -222,6 +222,7 @@ void WvrManager::StartWebXRPresentation(
+ 
+   exit_vr_callback_ = std::move(exit_callback);
+ 
++  overlap_start_failed_ = false;
+   wvr_api_->StartWebXR();
+ 
+   ConnectPresentingService(std::move(options), std::move(callback));
+@@ -652,13 +653,17 @@ void WvrManager::GetFrameData(
+     device::mojom::XRFrameDataRequestOptionsPtr options,
+     device::mojom::XRFrameDataProvider::GetFrameDataCallback callback) {
+   EndOverlapIfDone();
+-  if (!overlap_ && WebXrCanAnimateFrame() &&
++  bool already_synced = false;
++  if (!overlap_ && !overlap_start_failed_ && WebXrCanAnimateFrame() &&
+       wvr_api_->get_system_state().overlapAllowed) {
+     // The last frame of today's way is handed over in today's way.
+     get_frame_data_callback_ = std::move(callback);
+     if (!SubmitFrameInternal(0)) {
+       return;
+     }
++    // Even if the waiter cannot start, the shell already took this frame.
++    // Use its reply for the pending callback without a second SyncState.
++    already_synced = true;
+     callback = std::move(get_frame_data_callback_);
+     StartOverlap();
+   }
+@@ -680,10 +685,10 @@ void WvrManager::GetFrameData(
+   }
+ 
+   get_frame_data_callback_ = std::move(callback);
+-  WebXrTryStartAnimatingFrame();
++  WebXrTryStartAnimatingFrame(already_synced);
+ }
+ 
+-void WvrManager::WebXrTryStartAnimatingFrame() {
++void WvrManager::WebXrTryStartAnimatingFrame(bool already_synced) {
+   DCHECK(IsOnWvrThread());
+ 
+   device::mojom::XRFrameDataPtr frame_data = device::mojom::XRFrameData::New();
+@@ -700,7 +705,8 @@ void WvrManager::WebXrTryStartAnimatingFrame() {
+                    << overlap_waits_.longest / 1000.0 << " ("
+                    << overlap_waits_.frames << " frames)";
+     }
+-  } else if (!SubmitFrameInternal(frame_data->render_info->frame_id)) {
++  } else if (!already_synced &&
++             !SubmitFrameInternal(frame_data->render_info->frame_id)) {
+     // Pushed the previous frame to the VR display and synchronized with the
+     // SDK, or found that there is no display any more.
+     return;
+@@ -811,20 +817,27 @@ bool WvrManager::OverlapCanStart() {
+ void WvrManager::StartOverlap() {
+   // What today's way handed over is gone; nothing of it may be offered again.
+   is_frame_submmitted_ = false;
+-  // A wish of an earlier time may still be answered, so its number isn't used
+-  // again.
+-  overlap_next_ = std::max(overlap_next_,
+-                           wvr_api_->get_system_state().overlapAnswered + 1);
+-  overlap_ = std::make_unique<WvrOverlap>(overlap_next_);
+-  overlap_waits_ = {};
+   auto news = base::BindPostTask(
+       task_runner_, base::BindRepeating(&WvrManager::OnOverlapNews,
+                                         weak_ptr_factory_.GetWeakPtr()));
+-  overlap_waiter_ = std::make_unique<WvrOverlapWaiter>(
++  auto waiter = std::make_unique<WvrOverlapWaiter>(
+       wvr_api_->shmem(),
+       [news](std::unique_ptr<mozilla::gfx::VRSystemState> state) {
+         news.Run(std::move(state));
+       });
++  // No waiter means no OnOverlapNews to wake a parked GetFrameData.
++  // Stay synchronous for this presentation and never publish a wish.
++  if (!waiter->started()) {
++    overlap_start_failed_ = true;
++    return;
++  }
++  overlap_waiter_ = std::move(waiter);
++  // A wish of an earlier time may still be answered, so its number isn't used
++  // again.
++  overlap_next_ = std::max(overlap_next_,
++                           wvr_api_->get_system_state().overlapAnswered + 1);
++  overlap_ = std::make_unique<WvrOverlap>(overlap_next_);
++  overlap_waits_ = {};
+   wvr_api_->OverlapWish(overlap_->Wish());
+ }
+ 
+diff --git a/wolvic/browser/vr/wvr_manager.h b/wolvic/browser/vr/wvr_manager.h
+index 5bc90eeb8c..7e16890967 100644
+--- a/wolvic/browser/vr/wvr_manager.h
++++ b/wolvic/browser/vr/wvr_manager.h
+@@ -105,7 +105,7 @@ class WvrManager : public device::mojom::XRPresentationProvider,
+   std::vector<device::mojom::XRInputSourceStatePtr> GetInputSourceState();
+ 
+   bool WebXrCanAnimateFrame();
+-  void WebXrTryStartAnimatingFrame();
++  void WebXrTryStartAnimatingFrame(bool already_synced);
+ 
+   bool IsSubmitFrameExpected(int16_t frame_index);
+   bool SubmitFrameInternal(int16_t frame_index);
+@@ -150,6 +150,8 @@ class WvrManager : public device::mojom::XRPresentationProvider,
+   mojo::Remote<device::mojom::XRPresentationClient> submit_client_;
+   base::queue<uint16_t> pending_frames_;
+ 
++  // Do not try to create a thread on every frame after a failed start.
++  bool overlap_start_failed_ = false;
+   std::unique_ptr<WvrOverlap> overlap_;
+   std::unique_ptr<gfx::GpuFence> overlap_fence_;
+   uint64_t overlap_next_ = 1;
+diff --git a/wolvic/browser/vr/wvr_overlap_waiter.h b/wolvic/browser/vr/wvr_overlap_waiter.h
+index fd4c6cddc0..708363e58e 100644
+--- a/wolvic/browser/vr/wvr_overlap_waiter.h
++++ b/wolvic/browser/vr/wvr_overlap_waiter.h
+@@ -24,6 +24,8 @@ class WvrOverlapWaiter {
+   WvrOverlapWaiter(mozilla::gfx::VRExternalShmem* shmem, News news);
+   WvrOverlapWaiter(const WvrOverlapWaiter&) = delete;
+   WvrOverlapWaiter& operator=(const WvrOverlapWaiter&) = delete;
++  bool started() const { return started_; }
++
+   // Wakes the thread and waits for it to end, which it does at once.
+   ~WvrOverlapWaiter();
+ 
+-- 
+2.43.0
+

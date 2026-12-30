@@ -37,12 +37,12 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `route` | `"base"` or `"projection"`: the layer the world draws on |
 | `width`, `height` | one eye's drawn size |
 | `samples` | 1, 2 or 4; `null` on a projection layer, where the page chooses |
-| `resolve` | how smoothing becomes one picture: `"inPlace"` in the chip's own memory, or `"copy"` |
+| `resolve` | the base layer's smoothing path, `"inPlace"` for an implicit resolve or `"copy"` for an explicit blit |
 | `foveation` | softer edges asked of the driver: 0 off, 1 low, 2 medium, 3 high, or `"refused"`; `null` when not known |
 | `foveationDriver` | what the driver holds for the world's picture: that level, or 0; `null` while off |
 | `foveationTest` | how much of a fine pattern was left at the edge of a test picture, in percent; 100 is nothing saved; `null` while off or not known, and at low when nothing was saved there, for a driver may round low up to whole |
 | `pointTest` | how wide a point came out at that edge, in percent of its right size; 400 is four times or more; `null` while off or not known |
-| `interrupted` | how often something else in the engine's graphics process came in the middle of a picture, in hundredths a picture; the app's own drawing isn't seen; `null` when fewer than 40 pictures were drawn in the call |
+| `interrupted` | restores attempted while drawing, in hundredths per picture. See below for the sample window and limits. |
 | `backend` | `"opengles"`, `"vulkan"` or `"other"` |
 | `readings` | each second in order: `{gpuMs, gpuPct, gpuMHz, stale}` |
 
@@ -53,10 +53,24 @@ the headset changes the clock, and the same work takes longer at a lower one.
 than one layer in a frame they are `null`.
 
 One second can't be asked for with success: two whole one-second readings have to fit inside the call, and they begin when
-the headset likes. Ask for at least 3 for the picture's facts alone, `samples` and `resolve` among them. `samples` is the
-count really in use, whatever the visitor chose, and `4` is only ever given where the chip smooths in its own memory.
+the headset likes. Ask for at least 3 for the picture's facts alone, `samples` and `resolve` among them. On Android,
+the base layer permits four samples only on the implicit path. This tells us which commands the engine sent.
+The driver can still move data out of tile memory. Both paths still hand the picture to the app.
 
-`interrupted` is counted over the first 40 pictures of the call, not over all of it.
+## Reading the interruption counter
+
+On the shared base layer, Chromium 0062 resets the counter at the first picture start after the request,
+measures pictures 2 through 40, and reads it at the start of picture 41. Allow time for all 41 starts.
+The first must arrive within two seconds. A new request resets the reading, so let each call finish.
+The validating decoder and an unfinished sample give `null`. Zero means a completed sample saw no events.
+
+The passthrough decoder counts each call to `MakeCurrent` during a marked picture that finds its context
+or drawing surface no longer current. Divide the event count by 39, multiply by 100 and round down.
+One event in the whole sample gives 2. Two events every picture give 200. The rate tells us neither
+how many distinct pictures were affected nor the time lost.
+
+A positive reading alone cannot establish that the driver stored and reloaded a picture. Changing
+framebuffers in the same context, GPU scheduling and the app's own drawing can all escape the counter.
 
 ## Softer edges for the length of a test
 

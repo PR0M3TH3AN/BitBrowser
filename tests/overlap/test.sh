@@ -7,6 +7,7 @@ set -e
 here=$(cd "$(dirname "$0")" && pwd)
 src=${1:?usage: test.sh <chromium/src> <wolvic>}
 shell=${2:?usage: test.sh <chromium/src> <wolvic>}
+sh "$here/startup.sh" "$src"
 out=$(mktemp -d)
 trap 'rm -r "$out"' EXIT
 flags="-Wall -Wno-deprecated-declarations -Wno-unknown-pragmas -D__ANDROID__ -I $here/stubs -I $src"

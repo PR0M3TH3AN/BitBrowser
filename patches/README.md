@@ -315,8 +315,10 @@ engine, with the time each step of a frame takes. See [docs/headset-load.md](../
 head. If the headset has no position that far ahead, a hand is placed as before, and stays so until 10 good frames in
 a row. Test: `tests/hands`.
 
-**Overlapped frames** (chromium 0049, wolvic 0135, [docs/overlap-frames.md](../docs/overlap-frames.md)): a world may
+**Overlapped frames** (chromium 0049 and 0063, wolvic 0135, [docs/overlap-frames.md](../docs/overlap-frames.md)): a world may
 start its next frame before the last one is shown. A switch in Developer Options, off by default.
+If the waiting thread cannot start, the world keeps drawing normally for that VR session.
+Run `sh tests/overlap/startup.sh <patched-chromium-src>` to exercise failure and recovery without a headset.
 
 **A window over a world** (wolvic 0179): as wide as our menu, with Close in its bar. BitLogin's stays while a payment
 is on its way. See [docs/trusted-panel.md](../docs/trusted-panel.md).
