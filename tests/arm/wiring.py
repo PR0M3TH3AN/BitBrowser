@@ -63,4 +63,7 @@ for t, pushed in ((tick, "PushFramePoses("), (overlapped, "AnswerWish(")):
     check(all("ShareHands(" in t[:p][-420:] for p in places) and places, "and before the page hears of them")
 push = body((root / "main/cpp/ExternalVR.cpp").read_text(), "ExternalVR::PushFramePoses(")
 check("WorldSees::Gone" in push and re.search(r"NoPlace \? 0 :", push), "a hand without a place keeps the rest")
+front = body(world, "BrowserWorld::SetImmersivePanel(")
+check(-1 < front.find("wornBy = -1") < front.find("m.immersivePanelHandle = aHandle"),
+      "closed on an arm and opened before the eyes, it isn't on the arm")
 print("Wiring checks passed")

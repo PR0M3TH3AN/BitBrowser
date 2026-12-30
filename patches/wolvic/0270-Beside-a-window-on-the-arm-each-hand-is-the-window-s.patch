@@ -1,4 +1,4 @@
-From 1f4f89760a8d084827ca2aa06764d1ae55b047e7 Mon Sep 17 00:00:00 2001
+From 509e6c1c2f46e5d9039f0b5106004f4354190f6f Mon Sep 17 00:00:00 2001
 From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
 Date: Wed, 30 Dec 2026 01:55:53 -0500
 Subject: [PATCH] Beside a window on the arm, each hand is the window's or the
@@ -15,7 +15,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  .../wolvic/ui/widgets/AgentsSurface.java      |  16 +-
  .../ui/widgets/WidgetManagerDelegate.java     |   2 +
  app/src/main/cpp/ArmUp.h                      |  16 +-
- app/src/main/cpp/BrowserWorld.cpp             | 241 ++++++++++++++++--
+ app/src/main/cpp/BrowserWorld.cpp             | 246 ++++++++++++++++--
  app/src/main/cpp/BrowserWorld.h               |   7 +-
  app/src/main/cpp/Controller.cpp               |   2 +
  app/src/main/cpp/Controller.h                 |   4 +
@@ -24,7 +24,7 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
  app/src/main/cpp/PanelRest.h                  |  11 +-
  app/src/main/cpp/VRBrowser.cpp                |   6 +-
  app/src/main/cpp/VRBrowser.h                  |   2 +-
- 13 files changed, 393 insertions(+), 47 deletions(-)
+ 13 files changed, 398 insertions(+), 47 deletions(-)
  create mode 100644 app/src/main/cpp/HandShare.h
 
 diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
@@ -232,7 +232,7 @@ index 236acef..4a05bca 100644
  private:
    bool mShown = false;
 diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
-index 21658b8..0becc9c 100644
+index 21658b8..cd426b7 100644
 --- a/app/src/main/cpp/BrowserWorld.cpp
 +++ b/app/src/main/cpp/BrowserWorld.cpp
 @@ -368,8 +368,18 @@ struct BrowserWorld::State {
@@ -406,17 +406,22 @@ index 21658b8..0becc9c 100644
    }
  }
  
-@@ -2647,7 +2738,8 @@ BrowserWorld::SetWebXRInterstitalState(const WebXRInterstialState aState) {
+@@ -2647,7 +2738,13 @@ BrowserWorld::SetWebXRInterstitalState(const WebXRInterstialState aState) {
  }
  
  void
 -BrowserWorld::SetImmersivePanel(const int32_t aHandle) {
 +BrowserWorld::SetImmersivePanel(const int32_t aHandle, const int32_t aSaid) {
 +  if (aSaid) m.panelSaid = aSaid;
++  if (aHandle != m.immersivePanelHandle) {
++    // Whatever comes in front stands before the eyes until it is put on an arm (CarryPanel).
++    m.wornPanel = 0;
++    m.wornBy = -1;
++  }
    if (aHandle && aHandle != m.immersivePanelHandle) {
      for (FreshPress& buttons: m.freshPresses) {
        buttons.Open();
-@@ -2678,6 +2770,8 @@ bool
+@@ -2678,6 +2775,8 @@ bool
  BrowserWorld::RestPanel(const int32_t aHandle) {
    ASSERT_ON_RENDER_THREAD(false);
    if (!m.panelRest.Rest(m.immersivePanelHandle, aHandle)) return false;
@@ -425,7 +430,7 @@ index 21658b8..0becc9c 100644
    for (Controller& controller: m.controllers->GetControllers()) {
      if (!controller.widget) continue;
      // Pointing at nothing and not pressed: the page gets a cancel, not a press.
-@@ -2685,7 +2779,7 @@ BrowserWorld::RestPanel(const int32_t aHandle) {
+@@ -2685,7 +2784,7 @@ BrowserWorld::RestPanel(const int32_t aHandle) {
      controller.widget = 0;
    }
    m.ShowResting(aHandle);
@@ -434,7 +439,7 @@ index 21658b8..0becc9c 100644
    return true;
  }
  
-@@ -2693,12 +2787,41 @@ bool
+@@ -2693,12 +2792,41 @@ bool
  BrowserWorld::RaisePanel() {
    ASSERT_ON_RENDER_THREAD(false);
    const int32_t handle = m.panelRest.Waiting(m.immersivePanelHandle);
@@ -478,7 +483,7 @@ index 21658b8..0becc9c 100644
  void
  BrowserWorld::WatchBox() {
    m.box.Start(BitBrowserPerf::Now());
-@@ -2928,6 +3051,69 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
+@@ -2928,6 +3056,69 @@ BrowserWorld::DrawWorld(device::Eye aEye) {
    VRB_GL_CHECK(glDepthMask(GL_TRUE));
  }
  
@@ -548,7 +553,7 @@ index 21658b8..0becc9c 100644
  // BitBrowser: one round of the display while the engine overlaps frames. False: it no longer
  // does, nothing was begun, and today's way takes this round.
  bool
-@@ -2935,12 +3121,7 @@ BrowserWorld::TickOverlapped() {
+@@ -2935,12 +3126,7 @@ BrowserWorld::TickOverlapped() {
    // False: the headset has no position to give, and the wish stays set.
    const auto answer = [&](uint64_t aWish) {
      if (!m.device->LocateOverlapped(aWish)) return false;
@@ -562,7 +567,7 @@ index 21658b8..0becc9c 100644
      m.externalVR->AnswerWish(aWish, m.device->GetHeadTransform(), m.controllers->GetControllers(),
                               m.context->GetTimestamp());
      return true;
-@@ -3032,17 +3213,15 @@ BrowserWorld::TickImmersive() {
+@@ -3032,17 +3218,15 @@ BrowserWorld::TickImmersive() {
  
    const bool supportsFrameAhead = m.device->SupportsFramePrediction(DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD);
    auto framePrediction = DeviceDelegate::FramePrediction::ONE_FRAME_AHEAD;
@@ -585,7 +590,7 @@ index 21658b8..0becc9c 100644
        m.externalVR->PushFramePoses(m.device->GetHeadTransform(), m.controllers->GetControllers(),
                                     m.context->GetTimestamp());
    }
-@@ -3089,12 +3268,8 @@ BrowserWorld::TickImmersive() {
+@@ -3089,12 +3273,8 @@ BrowserWorld::TickImmersive() {
            // can start the next XR RAF ASAP.
            m.device->StartFrame(framePrediction);
        }
@@ -600,7 +605,7 @@ index 21658b8..0becc9c 100644
        m.externalVR->PushFramePoses(m.device->GetHeadTransform(), m.controllers->GetControllers(),
                m.context->GetTimestamp());
    }
-@@ -3619,8 +3794,18 @@ JNI_METHOD(void, setWebXRIntersitialStateNative)
+@@ -3619,8 +3799,18 @@ JNI_METHOD(void, setWebXRIntersitialStateNative)
  }
  
  JNI_METHOD(void, setImmersivePanelNative)
