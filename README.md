@@ -56,8 +56,8 @@ from nowhere else.
   why BitBrowser last stopped, and how long pages take to load. They name only
   BitBlocks' own worlds, never another site, an address, a name or anything you
   typed. A note tells you before the first one goes, and "Share speed and crash
-  reports" in Settings, Privacy turns them off. Builds made as a way back, such
-  as 2026-12-29-noreports, send none.
+  reports" in Settings, Privacy turns them off. Only those with
+  "noreports" in their name, made as a way back, send none.
 
 The public version waits for a release signed with BitBrowser's own key,
 published here with its source. The landing page will say when.
