@@ -1,4 +1,4 @@
-# `nswp.gpuTime(seconds)`: how hard the headset works, for our own speed tests
+# `nswp.gpuTime(seconds, copyTrial = false)` measures how hard the headset works
 
 Chromium 0044 and wolvic 0122, 2026-12-21. Not tried on a Quest yet.
 
@@ -28,6 +28,7 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 
 | Field | What it is |
 |---|---|
+| `copyTrial` | true only during the requested timer-off and clear trial, false for an ordinary call |
 | `seconds` | whole one-second readings that counted, 2 to 30 |
 | `gpuMs` | graphics time a frame, the middle reading, in hundredths of a ms |
 | `gpuMsHigh` | the 95th percentile of the readings; `null` under 20 of them |
@@ -178,8 +179,64 @@ observed renderer in Chromium GPUInfo, never from the switch. Expect
 `other`, `software` or null for this comparison. The existing `backend`
 vocabulary is unchanged. No raw renderer string is exposed.
 
-See [ANGLE debugging tips](https://chromium.googlesource.com/angle/angle/+/2a2cb53815aa20fb87d0e5df066eb494d5ea3f64/doc/DebuggingTips.md)
+See [ANGLE debugging tips](https://chromium.googlesource.com/angle/angle/%2Bshow/2a2cb53815aa20fb87d0e5df066eb494d5ea3f64/doc/DebuggingTips.md)
 and [Chromium switch definitions](https://chromium.googlesource.com/chromium/src/+/main/ui/gl/gl_switches.cc).
 For this build, check ui/gl/init/gl_factory_android.cc and gl_display_initializer.cc
 for Android passthrough selection. No driver restrictions are overridden.
 Run `sh tests/pixels/backend.sh <patched chromium/src> <patched wolvic>` with a JDK.
+
+## One copy experiment (Chromium 0068 and Wolvic 0288)
+
+Build these **together**. The private Forge call `nswp.gpuTime(20, true)`
+skips the shell's sampled eye timer and clears the SurfaceTexture destination
+before the same full overwrite. Only literal true opts in. The usual
+one-argument call keeps normal drawing. The existing top-level address,
+visibility, single-reader and duration checks still apply. No extra GPU query.
+The shell publishes the choice with the pose. It releases it at completion,
+cancellation, panel, crossing or VR exit, with a 35-second native backstop.
+`copyTrial` in a successful answer reports the selected test, not a hardware
+counter. Keep the same fences, swaps, coordinates, eye count and source.
+A win belongs to the pair until a separate test can distinguish the parts.
+
+[Meta’s tile pass guidance](https://developers.meta.com/vr/documentation/native/android/po-advanced-gpu-pipelines/)
+describes early flushes from timer queries and why a complete initial clear
+can avoid a load. [Qualcomm’s Adreno examples](https://www.qualcomm.com/developer/snapdragon-game-toolkit/samples)
+cover unnecessary GMEM loads and stores. A recorded split is evidence of
+command order only. No driver traffic is inferred.
+
+### Two X10 visits
+
+In the joined Forge, open /x10/ in VR and choose **Test the new engine** in
+Travel. The first visit includes the nine softer-edge turns on ANGLE GLES.
+The second uses Vulkan for worlds for one launch. Both visits finish with
+the same four copy turns, softer edges off. The observed path decides which
+sequence runs. A pause repeats just the unfinished step.
+
+### Standalone copy check
+
+For a private test build import `visit` from `tests/pixels/control.mjs` on
+the existing authorized page. This helper has no network or storage calls.
+Use the same build, stationary Control room view, lamps and detail. Set
+Overlap and Softer edges off, 72 Hz, 1680 × 1760 per eye, 4× inPlace.
+The host passes a function that stays false after any interruption, view
+change, hidden tab or settings drift. Verify Overlap separately in the
+session settings. The gpuTime answer alone does not carry it.
+
+1. Start normally, warm for 15 s and call `visit('angle-gles', stillValid)`.
+2. Choose Vulkan for worlds and restart. Repeat with the same 15 s warmup
+   and `visit('angle-vulkan', stillValid)`. Quit to restore normal startup.
+
+Each visit runs normal, test, test, normal for 20 s each. Allow about
+100 s with warmup, maximum 139 s with four 31 s timeouts under a running
+clock. Stop if the path is wrong or the world is unstable. For each block
+use the middle reading after dropping the first two and last seconds.
+Require matched clocks, both pair spreads below 3% of their means and both
+GPU reductions at least 2 ms and greater than the sum of the two absolute
+repeat spreads. Reject worse frame delivery, visual changes, tracking
+issues or mismatched conditions even with a numerical win. Inspect all
+four counter windows. Two cold launches screen for a backend difference
+only. They cannot reverse the order of the backend choice.
+
+Run `sh tests/pixels/copy.sh <patched chromium/src> <patched wolvic>` and
+`node tests/pixels/control-test.mjs` offline. Use the Chromium shell build,
+including CHROMIUM=1 for the shared-state layout test.

@@ -1,0 +1,216 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:46:14 -0500
+Subject: [PATCH] BitBrowser: clear before the full copy only during a private
+ gpuTime trial
+
+---
+ wolvic/bitbrowser/nswp.mojom                              | 2 +-
+ wolvic/bitbrowser/nswp_host.cc                            | 7 +++++--
+ wolvic/bitbrowser/nswp_host.h                             | 4 +++-
+ wolvic/browser/vr/moz_external_vr.h                       | 2 ++
+ wolvic/browser/vr/wvr_graphics_delegate.cc                | 8 +++++++-
+ wolvic/browser/vr/wvr_graphics_delegate.h                 | 3 ++-
+ wolvic/browser/vr/wvr_manager.cc                          | 6 ++++--
+ wolvic/browser/wolvic_web_contents_delegate.cc            | 6 ++++--
+ wolvic/browser/wolvic_web_contents_delegate.h             | 4 +++-
+ .../org/chromium/wolvic/WolvicWebContentsDelegate.java    | 2 +-
+ wolvic/renderer/bitbrowser_nswp_bridge.cc                 | 3 ++-
+ 11 files changed, 34 insertions(+), 13 deletions(-)
+
+diff --git a/wolvic/bitbrowser/nswp.mojom b/wolvic/bitbrowser/nswp.mojom
+index a88a43c3ab..fdbeb41a74 100644
+--- a/wolvic/bitbrowser/nswp.mojom
++++ b/wolvic/bitbrowser/nswp.mojom
+@@ -55,7 +55,7 @@ interface NswpHost {
+   // The figures as JSON, or null: not in VR, a panel of the browser's was up,
+   // too few readings, or a call already open. Backend is a fixed path word
+   // from GpuBackendPath or "" (unknown). Read only while a call is open.
+-  GpuTime(int32 seconds) => (string? figures_json, string backend);
++  GpuTime(int32 seconds, bool copy_trial) => (string? figures_json, string backend);
+ 
+   // chromium 0048: one of our own pages (kLoadPages) asks how hard the headset
+   // is working (docs/headset-load.md). `what` is "start" and later "end" for a
+diff --git a/wolvic/bitbrowser/nswp_host.cc b/wolvic/bitbrowser/nswp_host.cc
+index 342c19eed0..b9a5005ae8 100644
+--- a/wolvic/bitbrowser/nswp_host.cc
++++ b/wolvic/bitbrowser/nswp_host.cc
+@@ -267,7 +267,9 @@ void NswpHostImpl::ScanCode(ScanCodeCallback callback) {
+       content::WebContents::FromRenderFrameHost(&render_frame_host()));
+ }
+ 
+-void NswpHostImpl::GpuTime(int32_t seconds, GpuTimeCallback callback) {
++void NswpHostImpl::GpuTime(int32_t seconds,
++                           bool copy_trial,
++                           GpuTimeCallback callback) {
+   wolvic::WolvicWebContentsDelegate* delegate = DelegateFor(render_frame_host());
+   if (gpu_time_pending_ || !delegate || seconds < 1 ||
+       seconds > kGpuTimeMaxSeconds ||
+@@ -278,7 +280,8 @@ void NswpHostImpl::GpuTime(int32_t seconds, GpuTimeCallback callback) {
+   }
+   gpu_time_pending_ = std::move(callback);
+   delegate->OnNswpGpuTime(
+-      content::WebContents::FromRenderFrameHost(&render_frame_host()), seconds);
++      content::WebContents::FromRenderFrameHost(&render_frame_host()), seconds,
++      copy_trial);
+ }
+ 
+ void NswpHostImpl::Load(const std::string& what, LoadCallback callback) {
+diff --git a/wolvic/bitbrowser/nswp_host.h b/wolvic/bitbrowser/nswp_host.h
+index 76b2df04fd..8468914e77 100644
+--- a/wolvic/bitbrowser/nswp_host.h
++++ b/wolvic/bitbrowser/nswp_host.h
+@@ -41,7 +41,9 @@ class NswpHostImpl final : public content::DocumentService<mojom::NswpHost> {
+                 const std::string& name,
+                 const std::string& picture,
+                 SignedInCallback callback) override;
+-  void GpuTime(int32_t seconds, GpuTimeCallback callback) override;
++  void GpuTime(int32_t seconds,
++               bool copy_trial,
++               GpuTimeCallback callback) override;
+   void Load(const std::string& what, LoadCallback callback) override;
+   void Keys(bool shown) override;
+ 
+diff --git a/wolvic/browser/vr/moz_external_vr.h b/wolvic/browser/vr/moz_external_vr.h
+index 92c73869c9..1bbf5ecb37 100644
+--- a/wolvic/browser/vr/moz_external_vr.h
++++ b/wolvic/browser/vr/moz_external_vr.h
+@@ -741,6 +741,8 @@ struct VRSystemState {
+   // the last wish answered (sensorState and controllerState are that answer),
+   // and the last picture fetched from the queue.
+   bool overlapAllowed;
++  // Private gpuTime only. Both sides must use this same VRSystemState.
++  bool copyTrial;
+   uint64_t overlapAnswered;
+   uint64_t overlapFetched;
+ };
+diff --git a/wolvic/browser/vr/wvr_graphics_delegate.cc b/wolvic/browser/vr/wvr_graphics_delegate.cc
+index b81c4b4518..bedae55faf 100644
+--- a/wolvic/browser/vr/wvr_graphics_delegate.cc
++++ b/wolvic/browser/vr/wvr_graphics_delegate.cc
+@@ -306,7 +306,8 @@ void WvrGraphicsDelegate::CreateBlitProgram() {
+ 
+ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+     device::WebXrSharedBuffer* buffer,
+-    uint64_t number) {
++    uint64_t number,
++    bool copy_trial) {
+   DCHECK(buffer);
+   DCHECK(buffer->local_eglimage.is_valid());
+   if (!webxr_surface_texture_surface_) {
+@@ -327,6 +328,11 @@ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+   }
+ 
+   glViewport(0, 0, webxr_surface_size_.width(), webxr_surface_size_.height());
++  if (copy_trial) {
++    // Dedicated WVR context, full color mask and no scissor. Clear the
++    // destination only, before the existing full overwrite. Never the source.
++    glClear(GL_COLOR_BUFFER_BIT);
++  }
+   glUseProgram(blit_program_);
+ 
+   glActiveTexture(GL_TEXTURE0);
+diff --git a/wolvic/browser/vr/wvr_graphics_delegate.h b/wolvic/browser/vr/wvr_graphics_delegate.h
+index fc9d5f2e40..91bab0ea75 100644
+--- a/wolvic/browser/vr/wvr_graphics_delegate.h
++++ b/wolvic/browser/vr/wvr_graphics_delegate.h
+@@ -68,7 +68,8 @@ class WvrGraphicsDelegate {
+   // BitBrowser: `number` marks the picture with its own number for the shell to
+   // read back (overlapped frames). 0: not marked, as ever.
+   bool BlitSharedBufferToSurfaceTexture(device::WebXrSharedBuffer* buffer,
+-                                        uint64_t number = 0);
++                                        uint64_t number = 0,
++                                        bool copy_trial = false);
+ 
+  private:
+   void CreateBlitProgram();
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index 037f2d37ba..69e26a503d 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -887,7 +887,8 @@ void WvrManager::CopyOverlapped() {
+   graphics_->ServerWaitForGpuFence(std::move(overlap_fence_));
+   const uint64_t number = overlap_->Copied();
+   if (graphics_->BlitSharedBufferToSurfaceTexture(
+-          processing_frame->shared_buffer.get(), number)) {
++          processing_frame->shared_buffer.get(), number,
++          wvr_api_->get_system_state().copyTrial)) {
+     WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kCopied, number);
+     WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kOffered, number);
+     wvr_api_->OverlapOffer(number, graphics_->webxr_texture_handle(),
+@@ -1061,7 +1062,8 @@ void WvrManager::OnWebXrTokenSignaled(int16_t frame_index,
+   // if the blit fails SyncState uses is_submitted=false (drops frame) and
+   // does not block waiting for Wolvic to acknowledge a frame that never arrived.
+   is_frame_submmitted_ = graphics_->BlitSharedBufferToSurfaceTexture(
+-      processing_frame->shared_buffer.get());
++      processing_frame->shared_buffer.get(), 0,
++      wvr_api_->get_system_state().copyTrial);
+   WvrFrameSteps::Passed(WvrFrameSteps::Mark::kCopied);
+ 
+   // Drive the rendering loop directly instead of waiting for the async
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.cc b/wolvic/browser/wolvic_web_contents_delegate.cc
+index 4a9257ee19..4ad1ed99db 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.cc
++++ b/wolvic/browser/wolvic_web_contents_delegate.cc
+@@ -133,14 +133,16 @@ void WolvicWebContentsDelegate::OnNswpScanCode(
+ 
+ void WolvicWebContentsDelegate::OnNswpGpuTime(
+     content::WebContents* web_contents,
+-    int seconds) {
++    int seconds,
++    bool copy_trial) {
+   JNIEnv* env = base::android::AttachCurrentThread();
+   ScopedJavaLocalRef<jobject> java_delegate = GetJavaDelegate(env);
+   if (java_delegate.is_null()) {
+     bitbrowser::NswpHostImpl::GpuTimeResult(web_contents, std::nullopt);
+     return;
+   }
+-  Java_WolvicWebContentsDelegate_onNswpGpuTime(env, java_delegate, seconds);
++  Java_WolvicWebContentsDelegate_onNswpGpuTime(env, java_delegate, seconds,
++                                               copy_trial);
+ }
+ 
+ void WolvicWebContentsDelegate::OnNswpLoad(content::WebContents* web_contents,
+diff --git a/wolvic/browser/wolvic_web_contents_delegate.h b/wolvic/browser/wolvic_web_contents_delegate.h
+index 6c89fca5dd..69126bd035 100644
+--- a/wolvic/browser/wolvic_web_contents_delegate.h
++++ b/wolvic/browser/wolvic_web_contents_delegate.h
+@@ -59,7 +59,9 @@ class WolvicWebContentsDelegate
+   static void OnNswpScanGone();
+   // chromium 0044: a speed test's page asked how hard the headset works; the
+   // app answers with Tab.nswpGpuTimeResult.
+-  void OnNswpGpuTime(content::WebContents* web_contents, int seconds);
++  void OnNswpGpuTime(content::WebContents* web_contents,
++                     int seconds,
++                     bool copy_trial);
+   // The page whose call was open has gone: the app stops reading.
+   static void OnNswpGpuTimeGone();
+   // BitBrowser (chromium 0048): window.nswp.load. `steps` is the hand-off's
+diff --git a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+index 2d1f33c005..c35e360a94 100644
+--- a/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
++++ b/wolvic/java/org/chromium/wolvic/WolvicWebContentsDelegate.java
+@@ -89,7 +89,7 @@ public abstract class WolvicWebContentsDelegate extends WebContentsDelegateAndro
+      * figures as JSON, or null.
+      */
+     @CalledByNative
+-    protected void onNswpGpuTime(int seconds) {}
++    protected void onNswpGpuTime(int seconds, boolean copyTrial) {}
+ 
+     private static Runnable sGpuTimeGone;
+ 
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index 3bf972c1b4..dda0f4986b 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -326,8 +326,9 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   BitBrowserNswpBridge* bridge = static_cast<BitBrowserNswpBridge*>(
+       info.Data().As<v8::External>()->Value(v8::kExternalPointerTypeTagDefault));
+   blink::BitBrowserWorldFrame::AskInterrupted();
++  // Only an explicit boolean true opts into the combined copy test.
+   bridge->Host()->GpuTime(
+-      info[0].As<v8::Int32>()->Value(),
++      info[0].As<v8::Int32>()->Value(), info.Length() > 1 && info[1]->IsTrue(),
+       base::BindOnce(
+           [](v8::Isolate* isolate, v8::Global<v8::Context> context_handle,
+              v8::Global<v8::Promise::Resolver> resolver_handle,

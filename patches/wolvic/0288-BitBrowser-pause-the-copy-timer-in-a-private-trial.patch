@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 17:46:14 -0500
+Subject: [PATCH] BitBrowser: pause the shell timer and request the matching
+ clear only for the trial
+
+---
+ .../api/impl/TabWebContentsDelegate.java      |  7 +++-
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  5 +++
+ .../wolvic/utils/BitBrowserGpuTime.java       | 40 ++++++++++++++++++-
+ app/src/main/cpp/BrowserWorld.cpp             |  6 +++
+ app/src/main/cpp/CopyTrial.h                  | 35 ++++++++++++++++
+ app/src/main/cpp/ExternalBlitter.cpp          |  7 +++-
+ app/src/main/cpp/ExternalVR.cpp               |  2 +
+ app/src/main/cpp/moz_external_vr.h            |  2 +
+ 8 files changed, 100 insertions(+), 4 deletions(-)
+ create mode 100644 app/src/main/cpp/CopyTrial.h
+
+diff --git a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+index dfd5602..c52bc3f 100644
+--- a/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
++++ b/app/src/common/chromium/com/igalia/wolvic/browser/api/impl/TabWebContentsDelegate.java
+@@ -254,11 +254,16 @@ public class TabWebContentsDelegate extends WolvicWebContentsDelegate {
+     }
+ 
+     @Override
+-    protected void onNswpGpuTime(int seconds) {
++    protected void onNswpGpuTime(int seconds, boolean copyTrial) {
+         // BitBrowser: one of our own speed tests (checked in the engine) asks how hard the headset
+         // works for a few seconds. The answer comes on the reader's thread.
+         android.content.Context context = mSession.mRuntime.getContext();
++        if (copyTrial && !(context instanceof com.igalia.wolvic.VRBrowserActivity)) {
++            org.chromium.wolvic.Tab.nswpGpuTimeResult(mWebContents, null);
++            return;
++        }
+         com.igalia.wolvic.utils.BitBrowserGpuTime.start(seconds,
++                copyTrial ? ((com.igalia.wolvic.VRBrowserActivity) context)::setCopyTrialNative : null,
+                 () -> context instanceof com.igalia.wolvic.ui.widgets.WidgetManagerDelegate
+                         && ((com.igalia.wolvic.ui.widgets.WidgetManagerDelegate) context).isWorldInClearView(),
+                 figures -> PostTask.postTask(TaskTraits.UI_DEFAULT, () -> {
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index a91e891..3015818 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1793,6 +1793,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             mVrStart.ended(SystemClock.elapsedRealtime());
+             com.igalia.wolvic.utils.SpeedReports.vrEnded();
+         });
++        com.igalia.wolvic.utils.BitBrowserGpuTime.worldCovered();
+         com.igalia.wolvic.utils.BitBrowserLoad.inVr(null);
+ 
+         // Show the window in front of you when you exit immersive mode.
+@@ -1864,6 +1865,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @SuppressWarnings("unused")
+     void onWebXRCrossing(boolean aOldWorldLive) {
+         mWorldDrawn = false;
++        com.igalia.wolvic.utils.BitBrowserGpuTime.worldCovered();
+         runOnUiThread(() -> {
+             com.igalia.wolvic.utils.SpeedReports.worldLeft();
+             for (WebXRListener listener: mWebXRListeners) {
+@@ -2953,6 +2955,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Override
+     public void setImmersivePanel(int aHandle) {
+         mImmersivePanelUp = aHandle != 0;
++        if (mImmersivePanelUp) com.igalia.wolvic.utils.BitBrowserGpuTime.worldCovered();
+         com.igalia.wolvic.utils.SpeedReports.worldCovered(aHandle != 0);
+         mWebXRInterstitial.setPanelUp(aHandle != 0);
+         queueRunnable(() -> {
+@@ -3621,6 +3624,8 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void setIsServo(boolean aIsServo);
+     private native void setPointerModeNative(@PointerMode int aMode);
+     private native void setHandTrackingEnabledNative(boolean value);
++    // Only changes an atomic flag, including when stopped on the reader thread.
++    public native void setCopyTrialNative(boolean value);
+     private native void setOverlapFramesNative(boolean value);
+     private native void setStarsStillNative(boolean value);
+ 
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
+index 6d85429..5b0d9a3 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserGpuTime.java
+@@ -54,6 +54,9 @@ public final class BitBrowserGpuTime {
+     }
+ 
+     private static volatile Thread sCall;
++    // Owned by sCall. All changes hold BitBrowserGpuTime.class.
++    private static Consumer<Boolean> sCopy;
++    private static boolean sSpoiled;
+ 
+     private BitBrowserGpuTime() {}
+ 
+@@ -164,6 +167,12 @@ public final class BitBrowserGpuTime {
+      */
+     public static synchronized void start(int seconds, @NonNull BooleanSupplier clear,
+                                           @NonNull Consumer<String> answer) {
++        start(seconds, null, clear, answer);
++    }
++
++    public static synchronized void start(int seconds, @Nullable Consumer<Boolean> copy,
++                                          @NonNull BooleanSupplier clear,
++                                          @NonNull Consumer<String> answer) {
+         if (sCall != null || seconds < 1 || seconds > MAX_SECONDS || !clear.getAsBoolean()) {
+             answer.accept(null);
+             return;
+@@ -171,7 +180,29 @@ public final class BitBrowserGpuTime {
+         SpeedReports.pageMeasures();
+         Thread call = new Thread(() -> run(seconds, clear, answer), "BitBrowserGpuTime");
+         sCall = call;
+-        call.start();
++        sSpoiled = false;
++        sCopy = copy;
++        try {
++            if (sCopy != null) sCopy.accept(true);
++            call.start();
++        } catch (RuntimeException | OutOfMemoryError failed) {
++            sCall = null;
++            stopCopy();
++            answer.accept(null);
++        }
++    }
++
++    private static void stopCopy() {
++        Consumer<Boolean> copy = sCopy;
++        sCopy = null;
++        if (copy != null) copy.accept(false);
++    }
++
++    public static synchronized void worldCovered() {
++        if (sCopy != null) {
++            sSpoiled = true;
++            stopCopy();
++        }
+     }
+ 
+     static synchronized boolean isBusy() {
+@@ -182,6 +213,7 @@ public final class BitBrowserGpuTime {
+     public static synchronized void cancel() {
+         Thread call = sCall;
+         sCall = null;
++        stopCopy();
+         if (call != null) {
+             call.interrupt();
+         }
+@@ -249,7 +281,13 @@ public final class BitBrowserGpuTime {
+             if (sCall != Thread.currentThread()) {
+                 return;
+             }
++            boolean trial = sCopy != null;
++            stopCopy();
+             sCall = null;
++            if (sSpoiled) figures = null;
++            if (figures != null) {
++                figures = "{\"copyTrial\":" + trial + "," + figures.substring(1);
++            }
+         }
+         answer.accept(figures);
+     }
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 8761814..9165bff 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "BrowserWorld.h"
++#include "CopyTrial.h"
+ #include "Controller.h"
+ #include "ControllerContainer.h"
+ #include "FadeAnimation.h"
+@@ -3577,6 +3578,11 @@ JNI_METHOD(void, setStarsStillNative)
+     crow::BrowserWorld::Instance().SetStarsStill(value);
+ }
+ 
++JNI_METHOD(void, setCopyTrialNative)
++(JNIEnv*, jobject, jboolean value) {
++    crow::CopyTrial::Set(value);
++}
++
+ JNI_METHOD(void, setOverlapFramesNative)
+ (JNIEnv*, jobject, jboolean value) {
+     crow::BrowserWorld::Instance().SetOverlapFrames(value);
+diff --git a/app/src/main/cpp/CopyTrial.h b/app/src/main/cpp/CopyTrial.h
+new file mode 100644
+index 0000000..dee3320
+--- /dev/null
++++ b/app/src/main/cpp/CopyTrial.h
+@@ -0,0 +1,35 @@
++// SPDX-License-Identifier: MIT
++#ifndef BITBROWSER_COPY_TRIAL_H_
++#define BITBROWSER_COPY_TRIAL_H_
++
++#include <atomic>
++#include <chrono>
++
++namespace crow {
++
++// Shared by the Java reader, system state writer and both eye draws.
++// Fall closed even if a reader stalls. Its maximum request is 30 seconds.
++class CopyTrial {
++ public:
++  static void Set(bool on) {
++    Until().store(on ? Now() + 35000 : 0);
++  }
++
++  static bool Active() {
++    const auto until = Until().load();
++    return until != 0 && Now() < until;
++  }
++
++ private:
++  static std::atomic<long long>& Until() {
++    static std::atomic<long long> until{0};
++    return until;
++  }
++  static long long Now() {
++    return std::chrono::duration_cast<std::chrono::milliseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++  }
++};
++
++}  // namespace crow
++#endif
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index 1a1b448..2963535 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "ExternalBlitter.h"
++#include "CopyTrial.h"
+ #include "EngineSurfaceTexture.h"
+ #include "Surround.h"
+ #include "vrb/ConcreteClass.h"
+@@ -316,9 +317,11 @@ ExternalBlitter::Draw(const device::Eye aEye) {
+   GLfloat* data = (aEye == device::Eye::Left ? &m.leftUV[0] : &m.rightUV[0]);
+   VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aUV, 2, GL_FLOAT, GL_FALSE, 0, data));
+   VRB_GL_CHECK(glEnableVertexAttribArray((GLuint)m.aUV));
+-  sBlitTimer.Begin();
++  // Sample the flag once. A transition must never split a query pair.
++  const bool timeDraw = !crow::CopyTrial::Active();
++  if (timeDraw) sBlitTimer.Begin();
+   VRB_GL_CHECK(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
+-  sBlitTimer.End();
++  if (timeDraw) sBlitTimer.End();
+   if (enabled) {
+     VRB_GL_CHECK(glEnable(GL_DEPTH_TEST));
+   }
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 9928bba..a9a37db 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -4,6 +4,7 @@
+  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
+ 
+ #include "ExternalVR.h"
++#include "CopyTrial.h"
+ #include "VrHold.h"
+ #include "VRBrowser.h"
+ 
+@@ -431,6 +432,7 @@ void
+ ExternalVR::PushSystemState() {
+   Lock lock(&(m.data.systemMutex));
+   if (lock.IsLocked()) {
++    m.system.copyTrial = crow::CopyTrial::Active();
+     memcpy(&(m.data.state), &(m.system), sizeof(mozilla::gfx::VRSystemState));
+     // BitBrowser: to all: with overlapped frames the engine's waiter may be here beside another.
+     pthread_cond_broadcast(&m.data.systemCond);
+diff --git a/app/src/main/cpp/moz_external_vr.h b/app/src/main/cpp/moz_external_vr.h
+index 1225f40..c5bdf18 100644
+--- a/app/src/main/cpp/moz_external_vr.h
++++ b/app/src/main/cpp/moz_external_vr.h
+@@ -744,6 +744,8 @@ struct VRSystemState {
+   // the last wish answered (sensorState and controllerState are that answer),
+   // and the last picture fetched from the queue.
+   bool overlapAllowed;
++  // Private gpuTime only. Both sides must use this same VRSystemState.
++  bool copyTrial;
+   uint64_t overlapAnswered;
+   uint64_t overlapFetched;
+ };
