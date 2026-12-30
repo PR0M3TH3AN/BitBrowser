@@ -1,0 +1,215 @@
+From 14edf03500327810c377c64927157235f4035eb0 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:49:18 -0500
+Subject: [PATCH] BitBrowser: the windows are sorted by a real order
+
+What lies in front is sorted anew every round. The rule compared two windows by
+who belongs to whom, then by priority, then by distance, and three windows could
+each come before the next in a ring. std::sort must not be given such a rule:
+what it then does is undefined, not only wrongly sorted.
+
+Each window now gets its place as a row of numbers before the sorting: never
+behind the window it belongs to, then priority, distance, and a fixed number.
+A pointer comes just before the window it is on, after what belongs to that
+window. It no longer jumps ahead of other windows that are a little nearer.
+
+Not run on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ app/src/main/cpp/BrowserWorld.cpp | 59 ++++++++++++++---------------
+ app/src/main/cpp/DrawOrder.h      | 62 +++++++++++++++++++++++++++++++
+ 2 files changed, 89 insertions(+), 32 deletions(-)
+ create mode 100644 app/src/main/cpp/DrawOrder.h
+
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 0423259..28641ba 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -9,6 +9,7 @@
+ #include "FadeAnimation.h"
+ #include "Device.h"
+ #include "DeviceDelegate.h"
++#include "DrawOrder.h"
+ #include "EngineSurfaceTexture.h"
+ #include "ExternalBlitter.h"
+ #include "BitBrowserPerf.h"
+@@ -229,7 +230,7 @@ struct BrowserWorld::State {
+   PerformanceMonitorPtr monitor;
+   WidgetMoverPtr movingWidget;
+   WidgetResizerPtr widgetResizer;
+-  std::unordered_map<vrb::Node*, std::pair<Widget*, float>> depthSorting;
++  std::unordered_map<vrb::Node*, std::pair<Widget*, DrawOrder>> depthSorting;
+   std::function<void(device::Eye)> drawHandler;
+   std::function<void()> frameEndHandler;
+   bool overlapFrames = false;  // the setting, read as each VR session starts
+@@ -368,6 +369,7 @@ struct BrowserWorld::State {
+   bool IsParent(const Widget& aChild, const Widget& aParent) const;
+   int ParentCount(const WidgetPtr& aWidget) const;
+   float ComputeNormalizedZ(const Widget& aWidget) const;
++  DrawOrder OrderOf(const Widget& aWidget) const;
+   void SortWidgets();
+   void UpdateWidgetCylinder(const WidgetPtr& aWidget, const float aDensity);
+ };
+@@ -1095,18 +1097,34 @@ BrowserWorld::State::ComputeNormalizedZ(const Widget& aWidget) const {
+   return ndc.z();
+ }
+ 
++// BitBrowser: DrawOrder.h
++DrawOrder
++BrowserWorld::State::OrderOf(const Widget& aWidget) const {
++  DrawOrder result = DrawOrder::Of(aWidget.GetPlacement()->layerPriority, ComputeNormalizedZ(aWidget), aWidget.GetHandle());
++  WidgetPtr window = GetWidget(aWidget.GetPlacement()->parentHandle);
++  // A chain is a few long. The limit: while windows change places, two may belong to each other for a moment.
++  for (int i = 0; window && i < 16; ++i) {
++    const bool shown = window->IsVisible();
++    result = result.InFrontOf(shown, window->GetPlacement()->layerPriority, shown ? ComputeNormalizedZ(*window) : 1.0f);
++    window = GetWidget(window->GetPlacement()->parentHandle);
++  }
++  return result;
++}
++
+ void
+ BrowserWorld::State::SortWidgets() {
+   depthSorting.clear();
+ 
+-  // Compute normalized z for each widget
++  // Each one's place, before the sorting
+   for (int i = 0; i < rootTransparent->GetNodeCount(); ++i) {
+     vrb::NodePtr node = rootTransparent->GetNode(i);
+     Widget * target = nullptr;
+-    float zDelta = 0.0f;
++    DrawOrder::Role role = DrawOrder::Window;
++    int64_t number = 0;
+     for (const auto & widget: widgets) {
+       if (widget->GetRoot() == node) {
+         target = widget.get();
++        number = widget->GetHandle();
+         break;
+       }
+     }
+@@ -1114,7 +1132,8 @@ BrowserWorld::State::SortWidgets() {
+       for (Controller& controller: controllers->GetControllers()) {
+         if (controller.pointer && controller.pointer->GetRoot() == node) {
+           target = controller.pointer->GetHitWidget().get();
+-          zDelta = 0.02f;
++          role = DrawOrder::Pointer;
++          number = controller.index;
+           break;
+         }
+       }
+@@ -1122,39 +1141,15 @@ BrowserWorld::State::SortWidgets() {
+ 
+     if (!target && widgetResizer && widgetResizer->GetRoot() == node) {
+       target = widgetResizer->GetWidget();
+-      zDelta = 0.01f;
+-    }
+-
+-    if (!target || !target->IsVisible()) {
+-      depthSorting.emplace(node.get(), std::make_pair(target, 1.0f));
+-      continue;
++      role = DrawOrder::Resizer;
+     }
+ 
+-    const float z = ComputeNormalizedZ(*target) - zDelta;
+-
+-    depthSorting.emplace(node.get(), std::make_pair(target, z));
++    const DrawOrder order = target && target->IsVisible() ? OrderOf(*target) : DrawOrder();
++    depthSorting.emplace(node.get(), std::make_pair(target, order.With(role, number)));
+   }
+ 
+-  // Sort nodes based on cached depth values
+   rootTransparent->SortNodes([=](const NodePtr& a, const NodePtr& b) {
+-    auto da = depthSorting.find(a.get());
+-    auto db = depthSorting.find(b.get());
+-    Widget* wa = da->second.first;
+-    Widget* wb = db->second.first;
+-
+-    // Parenting or layer priority sort
+-    if (wa && wb && wa->IsVisible() && wb->IsVisible()) {
+-      if (IsParent(*wa, *wb)) {
+-        return true;
+-      } else if (IsParent(*wb, *wa)) {
+-        return false;
+-      } else if (wa->GetPlacement()->layerPriority != wb->GetPlacement()->layerPriority) {
+-        return wa->GetPlacement()->layerPriority > wb->GetPlacement()->layerPriority;
+-      }
+-    }
+-
+-    // Depth sort
+-    return da->second.second < db->second.second;
++    return depthSorting.find(a.get())->second.second < depthSorting.find(b.get())->second.second;
+   });
+ 
+   // BitBrowser: the nearer come first. One that belongs in front of another must not come after it.
+diff --git a/app/src/main/cpp/DrawOrder.h b/app/src/main/cpp/DrawOrder.h
+new file mode 100644
+index 0000000..1f4b938
+--- /dev/null
++++ b/app/src/main/cpp/DrawOrder.h
+@@ -0,0 +1,62 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of
++ * the MPL was not distributed with this file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++#ifndef VRBROWSER_DRAWORDER_H
++#define VRBROWSER_DRAWORDER_H
++
++#include <algorithm>
++#include <cmath>
++#include <cstdint>
++#include <tuple>
++
++namespace crow {
++
++// BitBrowser: a window's place in the order the windows are drawn in, what lies in front first. It is a
++// row of numbers, worked out before the sorting and compared one after the other. So three windows can
++// never each come before the next in a ring, which std::sort must not be given.
++struct DrawOrder {
++  enum Role : int32_t { Pointer = 0, Resizer = 1, Window = 2 };
++
++  bool shown = false;
++  int32_t priority = 0;
++  float depth = 1.0f;
++  int32_t generation = 0;
++  int32_t role = Window;
++  int64_t number = 0;
++
++  static DrawOrder Of(int32_t aPriority, float aDepth, int64_t aNumber) {
++    DrawOrder result;
++    result.shown = true;
++    result.priority = aPriority;
++    result.depth = std::isfinite(aDepth) ? aDepth : 1.0f;  // looked away from it, or right along it
++    result.number = aNumber;
++    return result;
++  }
++  // For every window this one belongs to, up to the last. It is never behind any of them, whatever their
++  // distances say, and comes first where the rest is equal. One not shown counts only as a step.
++  DrawOrder InFrontOf(bool aShown, int32_t aPriority, float aDepth) const {
++    DrawOrder result = *this;
++    if (aShown) {
++      result.priority = std::max(priority, aPriority);
++      if (std::isfinite(aDepth)) result.depth = std::min(depth, aDepth);
++    }
++    ++result.generation;
++    return result;
++  }
++  // The pointer on a window, and the frame it's resized by: just before it, but after what belongs to it.
++  DrawOrder With(Role aRole, int64_t aNumber) const {
++    DrawOrder result = *this;
++    result.role = aRole;
++    result.number = aNumber;
++    return result;
++  }
++  bool operator<(const DrawOrder& aOther) const { return Row() < aOther.Row(); }
++
++private:
++  std::tuple<bool, int32_t, float, int32_t, int32_t, int64_t> Row() const {
++    return {!shown, -priority, depth, -generation, role, number};
++  }
++};
++
++} // namespace crow
++
++#endif // VRBROWSER_DRAWORDER_H
+-- 
+2.43.0
+
