@@ -99,6 +99,11 @@ framebuffers in the same context, GPU scheduling and the app's own drawing can a
 * **16384** — this GL doesn't offer it at all (no).
 * **32768** — the setting never reached the picture (no).
 
+**In 2026-12-30-speed and 2026-12-30-nospeed, `foveationDriver` 0 with `foveationWhy` 32768 says nothing.** ANGLE turned the
+question down, and the engine read that as "never sent", whether the driver had the setting or not. Builds before them
+have the same fault, so their `foveationDriver` 0 says nothing either. Mended with chromium 0069 and angle 0003:
+a question that is turned down now gives `null` and 512.
+
 Whatever it says, only `foveationTest`, `pointTest` and the graphics time together show that something was saved.
 
 ## Softer edges for the length of a test

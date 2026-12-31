@@ -8,3 +8,10 @@ trap 'rm -r "$out"' EXIT
 c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
   -I"$1/include" -I"$1/src" -I"$1/src/common" -I"$2" "$here/FoveationTest.cpp" -o "$out/test"
 "$out/test"
+# The questions the real ANGLE lets through.
+sed -n '/^bool ValidateGetTexParameterBase(const Context/,/^}/p' "$1/src/libANGLE/validationES.cpp" |
+  sed -n 's/^ *case \(GL_TEXTURE_FOVEATED_[A-Z_]*\):$/"\1",/p' > "$out/allowed.inc"
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$out" -I"$here/stub" -I"$1/include" -I"$1/src" -I"$1/src/common" -I"$2" \
+  "$here/AnswerTest.cpp" "$2/gpu/command_buffer/service/bitbrowser_foveation.cc" -o "$out/answer"
+"$out/answer"

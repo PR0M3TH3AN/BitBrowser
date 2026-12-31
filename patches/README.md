@@ -402,7 +402,7 @@ A driver may hold the setting and still draw everything, so `nswp.gpuTime` tells
 ([docs/gpu-time.md](../docs/gpu-time.md)): only a test picture and the graphics time together say that it works. Point sizes and
 lines made from neighbouring pixels aren't corrected at the edge. A world on a projection layer isn't touched.
 The numbers 0052 to 0055 and 0058 to 0061 belong to other lines.
-**angle 0001 and 0002** are for ANGLE, a repository of its own inside Chromium's ([RECIPE](../build/RECIPE.md)).
+**angle 0001 to 0003** are for ANGLE, a repository of its own inside Chromium's ([RECIPE](../build/RECIPE.md)).
 
 **A world says that its own keyboard is up** (chromium 0065). `nswp.keys(true)` and `nswp.keys(false)`, a hint so that two
 keyboards never stand side by side. It answers nothing, and it says nothing about what is typed. `nswp.can("keys")` is true
@@ -413,6 +413,12 @@ from a mere question, and undid the setting. Now only a setting that fails count
 number, `foveationWhy`. Two strengths beyond strong can be tried through `nswp.testSofterEdges(4)` and `(5)`, and nowhere
 else. `tests/foveation/test.sh` runs ANGLE's own code against made-up drivers. Whether a Quest's driver takes the setting
 now isn't known: it wasn't tried on a headset.
+
+**The answer to softer edges can be believed** (chromium 0069, angle 0003). The one question that tells whether the driver holds
+the setting was turned down by ANGLE's own check, and the engine read the empty answer as "never sent": `foveationDriver`
+was 0 even with the setting in force. ANGLE now answers it, and a question that is turned down says "not known". The
+second half of `tests/foveation/test.sh` runs the engine's code against the questions the real ANGLE lets through.
+How a picture is drawn doesn't change. Not built and not run on a headset yet.
 
 **The file list stays where it was scrolled to** (wolvic 0258): it went back to the top after about one row,
 each time a small picture arrived. And a window whose place or size is no number is left out of a round instead

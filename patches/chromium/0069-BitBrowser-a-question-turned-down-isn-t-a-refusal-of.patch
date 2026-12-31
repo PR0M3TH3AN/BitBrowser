@@ -1,0 +1,102 @@
+From 7f5a8b48f105a1fa9e697b445fdc306cf5acb9ef Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 21:19:13 -0500
+Subject: [PATCH] BitBrowser: a question turned down isn't a refusal of softer
+ edges
+
+What the driver holds was asked with a question that ANGLE turned down (angle
+0003). The error was dropped and the empty answer read as "never sent", so a
+page was told 0 while the setting was in force. Now that is "not known".
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ gpu/command_buffer/common/bitbrowser_foveation.h  | 15 +++++++++++++--
+ .../service/bitbrowser_foveation.cc               | 14 +++++++++++---
+ .../graphics/gpu/xr_webgl_drawing_buffer.cc       | 10 +++++-----
+ 3 files changed, 29 insertions(+), 10 deletions(-)
+
+diff --git a/gpu/command_buffer/common/bitbrowser_foveation.h b/gpu/command_buffer/common/bitbrowser_foveation.h
+index 0c0c256720..9f272c2e17 100644
+--- a/gpu/command_buffer/common/bitbrowser_foveation.h
++++ b/gpu/command_buffer/common/bitbrowser_foveation.h
+@@ -65,8 +65,19 @@ enum BitBrowserFoveationNote : int {
+   // The setting never reached the texture.
+   kBitBrowserFoveationNotSent = 1 << 15,
+ };
+-// ANGLE's bits for "the driver didn't confirm it": taken, but not known.
+-inline constexpr int kBitBrowserFoveationUnconfirmed = 1 << 9 | 1 << 10;
++// ANGLE's bits for "the driver didn't confirm it": not known. The first: it
++// turned the question down; the decoder says so too (chromium 0069).
++inline constexpr int kBitBrowserFoveationNotAnswered = 1 << 9;
++inline constexpr int kBitBrowserFoveationUnconfirmed =
++    kBitBrowserFoveationNotAnswered | 1 << 10;
++
++// What a page is told of an answer: the level if the driver confirms it, 0 if
++// it refused, -1 if nobody knows.
++constexpr int BitBrowserFoveationHeldLevel(int answer, int level) {
++  return answer >> 1 & kBitBrowserFoveationUnconfirmed ? -1
++         : answer & 1                                  ? level
++                                                       : 0;
++}
+ 
+ // glGetTexParameteriv with the pname: whether the driver took it in the lowest
+ // bit, the notes above it.
+diff --git a/gpu/command_buffer/service/bitbrowser_foveation.cc b/gpu/command_buffer/service/bitbrowser_foveation.cc
+index 16b64eb532..8c3bc89c2b 100644
+--- a/gpu/command_buffer/service/bitbrowser_foveation.cc
++++ b/gpu/command_buffer/service/bitbrowser_foveation.cc
+@@ -130,10 +130,14 @@ void LogOnce(Outcome outcome,
+                << " area=" << kLevels[asked].fovea_area;
+ }
+ 
+-void ClearErrors(gl::GLApi* api) {
++// Whether there was one.
++bool ClearErrors(gl::GLApi* api) {
+   // Bounded, in case a lost context keeps answering.
+-  for (int i = 0; i < 8 && api->glGetErrorFn() != GL_NO_ERROR; ++i) {
++  int errors = 0;
++  while (errors < 8 && api->glGetErrorFn() != GL_NO_ERROR) {
++    ++errors;
+   }
++  return errors > 0;
+ }
+ 
+ }  // namespace
+@@ -235,7 +239,11 @@ GLint BitBrowserFoveationHeld(gl::GLApi* api, bool has_qcom, GLenum target) {
+   GLint bits = 0;
+   api->glGetTexParameterivFn(target, GL_TEXTURE_FOVEATED_FEATURE_BITS_QCOM,
+                              &bits);
+-  ClearErrors(api);
++  if (ClearErrors(api)) {
++    // The question was turned down, by ANGLE or by the driver: that says nothing
++    // about the setting (chromium 0069).
++    return BitBrowserFoveationAnswer(false, kBitBrowserFoveationNotAnswered);
++  }
+   // ANGLE puts what its driver made of it above the feature bits (angle 0002).
+   // A driver of our own, without ANGLE, holds nothing there.
+   const bool taken = bits & GL_FOVEATION_ENABLE_BIT_QCOM;
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index 12b247ea27..159f0c73a6 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -367,12 +367,12 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+       // Taken, refused, or taken without the driver's word for it.
+       const int notes = held >> 1;
+       foveation_notes_[level] = notes;
+-      foveation_held_[level] =
+-          !(held & 1) ? 0
+-          : notes & gpu::kBitBrowserFoveationUnconfirmed ? -1
+-                                                          : level;
++      foveation_held_[level] = gpu::BitBrowserFoveationHeldLevel(held, level);
+       LOG(WARNING) << "BitBrowser fov: the driver "
+-                   << (held & 1 ? "took" : "refused") << " level " << level
++                   << (foveation_held_[level] < 0 ? "didn't confirm"
++                       : held & 1                 ? "took"
++                                                  : "refused")
++                   << " level " << level
+                    << ", notes " << notes;
+     }
+   }
+-- 
+2.43.0
+
