@@ -13,9 +13,9 @@ Keep the existing WebGL 2 path as the comparison baseline. Plan a separate Chrom
 * Fixed foveation is unconfirmed. The local WebGL base layer lacks a fixedFoveation property. Blink's projection layer stores a float. The inspected Wolvic OpenXR path does not set an XR_FB_foveation profile. Three's getFoveation returns a stored request. Even a [layer value](https://developer.mozilla.org/en-US/docs/Web/API/XRWebGLLayer/fixedFoveation) needs confirmation in device counters. Applying foveation to the shell's final texture draw alone could leave the expensive page shaders running at full resolution.
 * The shell requests 72 Hz for the Quest 3 device family. Check the device's actual rate. Chromium can report a null session rate. Never infer misses at an assumed rate. The local COMBATRIG branch already recognizes Android BitBrowser in its balanced profile. Verify actual eye dimensions on both direct and portal arrival.
 
-### Dynamic scaling fix
+### Dynamic viewport experiment (reverted)
 
-Apply Chromium 0023 after 0021 and Wolvic 0036 together. These patches live in the patch series. They do not alter the installed app or force a lower resolution.
+Chromium 0024 reverted 0023 and Wolvic 0043 reverted 0036. The current series does not carry the dynamic crop through to the headset. Use a fixed framebuffer scale before session entry. A browser exposing requestViewportScale alone cannot establish that the right eye will be aligned. The following describes the original experiment.
 
 1. When two immersive views use [dynamic viewport scaling](https://developer.mozilla.org/en-US/docs/Web/API/XRView/requestViewportScale), Blink must return the same right-eye origin that it forwards to the compositor. Shrink the width inside the right half. Keep its origin at the seam.
 2. The Chromium Wolvic manager used only the allocation size. Carry normalized crops on each frame through the existing WebXR frame lifecycle. At the next pose request, send the previously rendered frame's crops through the existing shared state. Keep the texture allocation and GPU fences intact.
