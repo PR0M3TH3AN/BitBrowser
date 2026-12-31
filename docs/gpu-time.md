@@ -104,6 +104,27 @@ question down, and the engine read that as "never sent", whether the driver had 
 have the same fault, so their `foveationDriver` 0 says nothing either. Mended with chromium 0069 and angle 0003:
 a question that is turned down now gives `null` and 512.
 
+**Chromium 0071.** A refused framebuffer leaves both the driver reading and
+the reason unknown. Older builds returned a hardcoded zero here without
+asking the driver. A missing reply to the texture query also stays unknown.
+An actual negative reply, for example a missing extension, still returns zero.
+
+WVR starts with the device's recommended stereo size. A scaled layer can
+request a different size through UpdateLayerBounds while a picture is in
+flight. Skip foveation on an image of the wrong size and wait to check the
+first matching image. An incomplete matching framebuffer disables foveation
+for this layer at this size. Failure only at private strengths leaves the
+visitor's own settings alone. Neither failure disables other worlds.
+The separate synthetic pattern and point readings for each level also
+require matching dimensions, sample count and both optical centres.
+
+For diagnosis compare fresh full-size and 75% sessions with identical
+smoothing and route. A “waiting for matching image and layer” log reports
+the two sizes. A subsequent “framebuffer status” log includes the status,
+reset, size, samples and level. Only a real incomplete status on a matching
+image without a context reset establishes a framebuffer refusal. This
+does not identify the incompatible attachment. No new page fields.
+
 Whatever it says, only `foveationTest`, `pointTest` and the graphics time together show that something was saved.
 
 ## Softer edges for the length of a test

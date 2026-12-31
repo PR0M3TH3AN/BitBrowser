@@ -3,6 +3,8 @@
 # Usage: tests/foveation/test.sh <third_party/angle> <chromium/src>
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+# The XR drawing buffer's probe uses this exact gate on its first image.
+c++ -std=c++20 -Wall -Wextra -Werror -fsyntax-only -I"$2" "$here/ProbeTest.cpp"
 out=$(mktemp -d)
 trap 'rm -r "$out"' EXIT
 c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \

@@ -1,0 +1,413 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 14:02:00 -0500
+Subject: [PATCH] BitBrowser: check foveation only on matching shared images
+
+Keep an incomplete frame local to the current layer and size. An
+unanswered query or refused framebuffer leaves the driver unknown.
+---
+diff --git a/gpu/command_buffer/common/bitbrowser_foveation.h b/gpu/command_buffer/common/bitbrowser_foveation.h
+index 54acbed..b4ac82f 100644
+--- a/gpu/command_buffer/common/bitbrowser_foveation.h
++++ b/gpu/command_buffer/common/bitbrowser_foveation.h
+@@ -58,6 +58,40 @@ constexpr auto BitBrowserUnknownFoveationAnswers() {
+   return answers;
+ }
+ 
++// Chromium 0071. A shared image may still have the previous eye size.
++// A framebuffer assembled from unlike attachments tells us nothing about
++// the driver's support. Ask at most once per level on a matching picture.
++// The answer belongs to this layer, never all worlds of a renderer.
++class BitBrowserFoveationProbe {
++ public:
++  constexpr bool Begin(int level, bool matching) {
++    if (!matching || level <= kBitBrowserFoveationOff ||
++        level > kBitBrowserFoveationHighest || Refused(level) || asked_[level])
++      return false;
++    asked_[level] = true;
++    return true;
++  }
++
++  constexpr void Incomplete(int level, bool got_status, bool reset) {
++    if (!got_status || reset)
++      return;
++    if (level > kBitBrowserFoveationHigh)
++      private_refused_ = true;
++    else
++      refused_ = true;
++  }
++
++  constexpr bool Refused(int level) const {
++    return level > kBitBrowserFoveationOff &&
++           (refused_ || (level > kBitBrowserFoveationHigh && private_refused_));
++  }
++
++ private:
++  std::array<bool, kBitBrowserFoveationHighest + 1> asked_ = {};
++  bool refused_ = false;
++  bool private_refused_ = false;
++};
++
+ // chromium 0062: where each eye looks when it looks straight ahead, in its own
+ // half of the picture: -1..1, x to the right and y up. A lens isn't in front
+ // of the middle of its picture. Left x, left y, right x, right y.
+@@ -83,9 +117,11 @@ inline constexpr int kBitBrowserFoveationUnconfirmed =
+ // What a page is told of an answer: the level if the driver confirms it, 0 if
+ // it refused, -1 if nobody knows.
+ constexpr int BitBrowserFoveationHeldLevel(int answer, int level) {
+-  return answer >> 1 & kBitBrowserFoveationUnconfirmed ? -1
+-         : answer & 1                                  ? level
+-                                                       : 0;
++  // An unanswered command can leave its output untouched. A real
++  // negative answer from the decoder always carries at least one note.
++  if (answer <= 0 || ((answer >> 1) & kBitBrowserFoveationUnconfirmed))
++    return -1;
++  return answer & 1 ? level : 0;
+ }
+ 
+ // glGetTexParameteriv with the pname: whether the driver took it in the lowest
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
+index 0688d0e..d9c6720 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
+@@ -28,7 +28,7 @@ namespace {
+ constexpr int kLevels = gpu::kBitBrowserFoveationHighest + 1;
+ constexpr int kPixels = 64;
+ 
+-std::array<bool, kLevels> g_asked = {};
++std::array<BitBrowserTestPicture, kLevels> g_asked = {};
+ std::array<int, kLevels> g_left = gpu::BitBrowserUnknownFoveationAnswers();
+ std::array<int, kLevels> g_point = gpu::BitBrowserUnknownFoveationAnswers();
+ 
+@@ -239,35 +239,42 @@ int BitBrowserPointWidth(const unsigned char* middle,
+   return there * 100 / whole;
+ }
+ 
+-void CheckBitBrowserFoveation(int level,
+-                              const gpu::BitBrowserFoveationSpots& spots,
+-                              int width,
+-                              int height,
+-                              int samples) {
+-  if (level <= 0 || level >= kLevels || g_asked[level] ||
+-      width < 4 * kPixels || height < 2) {
++void CheckBitBrowserFoveation(int level, BitBrowserTestPicture picture) {
++  if (level <= 0 || level >= kLevels || picture.width < 4 * kPixels ||
++      picture.height < 2 || g_asked[level] == picture) {
+     return;
+   }
+-  g_asked[level] = true;
+-  // After the picture being made, not within it.
++  g_asked[level] = picture;
++  g_left[level] = g_point[level] = -1;
++  // After the picture being made, not within it. A queued test for the
++  // previous layer must not populate our cache after a change of size.
+   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+       FROM_HERE, BindOnce(
+-                     [](int level, gpu::BitBrowserFoveationSpots spots,
+-                        int width, int height, int samples) {
++                     [](int level, BitBrowserTestPicture picture) {
++                       if (g_asked[level] != picture)
++                         return;
+                        const Left left =
+-                           Draw(level, spots, width, height, samples);
+-                       g_left[level] = left.steps;
+-                       g_point[level] = left.point;
++                           Draw(level, picture.spots, picture.width,
++                                picture.height, picture.samples);
++                       if (g_asked[level] == picture) {
++                         g_left[level] = left.steps;
++                         g_point[level] = left.point;
++                       }
+                      },
+-                     level, spots, width, height, samples));
++                     level, picture));
+ }
+ 
+-int BitBrowserFoveationPointCheck(int level) {
+-  return level <= 0 || level >= kLevels ? -1 : g_point[level];
++int BitBrowserFoveationPointCheck(int level,
++                                  const BitBrowserTestPicture& picture) {
++  if (level <= 0 || level >= kLevels || g_asked[level] != picture)
++    return -1;
++  return g_point[level];
+ }
+ 
+-int BitBrowserFoveationCheck(int level) {
+-  return level <= 0 || level >= kLevels ? -1 : g_left[level];
++int BitBrowserFoveationCheck(int level, const BitBrowserTestPicture& picture) {
++  if (level <= 0 || level >= kLevels || g_asked[level] != picture)
++    return -1;
++  return g_left[level];
+ }
+ 
+ }  // namespace blink
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h
+index 0705827..aa53169 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.h
+@@ -7,7 +7,7 @@
+ //
+ // GL_QCOM_texture_foveated lets a driver draw everything and still hold the
+ // setting, and has no way to ask per picture. So a fine pattern is drawn once
+-// per strength into a picture of our own, on a context of our own, by the same
++// per strength and configuration on a context of our own, by the same
+ // way and in the same size as the world's, and read back at the edge. The
+ // world's picture and its GL state aren't touched. Not covered: that the
+ // world's picture is shared with the app. gpuMs has the last word.
+@@ -19,21 +19,28 @@
+ 
+ namespace blink {
+ 
+-// Asks once per `level` and process, in a task of its own. Main thread.
+-void CheckBitBrowserFoveation(int level,
+-                              const gpu::BitBrowserFoveationSpots& spots,
+-                              int width,
+-                              int height,
+-                              int samples);
++// One cached test per level. A different size, sample count or optical
++// centre needs a fresh reading, even in the same renderer.
++struct BitBrowserTestPicture {
++  int width;
++  int height;
++  int samples;
++  gpu::BitBrowserFoveationSpots spots;
++  constexpr bool operator==(const BitBrowserTestPicture&) const = default;
++};
++
++// Main thread. A private measurement asks in a task of its own.
++void CheckBitBrowserFoveation(int level, BitBrowserTestPicture picture);
+ 
+ // How much of the pattern was left at the edge, in percent: 100 when nothing
+ // was saved. -1: not known (not run yet, or the picture didn't come out).
+-int BitBrowserFoveationCheck(int level);
++int BitBrowserFoveationCheck(int level, const BitBrowserTestPicture& picture);
+ 
+ // How wide a point came out at the edge, in percent of the same point where the
+ // eye looks: a driver doesn't correct gl_PointSize there. 400 is "4 times or
+ // more". -1: not known.
+-int BitBrowserFoveationPointCheck(int level);
++int BitBrowserFoveationPointCheck(int level,
++                                  const BitBrowserTestPicture& picture);
+ 
+ // The share of neighbouring pixels in a row of RGBA that differ, in percent.
+ int BitBrowserStepsLeft(const unsigned char* rgba, int pixels);
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index b064fce..4ac73cf 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -309,11 +309,18 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+                                           /*readonly=*/false);
+   buffer_shared_image_ = buffer_shared_image;
+ 
+-  PictureBegins(gl);
+-
+   // BitBrowser (chromium 0057): before the texture is attached and cleared,
+   // so the whole frame is drawn foveated.
+-  SendFixedFoveation(gl, shared_buffer_scoped_access_->texture_id());
++  const bool matching = buffer_shared_image->size() == size_;
++  if (!matching && !foveation_waiting_for_size_) {
++    LOG(WARNING) << "BitBrowser fov: waiting for matching image and layer, "
++                 << buffer_shared_image->size().ToString() << " / "
++                 << size_.ToString();
++  }
++  foveation_waiting_for_size_ = !matching;
++  PictureBegins(gl);
++  const int level = matching ? foveation() : gpu::kBitBrowserFoveationOff;
++  SendFixedFoveation(gl, shared_buffer_scoped_access_->texture_id(), level);
+ 
+   if (WantExplicitResolve()) {
+     // Bind the shared texture to the destination framebuffer of
+@@ -343,22 +350,14 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+   // frame is lost and the world goes on without: each frame's texture is new.
+   // Asked once for each strength (chromium 0062): these two questions wait for
+   // the GPU process.
+-  if (const int level = foveation();
+-      level != gpu::kBitBrowserFoveationOff && !foveation_asked_[level]) {
+-    foveation_asked_[level] = true;
+-    foveation_held_[level] = 0;
+-    if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+-      // A lost context says so too, and that isn't the driver's word on this.
+-      if (gl->GetGraphicsResetStatusKHR() == GL_NO_ERROR) {
+-        // A failed narrow-centre trial must not disable the visitor's own
+-        // setting, or foveation for unrelated worlds in the same process.
+-        if (level >= gpu::kBitBrowserFoveationNarrow) {
+-          narrow_refused_ = true;
+-        } else {
+-          FoveationRefused() = true;
+-        }
+-        LOG(WARNING) << "BitBrowser fov: the driver refuses the picture, off";
+-      }
++  if (foveation_probe_.Begin(level, matching)) {
++    const GLenum status = gl->CheckFramebufferStatus(GL_FRAMEBUFFER);
++    if (status != GL_FRAMEBUFFER_COMPLETE) {
++      const bool reset = gl->GetGraphicsResetStatusKHR() != GL_NO_ERROR;
++      foveation_probe_.Incomplete(level, status != 0, reset);
++      LOG(WARNING) << "BitBrowser fov: framebuffer status " << status
++                   << ", reset " << reset << ", size " << size_.ToString()
++                   << ", samples " << sample_count() << ", level " << level;
+     } else {
+       // The setting reached the driver as the picture was attached, so now it
+       // can say what it holds.
+@@ -371,7 +370,8 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+         client->DrawingBufferClientRestoreTexture2DBinding();
+       }
+       // Taken, refused, or taken without the driver's word for it.
+-      const int notes = held >> 1;
++      const int notes =
++          held > 0 ? held >> 1 : gpu::kBitBrowserFoveationNotAnswered;
+       foveation_notes_[level] = notes;
+       foveation_held_[level] = gpu::BitBrowserFoveationHeldLevel(held, level);
+       LOG(WARNING) << "BitBrowser fov: the driver "
+@@ -383,7 +383,8 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+     }
+   }
+ 
+-  if (!framebuffer_complete_checked_for_sharedbuffer_) {
++  if (!framebuffer_complete_checked_for_sharedbuffer_ && matching &&
++      !foveation_refused()) {
+     DCHECK(gl->CheckFramebufferStatus(GL_FRAMEBUFFER) ==
+            GL_FRAMEBUFFER_COMPLETE);
+     framebuffer_complete_checked_for_sharedbuffer_ = true;
+@@ -419,24 +420,19 @@ int XRWebGLDrawingBuffer::SetFixedFoveation(float fixed_foveation) {
+   return foveation();
+ }
+ 
+-// static
+-bool& XRWebGLDrawingBuffer::FoveationRefused() {
+-  // For all worlds of this process: a driver that refused once would cost each
+-  // of them a picture. Main thread.
+-  static bool refused = false;
+-  return refused;
+-}
+-
+ bool XRWebGLDrawingBuffer::foveation_refused() const {
+-  return FoveationRefused() ||
+-         (narrow_refused_ && fixed_foveation_level_ == gpu::kBitBrowserFoveationHigh &&
+-          BitBrowserWorldFrame::MostFoveation() >= gpu::kBitBrowserFoveationNarrow);
++  return foveation_probe_.Refused(RequestedFoveation());
+ }
+ 
+ int XRWebGLDrawingBuffer::foveation() const {
+-  if (foveation_refused() || WantExplicitResolve()) {
++  const int requested = RequestedFoveation();
++  return foveation_probe_.Refused(requested) ? gpu::kBitBrowserFoveationOff
++                                            : requested;
++}
++
++int XRWebGLDrawingBuffer::RequestedFoveation() const {
++  if (WantExplicitResolve())
+     return gpu::kBitBrowserFoveationOff;
+-  }
+   const int most = BitBrowserWorldFrame::MostFoveation();
+   // A page that wants the most, or never said, gets all that is allowed: that
+   // is more than high only while one of our own speed tests runs (chromium
+@@ -447,24 +443,32 @@ int XRWebGLDrawingBuffer::foveation() const {
+ }
+ 
+ int XRWebGLDrawingBuffer::foveation_held() const {
+-  if (foveation_refused()) {
+-    return 0;
+-  }
++  // An incomplete framebuffer never got as far as the driver query.
++  if (foveation_waiting_for_size_)
++    return -1;
+   const int level = foveation();
+   return level != gpu::kBitBrowserFoveationOff ? foveation_held_[level] : -1;
+ }
+ 
+ int XRWebGLDrawingBuffer::foveation_notes() const {
++  if (foveation_waiting_for_size_)
++    return -1;
+   const int level = foveation();
+   return level != gpu::kBitBrowserFoveationOff ? foveation_notes_[level] : -1;
+ }
+ 
+ int XRWebGLDrawingBuffer::foveation_test() const {
+-  return BitBrowserFoveationCheck(foveation());
++  if (foveation_waiting_for_size_)
++    return -1;
++  return BitBrowserFoveationCheck(
++      foveation(), {size_.width(), size_.height(), sample_count(), foveation_spots_});
+ }
+ 
+ int XRWebGLDrawingBuffer::point_test() const {
+-  return BitBrowserFoveationPointCheck(foveation());
++  if (foveation_waiting_for_size_)
++    return -1;
++  return BitBrowserFoveationPointCheck(
++      foveation(), {size_.width(), size_.height(), sample_count(), foveation_spots_});
+ }
+ 
+ void XRWebGLDrawingBuffer::PictureBegins(gpu::gles2::GLES2Interface* gl) {
+@@ -474,8 +478,9 @@ void XRWebGLDrawingBuffer::PictureBegins(gpu::gles2::GLES2Interface* gl) {
+     gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WORLD_PICTURE_BITBROWSER, -1);
+     // Only for our own speed tests: it holds the page up for a moment, once
+     // for each strength.
+-    CheckBitBrowserFoveation(foveation(), foveation_spots_, size_.width(),
+-                             size_.height(), sample_count());
++    CheckBitBrowserFoveation(
++        foveation_waiting_for_size_ ? gpu::kBitBrowserFoveationOff : foveation(),
++        {size_.width(), size_.height(), sample_count(), foveation_spots_});
+     return;
+   }
+   if (!pictures_to_count_) {
+@@ -493,7 +498,8 @@ void XRWebGLDrawingBuffer::PictureBegins(gpu::gles2::GLES2Interface* gl) {
+ }
+ 
+ void XRWebGLDrawingBuffer::SendFixedFoveation(gpu::gles2::GLES2Interface* gl,
+-                                              GLuint texture) {
++                                              GLuint texture,
++                                              int level) {
+   // With an explicit resolve the world draws into multisample_renderbuffer_
+   // and this texture only receives the resolved result: foveating it would
+   // save nothing. (Not this build's Android path: without Graphite, GLES has
+@@ -501,8 +507,8 @@ void XRWebGLDrawingBuffer::SendFixedFoveation(gpu::gles2::GLES2Interface* gl,
+   // straight into the texture.)
+   // While it is off nothing is sent. Once it was on in this world, "off" is
+   // sent too, in case a picture comes back that still has it.
+-  const int level = foveation();
+-  if (FoveationRefused() || WantExplicitResolve() ||
++  if (foveation_probe_.Refused(gpu::kBitBrowserFoveationHigh) ||
++      WantExplicitResolve() ||
+       (level == gpu::kBitBrowserFoveationOff && !foveation_sent_)) {
+     return;
+   }
+@@ -618,6 +624,10 @@ void XRWebGLDrawingBuffer::Resize(const gfx::Size& new_size) {
+   gpu::gles2::GLES2Interface* gl = drawing_buffer_->ContextGL();
+ 
+   size_ = adjusted_size;
++  // A new depth attachment needs its own answer, even on the same layer.
++  foveation_probe_ = {};
++  foveation_held_ = gpu::BitBrowserUnknownFoveationAnswers();
++  foveation_notes_ = gpu::BitBrowserUnknownFoveationAnswers();
+ 
+   // Free all mailboxes, because they are now of the wrong size. Only the
+   // first call in this loop has any effect.
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+index 43c638a..80af077 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+@@ -153,8 +153,10 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+ 
+   bool WantExplicitResolve() const;
+   // BitBrowser (chromium 0057): asks the GPU process to foveate `texture`.
+-  void SendFixedFoveation(gpu::gles2::GLES2Interface* gl, GLuint texture);
+-  static bool& FoveationRefused();
++  void SendFixedFoveation(gpu::gles2::GLES2Interface* gl,
++                          GLuint texture,
++                          int level);
++  int RequestedFoveation() const;
+   // chromium 0062: counts for BitBrowserWorldFrame::Interrupted while asked.
+   void PictureBegins(gpu::gles2::GLES2Interface* gl);
+   void BindAndResolveDestinationFramebuffer();
+@@ -219,8 +221,8 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+   using ForEachLevel = std::array<int, gpu::kBitBrowserFoveationHighest + 1>;
+   ForEachLevel foveation_held_ = gpu::BitBrowserUnknownFoveationAnswers();
+   ForEachLevel foveation_notes_ = gpu::BitBrowserUnknownFoveationAnswers();
+-  std::array<bool, gpu::kBitBrowserFoveationHighest + 1> foveation_asked_ = {};
+-  bool narrow_refused_ = false;
++  gpu::BitBrowserFoveationProbe foveation_probe_;
++  bool foveation_waiting_for_size_ = false;
+   bool foveation_sent_ = false;
+   gpu::BitBrowserFoveationSpots foveation_spots_ = {};
+   // Pictures left to count for BitBrowserWorldFrame::Interrupted.
