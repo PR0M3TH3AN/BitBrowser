@@ -40,7 +40,7 @@ open. Otherwise an object. Any value may be `null`: not known, never 0 for it.
 | `width`, `height` | one eye's drawn size |
 | `samples` | 1, 2 or 4; `null` on a projection layer, where the page chooses |
 | `resolve` | the base layer's smoothing path, `"inPlace"` for an implicit resolve or `"copy"` for an explicit blit |
-| `foveation` | softer edges **asked** of the driver, not what it did: 0 off, 1 low, 2 medium, 3 high, 4 and 5 beyond that (only through `testSofterEdges`), or `"refused"`; `null` when not known |
+| `foveation` | softer edges **asked** of the driver, not what it did: 0 off, 1 low, 2 medium, 3 high, 4 through 7 beyond that (only through `testSofterEdges`), or `"refused"`; `null` when not known |
 | `foveationDriver` | what the driver took for the world's picture: that level, or 0; `null` while off, and when it took the setting but didn't confirm it |
 | `foveationWhy` | what went otherwise on the way there, a sum of the numbers below, 0 to 65535; 0 is all taken and confirmed; `null` while off or not known |
 | `foveationTest` | how much of a fine pattern was left at the edge of a test picture, in percent; 100 is nothing saved; `null` while off or not known, and at low when nothing was saved there, for a driver may round low up to whole |
@@ -110,14 +110,44 @@ Whatever it says, only `foveationTest`, `pointTest` and the graphics time togeth
 
 ```js
 if (nswp.can("testSofterEdges")) {
-  nswp.testSofterEdges(2);    // 0 off, 1 low, 2 medium, 3 strong; 4, 5 further; true if it took
+  nswp.testSofterEdges(2);    // 0 off, 1 low, 2 medium, 3 strong; 4–7 further; true if it took
   // leave out a second, then await nswp.gpuTime(5)
   nswp.testSofterEdges(null); // the visitor's own choice again
 }
 ```
 
-4 and 5 have the same sharp area and the same floor as strong, and the detail falls off faster (3.25 and 4.0 against 2.5). No
-visitor's choice and no other page leads there.
+Chromium 0070 adds **6** and **7** to this private test. Both require a recent single base layer without
+an explicit resolve copy. No visitor setting changes. A rejected request returns false. Always restore
+with `nswp.testSofterEdges(null)` in a finally block, including after interruption or rejection.
+
+Each eye keeps its own straight-ahead centre. The horizontal gain doubles on the side-by-side texture
+because each eye occupies half the width. The area parameter stays .25 and the minimum density .125.
+The model gives a full-rate radius of sqrt(1.25)/gain in units of one eye's half-width. Driver tiles can
+change this. These radii are predictions.
+
+| Level | Gain in one eye | Full-rate radius |
+|---|---:|---:|
+| 3 | 2.50 | .447 |
+| 4 | 3.25 | .344 |
+| 5 | 4.00 | .280 |
+| 6 | 5.00 | .224 |
+| 7 | 6.00 | .186 |
+
+For each candidate B, compare 5/B/B/5 on ANGLE GLES with identical lamps, scene, eye sizes, refresh,
+resolve, smoothing, Overlap and GPU clock. Let the switch settle before each reading. Check the centre,
+text and thin lines sideways with each eye, then repeat moving the head. Stop on visible blur, shimmer,
+wrong centres, stale pictures or discomfort. Record the paired GPU times and delivered frames separately.
+
+A true return only schedules a request. Verify that `foveation` and `foveationDriver` both equal the candidate,
+that `foveationWhy` is present and clear of bits 64, 128, 256, 512, 1024, 16384 and 32768, and review any
+other notes. The driver confirms its enable bit. The reported level accompanies that bit and is not a
+measurement of the gain it used. A zero, unknown or refused result cannot establish the candidate worked.
+The edge pattern and point are drawn on a separate texture. Look for repeatable time savings on the
+actual scene too. A narrow test with an incomplete framebuffer switches off the narrow levels in that
+drawing buffer. The visitor's ordinary choice remains usable after reset.
+
+Offline checks in `tests/foveation/test.sh` exercise simulated drivers and the Blink session clock.
+Real hardware evidence for 6 and 7 is still pending.
 
 Only the pages above have it, and only while they draw a world in VR; else it says `false`. It takes the place of the
 visitor's switch, which stays as it is, from the next picture on. A page that asks for less with `fixedFoveation` still gets

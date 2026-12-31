@@ -1,0 +1,202 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 11:04:00 -0500
+Subject: [PATCH] BitBrowser: two narrower centres for the private foveation test
+
+Use the two remaining strengths in the existing three bits. Keep both
+optical centres and the density floor. A narrow trial cannot disable the
+visitor's own setting if the driver refuses its framebuffer.
+---
+diff --git a/gpu/command_buffer/common/bitbrowser_foveation.h b/gpu/command_buffer/common/bitbrowser_foveation.h
+index 9f272c2..54acbed 100644
+--- a/gpu/command_buffer/common/bitbrowser_foveation.h
++++ b/gpu/command_buffer/common/bitbrowser_foveation.h
+@@ -38,17 +38,26 @@ namespace gpu {
+ 
+ // The page's fixedFoveation (0..1) mapped as Quest Browser does: 0 is off,
+ // then low, medium and high. High is BitBrowser's default for a world that
+-// never sets it. The two beyond high are only for our own speed tests (chromium
+-// 0064): no page and no visitor's choice leads there.
++// never sets it. Only our private diagnostics can go beyond high
++// (chromium 0064 and 0070). The level occupies exactly three bits.
+ enum BitBrowserFoveationLevel : int {
+   kBitBrowserFoveationOff = 0,
+   kBitBrowserFoveationLow = 1,
+   kBitBrowserFoveationMedium = 2,
+   kBitBrowserFoveationHigh = 3,
+   kBitBrowserFoveationHigher = 4,
+-  kBitBrowserFoveationHighest = 5,
++  kBitBrowserFoveationStrongest = 5,
++  kBitBrowserFoveationNarrow = 6,
++  kBitBrowserFoveationHighest = 7,
+ };
+ 
++// The first answer for each level starts unknown, never a refusal.
++constexpr auto BitBrowserUnknownFoveationAnswers() {
++  std::array<int, kBitBrowserFoveationHighest + 1> answers;
++  answers.fill(-1);
++  return answers;
++}
++
+ // chromium 0062: where each eye looks when it looks straight ahead, in its own
+ // half of the picture: -1..1, x to the right and y up. A lens isn't in front
+ // of the middle of its picture. Left x, left y, right x, right y.
+diff --git a/gpu/command_buffer/service/bitbrowser_foveation.cc b/gpu/command_buffer/service/bitbrowser_foveation.cc
+index 8c3bc89..3aa2a34 100644
+--- a/gpu/command_buffer/service/bitbrowser_foveation.cc
++++ b/gpu/command_buffer/service/bitbrowser_foveation.cc
+@@ -77,8 +77,13 @@ constexpr auto kLevels = std::to_array<LevelParameters>({
+     // Only for our own speed tests (chromium 0064): full rate inside r < 0.34
+     // and 0.28.
+     {3.25f, 0.25f, 0.125f},  // higher
+-    {4.0f, 0.25f, 0.125f},   // highest
++    {4.0f, 0.25f, 0.125f},   // strongest
++    // Chromium 0070. Keep the density floor and the per-eye optical centres.
++    // Nominal full-rate radii 0.224 and 0.186, before driver tile rounding.
++    {5.0f, 0.25f, 0.125f},  // narrow
++    {6.0f, 0.25f, 0.125f},  // narrowest
+ });
++static_assert(kLevels.size() == kBitBrowserFoveationHighest + 1);
+ 
+ enum class Outcome {
+   kApplied,
+diff --git a/third_party/blink/public/platform/bitbrowser_world_frame.h b/third_party/blink/public/platform/bitbrowser_world_frame.h
+index 368fd84..63fb9c8 100644
+--- a/third_party/blink/public/platform/bitbrowser_world_frame.h
++++ b/third_party/blink/public/platform/bitbrowser_world_frame.h
+@@ -28,7 +28,7 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+   enum class Resolve { kUnknown, kInPlace, kCopy };
+   Resolve resolve = Resolve::kUnknown;
+   // The foveation asked of the driver (chromium 0057): 0 off, 1 low, 2 medium,
+-  // 3 high; in our own speed tests also 4 and 5, beyond high (chromium 0064).
++  // 3 high. Only our own speed tests may ask for 4 to 7 (0064 and 0070).
+   int foveation = 0;
+   // The driver refused a foveated picture, so the world goes on without.
+   bool foveation_refused = false;
+@@ -59,7 +59,7 @@ struct BLINK_PLATFORM_EXPORT BitBrowserWorldFrame {
+   // visitor. A page may ask for less, never for more.
+   static void SetMostFoveation(int most);
+   static int MostFoveation();
+-  // One of our own speed tests sets the most for itself (0 to 5), whatever the visitor
++  // One of our own speed tests sets the most for itself (0 to 7), whatever the visitor
+   // chose; their choice stays as it is and counts again when the test ends it,
+   // its page goes or VR ends. It counts again too, and for the rest of the
+   // visit, when they change it once a test began or ten minutes have passed.
+diff --git a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+index 5292984..f5516d7 100644
+--- a/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
++++ b/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc
+@@ -64,7 +64,13 @@ int BitBrowserWorldFrame::MostFoveation() {
+ // static
+ bool BitBrowserWorldFrame::SetTestFoveation(int most,
+                                             const void* page) {
+-  if (most < 0 || most > 5 || g_test_over || g_last_at.is_null() ||
++  // Private narrow-centre trials need a single base layer that draws
++  // directly into its shared texture. A resolve copy cannot test them.
++  if (most >= 6 && (g_last.route != Route::kBase ||
++                    g_last.resolve == Resolve::kCopy || g_last.foveation_refused)) {
++    return false;
++  }
++  if (most < 0 || most > 7 || g_test_over || g_last_at.is_null() ||
+       base::TimeTicks::Now() - g_last_at > base::Seconds(2)) {
+     return false;
+   }
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
+index 05181d0..0688d0e 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/bitbrowser_foveation_check.cc
+@@ -29,8 +29,8 @@ constexpr int kLevels = gpu::kBitBrowserFoveationHighest + 1;
+ constexpr int kPixels = 64;
+ 
+ std::array<bool, kLevels> g_asked = {};
+-std::array<int, kLevels> g_left = {-1, -1, -1, -1, -1, -1};
+-std::array<int, kLevels> g_point = {-1, -1, -1, -1, -1, -1};
++std::array<int, kLevels> g_left = gpu::BitBrowserUnknownFoveationAnswers();
++std::array<int, kLevels> g_point = gpu::BitBrowserUnknownFoveationAnswers();
+ 
+ // One triangle over the whole picture; every second column of pixels is white.
+ constexpr char kVertex[] =
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index 159f0c7..b064fce 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -350,7 +350,13 @@ void XRWebGLDrawingBuffer::UseSharedBuffer(
+     if (gl->CheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+       // A lost context says so too, and that isn't the driver's word on this.
+       if (gl->GetGraphicsResetStatusKHR() == GL_NO_ERROR) {
+-        FoveationRefused() = true;
++        // A failed narrow-centre trial must not disable the visitor's own
++        // setting, or foveation for unrelated worlds in the same process.
++        if (level >= gpu::kBitBrowserFoveationNarrow) {
++          narrow_refused_ = true;
++        } else {
++          FoveationRefused() = true;
++        }
+         LOG(WARNING) << "BitBrowser fov: the driver refuses the picture, off";
+       }
+     } else {
+@@ -421,8 +427,14 @@ bool& XRWebGLDrawingBuffer::FoveationRefused() {
+   return refused;
+ }
+ 
++bool XRWebGLDrawingBuffer::foveation_refused() const {
++  return FoveationRefused() ||
++         (narrow_refused_ && fixed_foveation_level_ == gpu::kBitBrowserFoveationHigh &&
++          BitBrowserWorldFrame::MostFoveation() >= gpu::kBitBrowserFoveationNarrow);
++}
++
+ int XRWebGLDrawingBuffer::foveation() const {
+-  if (FoveationRefused() || WantExplicitResolve()) {
++  if (foveation_refused() || WantExplicitResolve()) {
+     return gpu::kBitBrowserFoveationOff;
+   }
+   const int most = BitBrowserWorldFrame::MostFoveation();
+@@ -435,7 +447,7 @@ int XRWebGLDrawingBuffer::foveation() const {
+ }
+ 
+ int XRWebGLDrawingBuffer::foveation_held() const {
+-  if (FoveationRefused()) {
++  if (foveation_refused()) {
+     return 0;
+   }
+   const int level = foveation();
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+index 1285b0b..43c638a 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+@@ -67,7 +67,7 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+   // The level asked of the GPU process: what the page wants, at most what the
+   // visitor allows. Whether the driver follows can only be measured.
+   int foveation() const;
+-  bool foveation_refused() const { return FoveationRefused(); }
++  bool foveation_refused() const;
+   // chromium 0062: what the driver holds for the level asked now (that level,
+   // or 0), and what a test picture kept at the edge, in percent. -1: not known.
+   int foveation_held() const;
+@@ -217,9 +217,10 @@ class PLATFORM_EXPORT XRWebGLDrawingBuffer
+   // What the driver answered for each level; -1 before it was asked, and
+   // where it gave no clear answer.
+   using ForEachLevel = std::array<int, gpu::kBitBrowserFoveationHighest + 1>;
+-  ForEachLevel foveation_held_ = {-1, -1, -1, -1, -1, -1};
+-  ForEachLevel foveation_notes_ = {-1, -1, -1, -1, -1, -1};
++  ForEachLevel foveation_held_ = gpu::BitBrowserUnknownFoveationAnswers();
++  ForEachLevel foveation_notes_ = gpu::BitBrowserUnknownFoveationAnswers();
+   std::array<bool, gpu::kBitBrowserFoveationHighest + 1> foveation_asked_ = {};
++  bool narrow_refused_ = false;
+   bool foveation_sent_ = false;
+   gpu::BitBrowserFoveationSpots foveation_spots_ = {};
+   // Pictures left to count for BitBrowserWorldFrame::Interrupted.
+diff --git a/wolvic/renderer/bitbrowser_nswp_bridge.cc b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+index dda0f49..9b8ccf6 100644
+--- a/wolvic/renderer/bitbrowser_nswp_bridge.cc
++++ b/wolvic/renderer/bitbrowser_nswp_bridge.cc
+@@ -439,8 +439,7 @@ void GpuTime(const v8::FunctionCallbackInfo<v8::Value>& info) {
+           v8::Global<v8::Promise::Resolver>(isolate, resolver)));
+ }
+ 
+-// testSofterEdges(0 to 5 | null) (chromium 0062; 4 and 5, beyond what a visitor
+-// can choose, chromium 0064): one of our own speed
++// testSofterEdges(0 to 7 | null). Only one of our own speed
+ // tests sets the most softer edges a world gets, from its next picture on, and
+ // null gives the visitor's own choice back. Says whether it took. Defined only
+ // on those pages (docs/gpu-time.md).

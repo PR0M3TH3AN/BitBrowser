@@ -129,16 +129,24 @@ int main() {
   static_assert(kBitBrowserFoveationNoteBits == kFoveationNoteBits);
   static_assert(kBitBrowserFoveationUnconfirmed == (kFoveationReadBackNotAnswered | kFoveationReadBackNotEnabled));
   const BitBrowserFoveationSpots spots = {0.2f, -0.1f, -0.99f, 0.99f};
-  for (int level = 0; level <= 5; ++level) {
+  for (int level = 0; level <= 7; ++level) {
     const int v = BitBrowserFoveationValue(level, spots);
     CHECK(v >= 0 && BitBrowserFoveationLevelOf(v) == level && BitBrowserFoveationLevelOf(level) == level);
     const auto back = BitBrowserFoveationSpotsOf(v);
     for (int i = 0; i < 4; ++i) CHECK(back[i] - spots[i] < 0.01f && spots[i] - back[i] < 0.01f);
     CHECK(BitBrowserFoveationSpotsOf(level)[2] == 0);
   }
-  CHECK(BitBrowserFoveationLevelOf(BitBrowserFoveationValue(9, spots)) == 5);
+  CHECK(BitBrowserFoveationLevelOf(BitBrowserFoveationValue(9, spots)) == 7);
   CHECK(BitBrowserFoveationLevelOf(BitBrowserFoveationValue(-3, spots)) == 0);
-  CHECK(BitBrowserFoveationLevelOf(7) == 5);
+  CHECK(BitBrowserFoveationLevelOf(7) == 7);
+  // Even the largest four legal offsets and strongest level fit signed GLint.
+  const auto limit = BitBrowserFoveationValue(7, {0.999f, 0.999f, 0.999f, 0.999f});
+  CHECK(limit == 0x7fffffff);
+  for (float v : BitBrowserFoveationSpotsOf(BitBrowserFoveationValue(7, {1, -1, 2, -3})))
+    CHECK(v == 0);
+  constexpr auto empty = BitBrowserUnknownFoveationAnswers();
+  static_assert(empty.size() == 8);
+  for (const int answer : empty) CHECK(answer == -1);
   // And back.
   const int all = BitBrowserFoveationAnswer(true, 0xFFFF);
   CHECK(all > 0 && (all & 1) && all >> 1 == 0xFFFF && BitBrowserFoveationAnswer(false, 0) == 0);

@@ -15,3 +15,8 @@ c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-
   -I"$out" -I"$here/stub" -I"$1/include" -I"$1/src" -I"$1/src/common" -I"$2" \
   "$here/AnswerTest.cpp" "$2/gpu/command_buffer/service/bitbrowser_foveation.cc" -o "$out/answer"
 "$out/answer"
+# Actual opt-in bounds, session end and restoration of the visitor's choice.
+c++ -std=c++20 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+  -I"$here/stub" -I"$2" "$here/SessionTest.cpp" \
+  "$2/third_party/blink/renderer/platform/exported/bitbrowser_world_frame.cc" -o "$out/session"
+"$out/session"
