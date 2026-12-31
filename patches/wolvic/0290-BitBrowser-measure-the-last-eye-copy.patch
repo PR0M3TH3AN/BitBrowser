@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Thu, 31 Dec 2026 12:34:00 -0500
+Subject: [PATCH] BitBrowser: test source-sized eye copies on private builds
+
+Gate on a separate private Quest build and the existing timed copy trial.
+Pair each draw with the OpenXR subimage of the last released image.
+---
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index c698790..1b595e7 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -5,6 +5,7 @@
+ 
+ #include "BrowserWorld.h"
+ #include "CopyTrial.h"
++#include "EyeRectTrial.h"
+ #include "Controller.h"
+ #include "ControllerContainer.h"
+ #include "FadeAnimation.h"
+@@ -2916,7 +2917,9 @@ BrowserWorld::TickOverlapped() {
+     const uint64_t said = number;
+     if (m.device->ShouldRender()) {
+       if (textureWidth > 0 && textureHeight > 0) {
++#if !BITBROWSER_RECT_TRIAL
+         m.device->SetImmersiveSize((uint32_t) textureWidth/2, (uint32_t) textureHeight);
++#endif
+         m.blitter->SetSourceSize(textureWidth, textureHeight);
+       }
+       fetched = m.blitter->StartFrame(surfaceHandle, leftEye, rightEye, false);
+@@ -3061,7 +3064,9 @@ BrowserWorld::TickImmersive() {
+     } else {
+       m.device->PlaceForPagePicture();
+       if (textureWidth > 0 && textureHeight > 0) {
++#if !BITBROWSER_RECT_TRIAL
+         m.device->SetImmersiveSize((uint32_t) textureWidth/2, (uint32_t) textureHeight);
++#endif
+         m.blitter->SetSourceSize(textureWidth, textureHeight);
+       }
+       const bool acquired = m.blitter->StartFrame(surfaceHandle, leftEye, rightEye, covering) &&
+@@ -3107,6 +3112,24 @@ BrowserWorld::TickImmersive() {
+               DrawImmersiveWithPanel(aEye);
+           };
+         } else {
++#if BITBROWSER_RECT_TRIAL
++          // Only a fresh ordinary world picture. Keep the interstitial,
++          // panels, notices, badge and held or overlapped pictures untouched.
++          if (!covering && !m.overlapFrames && CopyTrial::Active() &&
++              eye_trial::WholePair(textureWidth, textureHeight, leftEye, rightEye) &&
++              m.externalVR->StillPresentingFrame()) {
++            bool clear = true;
++            for (const WidgetPtr& widget : m.widgets) {
++              const auto& p = widget->GetPlacement();
++              if (!p || (p->GetScene() == WidgetPlacement::Scene::WORLD_OVERLAY &&
++                         widget->IsVisible())) {
++                clear = false;
++                break;
++              }
++            }
++            if (clear) m.device->SetImmersiveSize(textureWidth / 2, textureHeight);
++          }
++#endif
+           m.drawHandler = [=](device::Eye aEye) {
+               DrawImmersive(aEye);
+           };
+diff --git a/app/src/main/cpp/EyeRectTrial.h b/app/src/main/cpp/EyeRectTrial.h
+new file mode 100644
+index 0000000..7338996
+--- /dev/null
++++ b/app/src/main/cpp/EyeRectTrial.h
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++// A separate private binary, AND the existing bounded copy trial. No page,
++// preference or driver hint can enable this experiment in a normal build.
++#if defined(BITBROWSER_PRIVATE_EYE_RECT) && BITBROWSER_PRIVATE_EYE_RECT && \
++    defined(OCULUSVR) && defined(OPENXR) && !defined(STORE_BUILD)
++#define BITBROWSER_RECT_TRIAL 1
++#else
++#define BITBROWSER_RECT_TRIAL 0
++#endif
++
++#if BITBROWSER_RECT_TRIAL
++#include <cstdint>
++
++namespace crow {
++namespace eye_trial {
++
++template<class Eye>
++constexpr bool WholePair(int width, int height, const Eye& left, const Eye& right) {
++  return width > 0 && height > 0 && width % 2 == 0 &&
++      left.mX == 0 && left.mY == 0 && left.mWidth == .5f && left.mHeight == 1 &&
++      right.mX == .5f && right.mY == 0 && right.mWidth == .5f && right.mHeight == 1;
++}
++
++struct Rect {
++  int32_t x = 0, y = 0, width = 0, height = 0;
++
++  constexpr bool smaller() const { return width > 0 && height > 0; }
++
++  constexpr Rect orFull(int32_t w, int32_t h) const {
++    return smaller() ? *this : Rect{0, 0, w, h};
++  }
++};
++
++// One choice before either eye is bound. No stretching, rounding, odd
++// margins or allocation changes. Centring makes the same offsets valid
++// with either vertical origin. Sample each half's entire original FOV.
++constexpr Rect Select(uint32_t w, uint32_t h, int32_t leftW, int32_t leftH,
++                      int32_t rightW, int32_t rightH) {
++  if (leftW != rightW || leftH != rightH || leftW <= 0 || leftH <= 0 ||
++      w >= uint32_t(leftW) || h >= uint32_t(leftH) ||
++      w * 2 < uint32_t(leftW) || h * 2 < uint32_t(leftH) ||
++      uint64_t(w) * leftH != uint64_t(h) * leftW) return {};
++  const int32_t dx = leftW - int32_t(w), dy = leftH - int32_t(h);
++  if (dx % 2 || dy % 2) return {};
++  return {dx / 2, dy / 2, int32_t(w), int32_t(h)};
++}
++
++// OpenXR displays the last released image, even across a missed round.
++// Each eye therefore remembers its own rectangle, including on a failure
++// between eyes. Reset on swapchain destruction, never merely on timeout.
++struct Image {
++  Rect drawing;
++  Rect released;
++  Rect submitted;
++  constexpr bool changedOnSubmit() {
++    if (submitted.width == released.width && submitted.height == released.height) return false;
++    submitted = released;
++    return true;
++  }
++  constexpr void finish(bool success) {
++    if (success) released = drawing;
++    drawing = {};
++  }
++};
++}  // namespace eye_trial
++}  // namespace crow
++#endif
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index ce4da0d..0ac02c7 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -87,6 +87,9 @@ struct DeviceDelegateOpenXR::State {
+   std::vector<XrView> views;
+   std::vector<XrView> prevViews;
+   std::vector<OpenXRSwapChainPtr> eyeSwapChains;
++#if BITBROWSER_RECT_TRIAL
++  eye_trial::Rect trialViewport;
++#endif
+   OpenXRSwapChainPtr boundSwapChain;
+   OpenXRSwapChainPtr previousBoundSwapchain;
+   XrSpace viewSpace = XR_NULL_HANDLE;
+@@ -1254,7 +1257,19 @@ DeviceDelegateOpenXR::RegisterImmersiveDisplay(ImmersiveDisplayPtr aDisplay) {
+ 
+ void
+ DeviceDelegateOpenXR::SetImmersiveSize(const uint32_t aEyeWidth, const uint32_t aEyeHeight) {
+-
++#if BITBROWSER_RECT_TRIAL
++  if (!mShouldRender || m.overlappedRound || m.drew || m.eyeSwapChains.size() != 2 ||
++      m.sessionState != XR_SESSION_STATE_FOCUSED || m.renderMode != device::RenderMode::Immersive ||
++      m.room.wanted || m.shouldUsePassthrough || IsPassthroughEnabled() ||
++      m.defaultBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE ||
++      m.immersiveBlendMode != XR_ENVIRONMENT_BLEND_MODE_OPAQUE ||
++      mImmersiveXrSessionType != ImmersiveXRSessionType::VR) return;
++  const auto& left = m.eyeSwapChains[0];
++  const auto& right = m.eyeSwapChains[1];
++  if (!left || !right || !left->SwapChain() || !right->SwapChain()) return;
++  m.trialViewport = eye_trial::Select(aEyeWidth, aEyeHeight, left->Width(),
++                                     left->Height(), right->Width(), right->Height());
++#endif
+ }
+ 
+ vrb::CameraPtr
+@@ -1481,6 +1496,9 @@ DeviceDelegateOpenXR::StartFrame(const FramePrediction aPrediction) {
+     m.page.when = m.newestWhen;
+     m.pageTook = false;
+   }
++#if BITBROWSER_RECT_TRIAL
++  m.trialViewport = {};
++#endif
+   m.overlappedRound = false;
+   m.pagePicture = false;
+   m.drew = false;
+@@ -1727,6 +1745,9 @@ DeviceDelegateOpenXR::StartOverlappedFrame() {
+   }
+   XrFrameState frameState{XR_TYPE_FRAME_STATE};
+   if (!BeginRound(frameState)) return;
++#if BITBROWSER_RECT_TRIAL
++  m.trialViewport = {};
++#endif
+   m.overlappedRound = true;
+   m.pagePicture = false;
+   m.drew = false;
+@@ -1795,7 +1816,13 @@ DeviceDelegateOpenXR::BindEye(const device::Eye aWhich) {
+     return;
+   }
+   m.drew = true;
++#if BITBROWSER_RECT_TRIAL
++  eye->trialImage.drawing = m.trialViewport;
++  const auto rect = m.trialViewport.orFull(eye->Width(), eye->Height());
++  VRB_GL_CHECK(glViewport(rect.x, rect.y, rect.width, rect.height));
++#else
+   VRB_GL_CHECK(glViewport(0, 0, m.boundSwapChain->Width(), m.boundSwapChain->Height()));
++#endif
+   VRB_GL_CHECK(glClearColor(m.clearColor.Red(), m.clearColor.Green(), m.clearColor.Blue(), m.clearColor.Alpha()));
+   VRB_GL_CHECK(glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT));
+ 
+@@ -1947,6 +1974,17 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+         const XrResult said = xrEndFrame(session, &frameEndInfo);
+         if (XR_FAILED(said)) mLastRound.refused = (int32_t) said;
+         CHECK_XRCMD(said);
++#if BITBROWSER_RECT_TRIAL
++        if (said == XR_SUCCESS && mShouldRender && mLastRound.eyes) {
++          for (size_t i = 0; i < m.eyeSwapChains.size(); ++i) {
++            const auto& eye = m.eyeSwapChains[i];
++            if (!eye || !eye->trialImage.changedOnSubmit()) continue;
++            const auto rect = eye->trialImage.submitted.orFull(eye->Width(), eye->Height());
++            VRB_LOG("BitBrowser private eye %d submitted %d,%d %dx%d",
++                    int(i), rect.x, rect.y, rect.width, rect.height);
++          }
++        }
++#endif
+       });
+   };
+ 
+@@ -2101,8 +2139,15 @@ DeviceDelegateOpenXR::EndFrame(const FrameEndMode aEndMode) {
+     projectionLayerViews[i].pose = targetViews[i].pose;
+     projectionLayerViews[i].fov = targetViews[i].fov;
+     projectionLayerViews[i].subImage.swapchain = viewSwapChain->SwapChain();
++#if BITBROWSER_RECT_TRIAL
++    const auto rect = viewSwapChain->trialImage.released.orFull(viewSwapChain->Width(),
++                                                               viewSwapChain->Height());
++    projectionLayerViews[i].subImage.imageRect.offset = {rect.x, rect.y};
++    projectionLayerViews[i].subImage.imageRect.extent = {rect.width, rect.height};
++#else
+     projectionLayerViews[i].subImage.imageRect.offset = {0, 0};
+     projectionLayerViews[i].subImage.imageRect.extent = {viewSwapChain->Width(), viewSwapChain->Height()};
++#endif
+   }
+   projectionLayer.space = m.localSpace;
+   projectionLayer.viewCount = (uint32_t)projectionLayerViews.size();
+diff --git a/app/src/openxr/cpp/OpenXRSwapChain.cpp b/app/src/openxr/cpp/OpenXRSwapChain.cpp
+index aeeb21e..dae21cd 100644
+--- a/app/src/openxr/cpp/OpenXRSwapChain.cpp
++++ b/app/src/openxr/cpp/OpenXRSwapChain.cpp
+@@ -170,7 +170,12 @@ OpenXRSwapChain::ReleaseImage() {
+   }
+   held = false;
+   XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
++#if BITBROWSER_RECT_TRIAL
++  const XrResult result = LOG_XRCMD(xrReleaseSwapchainImage(swapchain, &releaseInfo));
++  trialImage.finish(XR_SUCCEEDED(result));
++#else
+   LOG_XRCMD(xrReleaseSwapchainImage(swapchain, &releaseInfo));
++#endif
+ }
+ 
+ void
+@@ -186,6 +191,9 @@ OpenXRSwapChain::Destroy() {
+   if (held) {
+     ReleaseImage();
+   }
++#if BITBROWSER_RECT_TRIAL
++  trialImage = {};
++#endif
+   waiting = false;
+   cubeTexture = 0;
+   fbos.clear();
+diff --git a/app/src/openxr/cpp/OpenXRSwapChain.h b/app/src/openxr/cpp/OpenXRSwapChain.h
+index 01e9b44..3932f5f 100644
+--- a/app/src/openxr/cpp/OpenXRSwapChain.h
++++ b/app/src/openxr/cpp/OpenXRSwapChain.h
+@@ -2,6 +2,7 @@
+ 
+ #include "vrb/Forward.h"
+ #include "Device.h"
++#include "EyeRectTrial.h"
+ #include <memory>
+ #include <vector>
+ 
+@@ -37,6 +38,9 @@ private:
+   XrSession session = XR_NULL_HANDLE;
+   uint32_t cubeTexture = 0;
+ public:
++#if BITBROWSER_RECT_TRIAL
++  eye_trial::Image trialImage;
++#endif
+   ~OpenXRSwapChain();
+ 
+   static OpenXRSwapChainPtr create();
