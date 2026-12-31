@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1] / 'tests' / 'gpu'
 FILES = {'/': ('index.html', 'text/html'), '/check.js': ('check.js', 'text/javascript'),
+         '/multiview.mjs': ('multiview.mjs', 'text/javascript'),
          '/stats.mjs': ('stats.mjs', 'text/javascript')}
 
 

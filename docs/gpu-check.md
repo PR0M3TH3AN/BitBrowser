@@ -25,7 +25,7 @@ A fixed framebufferScaleFactor set before entry changes the overall allocation. 
 
 ## Reproduction
 
-Run from the BitBrowser repository. Use a developer headset already connected and authorized for ADB. The server binds to loopback and serves only the three page files. In one terminal run the server and in another set up forwarding.
+Run from the BitBrowser repository. Use a developer headset already connected and authorized for ADB. The server binds to loopback and serves only the four page files. In one terminal run the server and in another set up forwarding.
 
 ```sh
 python3 tools/serve-gpu-check.py
@@ -67,3 +67,21 @@ python3 tools/openness-check.py
 ```
 
 The coordinate test compiles the crop math from the actual patches. The browser check uses synthetic IWER timing. Neither establishes headset performance.
+
+## Two-layer multiview trial
+
+Choose **Two-layer multiview** with the same eye size in each browser. The check requires WebGL 2 with OVR_multiview2, two equal full side-by-side eye rectangles and no MSAA. Reject a changed viewport, tracking loss, interruption, or missing round. Inspect both views for swaps, gaps, depth, shimmer, and tracking while turning. Stop on discomfort.
+
+Each of four rounds lasts four seconds. Ignore the first second of each. Compare separate eyes, layered, layered, then separate. Both routes draw the same 128 strips per eye with live view and projection matrices. Separate uses 256 submissions. Layered uses 128 submissions into a two-layer color and depth target and one more to copy both colors to the XR base layer. This tests real multiview through WebGL. It does not implement a layered compositor or preserve hardware foveation on the intermediate target. Keep the ordinary renderer for worlds.
+
+The report includes CPU submission and callback cadence for each round. ANGLE rejects elapsed-time queries around multiview draws, so neither route takes them. Inspect delivered frames separately. Neither CPU submission nor emulator cadence establishes headset FPS. No result from this scene establishes compatibility with a world's materials or effects.
+
+### Laptop checks
+
+Run the offline render test with playwright-core on the Node module path and CHROME set to a local executable. SHOTS selects an optional private output directory. ANGLE selects gl or vulkan. TIMED=1 uses 1260 × 1320 per eye and an extra control that stops at the layered target. This control never presents. Each wall-time sample includes eight submissions with flushes, drained by one pixel read and divided by eight. It includes driver work and synchronization. Never do this read during the VR trial.
+
+```sh
+node tests/gpu/multiview-test.mjs
+TIMED=1 ANGLE=gl node tests/gpu/multiview-render.mjs
+TIMED=1 ANGLE=vulkan node tests/gpu/multiview-render.mjs
+```

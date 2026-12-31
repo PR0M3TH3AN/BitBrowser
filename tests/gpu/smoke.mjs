@@ -6,7 +6,7 @@ import {createRequire} from 'node:module';
 import {once} from 'node:events';
 import {rendererHint,timing} from './stats.mjs';
 const require=createRequire(import.meta.url);
-const {chromium}=require('playwright');
+const {chromium}=require(process.env.CHROME?'playwright-core':'playwright');
 const iwer=await readFile(process.env.IWER_JS,'utf8');
 assert.equal(rendererHint('ANGLE (Qualcomm, Adreno)'), 'Adreno reported');
 assert.equal(rendererHint('ANGLE (SwiftShader Device)'), 'software reported');
@@ -14,7 +14,7 @@ assert.equal(rendererHint('WebKit WebGL'), 'other or masked');
 assert.equal(timing([14,28,14],72).estimatedMissed,1);
 assert.equal(timing([14,28],null).estimatedMissed,null);
 assert.equal(timing([]),null);
-const files={'/':['index.html','text/html'],'/check.js':['check.js','text/javascript'],'/stats.mjs':['stats.mjs','text/javascript']};
+const files={'/':['index.html','text/html'],'/check.js':['check.js','text/javascript'],'/multiview.mjs':['multiview.mjs','text/javascript'],'/stats.mjs':['stats.mjs','text/javascript']};
 const srv=createServer(async(req,res)=>{
   const file=Object.hasOwn(files,req.url) && files[req.url];
   if (!file) { res.writeHead(404); res.end(); return; }
@@ -25,10 +25,12 @@ srv.listen(0,'127.0.0.1');
 await once(srv,'listening');
 let browser;
 try {
-  browser=await chromium.launch({executablePath:process.env.CHROME});
+  browser=await chromium.launch({executablePath:process.env.CHROME,args:[
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--disable-background-networking',...(process.env.ANGLE?['--use-angle='+process.env.ANGLE]:[])]});
   const page=await browser.newPage({viewport:{width:390,height:840}});
   const errors=[];
   page.on('pageerror',e=>errors.push(e.message));
+  page.on('console',m=>{if(/GL_INVALID|WebGL:/.test(m.text()))console.warn(m.text());});
   const url='http://127.0.0.1:'+srv.address().port;
   const result=async()=>JSON.parse(await page.inputValue('#report'));
   await page.addInitScript({content:iwer+`
@@ -60,6 +62,16 @@ try {
     assert.equal(t.first.length,2);
     assert.ok(t.cadence.samples>=45);
     if(mode==='crop')assert.equal(t.scaled.length,2);
+  }
+  if((await result()).webgl.extensions.OVR_multiview2){
+    await page.selectOption('#mode','multiview');
+    await page.click('#start');
+    await page.waitForSelector('#start:enabled',{timeout:35000});
+    const t=(await result()).trials.at(-1);
+    console.log(t.mode,t.completed,t.error??'',t.buffer);
+    assert.ok(t.completed,JSON.stringify(t));
+    assert.deepEqual(t.multiview.map(l=>l.sceneDraws+l.presentationDraws),[256,129,129,256]);
+    assert.ok(t.multiview.every(l=>l.cadence.samples>10));
   }
   await page.evaluate(()=>{window.rejectTrial=true;});
   await page.click('#start');

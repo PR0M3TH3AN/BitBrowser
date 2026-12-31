@@ -25,4 +25,4 @@ with server['ThreadingHTTPServer'](('127.0.0.1', 0), server['Handler']) as servi
     finally:
         service.shutdown()
         thread.join()
-print('PASS local server exposes only the three diagnostics assets')
+print('PASS local server exposes only the four diagnostics assets')

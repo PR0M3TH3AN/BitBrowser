@@ -1,3 +1,4 @@
+import {comparison} from './multiview.mjs';
 import {timing, rendererHint} from './stats.mjs';
 
 const el = id => document.getElementById(id);
@@ -86,7 +87,7 @@ el('check').onclick = async () => {
   message('Checking this browser…');
   try {
     report.secure = isSecureContext;
-    gl = canvas.getContext('webgl2',{antialias:false,alpha:false,depth:false});
+    gl = canvas.getContext('webgl2',{antialias:false,alpha:false,depth:true});
     report.webgl = gl && !gl.isContextLost() ? graphics() : null;
     report.bindingExposed = typeof XRGPUBinding === 'function';
     report.xr = await navigator.xr?.isSessionSupported('immersive-vr').catch(() => false) ?? false;
@@ -95,6 +96,7 @@ el('check').onclick = async () => {
     el('caps').textContent = [
       'WebGL 2   ' + (report.webgl?.renderer || 'unavailable'),
       'WebGPU    ' + report.webgpu.state + (report.webgpu.fallback === true ? ' (fallback)' : ''),
+      'Multiview '+(report.webgl?.extensions.OVR_multiview2?'extension present, rendering untested':'unavailable'),
       'VR        ' + (report.xr ? 'available' : 'unavailable'),
       'XRGPUBinding   ' + (report.bindingExposed ? 'exposed, session untested' : 'unavailable'),
     ].join('\n');
@@ -182,7 +184,7 @@ el('start').onclick = async () => {
   const mode = el('mode').value, scale = Number(el('scale').value);
   const trial = {mode,scale,completed:false};
   const intervals = [], submits = [], gpu = [];
-  let session, handle, clock, p, stopped = false, previous, start;
+  let session, handle, clock, stereo, p, stopped = false, previous, start;
   controls(true);
   message('Waiting for the headset…');
   function finish() {
@@ -190,6 +192,7 @@ el('start').onclick = async () => {
     stopped = true;
     clearTimeout(handle);
     clock?.clear();
+    stereo?.dispose();
     if (p) gl.useProgram(null);
     if (p) gl.deleteProgram(p);
     trial.cadence = timing(intervals,trial.hz ?? null);
@@ -199,6 +202,7 @@ el('start').onclick = async () => {
     show();
     el('summary').textContent = report.trials.map(t =>
       t.mode+' · '+Math.round(100*t.scale)+'% · '+(t.completed ? 'complete' : t.error || 'interrupted')+
+      (t.multiview ? t.multiview.map(l=>'\n'+l.mode+' · '+l.cpuSubmit.medianMs+' ms submit · p95 '+l.cadence.p95Ms+' ms').join('') : '')+
       (t.cadence ? '\n'+t.cadence.callbacksPerSecond+' callbacks/s · p95 '+t.cadence.p95Ms+
         ' ms · GPU draw median '+(t.gpuDraw ? t.gpuDraw.medianMs+' ms' : 'unavailable') : '')
     ).join('\n\n');
@@ -218,7 +222,8 @@ el('start').onclick = async () => {
     await gl.makeXRCompatible();
     if (stopped) return;
     trial.graphics = graphics();
-    const layer = new XRWebGLLayer(session,gl,{antialias:false,depth:false,framebufferScaleFactor:scale});
+    if(mode==='multiview'&&!trial.graphics.extensions.OVR_multiview2)return stop('OVR_multiview2 unavailable');
+    const layer = new XRWebGLLayer(session,gl,{antialias:false,depth:mode==='multiview',ignoreDepthValues:true,framebufferScaleFactor:scale});
     trial.buffer = [layer.framebufferWidth,layer.framebufferHeight];
     trial.antialias = layer.antialias;
     trial.layerFoveation = layer.fixedFoveation ?? null;
@@ -227,6 +232,10 @@ el('start').onclick = async () => {
     session.updateRenderState({baseLayer:layer});
     const space = await session.requestReferenceSpace('local');
     if (stopped) return;
+    if(mode==='multiview'){
+      session.requestAnimationFrame(draw);
+      return;
+    }
     p = program();
     const projection = gl.getUniformLocation(p,'projection');
     const pose = gl.getUniformLocation(p,'pose');
@@ -245,6 +254,20 @@ el('start').onclick = async () => {
       }
       start ??= now;
       const elapsed = now-start;
+      if(mode==='multiview'){
+        // Some runtimes commit the layer size on the first presentation.
+        if(!stereo){
+          trial.buffer=[layer.framebufferWidth,layer.framebufferHeight];
+          stereo=comparison(gl,layer,trial.hz);
+        }
+        const legs=stereo.draw(elapsed,viewer.views,now);
+        if(!legs)return session.requestAnimationFrame(draw);
+        const error=gl.getError();
+        if(error)return stop('Multiview WebGL error '+error);
+        trial.multiview=legs;
+        trial.completed=true;
+        return stop();
+      }
       const crop = mode==='crop' && elapsed>=4000 && elapsed<8000;
       const phase = elapsed<4000?'first':crop?'scaled':elapsed>=8000?'last':'middle';
       const record = !trial[phase];
@@ -291,7 +314,7 @@ el('start').onclick = async () => {
     }
     function draw(now,frame) {
       try { render(now,frame); }
-      catch (e) { stop(fault(e)); }
+      catch (e) { stop(mode==='multiview' ? e.message || fault(e) : fault(e)); }
     }
     session.requestAnimationFrame(draw);
   } catch (e) { stop(fault(e)); }
