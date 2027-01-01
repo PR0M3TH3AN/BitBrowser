@@ -37,6 +37,14 @@ sh tests/foveation/test.sh "$ANGLE159" "$SRC159"
 sh tests/xr72/plain-foveation.sh "$ANGLE159" "$SRC159"
 ```
 
+Later engine patches are not in that output. Chromium 0072 (private windows
+in memory) goes on after it and fits this port as it stands, checked against
+the ported copy of its file:
+
+```sh
+git -C "$SRC159" apply "$PWD"/patches/chromium/0072-*.patch
+```
+
 The integrated engine includes BitBrowserOverlapEarlyFence and
 BitBrowserFoveationFollowup, both disabled by default. Do not reapply
 those patches. The host harnesses check.sh and foveation-followup.sh

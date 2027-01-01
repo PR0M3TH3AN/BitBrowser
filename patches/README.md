@@ -460,6 +460,9 @@ other. Back on within ten minutes, with the same page still in front, that page 
 world begun. A page that doesn't listen for `sessiongranted` stays flat, as before; worlds of the NSWP kit listen. The rule is `VrBack`, with `VrBackTest`. The app was not compiled for this, and it was not tried
 on a headset.
 
+**Private windows in memory only (chromium 0072).** The engine gave a private window's cookies and cache the same folder on the headset as an ordinary one's. They now have none, so both live in memory and go with the
+window. Not compiled here, and not tried on a headset.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
