@@ -1,0 +1,131 @@
+diff --git a/components/embedder_support/android/java/src/org/chromium/components/embedder_support/view/ContentViewRenderView.java b/components/embedder_support/android/java/src/org/chromium/components/embedder_support/view/ContentViewRenderView.java
+index a667045..29a3428 100644
+--- a/components/embedder_support/android/java/src/org/chromium/components/embedder_support/view/ContentViewRenderView.java
++++ b/components/embedder_support/android/java/src/org/chromium/components/embedder_support/view/ContentViewRenderView.java
+@@ -45,11 +45,11 @@ import org.chromium.ui.base.WindowAndroid;
+ @NullMarked
+ public class ContentViewRenderView extends FrameLayout {
+     @JniType("::embedder_support::ContentViewRenderView")
+-    interface NativeContentViewRenderView extends JniTypeToken {}
++    public interface NativeContentViewRenderView extends JniTypeToken {}
+
+     // The native side of this object.
+-    private @Nullable JniUniquePtr<NativeContentViewRenderView> mNativeContentViewRenderView;
+-    private @Nullable WindowAndroid mWindowAndroid;
++    protected @Nullable JniUniquePtr<NativeContentViewRenderView> mNativeContentViewRenderView;
++    protected @Nullable WindowAndroid mWindowAndroid;
+
+     protected SurfaceHolder.Callback mSurfaceCallback;
+     protected SurfaceBridge mSurfaceBridge;
+@@ -310,7 +310,7 @@ public class ContentViewRenderView extends FrameLayout {
+     }
+
+     @NativeMethods
+-    interface Natives {
++    public interface Natives {
+         JniUniquePtr<NativeContentViewRenderView> init(
+                 ContentViewRenderView self, WindowAndroid rootWindow);
+
+diff --git a/content/public/android/java/src/org/chromium/content/browser/MediaSessionImpl.java b/content/public/android/java/src/org/chromium/content/browser/MediaSessionImpl.java
+index 36ed3b9..d60134c 100644
+--- a/content/public/android/java/src/org/chromium/content/browser/MediaSessionImpl.java
++++ b/content/public/android/java/src/org/chromium/content/browser/MediaSessionImpl.java
+@@ -122,12 +122,12 @@ public class MediaSessionImpl extends MediaSession {
+     @Override
+     public void scrubTo(long millis) {
+         assert millis >= 0 : "Attempted to scrub to a negative posision";
+-        MediaSessionImplJni.get().seekTo(mNativeMediaSessionAndroid, millis);
++        MediaSessionImplJni.get().scrubTo(assumeNonNull(mNativeMediaSessionAndroid), millis);
+     }
+
+     @Override
+     public void setMute(boolean mute) {
+-        MediaSessionImplJni.get().setMute(mNativeMediaSessionAndroid, mute);
++        MediaSessionImplJni.get().setMute(assumeNonNull(mNativeMediaSessionAndroid), mute);
+     }
+
+     @Override
+@@ -255,6 +255,10 @@ public class MediaSessionImpl extends MediaSession {
+
+         void didReceiveAction(JniPtr<NativeMediaSessionAndroid> self, int action);
+
++        void scrubTo(JniPtr<NativeMediaSessionAndroid> self, long millis);
++
++        void setMute(JniPtr<NativeMediaSessionAndroid> self, boolean mute);
++
+         void requestSystemAudioFocus(JniPtr<NativeMediaSessionAndroid> self);
+
+         void getMediaImageBitmap(
+diff --git a/content/public/android/java/src/org/chromium/content/browser/input/DateTimeChooserAndroid.java b/content/public/android/java/src/org/chromium/content/browser/input/DateTimeChooserAndroid.java
+index 099fbcb..0f24c31 100644
+--- a/content/public/android/java/src/org/chromium/content/browser/input/DateTimeChooserAndroid.java
++++ b/content/public/android/java/src/org/chromium/content/browser/input/DateTimeChooserAndroid.java
+@@ -24,13 +24,24 @@ import org.chromium.ui.base.WindowAndroid;
+ /** Plumbing for the different date/time dialog adapters. */
+ @JNINamespace("content")
+ @NullMarked
+-class DateTimeChooserAndroid {
++public class DateTimeChooserAndroid {
+     @JniType("::content::DateTimeChooserAndroid")
+     interface NativeDateTimeChooserAndroid extends JniTypeToken {}
+
+     private @Nullable JniRawPtr<NativeDateTimeChooserAndroid> mNativeDateTimeChooserAndroid;
+     private final InputDialogContainer mInputDialogContainer;
+
++    public interface Factory {
++        InputDialogContainer create(
++                Context context, InputDialogContainer.InputActionDelegate delegate);
++    }
++
++    private static @Nullable Factory sFactory;
++
++    public static void setFactory(Factory factory) {
++        sFactory = factory;
++    }
++
+     private DateTimeChooserAndroid(
+             Context context, JniRawPtr<NativeDateTimeChooserAndroid> nativeDateTimeChooserAndroid) {
+         mNativeDateTimeChooserAndroid = nativeDateTimeChooserAndroid;
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+index 5f0d9c2..ece489c 100644
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -570,6 +570,10 @@ XRWebGLDrawingBuffer::DoneWithSharedBuffer() {
+     gl->DiscardFramebufferEXT(GL_FRAMEBUFFER, 2, kAttachments);
+   }
+
++  if (pictures_to_count_) {
++    gl->TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WORLD_PICTURE_BITBROWSER, 0);
++  }
++
+   // Detach the shared buffer from the framebuffer to prevent access to an
+   // orphaned attachment.
+   gl->BindFramebuffer(GL_FRAMEBUFFER, WantExplicitResolve()
+diff --git a/wolvic/java/org/chromium/wolvic/TabCompositorView.java b/wolvic/java/org/chromium/wolvic/TabCompositorView.java
+index a1be511..bb5241f 100644
+--- a/wolvic/java/org/chromium/wolvic/TabCompositorView.java
++++ b/wolvic/java/org/chromium/wolvic/TabCompositorView.java
+@@ -34,12 +34,12 @@ public class TabCompositorView extends ContentViewRenderView {
+     @Override
+     public void onNativeLibraryLoaded(@NonNull WindowAndroid rootWindow) {
+         mNativeContentViewRenderView = ContentViewRenderViewJni.get().init(this, rootWindow);
+-        assert mNativeContentViewRenderView != 0;
++        assert mNativeContentViewRenderView != null;
+         mWindowAndroid = rootWindow;
+     }
+
+     public void surfaceChanged(Surface surface, int width, int height) {
+-        assert mNativeContentViewRenderView != 0;
++        assert mNativeContentViewRenderView != null;
+         if (mSurface != surface) {
+             // Consider this condition as new surface creation.
+             ContentViewRenderViewJni.get().surfaceCreated(mNativeContentViewRenderView);
+@@ -65,7 +65,7 @@ public class TabCompositorView extends ContentViewRenderView {
+             return;
+         }
+
+-        assert mNativeContentViewRenderView != 0;
++        assert mNativeContentViewRenderView != null;
+         ContentViewRenderViewJni.get().surfaceDestroyed(mNativeContentViewRenderView);
+         mSurface = null;
+     }

@@ -1,5 +1,7 @@
 # XR frame timing trials
 
+For the private Chromium 159 integration see [the port instructions](m159/README.md).
+
 These are separate experiments outside the release patch series. Start from
 the Chromium and Wolvic sources with the normal patches on this branch.
 Check one variable at a time. For host checks, set either or both paths.
