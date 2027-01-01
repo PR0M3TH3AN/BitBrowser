@@ -1,0 +1,298 @@
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 18d7190..4313279 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -1717,6 +1717,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         mImmersiveStartMs = SystemClock.elapsedRealtime();
+         // On the render thread already, before the page's first frame.
+         final boolean overlap = com.igalia.wolvic.utils.BitBrowserPerf.overlapsFrames(this);
++        setWorldRefreshNative(com.igalia.wolvic.utils.BitBrowserPerf.worldRefresh());
+         setOverlapFramesNative(overlap);
+         setStarsStillNative(com.igalia.wolvic.utils.LessMotion.wanted(this, null));
+         com.igalia.wolvic.utils.BitBrowserLoad.inVr(overlap);
+@@ -1740,6 +1741,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (Thread.currentThread() == mUiThread) {
+             return;
+         }
++        setWorldRefreshNative(false);
+         mIsPresentingImmersive.postValue(false);
+         if (mImmersiveStartMs > 0) {
+             TelemetryService.immersiveTime(SystemClock.elapsedRealtime() - mImmersiveStartMs);
+@@ -3617,6 +3619,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     private native void setHandTrackingEnabledNative(boolean value);
+     // Only changes an atomic flag, including when stopped on the reader thread.
+     public native void setCopyTrialNative(boolean value);
++    private native void setWorldRefreshNative(boolean value);
+     private native void setOverlapFramesNative(boolean value);
+     private native void setStarsStillNative(boolean value);
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+index f94b512..3961042 100644
+--- a/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
++++ b/app/src/common/shared/com/igalia/wolvic/ui/widgets/settings/DeveloperOptionsView.java
+@@ -85,6 +85,11 @@ class DeveloperOptionsView extends SettingsView {
+                 com.igalia.wolvic.utils.BitBrowserPerf.setBadge(getContext(), value));
+
+         setBaseLayer(com.igalia.wolvic.utils.BitBrowserPerf.drawsOnBaseLayer(getContext()), false);
++        if (com.igalia.wolvic.utils.BitBrowserPerf.canCompareRefresh()) {
++            setWorldRefresh(com.igalia.wolvic.utils.BitBrowserPerf.worldRefresh(), false);
++        } else {
++            mBinding.worldRefreshSwitch.setVisibility(View.GONE);
++        }
+         setOverlapFrames(com.igalia.wolvic.utils.BitBrowserPerf.overlapsFrames(getContext()), false);
+         showVulkanRequest();
+         setCodeCache(com.igalia.wolvic.utils.BitBrowserPerf.keepsCompiledCode(getContext()), false);
+@@ -150,6 +155,7 @@ class DeveloperOptionsView extends SettingsView {
+     }
+
+     private OnClickListener mResetListener = (view) -> {
++        setWorldRefresh(false, true);
+         boolean restart = false;
+
+         if (mBinding.remoteDebuggingSwitch.isChecked() != SettingsStore.REMOTE_DEBUGGING_DEFAULT) {
+@@ -261,6 +267,13 @@ class DeveloperOptionsView extends SettingsView {
+         });
+     }
+
++    private void setWorldRefresh(boolean value, boolean doApply) {
++        mBinding.worldRefreshSwitch.setOnCheckedChangeListener(null);
++        mBinding.worldRefreshSwitch.setValue(value, false);
++        mBinding.worldRefreshSwitch.setOnCheckedChangeListener((button, on, apply) -> setWorldRefresh(on, apply));
++        if (doApply) com.igalia.wolvic.utils.BitBrowserPerf.setWorldRefresh(value);
++    }
++
+     // BitBrowser: on starts a world's next frame before the last one is shown, to compare the two.
+     private void setOverlapFrames(boolean value, boolean doApply) {
+         mBinding.overlapFramesSwitch.setOnCheckedChangeListener(null);
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+index 7c3788e..dc47951 100644
+--- a/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
++++ b/app/src/common/shared/com/igalia/wolvic/utils/BitBrowserPerf.java
+@@ -97,6 +97,22 @@ public final class BitBrowserPerf {
+                 now == EDGES_OFF ? EDGES_MEDIUM : now == EDGES_MEDIUM ? EDGES_STRONG : EDGES_OFF).apply();
+     }
+
++    // Local comparison only. Set by the UI and read on the render thread at VR entry.
++    private static volatile boolean sWorldRefresh = false;
++
++    public static boolean canCompareRefresh() {
++        return DeviceType.isOculusBuild() && DeviceType.getType() == DeviceType.MetaQuest3
++                && DeviceType.getStoreType() == DeviceType.StoreType.NONE;
++    }
++
++    public static boolean worldRefresh() {
++        return sWorldRefresh && canCompareRefresh();
++    }
++
++    public static void setWorldRefresh(boolean on) {
++        sWorldRefresh = on && canCompareRefresh();
++    }
++
+     private static final String PREF_OVERLAP_FRAMES = "bitbrowser_overlap_frames";
+
+     /** Whether a world may start its next frame before the last one is shown. Off unless switched on; read as VR starts. */
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index 1b595e7..aeec0e6 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -2708,6 +2708,15 @@ BrowserWorld::SetStarsStill(bool value) {
+   m.starsStill = value;
+ }
+
++void
++BrowserWorld::SetWorldRefresh(bool value) {
++  // OnEnterWebXR runs before SetRenderMode and the cached session type.
++  if (m.device) {
++    m.device->SetWorldRefresh(value && m.externalVR && m.externalVR->IsPresenting() &&
++        m.externalVR->GetImmersiveXRSessionType() == DeviceDelegate::ImmersiveXRSessionType::VR);
++  }
++}
++
+ void
+ BrowserWorld::SetOverlapFrames(bool value) {
+   m.overlapFrames = value;
+@@ -3645,6 +3654,11 @@ JNI_METHOD(void, setCopyTrialNative)
+     crow::CopyTrial::Set(value);
+ }
+
++JNI_METHOD(void, setWorldRefreshNative)
++(JNIEnv*, jobject, jboolean value) {
++    crow::BrowserWorld::Instance().SetWorldRefresh(value);
++}
++
+ JNI_METHOD(void, setOverlapFramesNative)
+ (JNIEnv*, jobject, jboolean value) {
+     crow::BrowserWorld::Instance().SetOverlapFrames(value);
+diff --git a/app/src/main/cpp/BrowserWorld.h b/app/src/main/cpp/BrowserWorld.h
+index 4410ddb..a988a4d 100644
+--- a/app/src/main/cpp/BrowserWorld.h
++++ b/app/src/main/cpp/BrowserWorld.h
+@@ -101,6 +101,7 @@ public:
+   void SetPointerMode(crow::DeviceDelegate::PointerMode);
+   void SetHandTrackingEnabled(bool);
+   // BitBrowser: read as each VR session starts (OverlapFrames.h).
++  void SetWorldRefresh(bool);
+   void SetOverlapFrames(bool);
+   void SetStarsStill(bool);
+   JNIEnv* GetJNIEnv() const;
+diff --git a/app/src/main/cpp/DeviceDelegate.h b/app/src/main/cpp/DeviceDelegate.h
+index 8d259f0..20472f8 100644
+--- a/app/src/main/cpp/DeviceDelegate.h
++++ b/app/src/main/cpp/DeviceDelegate.h
+@@ -70,6 +70,7 @@ public:
+       std::vector<uint8_t> modelBuffer;
+   };
+   virtual device::DeviceType GetDeviceType() { return device::UnknownType; }
++  void SetWorldRefresh(bool value) { mWorldRefresh = value; }
+   virtual void SetRenderMode(const device::RenderMode aMode) = 0;
+   virtual device::RenderMode GetRenderMode() = 0;
+   virtual void SetImmersiveXRSessionType(const ImmersiveXRSessionType aSessionType) { mImmersiveXrSessionType = aSessionType; }
+@@ -174,6 +175,7 @@ protected:
+
+   virtual ~DeviceDelegate() {}
+
++  bool mWorldRefresh { false };
+   bool mShouldRender { false };
+   RoundSaid mLastRound;
+   ReorientClient* mReorientClient { nullptr };
+diff --git a/app/src/main/res/layout/options_developer.xml b/app/src/main/res/layout/options_developer.xml
+index e01334a..23fa002 100644
+--- a/app/src/main/res/layout/options_developer.xml
++++ b/app/src/main/res/layout/options_developer.xml
+@@ -85,6 +85,12 @@
+                     android:layout_height="wrap_content"
+                     app:description="@string/bitbrowser_base_layer" />
+
++                <com.igalia.wolvic.ui.views.settings.SwitchSetting
++                    android:id="@+id/world_refresh_switch"
++                    android:layout_width="match_parent"
++                    android:layout_height="wrap_content"
++                    app:description="@string/bitbrowser_world_refresh" />
++
+                 <com.igalia.wolvic.ui.views.settings.SwitchSetting
+                     android:id="@+id/overlap_frames_switch"
+                     android:layout_width="match_parent"
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 0f2f997..53a47e2 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -2843,6 +2843,7 @@ the Select` button. When clicked it bookmarks all the previously selected tabs -
+     <string name="bitbrowser_world_opening" translatable="false">Opening…</string>
+     <string name="bitbrowser_world_menu_back" translatable="false">Press Menu, then Go back</string>
+     <string name="bitbrowser_world_menu_leave" translatable="false">Press Menu, then Leave VR</string>
++    <string name="bitbrowser_world_refresh" translatable="false">Try 90 Hz in VR worlds until restart. Applies on next VR entry if supported.</string>
+     <string name="bitbrowser_overlap_frames" translatable="false">Overlap frames in VR worlds</string>
+     <string name="bitbrowser_overlap_note" translatable="false">Heavy worlds may run smoother. Hands and controllers may follow a little later. It counts from the next time you enter VR.</string>
+     <string name="bitbrowser_base_layer" translatable="false">Faster drawing in VR worlds (needs a restart)</string>
+diff --git a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+index 0ac02c7..bba1d92 100644
+--- a/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
++++ b/app/src/openxr/cpp/DeviceDelegateOpenXR.cpp
+@@ -5,6 +5,7 @@
+
+ #include "EyeGlance.h"
+ #include "LayerRoom.h"
++#include "WorldRefresh.h"
+ #include "OverlapFrames.h"
+ #include "PositionAge.h"
+ #include "XrGuard.h"
+@@ -713,6 +714,7 @@ struct DeviceDelegateOpenXR::State {
+     if (!OpenXRExtensions::IsExtensionSupported(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME))
+       return;
+
++    refreshRates.clear();  // Never reuse a previous session's list.
+     uint32_t displayRefreshRateCount = 0;
+     CHECK_XRCMD(OpenXRExtensions::sXrEnumerateDisplayRefreshRatesFB(session, 0, &displayRefreshRateCount, nullptr));
+     if (displayRefreshRateCount == 0) {
+@@ -1065,14 +1067,14 @@ struct DeviceDelegateOpenXR::State {
+       }
+   }
+
+-  void UpdateDisplayRefreshRate() {
++  void UpdateDisplayRefreshRate(bool compare) {
+     if (!OpenXRExtensions::IsExtensionSupported(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME) || refreshRates.empty())
+       return;
+
+     float suggestedRefreshRate = 0.0;
+     switch (deviceType) {
+       case device::MetaQuest3:
+-        // BitBrowser: 72 Hz on the Quest 3 and 3S, as the headset's own browser runs worlds.
++        // Default to 72 Hz on the Quest 3 and 3S. The developer comparison is VR-only.
+         // At 90 Hz a frame has 11.1 ms, which the kit's heavier worlds missed (41 to 54 frames
+         // a second in the Gallery, 2026-12-09); at 72 it has 13.9 ms, and a steady 72 judders
+         // less than a 90 that drops.
+@@ -1108,8 +1110,13 @@ struct DeviceDelegateOpenXR::State {
+     };
+
+     float selectedRefreshRate = selectValidRefreshRate(suggestedRefreshRate);
+-    VRB_DEBUG("OpenXR setting refresh rate to %.0fhz", selectedRefreshRate);
+-    LOG_XRCMD(OpenXRExtensions::sXrRequestDisplayRefreshRateFB(session, selectedRefreshRate));
++    RequestWorldRefresh(compare, deviceType == device::MetaQuest3,
++        renderMode == device::RenderMode::Immersive, refreshRates, selectedRefreshRate,
++        [this](float hz) {
++          const auto result = LOG_XRCMD(OpenXRExtensions::sXrRequestDisplayRefreshRateFB(session, hz));
++          VRB_LOG("BitBrowser display requested %.0f Hz, OpenXR result %d", hz, int(result));
++          return XR_SUCCEEDED(result);
++        });
+   }
+
+   void Shutdown() {
+@@ -1238,7 +1245,7 @@ DeviceDelegateOpenXR::SetRenderMode(const device::RenderMode aMode) {
+   }
+
+   m.UpdateClockLevels();
+-  m.UpdateDisplayRefreshRate();
++  m.UpdateDisplayRefreshRate(mWorldRefresh);
+   m.Guarded("the room", false, [&] { UpdatePassthrough(); });
+
+   // Reset reorient when exiting or entering immersive
+@@ -1393,6 +1400,11 @@ void
+ DeviceDelegateOpenXR::HandleEvents() {
+   while (const XrEventDataBaseHeader* ev = m.PollEvent()) {
+     switch (ev->type) {
++      case XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB: {
++        const auto& event = *reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(ev);
++        VRB_LOG("BitBrowser display changed to %.2f Hz", event.toDisplayRefreshRate);
++        break;
++      }
+       case XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED: {
+         const auto& event = *reinterpret_cast<const XrEventDataSessionStateChanged*>(ev);
+         m.HandleSessionEvent(event);
+@@ -2501,7 +2513,7 @@ DeviceDelegateOpenXR::EnterVR(const crow::BrowserEGLContext& aEGLContext) {
+   }
+
+   m.UpdateClockLevels();
+-  m.UpdateDisplayRefreshRate();
++  m.UpdateDisplayRefreshRate(mWorldRefresh);
+ }
+
+ void
+diff --git a/app/src/openxr/cpp/WorldRefresh.h b/app/src/openxr/cpp/WorldRefresh.h
+new file mode 100644
+index 0000000..6ec4b1d
+--- /dev/null
++++ b/app/src/openxr/cpp/WorldRefresh.h
+@@ -0,0 +1,23 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++#include <algorithm>
++#include <vector>
++
++namespace crow {
++
++// Compare only the two exact rates. The regular policy may round upwards,
++// which must never turn this comparison into a request for 120 Hz.
++template <class Request>
++constexpr void RequestWorldRefresh(bool on, bool quest3, bool immersive,
++                         const std::vector<float>& offered, float normal, Request request) {
++  if (offered.empty()) return;
++  if (on && quest3 && immersive && normal == 72.f &&
++      std::find(offered.begin(), offered.end(), 72.f) != offered.end() &&
++      std::find(offered.begin(), offered.end(), 90.f) != offered.end()) {
++    if (request(90.f)) return;
++  }
++  request(normal);
++}
++
++}  // namespace crow

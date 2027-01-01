@@ -1,0 +1,175 @@
+diff --git a/wolvic/browser/vr/wvr_graphics_delegate.h b/wolvic/browser/vr/wvr_graphics_delegate.h
+--- a/wolvic/browser/vr/wvr_graphics_delegate.h
++++ b/wolvic/browser/vr/wvr_graphics_delegate.h
+@@ -9,6 +9,7 @@
+
+ #include "base/android/scoped_java_ref.h"
+ #include "base/cancelable_callback.h"
++#include "base/functional/function_ref.h"
+ #include "base/memory/weak_ptr.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gl/android/scoped_a_native_window.h"
+@@ -62,14 +63,19 @@
+   // Creates a GPU fence on the WVR GL context capturing all work submitted so
+   // far (including the blit). Handed to the renderer via OnSubmitFrameGpuFence
+   // so it knows when the shared buffer is safe to reuse for the next frame.
+-  std::unique_ptr<gfx::GpuFence> CreateGpuFence();
++  // If the blit is in progress never switch away from its window surface.
++  std::unique_ptr<gfx::GpuFence> CreateGpuFence(bool keep_surface = false);
+   // Blits the shared buffer onto the SurfaceTexture via an EGL window surface.
+   // Returns true if SwapBuffers was called (frame queued), false on failure.
+   // BitBrowser: `number` marks the picture with its own number for the shell to
+   // read back (overlapped frames). 0: not marked, as ever.
+-  bool BlitSharedBufferToSurfaceTexture(device::WebXrSharedBuffer* buffer,
+-                                        uint64_t number = 0,
+-                                        bool copy_trial = false);
++  // after_read is synchronous. The shared image must not be sampled again
++  // after this point, only the destination can still be in use.
++  bool BlitSharedBufferToSurfaceTexture(
++      device::WebXrSharedBuffer* buffer,
++      uint64_t number = 0,
++      bool copy_trial = false,
++      base::FunctionRef<void()> after_read = +[] {});
+
+  private:
+   void CreateBlitProgram();
+diff --git a/wolvic/browser/vr/wvr_graphics_delegate.cc b/wolvic/browser/vr/wvr_graphics_delegate.cc
+--- a/wolvic/browser/vr/wvr_graphics_delegate.cc
++++ b/wolvic/browser/vr/wvr_graphics_delegate.cc
+@@ -244,8 +244,12 @@
+   local_fence->ServerWait();
+ }
+
+-std::unique_ptr<gfx::GpuFence> WvrGraphicsDelegate::CreateGpuFence() {
++std::unique_ptr<gfx::GpuFence> WvrGraphicsDelegate::CreateGpuFence(
++    bool keep_surface) {
+   if (!context_->IsCurrent(nullptr)) {
++    if (keep_surface) {
++      return nullptr;
++    }
+     context_->MakeCurrent(surface_.get());
+   }
+   std::unique_ptr<gl::GLFence> gl_fence = gl::GLFence::CreateForGpuFence();
+@@ -307,7 +311,8 @@
+ bool WvrGraphicsDelegate::BlitSharedBufferToSurfaceTexture(
+     device::WebXrSharedBuffer* buffer,
+     uint64_t number,
+-    bool copy_trial) {
++    bool copy_trial,
++    base::FunctionRef<void()> after_read) {
+   DCHECK(buffer);
+   DCHECK(buffer->local_eglimage.is_valid());
+   if (!webxr_surface_texture_surface_) {
+@@ -355,6 +360,10 @@
+
+   glBindTexture(buffer->local_texture.target, 0);
+
++  // Fence only after the final read of the source is queued. The Android
++  // producer can block during SwapBuffers while waiting for a destination.
++  after_read();
++
+   if (number || marked_) {
+     marked_ = true;
+     // Android keeps a mark for every later picture until the next one. So once
+diff --git a/wolvic/browser/vr/wvr_manager.h b/wolvic/browser/vr/wvr_manager.h
+--- a/wolvic/browser/vr/wvr_manager.h
++++ b/wolvic/browser/vr/wvr_manager.h
+@@ -93,7 +93,8 @@
+       device::mojom::XRRuntimeSessionOptionsPtr options,
+       base::OnceCallback<void(device::mojom::XRSessionPtr)> callback);
+
+-  void DrawFrameSubmitNow(device::WebXrFrame* processing_frame);
++  void DrawFrameSubmitNow(device::WebXrFrame* processing_frame,
++                          bool fence_sent = false);
+
+   device::mojom::XRPresentationTransportOptionsPtr
+   GetWebXrFrameTransportOptions(
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -5,7 +5,9 @@
+ #include "wolvic/browser/vr/wvr_manager.h"
+
+ #include "base/containers/span.h"
++#include "base/feature_list.h"
+ #include "base/task/bind_post_task.h"
++#include "base/trace_event/trace_event.h"
+ #include "components/webxr/mailbox_to_surface_bridge_impl.h"
+ #include "device/vr/android/web_xr_presentation_state.h"
+ #include "device/vr/util/xr_standard_gamepad_builder.h"
+@@ -19,6 +21,8 @@
+ namespace wolvic {
+
+ namespace {
++
++BASE_FEATURE(kBitBrowserOverlapEarlyFence, base::FEATURE_DISABLED_BY_DEFAULT);
+
+ void WvrMatToTransform(const std::array<float, 16>& in, gfx::Transform* out) {
+   *out = gfx::Transform::ColMajor(in[0], in[1], in[2], in[3], in[4], in[5],
+@@ -609,12 +613,11 @@
+   return input_sources;
+ }
+
+-void WvrManager::DrawFrameSubmitNow(device::WebXrFrame* processing_frame) {
+-  // The DRAW_INTO_TEXTURE_MAILBOX transport requests wait_for_gpu_fence, so the
+-  // renderer blocks before drawing the next frame until it receives a GPU fence
+-  // for the previous one. Hand it a fence covering the blit's reads of the
+-  // shared buffer so it can safely reuse the buffer.
+-  if (submit_client_) {
++void WvrManager::DrawFrameSubmitNow(device::WebXrFrame* processing_frame,
++                                    bool fence_sent) {
++  // DRAW_INTO_TEXTURE_MAILBOX needs one fence covering the source reads.
++  // Keep the original path on every early exit or failed early export.
++  if (!fence_sent && submit_client_) {
+     if (auto gpu_fence = graphics_->CreateGpuFence()) {
+       submit_client_->OnSubmitFrameGpuFence(
+           gpu_fence->GetGpuFenceHandle().Clone());
+@@ -886,9 +889,29 @@
+   device::WebXrFrame* processing_frame = webxr_.GetProcessingFrame();
+   graphics_->ServerWaitForGpuFence(std::move(overlap_fence_));
+   const uint64_t number = overlap_->Copied();
++  bool fence_sent = false;
++  // FramePreImage can already be waiting for this message at the next
++  // submission. Return the read fence before the Android queue wait, never
++  // the frame itself. The offer, unlock and state transitions stay below.
++  auto after_read = [this, &fence_sent] {
++    if (!submit_client_ ||
++        !base::FeatureList::IsEnabled(kBitBrowserOverlapEarlyFence)) {
++      return;
++    }
++    auto fence = graphics_->CreateGpuFence(/*keep_surface=*/true);
++    if (!fence) {
++      return;
++    }
++    auto handle = fence->GetGpuFenceHandle().Clone();
++    if (!handle.is_null()) {
++      submit_client_->OnSubmitFrameGpuFence(std::move(handle));
++      fence_sent = true;
++      TRACE_EVENT_INSTANT("gpu", "WvrManager::EarlyBlitFence");
++    }
++  };
+   if (graphics_->BlitSharedBufferToSurfaceTexture(
+           processing_frame->shared_buffer.get(), number,
+-          wvr_api_->get_system_state().copyTrial)) {
++          wvr_api_->get_system_state().copyTrial, after_read)) {
+     WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kCopied, number);
+     WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kOffered, number);
+     wvr_api_->OverlapOffer(number, graphics_->webxr_texture_handle(),
+@@ -903,7 +926,7 @@
+   DCHECK(!pending_frames_.empty());
+   pending_frames_.pop();
+   processing_frame->state_locked = false;
+-  DrawFrameSubmitNow(processing_frame);
++  DrawFrameSubmitNow(processing_frame, fence_sent);
+   // A frame the page sent in while this one was being drawn.
+   webxr_.TryDeferredProcessing();
+ }
+@@ -998,6 +1021,8 @@
+   if (overlap_) {
+     WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kSubmitted,
+                                     overlap_->page(), time_waited);
++    TRACE_EVENT_INSTANT("gpu", "WvrManager::OverlapSubmit",
++                        "waited_us", time_waited.InMicroseconds());
+     overlap_->Submitted();
+     AskOverlapped();
+   } else {

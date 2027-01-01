@@ -1,0 +1,150 @@
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -5,6 +5,7 @@
+
+ #include "ExternalBlitter.h"
+ #include "CopyTrial.h"
++#include "EyeTriangle.h"
+ #include "EngineSurfaceTexture.h"
+ #include "Surround.h"
+ #include "vrb/ConcreteClass.h"
+@@ -89,6 +90,9 @@
+   GLint aPosition;
+   GLint aUV;
+   GLint uTexture0;
++#if BITBROWSER_EYE_TRIANGLE
++  EyeTriangle triangle;
++#endif
+   GLuint surroundShader = 0;  // Surround.h
+   GLuint surroundProgram = 0;
+   GLint surroundPosition = 0, surroundUV = 0, surroundTexture = 0, surroundInside = 0, surroundEdge = 0, surroundAll = 0;
+@@ -311,16 +315,28 @@
+   VRB_GL_CHECK(glActiveTexture(GL_TEXTURE0));
+   VRB_GL_CHECK(glBindTexture(GL_TEXTURE_EXTERNAL_OES, m.surface->GetTextureName()));
+   //m.defaultT->Bind();
+-  VRB_GL_CHECK(glUniform1i(m.uTexture0, 0));
+-  VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aPosition, 3, GL_FLOAT, GL_FALSE, 0, sVerticies));
+-  VRB_GL_CHECK(glEnableVertexAttribArray((GLuint)m.aPosition));
+-  GLfloat* data = (aEye == device::Eye::Left ? &m.leftUV[0] : &m.rightUV[0]);
+-  VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aUV, 2, GL_FLOAT, GL_FALSE, 0, data));
+-  VRB_GL_CHECK(glEnableVertexAttribArray((GLuint)m.aUV));
++#if BITBROWSER_EYE_TRIANGLE
++  if (!m.triangle.Ready())
++#endif
++  {
++    VRB_GL_CHECK(glUniform1i(m.uTexture0, 0));
++    VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aPosition, 3, GL_FLOAT, GL_FALSE, 0, sVerticies));
++    VRB_GL_CHECK(glEnableVertexAttribArray((GLuint)m.aPosition));
++    GLfloat* data = (aEye == device::Eye::Left ? &m.leftUV[0] : &m.rightUV[0]);
++    VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aUV, 2, GL_FLOAT, GL_FALSE, 0, data));
++    VRB_GL_CHECK(glEnableVertexAttribArray((GLuint)m.aUV));
++  }
+   // Sample the flag once. A transition must never split a query pair.
+   const bool timeDraw = !crow::CopyTrial::Active();
+   if (timeDraw) sBlitTimer.Begin();
+-  VRB_GL_CHECK(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
++#if BITBROWSER_EYE_TRIANGLE
++  if (m.triangle.Ready()) {
++    VRB_GL_CHECK(m.triangle.Draw(aEye != device::Eye::Left));
++  } else
++#endif
++  {
++    VRB_GL_CHECK(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
++  }
+   if (timeDraw) sBlitTimer.End();
+   if (enabled) {
+     VRB_GL_CHECK(glEnable(GL_DEPTH_TEST));
+@@ -460,6 +476,11 @@
+     m.aPosition = vrb::GetAttributeLocation(m.program, "a_position");
+     m.aUV = vrb::GetAttributeLocation(m.program, "a_uv");
+     m.uTexture0 = vrb::GetUniformLocation(m.program, "u_texture0");
++#if BITBROWSER_EYE_TRIANGLE
++    // The sampler defaults to texture unit zero at link and never changes.
++    m.triangle.Init(m.aPosition, m.aUV);
++    VRB_LOG("BitBrowser eye triangle: %s", m.triangle.Ready() ? "ready" : "fallback");
++#endif
+   }
+   // The same copy, except that a place outside the picture shows its nearest edge, and farther out
+   // the calm colour: the mean of eight places around the edge (Surround.h, Calm).
+@@ -503,6 +524,9 @@
+
+ void
+ ExternalBlitter::ShutdownGL() {
++#if BITBROWSER_EYE_TRIANGLE
++  m.triangle.Shutdown();
++#endif
+   if (m.surroundProgram) {
+     VRB_GL_CHECK(glDeleteProgram(m.surroundProgram));
+     m.surroundProgram = 0;
+diff --git a/app/src/main/cpp/EyeTriangle.h b/app/src/main/cpp/EyeTriangle.h
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/cpp/EyeTriangle.h
+@@ -0,0 +1,66 @@
++// SPDX-License-Identifier: MIT
++#pragma once
++
++// Opt in at build time only. Independent of the source-sized viewport trial.
++#if defined(BITBROWSER_PRIVATE_EYE_TRIANGLE) && BITBROWSER_PRIVATE_EYE_TRIANGLE && \
++    defined(OCULUSVR) && defined(OPENXR) && !defined(STORE_BUILD)
++#define BITBROWSER_EYE_TRIANGLE 1
++#include <GLES3/gl3.h>
++
++namespace crow {
++
++class EyeTriangle {
++ public:
++  bool Ready() const { return vao != 0; }
++
++  void Init(GLint position, GLint uv) {
++    if (position < 0 || uv < 0 || position == uv) return;
++    // Same counterclockwise winding, z=0 and w=1. At the right edge x=1
++    // and the bottom y=-1 we are halfway to the offscreen vertices.
++    // Clipping gives the existing highp left and right half-texture UVs.
++    static constexpr GLfloat vertices[] = {
++      -1, 1, 0, 0,     -1,-3, 0, 2,      3, 1, 1, 0,
++      -1, 1, .5f, 0,   -1,-3, .5f, 2,    3, 1, 1.5f, 0,
++    };
++    GLint priorArray = 0, priorBuffer = 0;
++    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &priorArray);
++    glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &priorBuffer);
++    glGenVertexArrays(1, &vao);
++    glGenBuffers(1, &buffer);
++    if (vao && buffer) {
++      glBindVertexArray(vao);
++      glBindBuffer(GL_ARRAY_BUFFER, buffer);
++      glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
++      glVertexAttribPointer(position, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat), nullptr);
++      glEnableVertexAttribArray(position);
++      glVertexAttribPointer(uv, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(GLfloat),
++                            reinterpret_cast<const void*>(2 * sizeof(GLfloat)));
++      glEnableVertexAttribArray(uv);
++      glBindBuffer(GL_ARRAY_BUFFER, priorBuffer);
++      glBindVertexArray(priorArray);
++    }
++    if (!vao || !buffer || glGetError() != GL_NO_ERROR) Shutdown();
++  }
++
++  void Draw(bool rightEye) const {
++    GLint previous = 0;
++    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &previous);
++    glBindVertexArray(vao);
++    glDrawArrays(GL_TRIANGLES, rightEye ? 3 : 0, 3);
++    glBindVertexArray(previous);
++  }
++
++  void Shutdown() {
++    if (vao) glDeleteVertexArrays(1, &vao);
++    if (buffer) glDeleteBuffers(1, &buffer);
++    vao = buffer = 0;
++  }
++
++ private:
++  GLuint vao = 0, buffer = 0;
++};
++
++}  // namespace crow
++#else
++#define BITBROWSER_EYE_TRIANGLE 0
++#endif
