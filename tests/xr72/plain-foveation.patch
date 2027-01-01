@@ -1,0 +1,95 @@
+diff --git a/src/libANGLE/renderer/gl/FoveationGL.h b/src/libANGLE/renderer/gl/FoveationGL.h
+--- a/src/libANGLE/renderer/gl/FoveationGL.h
++++ b/src/libANGLE/renderer/gl/FoveationGL.h
+@@ -52,7 +52,8 @@
+                                 GLuint texture,
+                                 const State &wanted,
+                                 GLint frontEndPoints,
+-                                bool enabled)
++                                bool enabled,
++                                bool plainTrial = false)
+ {
+     FoveationAnswer answer;
+     uint32_t firstError = 0;
+@@ -88,7 +89,7 @@
+
+     constexpr GLuint kScaledBins =
+         GL_FOVEATION_ENABLE_BIT_QCOM | GL_FOVEATION_SCALED_BIN_METHOD_BIT_QCOM;
+-    GLuint bits    = kScaledBins;
++    GLuint bits    = plainTrial ? GL_FOVEATION_ENABLE_BIT_QCOM : kScaledBins;
+     GLint features = 0;
+     functions->getTexParameteriv(target, GL_TEXTURE_FOVEATED_FEATURE_QUERY_QCOM, &features);
+     if (!note(failed(), kFoveationFeaturesNotAnswered) &&
+@@ -152,9 +153,12 @@
+             const auto &point = wanted.getFocalPoint(0, own && isSet(index) ? index : firstSet);
+             functions->textureFoveationParametersQCOM(texture, 0, index, point.focalX, point.focalY,
+                                                       point.gainX, point.gainY, point.foveaArea);
+-            if (note(failed(), own ? kFoveationPointsFailed : kFoveationFurtherPointsFailed) && own)
++            if (note(failed(), own ? kFoveationPointsFailed : kFoveationFurtherPointsFailed) &&
++                (own || plainTrial))
+             {
+-                // A focal point is missing: coarse where it should be sharp.
++                // A missing eye can be coarse at its centre. In the private trial
++                // also fall back on a missing extra point: it can force full
++                // density everywhere despite the enable bit being set.
+                 answer.refused = true;
+             }
+         }
+diff --git a/src/libANGLE/renderer/gl/TextureGL.cpp b/src/libANGLE/renderer/gl/TextureGL.cpp
+--- a/src/libANGLE/renderer/gl/TextureGL.cpp
++++ b/src/libANGLE/renderer/gl/TextureGL.cpp
+@@ -3985,6 +3985,20 @@
+     return angle::Result::Continue;
+ }
+
++GLuint TextureGL::getFoveationNotes() const
++{
++    // The front end stores requested bits immediately. Until the color
++    // attachment has synchronised these exact settings, there is no answer
++    // for this picture. Chromium treats this note as unknown.
++    const auto &wanted = mState.getFoveationState();
++    if ((wanted.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) != 0 &&
++        !(wanted == mAppliedFoveation))
++    {
++        return kFoveationReadBackNotAnswered;
++    }
++    return mFoveationNotes;
++}
++
+ angle::Result TextureGL::syncFoveation(const gl::Context *context)
+ {
+     const gl::FoveationState &foveation = mState.getFoveationState();
+@@ -4006,7 +4020,10 @@
+     const FoveationAnswer answer = PassFoveationOn(
+         functions, target, mTextureID, foveation, gl::IMPLEMENTATION_MAX_FOCAL_POINTS,
+         !mFoveationRefused &&
+-            (mAppliedFoveation.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) != 0);
++            (mAppliedFoveation.getFoveatedFeatureBits() & GL_FOVEATION_ENABLE_BIT_QCOM) != 0,
++        // Private comparison build. Request QCOM foveation without selecting
++        // scaled bins, even when setting both bits would initially succeed.
++        /*plainTrial=*/true);
+     mFoveationRefused = answer.refused;
+     mFoveationNotes   = answer.notes;
+     if (answer.notes != 0)
+@@ -4015,8 +4032,7 @@
+         static std::atomic<uint32_t> told{0};
+         if (told.exchange(answer.notes) != answer.notes)
+         {
+-            WARN() << "Foveation of a texture was " << (answer.refused ? "refused" : "taken")
+-                   << " by the driver, notes " << answer.notes;
++            WARN() << "Plain texture foveation setup, notes " << answer.notes;
+         }
+     }
+
+diff --git a/src/libANGLE/renderer/gl/TextureGL.h b/src/libANGLE/renderer/gl/TextureGL.h
+--- a/src/libANGLE/renderer/gl/TextureGL.h
++++ b/src/libANGLE/renderer/gl/TextureGL.h
+@@ -222,7 +222,7 @@
+     // before the texture is attached to a framebuffer.
+     angle::Result syncFoveation(const gl::Context *context);
+     bool isFoveationRefused() const override { return mFoveationRefused; }
+-    GLuint getFoveationNotes() const override { return mFoveationNotes; }
++    GLuint getFoveationNotes() const override;
+
+     GLenum getNativeInternalFormat(const gl::ImageIndex &index) const;
+     bool hasEmulatedAlphaChannel(const gl::ImageIndex &index) const;

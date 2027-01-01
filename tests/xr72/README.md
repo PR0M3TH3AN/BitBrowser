@@ -41,4 +41,11 @@ GPU time and pose age. A higher panel refresh alone does not count as a gain.
   is 72 Hz and both are offered. Verify fallback on rejection, then confirm
   ordinary refresh after leaving VR. Keep this off for the 72 FPS comparison.
 
+## Hardware foveation
+
+Start with the [matching framebuffer check](foveation-followup.md) on the
+normal series. If the driver accepts setup but a matching attachment fails,
+compare [plain QCOM enablement](plain-foveation.md) in a separate ANGLE
+build. Keep the two eyes, density, dimensions and smoothing fixed.
+
 None of these trials establishes a speed improvement until tested on device.
