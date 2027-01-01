@@ -1,0 +1,90 @@
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.h
+@@ -220,6 +220,8 @@
+   ForEachLevel foveation_held_ = gpu::BitBrowserUnknownFoveationAnswers();
+   ForEachLevel foveation_notes_ = gpu::BitBrowserUnknownFoveationAnswers();
+   gpu::BitBrowserFoveationProbe foveation_probe_;
++  // A single diagnostic sample on the next matching fallback image.
++  int foveation_followup_level_ = 0;
+   bool foveation_waiting_for_size_ = false;
+   bool foveation_sent_ = false;
+   gpu::BitBrowserFoveationSpots foveation_spots_ = {};
+diff --git a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+--- a/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
++++ b/third_party/blink/renderer/platform/graphics/gpu/xr_webgl_drawing_buffer.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+
+ #include "base/command_line.h"
++#include "base/feature_list.h"
+ #include "base/functional/callback_helpers.h"
+ #include "base/logging.h"
+ #include "base/memory/raw_ptr.h"
+@@ -33,6 +34,8 @@
+
+ namespace {
+
++BASE_FEATURE(kBitBrowserFoveationFollowup, base::FEATURE_DISABLED_BY_DEFAULT);
++
+ // BitBrowser: how many samples a world in VR gets, from the visitor's setting:
+ // 0 (none), 2 or 4. -1 when it isn't said.
+ int SamplesFromVisitor() {
+@@ -342,6 +345,38 @@
+                              shared_buffer_scoped_access_->texture_id(), 0);
+   }
+
++  // The framebuffer and the driver's texture answer are separate questions.
++  // Read the latter on the failed image and the next matching fallback. Do
++  // not assume the fallback image has no previous foveation state. This
++  // extra synchronous diagnostic never changes the page-facing result.
++  auto log_attachment = [&](int failed_level, GLenum status, bool reset) {
++    GLint held = 0;
++    if (status && !reset && drawing_buffer_->client()) {
++      gl->BindTexture(GL_TEXTURE_2D, shared_buffer_scoped_access_->texture_id());
++      gl->GetTexParameteriv(GL_TEXTURE_2D,
++                            GL_TEXTURE_FIXED_FOVEATION_BITBROWSER, &held);
++      if (DrawingBuffer::Client* client = drawing_buffer_->client()) {
++        client->DrawingBufferClientRestoreTexture2DBinding();
++      }
++    }
++    LOG(WARNING) << "BitBrowser fov: attachment after request " << failed_level
++                 << ", effective " << level << ", status " << status
++                 << ", reset " << reset << ", size " << size_.ToString()
++                 << ", samples " << sample_count() << ", depth " << depth_
++                 << ", stencil " << stencil_
++                 << ", enabled "
++                 << gpu::BitBrowserFoveationHeldLevel(held, /*level=*/1)
++                 << ", notes " << (held > 0 ? held >> 1 : -1);
++  };
++  if (matching && foveation_followup_level_) {
++    if (level == gpu::kBitBrowserFoveationOff) {
++      const GLenum status = gl->CheckFramebufferStatus(GL_FRAMEBUFFER);
++      const bool reset = gl->GetGraphicsResetStatusKHR() != GL_NO_ERROR;
++      log_attachment(foveation_followup_level_, status, reset);
++    }
++    foveation_followup_level_ = 0;
++  }
++
+   // BitBrowser: nobody promises that a driver takes foveation together with
+   // smoothing in tile memory and a shared picture. If it refuses, this one
+   // frame is lost and the world goes on without: each frame's texture is new.
+@@ -352,6 +387,11 @@
+     if (status != GL_FRAMEBUFFER_COMPLETE) {
+       const bool reset = gl->GetGraphicsResetStatusKHR() != GL_NO_ERROR;
+       foveation_probe_.Incomplete(level, status != 0, reset);
++      if (foveation_probe_.Refused(level) &&
++          base::FeatureList::IsEnabled(kBitBrowserFoveationFollowup)) {
++        foveation_followup_level_ = level;
++        log_attachment(level, status, reset);
++      }
+       LOG(WARNING) << "BitBrowser fov: framebuffer status " << status
+                    << ", reset " << reset << ", size " << size_.ToString()
+                    << ", samples " << sample_count() << ", level " << level;
+@@ -623,5 +663,6 @@
+   size_ = adjusted_size;
+   // A new depth attachment needs its own answer, even on the same layer.
+   foveation_probe_ = {};
++  foveation_followup_level_ = 0;
+   foveation_held_ = gpu::BitBrowserUnknownFoveationAnswers();
+   foveation_notes_ = gpu::BitBrowserUnknownFoveationAnswers();
