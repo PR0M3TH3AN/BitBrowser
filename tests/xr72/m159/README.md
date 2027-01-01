@@ -38,11 +38,12 @@ sh tests/xr72/plain-foveation.sh "$ANGLE159" "$SRC159"
 ```
 
 Later engine patches are not in that output. Chromium 0072 (private windows
-in memory) goes on after it and fits this port as it stands, checked against
-the ported copy of its file:
+in memory) and 0073 (sign-in sites in a process of their own) go on after it
+and fit this port as they stand, checked against the ported copies of their
+files:
 
 ```sh
-git -C "$SRC159" apply "$PWD"/patches/chromium/0072-*.patch
+git -C "$SRC159" apply "$PWD"/patches/chromium/007[23]-*.patch
 ```
 
 The integrated engine includes BitBrowserOverlapEarlyFence and

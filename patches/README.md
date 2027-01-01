@@ -463,6 +463,9 @@ on a headset.
 **Private windows in memory only (chromium 0072).** The engine gave a private window's cookies and cache the same folder on the headset as an ordinary one's. They now have none, so both live in memory and go with the
 window. Not compiled here, and not tried on a headset.
 
+**Sign-in sites in a process of their own (chromium 0073).** Chromium on Android doesn't keep sites apart by itself, so a world and the sign-in frame inside it could share one process. The sites on the sign-in list,
+and only those, get their own, for pages opened from then on. It costs the memory of one more process while such a frame is open. Not compiled here, and not tried on a headset.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is
