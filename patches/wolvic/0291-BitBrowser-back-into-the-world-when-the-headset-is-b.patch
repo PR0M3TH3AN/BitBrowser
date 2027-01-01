@@ -1,0 +1,369 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: thePR0M3TH3AN <PR0M3TH3AN@users.noreply.github.com>
+Date: Fri, 1 Jan 2027 18:37:20 -0500
+Subject: [PATCH] BitBrowser: back into the world when the headset is back on
+
+Taking the headset off ends VR, because Android puts the app aside and the
+two sides froze waiting for each other otherwise. That stays. When the app is
+back within ten minutes and the same page is still in front, the page is
+offered VR again, once, with the same call used after a sign-in window over a
+world closes. Not after Leave VR, a failed world or another world.
+
+The rule (VrBack) has unit tests. The app was not compiled here and this was
+not tried on a headset.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../com/igalia/wolvic/VRBrowserActivity.java  |  34 ++++-
+ .../com/igalia/wolvic/utils/VrBack.java       | 111 +++++++++++++++
+ .../com/igalia/wolvic/utils/VrBackTest.java   | 133 ++++++++++++++++++
+ 3 files changed, 277 insertions(+), 1 deletion(-)
+ create mode 100644 app/src/common/shared/com/igalia/wolvic/utils/VrBack.java
+ create mode 100644 app/src/test/java/com/igalia/wolvic/utils/VrBackTest.java
+
+diff --git a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+index 18d7190b..7f40aceb 100644
+--- a/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
++++ b/app/src/common/shared/com/igalia/wolvic/VRBrowserActivity.java
+@@ -698,6 +698,9 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         if (agentsNow != null) {
+             com.igalia.wolvic.utils.BitBrowserAgents.keepAddress(this, agentsNow.getCurrentUri());
+         }
++        // BitBrowser (wolvic 0291): the world the headset came off in, to go back to when it is on again.
++        final Session world = mIsPresentingImmersive.getValue() && !mLaunchImmersive ? focusedSession() : null;
++        mVrBack.paused(world, world != null ? world.getCurrentUri() : null, SystemClock.elapsedRealtime());
+         mVrStart.leaving();
+         if (mIsPresentingImmersive.getValue()) {
+             // This needs to be sync to ensure that WebVR is correctly paused.
+@@ -755,6 +758,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         ((VRBrowserApplication)getApplication()).setCurrentActivity(this);
+         getLifecycleRegistry().setCurrentState(Lifecycle.State.RESUMED);
+         mCanOfferBlob = true;
++        mVrBack.resumed(SystemClock.elapsedRealtime());
+         // The camera probe's question waits for the microphone's answer: two at once cancel one.
+         if (!askForMicrophoneOnce()) {
+             askCameraSpikeOnce();
+@@ -1400,6 +1404,28 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+             this::sayVrSlow,
+             () -> showVrTrouble(R.string.bitbrowser_vr_lost_title, R.string.bitbrowser_vr_lost_body),
+             () -> showVrTrouble(R.string.bitbrowser_vr_failed_title, R.string.bitbrowser_vr_failed_body));
++
++    // BitBrowser (wolvic 0291): the headset came off in a world, and is back on.
++    private final com.igalia.wolvic.utils.VrBack mVrBack = new com.igalia.wolvic.utils.VrBack(
++            new com.igalia.wolvic.utils.VrBack.Later() {
++                @Override public void post(@NonNull Runnable what, long ms) { mHandler.postDelayed(what, ms); }
++                @Override public void cancel(@NonNull Runnable what) { mHandler.removeCallbacks(what); }
++            },
++            this::offerVrBack);
++
++    // The page asks for VR itself when it hears this (`sessiongranted`), as after a sign-in window over a world
++    // closed. One that doesn't listen stays flat, with its own way in.
++    private void offerVrBack(@NonNull Object tab, @NonNull String page) {
++        Session session = focusedSession();
++        if (isFinishing() || session == null || session != tab || mWindows.isPaused() || isWebXRPresenting()
++                || !page.equals(session.getCurrentUri()) || session.getWSession() == null) {
++            return;
++        }
++        boolean granted = session.getWSession().grantImmersiveSession();
++        com.igalia.wolvic.utils.BitBrowserDebugLog.record("window", "the headset is back on, VR offered to "
++                + page + ": " + granted);
++    }
++
+     private @Nullable PromptDialogWidget mVrTrouble;
+     // The message is about a start still waited for: it goes with its page.
+     private boolean mVrTroubleSlow;
+@@ -1467,6 +1493,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     // forgets the trip, so the next page can't bring them back; the headset side ends VR without
+     // waiting for it. Neither uses the command that stops a load.
+     private void leaveVr() {
++        mVrBack.left();
+         mVrStart.leaving();
+         Session session = mWindows != null && mWindows.getFocusedWindow() != null
+                 ? mWindows.getFocusedWindow().getSession() : null;
+@@ -1700,6 +1727,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+         }
+         mIsPresentingImmersive.postValue(true);
+         runOnUiThread(() -> {
++            mVrBack.entered();
+             mVrStart.entered(SystemClock.elapsedRealtime());
+             com.igalia.wolvic.utils.SpeedReports.vrEntered();
+             hideVrTrouble();
+@@ -1778,6 +1806,7 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+                 listener.onExitWebXR();
+             }
+             mVrStart.ended(SystemClock.elapsedRealtime());
++            mVrBack.ended();
+             com.igalia.wolvic.utils.SpeedReports.vrEnded();
+         });
+         com.igalia.wolvic.utils.BitBrowserGpuTime.worldCovered();
+@@ -1839,7 +1868,10 @@ public class VRBrowserActivity extends PlatformActivity implements WidgetManager
+     @Keep
+     @SuppressWarnings("unused")
+     void onVrFailed() {
+-        runOnUiThread(mVrStart::failed);
++        runOnUiThread(() -> {
++            mVrBack.left();
++            mVrStart.failed();
++        });
+     }
+ 
+     // BitBrowser: two seconds into the next world: how long the view stood still on the way there, and since.
+diff --git a/app/src/common/shared/com/igalia/wolvic/utils/VrBack.java b/app/src/common/shared/com/igalia/wolvic/utils/VrBack.java
+new file mode 100644
+index 00000000..e1262d19
+--- /dev/null
++++ b/app/src/common/shared/com/igalia/wolvic/utils/VrBack.java
+@@ -0,0 +1,111 @@
++package com.igalia.wolvic.utils;
++
++import androidx.annotation.NonNull;
++import androidx.annotation.Nullable;
++
++/**
++ * BitBrowser (wolvic 0291): the headset came off in a world. Android puts the app aside then, and VR has to end
++ * (two sides waiting for each other froze it otherwise). When the headset is back on, the same page is offered VR
++ * again, once, so the visitor is in the world they left and not in front of a flat window.
++ *
++ * Only for the page that was in VR: not after the visitor chose to leave, not once another world has begun, not
++ * after {@link #LIMIT_MS}. One thread only: the activity calls it on the UI thread.
++ */
++public final class VrBack {
++    /** Away longer than this, the page stays flat. */
++    public static final long LIMIT_MS = 10 * 60 * 1000;
++    /** After VR has ended and the app is back: the page hears that its session ended, and is on show again. */
++    public static final long SETTLE_MS = 1000;
++
++    /** A handler's two calls, so this can be tested without one. */
++    public interface Later {
++        void post(@NonNull Runnable what, long ms);
++        void cancel(@NonNull Runnable what);
++    }
++
++    /** Offers the page VR, if it is still the one in front. */
++    public interface Offer {
++        void back(@NonNull Object tab, @NonNull String page);
++    }
++
++    private final Later mLater;
++    private final Offer mOffer;
++    private final Runnable mGo = this::go;
++    private @Nullable Object mTab;
++    private @Nullable String mPage;
++    private long mSince;
++    private boolean mEnded;
++    private boolean mHere = true;
++    private boolean mChose;
++
++    public VrBack(@NonNull Later later, @NonNull Offer offer) {
++        mLater = later;
++        mOffer = offer;
++    }
++
++    /** A world has begun: whatever was waited for is over. */
++    public void entered() {
++        forget();
++        mChose = false;
++    }
++
++    /** The visitor chose to leave VR, or BitBrowser closed a world that had failed: it stays closed. */
++    public void left() {
++        forget();
++        mChose = true;
++    }
++
++    /**
++     * The app is put aside. Call it before VR is ended.
++     *
++     * @param tab the tab whose page is in VR, or null if none is
++     */
++    public void paused(@Nullable Object tab, @Nullable String page, long now) {
++        mLater.cancel(mGo);
++        mHere = false;
++        // With no world on now, an earlier one may still be waited for: the headset came off twice.
++        if (tab == null || page == null || mChose) {
++            return;
++        }
++        mTab = tab;
++        mPage = page;
++        mSince = now;
++        mEnded = false;
++    }
++
++    /** The world has ended. The headset's side may say so before the app is back, or after. */
++    public void ended() {
++        mEnded = true;
++        settle();
++    }
++
++    public void resumed(long now) {
++        mHere = true;
++        if (now - mSince > LIMIT_MS) {
++            forget();
++        }
++        settle();
++    }
++
++    private void settle() {
++        mLater.cancel(mGo);
++        if (mTab != null && mEnded && mHere) {
++            mLater.post(mGo, SETTLE_MS);
++        }
++    }
++
++    private void go() {
++        Object tab = mTab;
++        String page = mPage;
++        forget();
++        if (tab != null && page != null) {
++            mOffer.back(tab, page);
++        }
++    }
++
++    private void forget() {
++        mLater.cancel(mGo);
++        mTab = null;
++        mPage = null;
++    }
++}
+diff --git a/app/src/test/java/com/igalia/wolvic/utils/VrBackTest.java b/app/src/test/java/com/igalia/wolvic/utils/VrBackTest.java
+new file mode 100644
+index 00000000..962aeb2f
+--- /dev/null
++++ b/app/src/test/java/com/igalia/wolvic/utils/VrBackTest.java
+@@ -0,0 +1,133 @@
++package com.igalia.wolvic.utils;
++
++import static org.junit.Assert.assertEquals;
++import static org.junit.Assert.assertNull;
++import static org.junit.Assert.assertSame;
++
++import org.junit.Test;
++
++public class VrBackTest {
++    private static final String WORLD = "https://world.example/";
++
++    private final Object mTab = new Object();
++    private Runnable mPending;
++    private long mWait;
++    private int mOffers;
++    private Object mOffered;
++    private String mPage;
++
++    private final VrBack mBack = new VrBack(new VrBack.Later() {
++        @Override public void post(Runnable what, long ms) { mPending = what; mWait = ms; }
++        @Override public void cancel(Runnable what) { mPending = null; }
++    }, (tab, page) -> { mOffers++; mOffered = tab; mPage = page; });
++
++    private void wait_() {
++        if (mPending != null) { Runnable r = mPending; mPending = null; r.run(); }
++    }
++
++    @Test public void theWorldLeftIsOfferedOnceWhenTheHeadsetIsBackOn() {
++        mBack.entered();
++        mBack.paused(mTab, WORLD, 1000);
++        mBack.ended();
++        assertNull(mPending);
++        mBack.resumed(21000);
++        assertEquals(VrBack.SETTLE_MS, mWait);
++        wait_();
++        assertEquals(1, mOffers);
++        assertSame(mTab, mOffered);
++        assertEquals(WORLD, mPage);
++        // Put aside again from the flat page: nothing more.
++        mBack.paused(null, null, 30000);
++        mBack.resumed(31000);
++        wait_();
++        assertEquals(1, mOffers);
++    }
++
++    @Test public void theWorldMayEndOnlyAfterTheAppIsBack() {
++        mBack.entered();
++        mBack.paused(mTab, WORLD, 1000);
++        mBack.resumed(2000);
++        assertNull(mPending);
++        mBack.ended();
++        wait_();
++        assertEquals(1, mOffers);
++    }
++
++    @Test public void leavingVrIsNotUndone() {
++        mBack.entered();
++        mBack.left();
++        // The headset comes off before the world has gone.
++        mBack.paused(mTab, WORLD, 1000);
++        mBack.ended();
++        mBack.resumed(2000);
++        wait_();
++        assertEquals(0, mOffers);
++        // The next world is watched afresh.
++        mBack.entered();
++        mBack.paused(mTab, WORLD, 5000);
++        mBack.ended();
++        mBack.resumed(6000);
++        wait_();
++        assertEquals(1, mOffers);
++    }
++
++    @Test public void leavingWhileItIsWaitedForStopsIt() {
++        mBack.entered();
++        mBack.paused(mTab, WORLD, 1000);
++        mBack.ended();
++        mBack.resumed(2000);
++        mBack.left();
++        wait_();
++        assertEquals(0, mOffers);
++    }
++
++    @Test public void awayTooLongStaysFlat() {
++        mBack.entered();
++        mBack.paused(mTab, WORLD, 1000);
++        mBack.ended();
++        mBack.resumed(1001 + VrBack.LIMIT_MS);
++        wait_();
++        assertEquals(0, mOffers);
++    }
++
++    @Test public void offAgainBeforeTheOfferIsStillTheSameWorldAndTheSameClock() {
++        mBack.entered();
++        mBack.paused(mTab, WORLD, 1000);
++        mBack.ended();
++        mBack.resumed(2000);
++        mBack.paused(null, null, 2500);
++        wait_();
++        assertEquals(0, mOffers);
++        mBack.resumed(4000);
++        wait_();
++        assertEquals(1, mOffers);
++
++        mBack.entered();
++        mBack.paused(mTab, WORLD, 10000);
++        mBack.ended();
++        mBack.resumed(11000);
++        mBack.paused(null, null, 11500);
++        mBack.resumed(10001 + VrBack.LIMIT_MS);
++        wait_();
++        assertEquals(1, mOffers);
++    }
++
++    @Test public void aWorldEnteredMeanwhileStopsIt() {
++        mBack.entered();
++        mBack.paused(mTab, WORLD, 1000);
++        mBack.ended();
++        mBack.resumed(2000);
++        mBack.entered();
++        wait_();
++        assertEquals(0, mOffers);
++    }
++
++    @Test public void aWorldThatEndsByItselfIsNotOffered() {
++        mBack.entered();
++        mBack.ended();
++        mBack.paused(null, null, 1000);
++        mBack.resumed(2000);
++        wait_();
++        assertEquals(0, mOffers);
++    }
++}
+-- 
+2.43.0
+

@@ -455,6 +455,11 @@ The answer stands for as long as the panel is up, and a box that is closed gives
 
 **A world begins without waiting (0285).** The render thread no longer waits for the app to stop its windows (`VrTurn.h`). Put aside by the headset at that moment, both waited for each other for good. `tests/entry/test.sh`, and `tests/vr-state/test.sh`, which runs the app's own `ExternalVR.cpp` against a made-up engine. Not tried on a headset.
 
+**Back into the world when the headset is back on (wolvic 0291).** Taking the headset off still ends VR: Android puts the app aside then, and ending it there is what keeps the two sides from waiting for each
+other. Back on within ten minutes, with the same page still in front, that page is offered VR again, once, by the call a closing sign-in window already uses. Not after Leave VR, a world that failed or another
+world begun. A page that doesn't listen for `sessiongranted` stays flat, as before; worlds of the NSWP kit listen. The rule is `VrBack`, with `VrBackTest`. The app was not compiled for this, and it was not tried
+on a headset.
+
 **Licences.** These patches change other projects' files, and the changes
 take those files' licences, not this repository's MIT: BSD-3-Clause for
 Chromium and Wolvic's Chromium, MPL-2.0 for Wolvic. Nothing of Meta's SDK is

@@ -76,6 +76,12 @@ below:
   a timer: a slow server looks the same. Stopping also ends the page's own
   downloads still under way (`fetch`, `XMLHttpRequest`), as any browser's stop
   button does, so ask for those again. A WebSocket stays open.
+- **The headset taken off and put back on** (wolvic 0291). VR ends when it
+  comes off, and the page is told, as before. Back on within ten minutes, and
+  the page still in front, it gets `sessiongranted` once more and may start VR
+  with no press, about a second after the flat window is seen. A world inside
+  a frame isn't offered it: the grant goes to the page itself. Not tried on a
+  headset.
 - **Every navigation of the frame holding VR is carried,** whether the visitor
   pressed or the page went on its own (a redirect, a timed jump). The old
   press-only rule is kept as `--bitbrowser-xr-carry=gesture`.

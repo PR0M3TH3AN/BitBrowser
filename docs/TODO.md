@@ -21,6 +21,7 @@ a payment, never learns what BitLogin is.
 - [ ] **A VR button on the address bar,** there when the page offers VR ([vr-button.md](vr-button.md)). Built 2026-12-21 (chromium 0047, wolvic 0130); not tried on a headset.
 - [ ] **What the headset is doing, for our own speed tests** ([headset-load.md](headset-load.md)). Built 2026-12-21 (chromium 0048, wolvic 0131); not tried on a headset.
 - [x] **The message that VR didn't start goes with its page,** and Menu lists the last VR steps (wolvic 0132).
+- [ ] **The headset off and on again, in a world.** Built 2027-01-01 (wolvic 0291), not compiled, not tried. In a world: off for 20 seconds and on, you should be back in it. Leave VR, then off and on: it stays flat. Off for more than ten minutes: it stays flat, with Enter VR there. The Meta menu opened and closed: nothing changes. Ten times in a row: no black screen and no lockup.
 - [ ] **A start that hangs can be tried again without restarting BitBrowser.** Wolvic 0124 says it didn't start; the engine still holds the first request.
 - [ ] **A voice message in Agents, on the headset.** 2026-12-21: BitBrowser froze and the screen went black when the owner left one. From the code, two boxes opened behind the Agents menu, dimmed the surroundings and took every press: the page's microphone question (wolvic 0125) and the keyboard's own listening box, which needs no question (wolvic 0128). It was the keyboard's (the owner, 2026-12-22); Last crash keeps the microphone's steps. The box also closes by itself now when nothing is heard (wolvic 0129).
 
