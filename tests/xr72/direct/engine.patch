@@ -1,0 +1,194 @@
+diff --git a/wolvic/BUILD.gn b/wolvic/BUILD.gn
+index e882959..e4d3b9a 100644
+--- a/wolvic/BUILD.gn
++++ b/wolvic/BUILD.gn
+@@ -100,6 +100,7 @@ shared_library("libcontent_native") {
+     "browser/vr/wvr_overlap_waiter.h",
+     "browser/vr/wvr_graphics_delegate.cc",
+     "browser/vr/wvr_graphics_delegate.h",
++    "browser/vr/DirectPair.h",
+     "browser/vr/wvr_manager.cc",
+     "browser/vr/wvr_manager.h",
+     "browser/vr/wvr_thread.cc",
+diff --git a/wolvic/browser/vr/moz_external_vr.h b/wolvic/browser/vr/moz_external_vr.h
+index 1bbf5ec..4b9c229 100644
+--- a/wolvic/browser/vr/moz_external_vr.h
++++ b/wolvic/browser/vr/moz_external_vr.h
+@@ -26,6 +26,7 @@
+
+ #if defined(__ANDROID__)
+ #  include <pthread.h>
++#  include "DirectPair.h"
+ #endif  // defined(__ANDROID__)
+
+ #include <array>
+@@ -845,6 +846,10 @@ struct VRExternalShmem {
+ #endif  // !defined(__ANDROID__)
+   VRBrowserState geckoState;
+   VRBrowserState servoState;
++#if defined(__ANDROID__)
++  // Appended to the private Android pair only. Keep every old offset.
++  bitbrowser::DirectPair direct;
++#endif
+ #if !defined(__ANDROID__)
+   int64_t geckoGenerationB;
+   int64_t servoGenerationB;
+diff --git a/wolvic/browser/vr/wvr_manager.cc b/wolvic/browser/vr/wvr_manager.cc
+index 1ccc0af..7dfc5d3 100644
+--- a/wolvic/browser/vr/wvr_manager.cc
++++ b/wolvic/browser/vr/wvr_manager.cc
+@@ -23,6 +23,7 @@ namespace wolvic {
+ namespace {
+
+ BASE_FEATURE(kBitBrowserOverlapEarlyFence, base::FEATURE_DISABLED_BY_DEFAULT);
++BASE_FEATURE(kBitBrowserDirectPair, base::FEATURE_DISABLED_BY_DEFAULT);
+
+ void WvrMatToTransform(const std::array<float, 16>& in, gfx::Transform* out) {
+   *out = gfx::Transform::ColMajor(in[0], in[1], in[2], in[3], in[4], in[5],
+@@ -235,6 +236,7 @@ void WvrManager::StartWebXRPresentation(
+ void WvrManager::ExitWebXRPresentation(base::OnceClosure callback) {
+   DCHECK(IsOnWvrThread());
+
++  CancelDirect();
+   wvr_api_->ExitWebXR();
+
+   if (callback)
+@@ -870,6 +872,8 @@ void WvrManager::OnOverlapNews(
+       WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kTaken,
+                                       state->overlapFetched);
+       wvr_api_->OverlapFetched();
++      if (direct_number_ && !RetireDirect(state->overlapFetched))
++        return;
+     }
+   }
+   CopyOverlapped();
+@@ -887,8 +891,10 @@ void WvrManager::CopyOverlapped() {
+     return;
+   }
+   device::WebXrFrame* processing_frame = webxr_.GetProcessingFrame();
+-  graphics_->ServerWaitForGpuFence(std::move(overlap_fence_));
+   const uint64_t number = overlap_->Copied();
++  if (OfferDirect(processing_frame, number))
++    return;
++  graphics_->ServerWaitForGpuFence(std::move(overlap_fence_));
+   bool fence_sent = false;
+   // FramePreImage can already be waiting for this message at the next
+   // submission. Return the read fence before the Android queue wait, never
+@@ -931,6 +937,94 @@ void WvrManager::CopyOverlapped() {
+   webxr_.TryDeferredProcessing();
+ }
+
++// Only the existing asynchronous route can defer reuse until the shell has
++// submitted both eyes. Keep the processing frame locked and the producer
++// fence alive until that exact offer returns. No early fence on this path.
++bool WvrManager::OfferDirect(device::WebXrFrame* frame, uint64_t number) {
++  if (!base::FeatureList::IsEnabled(kBitBrowserDirectPair) || direct_failed_ ||
++      !submit_client_ || !overlap_fence_ || !frame->shared_buffer ||
++      session_type_ != mozilla::gfx::ImmersiveXRSessionType::VR ||
++      blend_mode_ != mozilla::gfx::VRDisplayBlendMode::Opaque)
++    return false;
++  const auto& state = wvr_api_->get_system_state();
++  const gfx::Size size = graphics_->webxr_surface_size();
++  if (!state.overlapAllowed || state.copyTrial || state.displayState.suppressFrames ||
++      !state.displayState.isConnected || size.IsEmpty() || (size.width() & 1))
++    return false;
++  auto* shared = wvr_api_->shmem();
++  const uintptr_t image =
++      reinterpret_cast<uintptr_t>(frame->shared_buffer->scoped_ahb_handle.get());
++  const int write_fd = overlap_fence_->GetGpuFenceHandle().Peek();
++  if (!bitbrowser::LockedPair(shared, [&](bitbrowser::DirectPair& pair) {
++        return shared->geckoState.presentationActive &&
++               !shared->geckoState.navigationTransitionActive &&
++               pair.Offer(number, image, write_fd, state.displayState.presentingGeneration);
++      }))
++    return false;
++  direct_number_ = number;
++  TRACE_EVENT_INSTANT("gpu", "WvrManager::DirectOffered", "number", number);
++  // kCopied marks the end of producer preparation here. No blit was issued.
++  WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kCopied, number);
++  WvrFrameSteps::OverlappedPassed(WvrFrameSteps::Mark::kOffered, number);
++  // A zero handle cannot cause a cancelled direct frame to latch a stale
++  // SurfaceTexture. The shell recognizes the matching numbered slot.
++  wvr_api_->OverlapOffer(number, 0, size, blend_mode_, session_type_,
++                         overlap_->MayAsk() ? overlap_->Wish() : 0);
++  return true;
++}
++
++bool WvrManager::RetireDirect(uint64_t number) {
++  using Phase = bitbrowser::DirectPair::Phase;
++  int read_fd = -1;
++  Phase result = Phase::Lost;
++  if (number == direct_number_) {
++    bitbrowser::LockedPair(wvr_api_->shmem(), [&](bitbrowser::DirectPair& pair) {
++      result = pair.Retire(number, read_fd);
++      return true;
++    });
++  }
++  gfx::GpuFenceHandle handle;
++  if (result == Phase::Released) {
++    handle.Adopt(base::ScopedFD(read_fd));
++  } else if (result == Phase::Rejected || result == Phase::Drained) {
++    // No reads were queued, or glFinish completed them. Do not retry this
++    // import in the same manager. Future frames use SurfaceTexture.
++    direct_failed_ = true;
++    handle = overlap_fence_->GetGpuFenceHandle().Clone();
++    LOG(WARNING) << "BitBrowser direct pair: fallback " << static_cast<int>(result);
++  }
++  if (!submit_client_ || handle.is_null()) {
++    // No confirmed release. Never return a write-only fence for a live read.
++    OnSubmitClientMojoConnectionError();
++    return false;
++  }
++  TRACE_EVENT_INSTANT("gpu", "WvrManager::DirectRetired", "number", number);
++  submit_client_->OnSubmitFrameGpuFence(std::move(handle));
++  direct_number_ = 0;
++  overlap_fence_.reset();
++  device::WebXrFrame* frame = webxr_.GetProcessingFrame();
++  pending_frames_.pop();
++  frame->state_locked = false;
++  DrawFrameSubmitNow(frame, true);
++  webxr_.TryDeferredProcessing();
++  return true;
++}
++
++void WvrManager::CancelDirect() {
++  if (!direct_number_)
++    return;
++  bitbrowser::LockedPair(wvr_api_->shmem(), [&](bitbrowser::DirectPair& pair) {
++    pair.Cancel(direct_number_);
++    return true;
++  });
++  // Teardown only. An already imported image has its own AHB reference.
++  // Release the frame lock for EndPresentation, never deliver a reuse fence.
++  direct_number_ = 0;
++  overlap_fence_.reset();
++  pending_frames_.pop();
++  webxr_.GetProcessingFrame()->state_locked = false;
++}
++
+ void WvrManager::RunPendingGetFrameData() {
+   if (pending_getframedata_) {
+     std::move(pending_getframedata_).Run();
+diff --git a/wolvic/browser/vr/wvr_manager.h b/wolvic/browser/vr/wvr_manager.h
+index 5bae969..0b5d708 100644
+--- a/wolvic/browser/vr/wvr_manager.h
++++ b/wolvic/browser/vr/wvr_manager.h
+@@ -128,6 +128,9 @@ class WvrManager : public device::mojom::XRPresentationProvider,
+   void OnOverlapNews(std::unique_ptr<mozilla::gfx::VRSystemState> state);
+   void AskOverlapped();
+   void CopyOverlapped();
++  bool OfferDirect(device::WebXrFrame* frame, uint64_t number);
++  bool RetireDirect(uint64_t number);
++  void CancelDirect();
+   void RunPendingGetFrameData();
+   bool LeaveIfGenerationChanged();
+
+@@ -158,6 +161,8 @@ class WvrManager : public device::mojom::XRPresentationProvider,
+   std::unique_ptr<WvrOverlap> overlap_;
+   std::unique_ptr<gfx::GpuFence> overlap_fence_;
+   uint64_t overlap_next_ = 1;
++  uint64_t direct_number_ = 0;
++  bool direct_failed_ = false;
+   WvrOverlapWaits overlap_waits_;
+
+   raw_ptr<WvrApi> wvr_api_;

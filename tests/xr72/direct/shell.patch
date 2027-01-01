@@ -1,0 +1,245 @@
+diff --git a/app/src/main/cpp/BrowserWorld.cpp b/app/src/main/cpp/BrowserWorld.cpp
+index aeec0e6..5fa2456 100644
+--- a/app/src/main/cpp/BrowserWorld.cpp
++++ b/app/src/main/cpp/BrowserWorld.cpp
+@@ -2919,11 +2919,13 @@ BrowserWorld::TickOverlapped() {
+
+   m.device->StartOverlappedFrame();
+   bool fetched = false;
++  bool direct = false;
+   if (picture) {
+     int32_t surfaceHandle, textureWidth, textureHeight = 0;
+     device::EyeRect leftEye, rightEye;
+     m.externalVR->GetFrameResult(surfaceHandle, textureWidth, textureHeight, leftEye, rightEye);
+     const uint64_t said = number;
++    direct = surfaceHandle == 0;
+     if (m.device->ShouldRender()) {
+       if (textureWidth > 0 && textureHeight > 0) {
+ #if !BITBROWSER_RECT_TRIAL
+@@ -2931,8 +2933,18 @@ BrowserWorld::TickOverlapped() {
+ #endif
+         m.blitter->SetSourceSize(textureWidth, textureHeight);
+       }
+-      fetched = m.blitter->StartFrame(surfaceHandle, leftEye, rightEye, false);
+-      if (fetched) {
++      if (direct) {
++        // Never redirect an untrusted page over a panel, interstitial or
++        // carried frame. Handle zero is never passed to SurfaceTexture.
++        fetched = m.overlapFrames && !m.immersivePanelHandle &&
++            m.webXRInterstialState == WebXRInterstialState::HIDDEN &&
++            m.carry.owner() != CarryFrame::Owner::Cover &&
++            m.externalVR->GetVRState() == ExternalVR::VRState::Rendering &&
++            m.blitter->StartDirect(*m.externalVR, said, textureWidth, textureHeight);
++      } else {
++        fetched = m.blitter->StartFrame(surfaceHandle, leftEye, rightEye, false);
++      }
++      if (fetched && !direct) {
+         // The picture says itself which one it is, so it's never shown with another's position.
+         const uint64_t marked = m.blitter->PictureNumber();
+         if (marked && marked != number) {
+@@ -2943,9 +2955,9 @@ BrowserWorld::TickOverlapped() {
+       }
+     } else {
+       // Not shown, but it must leave the queue, or every later one is shown a picture late.
+-      m.blitter->CancelFrame(surfaceHandle);
++      if (!direct) m.blitter->CancelFrame(surfaceHandle);
+     }
+-    m.externalVR->SayFetched(said);
++    if (!direct) m.externalVR->SayFetched(said);
+   }
+   // The page may be waiting for its next position: it gets one now, not after this round. Before
+   // ShowOverlapped, which puts the cameras where this round's picture belongs.
+@@ -2966,7 +2978,15 @@ BrowserWorld::TickOverlapped() {
+     }
+   }
+   m.frameEndHandler = [=]() {
+-    m.device->EndFrame(show ? DeviceDelegate::FrameEndMode::APPLY : DeviceDelegate::FrameEndMode::DISCARD);
++    bool apply = show;
++    if (direct) {
++      // Both draw callbacks have run or the frame is discarded. A late
++      // release still covers a partial frame and cannot unlock a newer pair.
++      const bool both = m.blitter->FinishDirect(*m.externalVR, number);
++      apply = both && show && m.externalVR->StillPresentingFrame();
++      m.externalVR->SayFetched(number);
++    }
++    m.device->EndFrame(apply ? DeviceDelegate::FrameEndMode::APPLY : DeviceDelegate::FrameEndMode::DISCARD);
+     m.blitter->EndFrame();
+   };
+   return true;
+diff --git a/app/src/main/cpp/ExternalBlitter.cpp b/app/src/main/cpp/ExternalBlitter.cpp
+index 2963535..b313156 100644
+--- a/app/src/main/cpp/ExternalBlitter.cpp
++++ b/app/src/main/cpp/ExternalBlitter.cpp
+@@ -5,6 +5,8 @@
+
+ #include "ExternalBlitter.h"
+ #include "CopyTrial.h"
++#include "DirectEyes.h"
++#include "moz_external_vr.h"
+ #include "EngineSurfaceTexture.h"
+ #include "Surround.h"
+ #include "vrb/ConcreteClass.h"
+@@ -94,6 +96,9 @@ struct ExternalBlitter::State : public vrb::ResourceGL::State {
+   GLint surroundPosition = 0, surroundUV = 0, surroundTexture = 0, surroundInside = 0, surroundEdge = 0, surroundAll = 0;
+   device::EyeRect eyes[device::EyeCount];
+   EngineSurfaceTexturePtr surface;
++#if BITBROWSER_DIRECT_EYES
++  bitbrowser::DirectEyes direct;
++#endif
+   GLfloat leftUV[8];
+   GLfloat rightUV[8];
+   std::map<const int32_t, EngineSurfaceTexturePtr> surfaceMap;
+@@ -257,6 +262,9 @@ ExternalBlitter::Create(vrb::CreationContextPtr& aContext) {
+ bool
+ ExternalBlitter::StartFrame(const int32_t aSurfaceHandle, const device::EyeRect& aLeftEye,
+                             const device::EyeRect& aRightEye, bool aRequireFresh) {
++#if BITBROWSER_DIRECT_EYES
++  if (!aSurfaceHandle) return false;
++#endif
+   std::map<const int32_t, EngineSurfaceTexturePtr>::iterator iter = m.surfaceMap.find(aSurfaceHandle);
+
+   if (aRequireFresh && iter != m.surfaceMap.end() && !iter->second->StillRegistered(aSurfaceHandle)) {
+@@ -297,9 +305,41 @@ ExternalBlitter::StartFrame(const int32_t aSurfaceHandle, const device::EyeRect&
+   return m.program != 0;
+ }
+
++bool
++ExternalBlitter::StartDirect(ExternalVR& vr, uint64_t number, int width, int height) {
++#if BITBROWSER_DIRECT_EYES
++  auto* shared = vr.GetSharedData();
++  if (pthread_mutex_lock(&shared->systemMutex) != 0) return false;
++  const uint32_t epoch = shared->state.displayState.presentingGeneration;
++  pthread_mutex_unlock(&shared->systemMutex);
++  if (m.program && !m.surface && vr.StillPresentingFrame() &&
++      m.direct.Start(shared, number, epoch, width, height)) {
++    sBlitTimer.sourceWidth = width;
++    sBlitTimer.sourceHeight = height;
++    return vr.StillPresentingFrame();
++  }
++#endif
++  return false;
++}
++
++bool
++ExternalBlitter::FinishDirect(ExternalVR& vr, uint64_t number) {
++#if BITBROWSER_DIRECT_EYES
++  const bool both = m.direct.Both();
++  m.direct.Finish(vr.GetSharedData(), number);
++  return both;
++#else
++  return false;
++#endif
++}
++
+ void
+ ExternalBlitter::Draw(const device::Eye aEye) {
+-  if (!m.program || !m.surface) {
++  GLuint direct = 0;
++#if BITBROWSER_DIRECT_EYES
++  direct = m.direct.Texture();
++#endif
++  if (!m.program || (!direct && !m.surface)) {
+     VRB_ERROR("ExternalBlitter::Draw FAILED!");
+     return;
+   }
+@@ -309,18 +349,26 @@ ExternalBlitter::Draw(const device::Eye aEye) {
+   }
+   VRB_GL_CHECK(glUseProgram(m.program));
+   VRB_GL_CHECK(glActiveTexture(GL_TEXTURE0));
+-  VRB_GL_CHECK(glBindTexture(GL_TEXTURE_EXTERNAL_OES, m.surface->GetTextureName()));
++  VRB_GL_CHECK(glBindTexture(GL_TEXTURE_EXTERNAL_OES, direct ? direct : m.surface->GetTextureName()));
+   //m.defaultT->Bind();
+   VRB_GL_CHECK(glUniform1i(m.uTexture0, 0));
+   VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aPosition, 3, GL_FLOAT, GL_FALSE, 0, sVerticies));
+   VRB_GL_CHECK(glEnableVertexAttribArray((GLuint)m.aPosition));
+   GLfloat* data = (aEye == device::Eye::Left ? &m.leftUV[0] : &m.rightUV[0]);
+-  VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aUV, 2, GL_FLOAT, GL_FALSE, 0, data));
++  // SurfaceTexture normally supplies an Android window's inverted Y axis.
++  // Direct import samples the original WebGL image in GL coordinates.
++  static const GLfloat left[] = {0,1, 0,0, .5f,1, .5f,0};
++  static const GLfloat right[] = {.5f,1, .5f,0, 1,1, 1,0};
++  const GLfloat* uv = direct ? (aEye == device::Eye::Left ? left : right) : data;
++  VRB_GL_CHECK(glVertexAttribPointer((GLuint)m.aUV, 2, GL_FLOAT, GL_FALSE, 0, uv));
+   VRB_GL_CHECK(glEnableVertexAttribArray((GLuint)m.aUV));
+   // Sample the flag once. A transition must never split a query pair.
+   const bool timeDraw = !crow::CopyTrial::Active();
+   if (timeDraw) sBlitTimer.Begin();
+   VRB_GL_CHECK(glDrawArrays(GL_TRIANGLE_STRIP, 0, 4));
++#if BITBROWSER_DIRECT_EYES
++  if (direct) m.direct.Drawn(aEye == device::Eye::Right);
++#endif
+   if (timeDraw) sBlitTimer.End();
+   if (enabled) {
+     VRB_GL_CHECK(glEnable(GL_DEPTH_TEST));
+diff --git a/app/src/main/cpp/ExternalBlitter.h b/app/src/main/cpp/ExternalBlitter.h
+index cc961db..3f26a20 100644
+--- a/app/src/main/cpp/ExternalBlitter.h
++++ b/app/src/main/cpp/ExternalBlitter.h
+@@ -22,6 +22,8 @@ class ExternalBlitter : protected vrb::ResourceGL {
+ public:
+   static ExternalBlitterPtr Create(vrb::CreationContextPtr& aContext);
+   bool StartFrame(const int32_t aSurfaceHandle, const device::EyeRect& aLeftEye, const device::EyeRect& aRightEye, bool aRequireFresh = false);
++  bool StartDirect(ExternalVR& vr, uint64_t number, int width, int height);
++  bool FinishDirect(ExternalVR& vr, uint64_t number);
+   uint64_t PictureNumber();
+   void Draw(const device::Eye aEye);
+   // BitBrowser: both eyes, side by side, as Surround.h says.
+diff --git a/app/src/main/cpp/ExternalVR.cpp b/app/src/main/cpp/ExternalVR.cpp
+index 74f1ad3..72c3a5e 100644
+--- a/app/src/main/cpp/ExternalVR.cpp
++++ b/app/src/main/cpp/ExternalVR.cpp
+@@ -168,6 +168,9 @@ struct ExternalVR::State {
+     memset(&browser, 0, sizeof(mozilla::gfx::VRBrowserState));
+     data.version = mozilla::gfx::kVRExternalVersion;
+     data.size = sizeof(mozilla::gfx::VRExternalShmem);
++#if BITBROWSER_DIRECT_EYES
++    data.direct.version = bitbrowser::DirectPair::kVersion;
++#endif
+     system.displayState.isConnected = true;
+     system.displayState.isMounted = true;
+     system.displayState.nativeFramebufferScaleFactor = 1.0f;
+@@ -639,6 +642,21 @@ ExternalVR::WaitFrameResult(bool aCover) {
+   wait.Lock();
+   // browserMutex is locked in wait.lock().
+   m.PullBrowserStateWhileLocked();
++#if BITBROWSER_DIRECT_EYES
++  // A carried navigation can move a queued overlap offer into this path.
++  // Reject a not-yet-imported pair under the same publication lock. Never
++  // route its zero handle through a cached or freshly registered surface.
++  const auto& pending = m.browser.layerState[0].layer_stereo_immersive;
++  if (wait.IsLocked() && m.browser.overlapWish && !pending.textureHandle &&
++      m.data.direct.phase == bitbrowser::DirectPair::Phase::Offered &&
++      m.data.direct.Complete(pending.inputFrameId, bitbrowser::DirectPair::Phase::Rejected)) {
++    m.lastFrameId = pending.frameId;
++    const uint64_t rejected = pending.inputFrameId;
++    wait.Unlock();
++    SayFetched(rejected);
++    return false;
++  }
++#endif
+   // BitBrowser: the app is still making room for this world. Its pictures count from then on.
+   if (IsPresenting() && m.turn.Entering()) return !aCover;
+   while (true) {
+diff --git a/app/src/main/cpp/moz_external_vr.h b/app/src/main/cpp/moz_external_vr.h
+index c5bdf18..b78fd70 100644
+--- a/app/src/main/cpp/moz_external_vr.h
++++ b/app/src/main/cpp/moz_external_vr.h
+@@ -26,6 +26,7 @@
+
+ #if defined(__ANDROID__)
+ #  include <pthread.h>
++#  include "DirectPair.h"
+ #endif  // defined(__ANDROID__)
+
+ #include <array>
+@@ -848,6 +849,10 @@ struct VRExternalShmem {
+ #endif  // !defined(__ANDROID__)
+   VRBrowserState geckoState;
+   VRBrowserState servoState;
++#if defined(__ANDROID__)
++  // Appended to the private Android pair only. Keep every old offset.
++  bitbrowser::DirectPair direct;
++#endif
+ #if !defined(__ANDROID__)
+   int64_t geckoGenerationB;
+   int64_t servoGenerationB;
