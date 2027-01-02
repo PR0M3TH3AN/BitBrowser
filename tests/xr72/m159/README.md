@@ -37,6 +37,21 @@ sh tests/foveation/test.sh "$ANGLE159" "$SRC159"
 sh tests/xr72/plain-foveation.sh "$ANGLE159" "$SRC159"
 ```
 
+Before generating the Android build, apply the M159 GN and JNI changes.
+They work with either the ordinary port or the private direct-pair trial.
+Check a copy first, then apply to the ported source once.
+
+```sh
+sh tests/xr72/m159/check-gn-jni.sh "$SRC159"
+git -C "$SRC159" apply "$PWD/tests/xr72/m159/gn-jni.patch"
+```
+
+This uses the current Mojo Blink selection and final JNI template,
+defines Java entry points in the fourteen implementing translation units,
+and removes the old attribution-internals PAK input that M159 no longer
+generates. The check covers patch replay and source wiring. GN generation
+passed on the laptop. A complete ARM64 link and headset run remain separate.
+
 Later engine patches are not in that output. Chromium 0072 (private windows
 in memory) and 0073 (sign-in sites in a process of their own) go on after it
 and fit this port as they stand, checked against the ported copies of their
